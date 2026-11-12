@@ -154,3 +154,16 @@ Kotlin paths are relative to the repository root. Rust paths are inside `server-
   - Wiring: `IndexRuntimeFactoryTest` (a MockK `verify` that the factory calls or skips `establish`), `IndexModuleWiringTest` (instance identity), and the `inputs.signals.arm(...::broke)` lines in `CheckpointModuleWiringTest`, `SearchModuleWiringTest`, `ThemeDataDirExclusionTest`, `DiscussionConfigWiringTest`.
   - `SqlDelightRootTopologyRepositoryTest`'s second test calls the store's `observeBinding` directly and asserts its log capture; the latch is not involved.
   - Source scans naming the types as strings: `IndexCollaboratorAuthorityTest`. `OnlineMoveIdentityTest` mentions `BindingLatch` only in KDoc.
+
+### RootStores (frameworks/runtime, ported into `root/root_stores.rs`)
+
+- No Kotlin test asserts `RootStores` output. Searched both trees for `RootStores`: `RootWiringArchitectureTest` :162 and
+  `CliBootGateArchitectureTest` :45 are source scans counting declarations (not applicable); `IndexRuntimeFactoryTest`
+  :126, `RestHarness`, `MultiRootRestHarness`, `AuthRouteHarness`, `GuardedApplicationFactoryTest`,
+  `IndexBuilderCheckpointTest` and the Koin wiring tests build one as wiring for another subject (left out).
+- Rust-only tests in `root/root_stores.rs`: `an_unregistered_root_panics_with_its_name` (the exact RootStores.kt:12 text)
+  and `a_registered_root_answers_its_store_and_a_local_root_no_manifests`.
+- Shape: Kotlin finds the manifest source with an `as? ObjectManifestProvider` cast; Rust takes it as a second field
+  (`RootStoreEntry::manifests`), filled by the composition root. `find` is the non-panicking lookup the write path's two
+  `runCatching { stores[root] }` sites need (WritePipeline.kt:477, :492). No test drives an object-backed root's
+  manifest source yet (it needs an `ObjectManifestProvider` fake).
