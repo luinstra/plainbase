@@ -5,7 +5,7 @@ Kotlin tests are under `server/src/test/kotlin/com/plainbase/`. Rust tests are `
 
 Ported in this unit: `Frontmatter`, `FrontmatterValue` (with `Scalar` and `StringList`), `FrontmatterBlock` (with
 `Detection`, `Present` and `Absent`), `FrontmatterParser`, `Heading`, `PageId`, `ProposalId`. Not yet ported (later
-rounds): `Citation`, `PageIndex`, `PageIndexView`. The Kotlin stdlib behaviors `Uuid.parseOrNull` and
+rounds): `Citation`, `PageIndex`. `PageIndexView` is ported by the model-page unit (see below). The Kotlin stdlib behaviors `Uuid.parseOrNull` and
 `Uuid.fromByteArray` live in `kt` (`kt::uuid_parse_or_null`, `kt::uuid_from_byte_array`) and are tested there.
 
 A Rust identifier cannot start with a digit, so a Kotlin name starting with "16" gets a leading underscore.
@@ -84,3 +84,22 @@ detector). Pinning behavior read from the Kotlin source:
 `frontmatter::scalar_and_strings_read_scalar_or_list`,
 `frontmatter::iteration_keeps_insertion_order_and_equality_ignores_it` (its order-insensitive equality was also
 checked against the compiled Kotlin `Frontmatter`).
+
+## Model-page unit: `PageIndexView`
+
+`page/page_index_view.rs` ports `PageIndexView` and its nested `EntryKind` (`crate::page::EntryKind`). No Kotlin test
+calls the trait's default methods on its own. The Rust file has one extra test, `page_index_view::default_methods_delegate_display_url_and_return_no_rescue_candidates`,
+with no Kotlin counterpart. Tests that assert the output of a `PageIndexView` implementation are in the table below;
+the model ledger (`ledger/domain/model.md`) holds the rows whose subject is `WriteOutcome`, `LinkOutcome` or `PageLink`.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| domain/service/IndexBuilderMultiRootTest.kt | lowercase rescue is scoped per root: a case-variant in one root never rescues in the other | deferred | Needs the `PageIndex` snapshot and its per-root views (`domain/page/PageIndex.kt`, not ported). Asserts `caseInsensitiveMatches` output on each root's view |
+| domain/service/IndexBuilderRescanTest.kt | slug collision: raw-byte-order winner owns the path; loser is id-only with a persisted issue | deferred | Needs `PageIndex` and the index builder, not ported. Asserts the loser's `pageUrl` is `/p/docs/{id}` |
+
+Left out: `domain/service/FixtureIndexStub.kt` is a helper that implements `PageIndexView` over a fixture path set. It is
+not a test.
+
+The Kotlin `PageIndexView` KDoc gives the contract for the Rust port: the default `caseInsensitiveMatches` is empty and
+silently downgrades every rescue scan. The Kotlin KDoc says the rescue match is ASCII-only, while the Kotlin `PageIndex`
+lowercases with the full Unicode mapping (`PageIndex.kt`, not ported). That disagreement is not resolved by this unit.
