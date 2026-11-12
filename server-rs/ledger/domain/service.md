@@ -2804,7 +2804,7 @@ Rust-only tests in this unit, not in the Kotlin suite:
 - `proposal_facade::tests::the_audit_resource_strings_are_the_kotlin_strings`.
 - `proposal_author_labeler::tests::agent_label_comes_from_the_token_or_its_id_and_anonymous_is_the_synthetic_triple`.
 - `discussion_page_resolver::tests::a_bound_page_missing_from_the_snapshot_is_unavailable_not_orphaned`: the portable half of the limbo test below. Red when the absence condition's `&&` becomes `||`.
-- `PageService` has no Rust test. Its alias fallback (`by_url_path`) needs an `IndexBuilder`, whose fixture belongs to the index builder unit, so the alias path is not pinned yet.
+- `page_service::tests::a_live_canonical_path_wins_over_an_alias` and `page_service::tests::an_alias_uses_the_targets_root_and_id`: real `IndexBuilder` over crate fakes, supplied snapshots, and `page_at`/`html_at` payload checks. Pin canonical precedence and cross-root alias identity, including a shared page id in both roots.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
