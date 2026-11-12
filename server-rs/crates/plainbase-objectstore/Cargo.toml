@@ -1,0 +1,15 @@
+[package]
+name = "plainbase-objectstore"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+plainbase-domain.workspace = true
+plainbase-lifecycle.workspace = true
+plainbase-fs.workspace = true
+plainbase-config.workspace = true

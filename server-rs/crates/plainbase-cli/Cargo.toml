@@ -1,0 +1,28 @@
+[package]
+name = "plainbase-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "plainbase"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+plainbase-domain.workspace = true
+plainbase-lifecycle.workspace = true
+plainbase-fs.workspace = true
+plainbase-config.workspace = true
+plainbase-store.workspace = true
+plainbase-security.workspace = true
+plainbase-objectstore.workspace = true
+plainbase-git.workspace = true
+plainbase-markdown.workspace = true
+plainbase-protocol.workspace = true
+plainbase-guard.workspace = true
+plainbase-http.workspace = true
+plainbase-local.workspace = true

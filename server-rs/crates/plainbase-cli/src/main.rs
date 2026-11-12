@@ -1,0 +1,3 @@
+//! The binary: `main`, operator commands, the composition root and server-specific lifecycle.
+
+fn main() {}

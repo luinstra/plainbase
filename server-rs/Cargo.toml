@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.96.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.dependencies]
+plainbase-domain = { path = "crates/plainbase-domain" }
+plainbase-lifecycle = { path = "crates/plainbase-lifecycle" }
+plainbase-fs = { path = "crates/plainbase-fs" }
+plainbase-config = { path = "crates/plainbase-config" }
+plainbase-store = { path = "crates/plainbase-store" }
+plainbase-security = { path = "crates/plainbase-security" }
+plainbase-objectstore = { path = "crates/plainbase-objectstore" }
+plainbase-git = { path = "crates/plainbase-git" }
+plainbase-markdown = { path = "crates/plainbase-markdown" }
+plainbase-protocol = { path = "crates/plainbase-protocol" }
+plainbase-guard = { path = "crates/plainbase-guard" }
+plainbase-http = { path = "crates/plainbase-http" }
+plainbase-local = { path = "crates/plainbase-local" }
+plainbase-cli = { path = "crates/plainbase-cli" }
+
+# External crates carry exact pins, as desktop/Cargo.toml does.
+base64 = "=0.22.1"
+indexmap = "=2.14.2"
+proptest = "=1.12.0"
+sha2 = "=0.11.1"
+thiserror = "=2.0.21"
+time = "=0.3.55"
+tracing = "=0.1.44"
+unicode-normalization = "=0.1.26"
+uuid = { version = "=1.18.1", features = ["v7"] }
