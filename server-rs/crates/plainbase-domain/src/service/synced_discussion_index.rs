@@ -519,9 +519,30 @@ mod tests {
     // DiscussionUnsyncedTest: publishing reads under the writer lock.
     #[test]
     fn publish_reads_after_the_stamp_under_the_write_lock_and_the_full_read_permit() {
-        let store = store_reading(|| Ok(EntriesRead::Absent));
-        let (rows, sync) = (Arc::new(FakeRows::default()), sync());
-        let index = index(&rows, &store, &sync);
+        let rows = Arc::new(FakeRows::default());
+        // `publish` takes only the permit, never a full read, so the permits need not read `store`.
+        let full_reads = Arc::new(DiscussionFullReads::new(Arc::new(FakeStore::unused())));
+        let store = {
+            let (rows, full_reads) = (Arc::clone(&rows), Arc::clone(&full_reads));
+            Arc::new(FakeStore::new(
+                || Ok(EntriesRead::Absent),
+                move || {
+                    // Under the write lock and before the permit: a permit taken around the write lock reverses the
+                    // reparser's order.
+                    assert!(
+                        rows.held_by_current_thread(),
+                        "stamp outside the write lock"
+                    );
+                    assert_eq!(
+                        full_permits_available(&full_reads),
+                        1,
+                        "stamp under the full-read permit"
+                    );
+                    Ok(Some(stamp()))
+                },
+            ))
+        };
+        let index = SyncedDiscussionIndex::new(rows.clone(), store.clone(), full_reads, sync());
 
         index
             .publish(&root(), &discussion(), false, &mut || {

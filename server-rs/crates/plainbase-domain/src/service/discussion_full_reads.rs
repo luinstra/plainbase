@@ -450,6 +450,70 @@ pub(super) mod tests {
         assert_eq!(full_permits_available(&reads), 1);
     }
 
+    // Not in the Kotlin suite: a fair `Semaphore` never hands a free permit to a newcomer while an earlier acquire waits.
+    // White-box, through the private ticket fields: ticket 0 goes to an acquire that never runs, so the permit is free
+    // but owed to it.
+    #[test]
+    fn a_newcomer_never_takes_a_free_permit_owed_to_an_earlier_ticket() {
+        let reads = Arc::new(DiscussionFullReads::new(Arc::new(FakeStore::unused())));
+        reads.full.lock().next = 1;
+        let entered = Latch::new(1);
+        let newcomer = {
+            let (reads, entered) = (Arc::clone(&reads), Arc::clone(&entered));
+            thread::spawn(move || reads.with_permit(|| entered.count_down()))
+        };
+        wait_for_tickets(&reads.full, 2);
+
+        let entered_early = entered.wait(Duration::from_millis(200));
+        // Ticket 0 passes its turn on without taking the permit.
+        reads.full.lock().serving += 1;
+        reads.full.turn.notify_all();
+        let entered_on_its_turn = entered.wait(FIVE_SECONDS);
+        newcomer.join().unwrap();
+
+        assert!(!entered_early);
+        assert!(entered_on_its_turn);
+        assert_eq!(full_permits_available(&reads), 1);
+    }
+
+    // Not in the Kotlin suite: an acquire that passes the turn to a queued acquire while a permit is still free wakes it,
+    // so it does not wait for the next release. White-box, through the private ticket fields: ticket 0 is held back
+    // while the waiter queues on ticket 1, then handed to the holder, whose acquire alone can wake the waiter.
+    #[test]
+    fn an_acquire_wakes_the_next_ticket_while_a_narrowed_permit_is_still_free() {
+        let reads = Arc::new(DiscussionFullReads::new(Arc::new(FakeStore::unused())));
+        reads.narrowed.lock().next = 1;
+        let waiter_entered = Latch::new(1);
+        let waiter = {
+            let (reads, waiter_entered) = (Arc::clone(&reads), Arc::clone(&waiter_entered));
+            thread::spawn(move || reads.with_narrowed(|| waiter_entered.count_down()))
+        };
+        wait_for_tickets(&reads.narrowed, 2);
+        reads.narrowed.lock().next = 0;
+        let (held, release) = (Latch::new(1), Latch::new(1));
+        let holder = {
+            let (reads, held, release) =
+                (Arc::clone(&reads), Arc::clone(&held), Arc::clone(&release));
+            thread::spawn(move || {
+                reads.with_narrowed(|| {
+                    held.count_down();
+                    // Outlasts both waits below: the release would wake the waiter too.
+                    assert!(release.wait(FIVE_SECONDS * 3));
+                })
+            })
+        };
+
+        let held_in_time = held.wait(FIVE_SECONDS);
+        let waiter_entered_while_held = waiter_entered.wait(FIVE_SECONDS);
+        release.count_down();
+        holder.join().unwrap();
+        waiter.join().unwrap();
+
+        assert!(held_in_time);
+        assert!(waiter_entered_while_held);
+        assert_eq!(reads.narrowed.lock().available, 8);
+    }
+
     // Not in the Kotlin suite: `finally` releases on an exception, here an `Err` or a panic.
     #[test]
     fn a_permit_comes_back_after_an_err_and_after_a_panic() {

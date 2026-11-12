@@ -1427,7 +1427,15 @@ was dropped at once):
 
 - `discussion_full_reads::tests::waiting_readers_take_the_permit_in_arrival_order`: the fairness of `Semaphore(1, true)`.
   Red in two runs of an unfair mutation (any waiter takes a free permit); an unfair wake-up order is up to the OS, so
-  that red is probable, not certain
+  that red is probable, not certain. The certain red for that mutation is the next test
+- `discussion_full_reads::tests::a_newcomer_never_takes_a_free_permit_owed_to_an_earlier_ticket`: white-box, the test
+  takes ticket 0 so the free permit is owed to it, and a newcomer must not enter within 200 ms. Red 30 of 30 when the
+  wait predicate is only `available == 0`, failing on the 200 ms negative wait; green 20 of 20
+- `discussion_full_reads::tests::an_acquire_wakes_the_next_ticket_while_a_narrowed_permit_is_still_free`: white-box, a
+  waiter queues on ticket 1 before the holder's acquire takes ticket 0, so only the `notify_all` after a successful
+  acquire can wake it while a narrowed permit is free. Red 20 of 20 with that `notify_all` removed, failing on its 5 s
+  wait while the holder still holds; it cannot hang, because the holder's release also wakes the waiter. Green 20 of 20.
+  A spurious condvar wake-up could let the waiter through under that mutation, so the red is near-certain, not certain
 - `discussion_full_reads::tests::a_permit_comes_back_after_an_err_and_after_a_panic`: Kotlin's `finally` release
 - `discussion_full_reads::tests::a_failed_full_read_returns_the_store_failure_without_running_the_block`
 - `synced_discussion_index::tests::an_unsynced_count_is_refused_before_any_row_or_store_call`
@@ -1437,7 +1445,10 @@ was dropped at once):
   Kotlin's message
 - `synced_discussion_index::tests::a_failed_read_is_an_error_with_its_cause_and_publishes_nothing`
 - `synced_discussion_index::tests::a_root_outside_the_scope_is_refused_by_publish_before_the_write`
-- `synced_discussion_index::tests::publish_reads_after_the_stamp_under_the_write_lock_and_the_full_read_permit`
+- `synced_discussion_index::tests::publish_reads_after_the_stamp_under_the_write_lock_and_the_full_read_permit`: the
+  fake's `stamp` asserts the write lock is held and the full-read permit is free, the lock order of
+  SyncedDiscussionIndex.kt:22-24. Red 20 of 20 with the permit taken around `writing`, failing on the free-permit
+  assertion; red 5 of 5 with the stamp read before `writing`; green 20 of 20
 - `synced_discussion_index::tests::publish_calls_the_read_once_and_drops_the_match_when_the_marker_changed`
 - `synced_discussion_index::tests::a_store_failure_in_publish_keeps_its_variant_and_releases_the_permit`: a stamp
   `Unavailable`, a read `Io` and a read `Unavailable` keep their variant
