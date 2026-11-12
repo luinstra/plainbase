@@ -4,7 +4,7 @@ Kotlin tests are under `server/src/test/kotlin/com/plainbase/`. Rust tests are `
 `server-rs/crates/plainbase-domain/src/content/<file>.rs`, written as `<file>::<test>`.
 
 Ported in this unit: `ContentEntry`, `ContentRoot`, `ContentPathPolicy`, `DiagramAsset`, `FolderMeta`, `Nfc`, `PercentCoding`,
-`RawByteOrder`, `ScanResult`, `TreePath`. Not yet ported: `ContentStore` (no Kotlin tests in this directory exercise it).
+`RawByteOrder`, `ScanResult`, `TreePath`. `ContentStore` was ported later, in round 6 U1a (its section at the end).
 
 | Kotlin file | Kotlin test name | Rust test | Reason |
 | --- | --- | --- | --- |
@@ -160,3 +160,31 @@ Rust-only tests in this section (no Kotlin counterpart, pinning behavior read fr
 `content_path_policy::tests::map_lookups_fail_closed_for_an_unregistered_root`,
 `diagram_asset::tests::standalone_is_a_lowercase_mmd_suffix_and_a_backslash_is_not_browser_addressable`,
 `diagram_asset::tests::urls_use_the_server_segments_and_percent_encode_the_path`.
+
+## Round 6 U1a
+
+This unit ports `ContentStore.kt` (`content_store.rs`): the `ContentStore` port, `WatchCallbacks`, `WatchHandle`,
+`WatchCoverage`, `StoreRead`, `ContentRead`, `CasResult`, `CreateResult` and `ContentStat`.
+
+No Kotlin test has the port's own types as its subject, so no Kotlin test is ported here and none gets a row: no file under
+`server/src/test/kotlin/com/plainbase/domain/content/` names them. About 140 test files elsewhere do. Each tests an adapter
+(`LocalContentStore`, `ObjectContentStore`, `FileWatcher`, `CreateGates`), a service that consumes the port (`WritePipeline`,
+`IndexBuilder`, `IndexSourceReader`, `AdoptionPass`, `ProposalService`, `DiscussionWriter`, `AnchorPrecompute`,
+`AbsenceClassifier`), a route or a wiring module, and its rows belong to that subject's ledger. The `AbsenceClassifier`
+rows are in `service.md` under "Round 6 U1a". Reproduce the list with:
+
+```text
+rg -l "ContentStore|StoreRead|ContentRead|CasResult|CreateResult|ContentStat|WatchCoverage" server/src/test/kotlin server/src/nativeTest/kotlin
+```
+
+Rust-only tests (no Kotlin counterpart, pinning rules read from ContentStore.kt):
+
+- `content_store::tests::a_positional_unreadable_says_nothing_landed`: `CasResult::unreadable` and
+  `CreateResult::unreadable` keep Kotlin's `targetMutated = false` default (:336, :372)
+- `content_store::tests::bytes_results_are_equal_by_content`: the hand-written `Bytes` equality (:252, :286)
+- `content_store::tests::the_companion_names_the_overflow_path_and_the_close_forecast` (:214, :220)
+- `content_store::tests::watch_callbacks_default_everything_but_on_change_to_a_no_op` (:207-209)
+- `content_store::tests::the_port_and_the_watch_handle_are_object_safe`
+
+The shared `FakeContentStore` lives in `service/absence_classifier.rs`'s tests module (see `service.md`), because
+`content_store` is private to `content` and the units that reuse it are in `service`.

@@ -40,3 +40,36 @@ block above exercise this package's own functions. Reproduce the list with:
 ```text
 rg -l "parseToken|ParsedToken|encodeToken|MintedToken|TokenMinter|TokenSecretHasher|PasswordHasher|MintedSession|SessionTokenMinter|hashCookie|MintedSetupToken|SetupTokenMinter|SubjectKey|Principal\.|TOKEN_PREFIX|ApiTokenMinter|TokenHasher" server/src/test/kotlin/com/plainbase
 ```
+
+## Round 6 U1a
+
+This unit ports `Grants.kt` (`grants.rs`): `EditGrant`, `CreateGrant`, `ManageGrant`, `ApproveGrant` and
+`DiscussionGrant`, each built only by `X::new(&GrantMint, ..)`, with a private field so a struct literal outside
+`grants.rs` does not compile. `GrantMint` (`service/policy_service.rs`) has a private field too, so only
+`policy_service.rs` can build one; `GrantMint::for_tests` and the five `*_for_tests` factories exist only under
+`#[cfg(any(test, feature = "test-mint"))]`. Observed while porting: a struct literal of `GrantMint`, `EditGrant` and
+`DiscussionGrant` written in `service/write_class.rs` fails with E0451 (private field), and a non-test call of
+`grant_for_tests` without the feature fails with E0425 (the item is configured out). Both probes were removed.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| GrantUnforgeabilityTest.kt | the scan sees the production tree and the grant + policy files (anti-vacuous floor) | not applicable | It keeps the scan below from passing over an empty tree. The constructor rule is a signature here, so there is no scan to guard. |
+| GrantUnforgeabilityTest.kt | no production file outside PolicyService mints a grant or calls grantForTests* | deferred | Two halves. The constructor half is replaced by signatures: `EditGrant::new(_mint: &GrantMint)` and the same on the other four grants, every grant field private, and `GrantMint { _private: () }` private to `policy_service.rs` (E0451 observed from another module). The `grantForTests*` half is not compile-enforced: any crate that enables `test-mint` in its normal (not dev) dependencies can call the factories. That is D10's tripwire check 2, a CI job that the release dependency graph never enables `test-mint`; the job does not exist yet (coordinator follow-up, `round6-plan.md` section 4 item 10). Two more residues, observed in validation. Inside this crate, `impl Clone` plus `impl Copy` for `GrantMint` and for `EditGrant` compiled from `service/write_class.rs` (`Copy` checks no field privacy; the other three payload-free grants have the same shape), so code already holding a `&GrantMint` or `&EditGrant` could duplicate it, though not mint one. From another crate, `impl Clone for EditGrant` and `impl Default for GrantMint` fail with E0117. A crate that does not forbid unsafe code can `transmute` a `()` into the zero-sized `GrantMint`; workspace crates deny `unsafe_code`, and lifting that needs an `#[allow(` that intake rejects. Both are review-fenced, as Kotlin's `internal` constructors are against reflection. |
+| ChokePointArchitectureTest.kt | the scan sees every expected file in every registered root | not applicable | An anti-vacuous floor over the Kotlin route, MCP and protocol source inventory (`EXPECTED_FILES_BY_ROOT`). |
+| ChokePointArchitectureTest.kt | no route-facing source references a raw mutator type, facade impl, or grant mint | deferred | Two halves. The grant-mint tokens (`EditGrant(` and the other constructors, the `*ForTests` factories) are replaced by the `GrantMint` signatures above. The raw-mutator half (`WritePipeline`, `ContentStore`, `IndexBuilder`, `ProposalRepository`, the guarded facades, `RestServices` named from routes, MCP and protocol code) is a dependency fence for `plainbase-http` and `plainbase-protocol`, which do not exist yet. |
+
+Left out: tests that call the grant factories or `PolicyService` to obtain a grant as an argument for another subject
+(WritePipelineTest and the other WritePipeline suites, ProposalServiceTest, DiscussionWriterTest, the IndexBuilder and search
+retirement suites, PolicyServiceTest, CheckApproveMatrixTest, the facade and route suites, NativeRestWiring). Their rows
+belong to those subjects. Reproduce with:
+
+```text
+rg -l "grantForTests|createGrantForTests|manageGrantForTests|approveGrantForTests|discussionGrantForTests|EditGrant|CreateGrant|ManageGrant|ApproveGrant|DiscussionGrant" server/src/test/kotlin server/src/nativeTest/kotlin
+```
+
+Rust-only tests (no Kotlin counterpart):
+
+- `grants::tests::the_discussion_test_factory_roots_the_grant_and_requires_no_ownership` (Grants.kt:53-54)
+- `grants::tests::a_minted_discussion_grant_keeps_the_facts_the_gate_gave_it` (the readers return what PolicyService.kt:123
+  passes)
+- `grants::tests::the_payload_free_test_factories_build_their_grants`

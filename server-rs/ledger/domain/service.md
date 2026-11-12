@@ -232,7 +232,7 @@ Test names are verbatim, except that an em dash in a Kotlin name is written as a
 | domain/service/DiscussionAnchorMatchesTest.kt | a cache read failure enters unsynced and still serves the file backed match | deferred | asserts `isUnsynced` turns true. Needs `AnchorMatches` and `DbFaults` |
 | domain/service/DiscussionAnchorMatchesTest.kt | a cache store failure still serves the computed match | deferred | same as above |
 | domain/service/DiscussionAnchorMatchesTest.kt | a non scope root is refused by the anchor matcher | deferred | asserts the message `not a discussion root: archive`, which is `DiscussionSyncState`'s, raised by the `current` call at AnchorMatches.kt:46 before any page read. Needs `AnchorMatches` and its anchor world, not ported. The message half is `discussion_sync_state::tests::a_root_outside_the_scope_is_refused_by_every_call` |
-| domain/service/DiscussionPageResolverTest.kt | a non scope root is refused | deferred | asserts the message `not a discussion root: archive`, which is `DiscussionSyncState`'s, raised by the `current` call at DiscussionPageResolver.kt:28. Needs `DiscussionPageResolver`, `RootAvailability` and `AbsenceClassifier`, not ported. The message half is `discussion_sync_state::tests::a_root_outside_the_scope_is_refused_by_every_call` |
+| domain/service/DiscussionPageResolverTest.kt | a non scope root is refused | deferred | asserts the message `not a discussion root: archive`, which is `DiscussionSyncState`'s, raised by the `current` call at DiscussionPageResolver.kt:28. Needs `DiscussionPageResolver` (round 7), not ported. It runs in `AbsenceWorld` (T1, DiscussionPageResolverTest.kt:100, :141-142) but reads only its `availability` and `idMap`; `RootAvailability`, `AbsenceClassifier` and the `MemIdMap` fake are ported. The message half is `discussion_sync_state::tests::a_root_outside_the_scope_is_refused_by_every_call` |
 | frameworks/discussion/DiscussionReadsTest.kt | projection callback failures do not mark a synced root unsynced or retry file reads | deferred | asserts `isUnsynced` stays false. Needs `DiscussionReads` and `DiscussionWorld` |
 | frameworks/discussion/DiscussionReadsTest.kt | a rows query failure still enters file fallback | deferred | asserts `isUnsynced` turns true. Needs `DiscussionReads` and `DiscussionWorld` |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | one unreadable discussion is isolated as failed | deferred | asserts `current` is `Synced(0)`. Needs `DiscussionReparseExecutor` and `DiscussionWorld` |
@@ -1120,8 +1120,8 @@ test names mechanically.
 | frameworks/ktor/DiscussionRoutesTest.kt | enforced role and agent decisions use one rooted audit row and preserve denied files | deferred | asserts the audit `action` `PURGE` or `DISCUSS`. Needs the discussion routes and the REST harness |
 | frameworks/ktor/DiscussionRoutesTest.kt | off mode permits anonymous purge but still restricts agents | deferred | asserts the audit `action` `PURGE`. Needs the discussion routes and the REST harness |
 | frameworks/ktor/WriteAuthzOrderAndAuditOnceTest.kt | audits-exactly-once: a degrading agent PUT records ONE allowed EDIT row (the inner propose's), never a second EDIT@page row | deferred | asserts the audit `action` `EDIT`. Needs `GuardedMutatingFacade` and the REST harness |
-| domain/service/AbsenceClassifierTest.kt | adopt ABORTS on an unverified absence - it writes ids into the operator's own files, and it will not guess | deferred | asserts `AbsenceUnverified` from `AdoptionPass`. Needs `AdoptionPass` and `AbsenceClassifier` |
-| domain/service/GitAbsenceConvergenceTest.kt | a deletion without an ancestral checkpoint or epoch remains limbo after re-inclusion | deferred | asserts `AbsenceUnverified` from `AbsenceClassifier.requireVerifiedAbsence` after a rebuild. Needs `AbsenceClassifier`, `IndexBuilder` and the harness |
+| domain/service/AbsenceClassifierTest.kt | adopt ABORTS on an unverified absence - it writes ids into the operator's own files, and it will not guess | deferred | asserts `AbsenceUnverified` from `AdoptionPass`. Needs `AdoptionPass` (round 7) and IndexHarness (T1: `LocalContentStore`, the SQLDelight id map). `AbsenceClassifier` is ported (round 6 U1a) |
+| domain/service/GitAbsenceConvergenceTest.kt | a deletion without an ancestral checkpoint or epoch remains limbo after re-inclusion | deferred | asserts `AbsenceUnverified` from `AbsenceClassifier.requireVerifiedAbsence` after a rebuild. Needs `IndexBuilder` (U8) and `AbsenceWorld` (T1); `AbsenceClassifier` is ported (round 6 U1a) |
 | domain/service/ProposalServiceTest.kt | rebase against an UNVERIFIED absence throws 503 - it does NOT stamp the row terminally rebase_target_gone | deferred | asserts `AbsenceUnverified` from `rebase`. Needs `ProposalService` |
 | domain/service/ProposalServiceTest.kt | proposeEdit against an UNVERIFIED absence throws 503 - never StaleBase ('your base moved' is a lie here) | deferred | asserts `AbsenceUnverified` from `proposeEdit`. Needs `ProposalService` |
 | frameworks/ktor/AbsenceUnverifiedWireTest.kt | a read for an indexed page whose bytes are unavailable is 503 absence_unverified, NEVER 404 | deferred | asserts the `absence_unverified` code and `Retry-After: 30`. Needs the REST funnel and harness |
@@ -1456,3 +1456,72 @@ was dropped at once):
   `apply` failure and a failed lock call
 - `synced_discussion_index::tests::publish_failed_stores_the_text_of_the_publish_failure`: D3 rule 8
 - `synced_discussion_index::tests::publish_failed_swallows_a_scope_refusal_and_a_panicking_callback`
+
+## Round 6 U1a
+
+This unit adds `AbsenceClassifier` (`absence_classifier.rs`), `WriteClass` and `RootedResource` (`write_class.rs`),
+`ProposalBaseReader` (`proposal_base_reader.rs`), `DiscussionAction` and `GrantMint` (`policy_service.rs`) and
+`ReliedOn` (`discussion_writer.rs`). The grant rows are in `principal.md`, the `ContentStore` rows in `content.md` and the
+`DiscussionPageSource` rows in `discussion.md`.
+
+Found by `rg` over both test trees for `AbsenceClassifier`, `requireVerifiedAbsence`, `absenceAt`, `absenceOfId`,
+`.classify(`, `WriteClass`, `RootedResource`, `.audit`, `ProposalBaseReader`, `DiscussionAction`, `auditAction` and
+`ReliedOn(`, then each hit read for whether its assertion is on this unit's output.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| domain/service/AbsenceClassifierTest.kt | the classifier decides on the INDEX and on nothing else: bound -> AbsenceUnknown, unbound -> ConfirmedAbsent | `absence_classifier::tests::the_classifier_decides_on_the_index_and_on_nothing_else_bound_absence_unknown_unbound_confirmed_absent` | ported, same inputs and expected values, over the in-memory `MemIdMap`. The Kotlin `world` also builds a `LocalContentStore` and an IndexHarness, but this test reads only `world.idMap` (`bind`, then `classify` and `absenceAt`), so the app-DB id map is its only adapter. This narrows the coordinator's "defer AbsenceClassifierTest to T1" to the two tests below that need more |
+| domain/service/AbsenceClassifierTest.kt | a hidden durable target is absent even when a stale store can still return its bytes | `absence_classifier::tests::a_hidden_durable_target_is_absent_even_when_a_stale_store_can_still_return_its_bytes` | ported, same reasoning; the hidden policy is `ContentPathPolicy::create` with three always-false rules, as at AbsenceClassifierTest.kt:67-71 |
+| domain/service/AbsenceClassifierTest.kt | reconcile KEEPS an interrupted save's recovery row on an unverified absence - it is USER CONTENT | deferred | asserts the dirty row survives `reconcileDirtyPages`. Needs `WritePipeline` (U9) and IndexHarness (T1: a real tree through `LocalContentStore`, the builder, the SQLDelight dirty-page journal) |
+| domain/service/AbsenceClassifierTest.kt | adopt ABORTS on an unverified absence - it writes ids into the operator's own files, and it will not guess | deferred | also a row under "D3 error types". Needs `AdoptionPass` (round 7) and IndexHarness (T1) |
+| domain/service/IndexSnapshotAssemblerTest.kt | should preserve an unread incumbent and publish a fresh peer on a complete walk | deferred | among its assertions, `classify(unread, NoBytes)` is `AbsenceUnknown` after the pass (:93). Needs `IndexSnapshotAssembler` (U3) and IndexHarness (T1) |
+| domain/service/GitAbsenceConvergenceTest.kt | a deletion without an ancestral checkpoint or epoch remains limbo after re-inclusion | deferred | the row under "D3 error types" (`requireVerifiedAbsence` throws at :225). Needs `IndexBuilder` (U8) and `AbsenceWorld` (T1) |
+| frameworks/ktor/RootPolicyAuthzMatrixTest.kt | 10/15. a denied write audits the ROOTED resource; an UNROOTED target keeps the BARE id (no golden churn) | deferred | asserts both `RootedResource.audit` arms in written audit rows (`open:{id}` and the bare id, :463, :466). Needs the multi-root REST harness (T3) and the guarded facades. The format alone is `write_class::tests::a_rooted_resource_audits_as_root_colon_resource_and_an_unrooted_one_as_the_bare_resource` |
+| domain/service/DiscussionPolicyTest.kt | null-root missing facts preserve caller permissions without consulting topology | deferred | also asserts the audit row's resource equals `resource.audit` for a null root (:342); its row is under "D3 error types". Needs `PolicyService` (U6) |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-declaration inventory | not applicable | its expected list also names `WriteClass`, `RootedResource`, `ProposalBaseReader`, `DiscussionAction`, `ReliedOn` and `AbsenceClassifier`. The row under "D3 error types" covers it: it checks the Kotlin source tree, not behavior |
+
+Left out, read and judged to need no row:
+
+- Tests that pass `AbsenceClassifier`, a `ProposalBaseReader` fake, `WriteClass`, `RootedResource`, `DiscussionAction` or
+  `ReliedOn` to a different subject: PolicyServiceTest, DiscussionPolicyTest and CheckApproveMatrixTest (U6), ProposalServiceTest
+  (U5), DiscussionWriterTest, DiscussionWriterTestSupport, DiscussionAnchorMatchesTest and DiscussionWriterGitTest (U7),
+  UnreadPageIsNotAbsentTest, IndexBuilderReindexTargetedTest and IndexBuilderCheckpointTest (U8), the harnesses
+  (IndexHarness, RestHarness, MultiRootRestHarness, AuthRouteHarness, McpHarness, McpDiscussionFixture, DiscussionWorld,
+  NativeRestWiring, ContentPolicyTestConstructors), the facade and route suites (GuardedDiscussionFacadeTest, which mocks the
+  classifier with MockK, DiscussionRoutesTest, EditProposalRootPinTest, RootPinRestTest, AmbiguousPageIdWireTest,
+  WriteAuthzOrderAndAuditOnceTest, GuardedApplicationFactoryTest, ProposalContentPolicyTest, ProposalRouteTest,
+  ProposalAuthzRouteTest, ProposalApplyAuthzRouteTest), the discussion framework suites (DiscussionWireGoldenTest,
+  DiscussionPageSupplierCacheTest, DiscussionHeapProbeTest, DiscussionBootTest), `LocalContentStoreRootLossNativeTest`
+  and the Koin and composition suites (IndexModuleWiringTest, DiscussionConfigWiringTest, RuntimeCompositionArchitectureTest).
+- Tests that assert an audit row's `resource` string (`docs:...`, a bare id or path): their subject is which root, or none,
+  the facade or route resolves before it calls the gate, and the gate's audit write. Found by
+  `rg -n "resource shouldBe|resource\.startsWith|\.resource ==" server/src/test/kotlin`: PolicyServiceTest :134, :147,
+  CheckApproveMatrixTest :66, AgentDirectCommitAuthzRouteTest, McpDiscussionTest, GuardedDiscussionFacadeTest,
+  WriteAuthzOrderAndAuditOnceTest :126, FacadeGuardTest :89 and DiscussionRoutesTest. The `{root}:{resource}` format they rely
+  on is pinned by the Rust-only test below, and end to end by the RootPolicyAuthzMatrixTest row above.
+
+Rust-only tests in this unit (no Kotlin counterpart), each for an `Err` path, a D3 site or a rule read from the Kotlin
+source:
+
+- `absence_classifier::tests::read_classifies_each_scanned_file_and_passes_a_store_io_failure_through_as_io`: every
+  `StoreRead` arm through `read`, and a store `Io` stays `Io` (D3 rule 1). Seen red when `read` mapped the store error to
+  `Other`
+- `absence_classifier::tests::read_turns_an_id_map_failure_into_other`: the id map's `StoreError` becomes `Other` with its
+  text (D3 section 3)
+- `absence_classifier::tests::read_asks_the_store_first_even_for_a_hidden_target`: the store read runs before the
+  classification, as Kotlin evaluates it (AbsenceClassifier.kt:55). Seen red when `read` checked the policy first
+- `absence_classifier::tests::absence_at_skips_the_id_map_for_a_hidden_target_and_otherwise_returns_its_failure`
+- `absence_classifier::tests::absence_of_id_is_limbo_only_for_a_visible_binding_in_that_root`
+- `absence_classifier::tests::require_verified_absence_refuses_a_bound_page_the_snapshot_lacks`: the subject is the bare id
+  (AbsenceClassifier.kt:100, the primary constructor). Seen red when it used the rooted path
+- `absence_classifier::tests::require_verified_absence_is_rooted`. Seen red when the snapshot check ignored the root
+- `absence_classifier::tests::require_verified_absence_carries_an_id_map_failure_as_internal`
+- `write_class::tests::each_write_class_names_its_action_and_every_one_is_gated_by_editable`
+- `write_class::tests::a_rooted_resource_audits_as_root_colon_resource_and_an_unrooted_one_as_the_bare_resource`
+- `policy_service::tests::every_discussion_action_audits_as_discuss_except_purge`
+- `proposal_base_reader::tests::the_port_is_object_safe`
+
+The `absence_classifier.rs` tests module also holds two `pub(crate)` fakes for later units: `FakeContentStore` (a scan of
+every scripted path, classified reads scripted per path as bytes, `RootDown` or an `Io` message, a read counter; every other
+operation an `Err`, or a panic for the infallible `list` and `stat`) and `MemIdMap` (live bindings with `find`,
+`binding_in_root` and a `bind` that displaces nobody; every other query an `Err`; `MemIdMap::failing` fails every call).

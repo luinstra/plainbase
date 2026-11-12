@@ -1,8 +1,8 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/service/PolicyService.kt`.
 //!
-//! Only the authorization vocabulary and the error types so far: `Action`, `DenyReason`, `AccessDenied` and
-//! `RootUnavailable` from the Kotlin file, plus the Rust-only `ServiceError` and `RootStoreError`. `PolicyService`
-//! itself is a later unit.
+//! Only the authorization vocabulary and the error types so far: `Action`, `DiscussionAction`, `DenyReason`,
+//! `AccessDenied` and `RootUnavailable` from the Kotlin file, plus the Rust-only `ServiceError`, `RootStoreError` and
+//! `GrantMint` (the grant-mint capability). `PolicyService` and `DiscussionOwnership` are a later unit.
 
 use std::error::Error;
 use std::fmt;
@@ -39,6 +39,56 @@ impl Action {
             Action::Discuss => "DISCUSS",
             Action::Purge => "PURGE",
         }
+    }
+}
+
+/// A discussion mutation, as the discussion gate authorizes it. Each records its audit row under
+/// [`DiscussionAction::audit_action`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DiscussionAction {
+    Start,
+    Comment,
+    Edit,
+    Retract,
+    Resolve,
+    Reopen,
+    Reattach,
+    Purge,
+}
+
+impl DiscussionAction {
+    /// Kotlin `auditAction`: the [`Action`] the decision row records.
+    pub const fn audit_action(self) -> Action {
+        match self {
+            DiscussionAction::Start
+            | DiscussionAction::Comment
+            | DiscussionAction::Edit
+            | DiscussionAction::Retract
+            | DiscussionAction::Resolve
+            | DiscussionAction::Reopen
+            | DiscussionAction::Reattach => Action::Discuss,
+            DiscussionAction::Purge => Action::Purge,
+        }
+    }
+}
+
+/// The capability every grant constructor takes (`crate::principal::EditGrant::new` and the other four).
+///
+/// Its field is private, so only this module can build one, and `PolicyService`, which lives here, is the only
+/// production mint site. Kotlin keeps that rule with `internal` grant constructors plus a source scan over production
+/// files (GrantUnforgeabilityTest); here the compiler holds it. `#![forbid(unsafe_code)]` stops this crate from
+/// forging one with `transmute`.
+// No Clone, Copy or Default: each would hand out a mint.
+pub struct GrantMint {
+    _private: (),
+}
+
+impl GrantMint {
+    /// The test seam behind `crate::principal::grant_for_tests` and its siblings. Other crates' tests reach it
+    /// through the `test-mint` feature, which no release build may enable.
+    #[cfg(any(test, feature = "test-mint"))]
+    pub fn for_tests() -> GrantMint {
+        GrantMint { _private: () }
     }
 }
 
@@ -267,6 +317,24 @@ mod tests {
                 "DISCUSSIONS_DISABLED"
             ]
         );
+    }
+
+    // Not in the Kotlin suite. Expected values from PolicyService.kt:318-327: only PURGE audits as PURGE.
+    #[test]
+    fn every_discussion_action_audits_as_discuss_except_purge() {
+        let actions = [
+            (DiscussionAction::Start, Action::Discuss),
+            (DiscussionAction::Comment, Action::Discuss),
+            (DiscussionAction::Edit, Action::Discuss),
+            (DiscussionAction::Retract, Action::Discuss),
+            (DiscussionAction::Resolve, Action::Discuss),
+            (DiscussionAction::Reopen, Action::Discuss),
+            (DiscussionAction::Reattach, Action::Discuss),
+            (DiscussionAction::Purge, Action::Purge),
+        ];
+        for (operation, audited) in actions {
+            assert_eq!(operation.audit_action(), audited, "{operation:?}");
+        }
     }
 
     // Not in the Kotlin suite. Expected text from the PolicyService.kt:345 template.

@@ -281,3 +281,22 @@ Rust-only tests in this unit. They pin branches that no Kotlin test reaches with
 - `a_limit_of_zero_panics_with_the_kotlin_require_message` and `a_limit_above_the_raw_batch_panics_with_the_kotlin_require_message`: the `require` at PageAttachment.kt:21 becomes a panic with Kotlin's message.
 
 Other Kotlin tests call `DiscussionReads.pageDiscussions`, which calls `PageAttachment.rows` only on a synced root (DiscussionReads.kt:160). `frameworks/discussion/DiscussionCancellationTest.kt` (116), `frameworks/discussion/DiscussionHeapProbeTest.kt` (166) and `frameworks/discussion/DiscussionWatchFreshnessTest.kt` (240) reach it on a synced root, but their assertions are about the service and the store (an interrupt stopping the read, heap use, the SQL's state filter keeping `incomplete` off the page), so they belong to those units. `server/src/test/kotlin/com/plainbase/domain/service/DiscussionUnsyncedTest.kt` (lines 202, 248, 421, 451-452, 482, 498, 521) and `DiscussionCancellationTest.kt` (69, 90) call it on a root that is already unsynced, so they never reach `PageAttachment`. Their rows are not added here.
+
+## Round 6 U1a
+
+This unit ports `DiscussionPageSource.kt` (`discussion_page_source.rs`): the port, plus a blanket impl for closures because
+Kotlin declares it a `fun interface`. Its `read` returns `Result<ContentRead, ServiceError>`: the one Kotlin
+implementation (DiscussionModule.kt:94-99) throws `AbsenceUnverified` from `requireVerifiedAbsence`, which only
+`ServiceError` can carry as itself.
+
+No Kotlin test has the port as its subject. Every test that names it passes a lambda or the Koin-built source to a
+different subject (DiscussionWriterTest, DiscussionAnchorMatchesTest and DiscussionWriterGitTest for `DiscussionWriter`,
+DiscussionWorld, DiscussionBootTest, DiscussionRoutesTest, McpDiscussionFixture, IndexModuleWiringTest and
+DiscussionConfigRestartNativeTest), so no row is added. Reproduce with:
+
+```text
+rg -l "DiscussionPageSource" server/src/test/kotlin server/src/nativeTest/kotlin
+```
+
+Rust-only test: `discussion_page_source::tests::a_closure_is_a_page_source_and_its_failure_reaches_the_caller` (a closure
+stands in for the port, and an `AbsenceUnverified` from it reaches the caller as `ServiceError::AbsenceUnverified`).
