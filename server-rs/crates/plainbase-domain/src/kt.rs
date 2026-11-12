@@ -74,6 +74,35 @@ pub fn cmp_utf16(a: &str, b: &str) -> Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
 
+/// Kotlin `ByteArray.decodeToString()`: UTF-8 with malformed input replaced by U+FFFD, as the JDK does it.
+///
+/// Matches `String::from_utf8_lossy` except on a UTF-16 surrogate written as UTF-8 (`ED A0..BF`, as CESU-8
+/// stores supplementary characters): the JDK replaces that whole sequence with one U+FFFD, where std emits one
+/// per byte.
+pub fn decode_to_string(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(text) => {
+                out.push_str(text);
+                return out;
+            }
+            Err(error) => {
+                let (valid, bad) = rest.split_at(error.valid_up_to());
+                out.push_str(std::str::from_utf8(valid).expect("std validated this prefix"));
+                out.push('\u{FFFD}');
+                let skip = match bad {
+                    [0xED, 0xA0..=0xBF, 0x80..=0xBF, ..] => 3,
+                    [0xED, 0xA0..=0xBF, ..] => 2,
+                    _ => error.error_len().map_or(bad.len(), usize::from),
+                };
+                rest = &bad[skip..];
+            }
+        }
+    }
+}
+
 /// Kotlin `String.toIntOrNull()`.
 // shortcut: ASCII digits only. Kotlin also accepts other Unicode decimal digits. Replace with the Kotlin
 // digit table before any caller parses untrusted text that could carry them.
@@ -126,6 +155,32 @@ mod tests {
         assert_eq!(utf16_len("a\u{10000}"), 3);
         assert_eq!(cmp_utf16("\u{10000}", "\u{FFFF}"), Ordering::Less);
         assert_eq!("\u{10000}".cmp("\u{FFFF}"), Ordering::Greater);
+    }
+
+    #[test]
+    fn decode_to_string_replaces_like_the_jdk() {
+        // Expected values from kotlin-stdlib 2.4.20 `decodeToString` on JDK 25.0.2.
+        let cases: &[(&[u8], &str)] = &[
+            (b"\xED\xA0\x80", "\u{FFFD}"),
+            (b"\xED\xB0\x80", "\u{FFFD}"),
+            (b"\xED\xBF\xBF", "\u{FFFD}"),
+            (b"\xED\xA0\xBD\xED\xB8\x80", "\u{FFFD}\u{FFFD}"),
+            (b"\xED\xA0", "\u{FFFD}"),
+            (b"\xED\xA0A", "\u{FFFD}A"),
+            (b"\xE2\x82", "\u{FFFD}"),
+            (b"\xF0\x9F\x98", "\u{FFFD}"),
+            (b"\xF0\x9F\x98A", "\u{FFFD}A"),
+            (b"\xC0\x80", "\u{FFFD}\u{FFFD}"),
+            (b"\xE0\x80\x80", "\u{FFFD}\u{FFFD}\u{FFFD}"),
+            (b"\xF4\x90\x80\x80", "\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}"),
+            (b"\xFF", "\u{FFFD}"),
+            (b"\x80", "\u{FFFD}"),
+            (b"\xEF\xBB\xBFA", "\u{FEFF}A"),
+            (b"a\xFF\xFEb", "a\u{FFFD}\u{FFFD}b"),
+        ];
+        for (bytes, expected) in cases {
+            assert_eq!(decode_to_string(bytes), *expected, "{bytes:02X?}");
+        }
     }
 
     #[test]
