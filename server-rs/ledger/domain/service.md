@@ -37,6 +37,14 @@ Columns: Kotlin file, Kotlin test name, Rust test (or `deferred` or `not applica
 | frameworks/ktor/ProposalRouteTest.kt | stale_base both branches: a matching base_hash succeeds; an UNPROVEN deletion is 503, a PROVEN one is stale_base | deferred | asserts `+Edited.` at :407. Needs `ProposalService`, the REST harness and the absence proofs, outside this unit. The assertion is reproduced on the same base and proposed bytes by the extra test `unified_diff::tests::the_proposal_route_stale_base_edit_diff_shows_the_edited_line` |
 | frameworks/ktor/ProposalRouteTest.kt | BOM/CRLF in the source survives verbatim through the proposed_content BLOB (diff well-formed over it) | deferred | asserts `@@ -0,0` at :459, the empty-base header rule. Needs `ProposalService`, the REST harness and `FrontmatterPatcher`, outside this unit. The extra test `unified_diff::tests::the_proposal_route_bom_crlf_create_diff_has_an_empty_base_header` diffs the request body (BOM, CRLF) over the empty base; the route diffs that body after the minted `id:` block is inserted after the BOM, and any non-empty proposed side over an empty base gets the `@@ -0,0` header |
 | frameworks/ktor/AgentDirectCommitAuthzRouteTest.kt | MASTER: a COMMIT agent's identical PUT is a 200 direct commit IN-glob and a 202 degrade OUT-of-glob | deferred | asserts a non-empty `unified_diff` on the 202 degrade at :171. Needs the degrade path, `ProposalService` and the REST harness, outside this unit. The assertion is reproduced on the same base (`outDoc`) and proposed (`edited`) bytes by the extra test `unified_diff::tests::the_out_of_glob_degrade_edit_diff_is_not_empty` |
+| UuidV7IdProviderTest.kt | mints canonical-shape version-7 ids (variant 10) | `uuid_v7_id_provider::tests::mints_canonical_shape_version_7_ids_variant_10` | ported, same character checks at indexes 14 and 19 |
+| UuidV7IdProviderTest.kt | successive mints are distinct and time-ordered | `uuid_v7_id_provider::tests::successive_mints_are_distinct_and_time_ordered` | ported; the `<=` on the value text goes through `kt::cmp_utf16` |
+| UuidV7ProposalIdProviderTest.kt | mints canonical-shape version-7 ids (variant 10) | `uuid_v7_proposal_id_provider::tests::mints_canonical_shape_version_7_ids_variant_10` | ported |
+| UuidV7ProposalIdProviderTest.kt | successive mints are distinct and time-ordered | `uuid_v7_proposal_id_provider::tests::successive_mints_are_distinct_and_time_ordered` | ported |
+| nativeTest/.../UuidV7DiscussionIdProviderNativeTest.kt | mints v7 ids with the RFC variant that parse back | `uuid_v7_discussion_id_provider::tests::mints_v7_ids_with_the_rfc_variant_that_parse_back` | ported, same assertions on both ids. The Kotlin native tier exists for `SecureRandom` under the image; the Rust test is already native code, but its randomness is getrandom read through the uuid crate, not a JDK provider |
+| domain/discussion/DiscussionIdsTest.kt | the provider mints distinct valid ids | `uuid_v7_discussion_id_provider::tests::the_provider_mints_distinct_valid_ids` | ported, 1,000 of each kind, distinct by value and accepted by `of`. `ledger/domain/discussion.md` points this test and the native test above here |
+| IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | `EXPECTED_SERVICE_PATHS` also names the six id-provider files of the history-ids unit. Checks the Kotlin source tree, not behavior |
+| IndexCollaboratorAuthorityTest.kt | service-declaration inventory | not applicable | `EXPECTED_SERVICE_DECLARATIONS` also names `IdProvider`, `ProposalIdProvider`, `DiscussionIdProvider` and the three `UuidV7*` classes. Checks the Kotlin source tree, not behavior |
 
 ## Rust-only tests in this unit
 
@@ -46,3 +54,20 @@ No Kotlin counterpart. Added in the validator fix round for the decode fix and t
 - `unified_diff::tests::a_truncated_surrogate_prefix_is_one_replacement_and_no_final_newline`
 - `unified_diff::tests::seven_unchanged_lines_between_changes_start_two_hunks`
 - `unified_diff::tests::six_unchanged_lines_between_changes_merge_into_one_hunk`
+
+Added with the id providers. The first three pin exact ids that kotlin-stdlib 2.4.20's `Uuid.generateV7` minted for the same clock
+and random bytes (a JVM oracle run, each scenario in a fresh generator state):
+
+- `uuid_v7_id_provider::tests::the_generator_mints_what_kotlin_mints_for_the_same_clock_and_bytes`
+- `uuid_v7_id_provider::tests::a_clock_before_1970_mints_what_kotlin_mints`
+- `uuid_v7_id_provider::tests::a_clock_past_48_bits_keeps_its_low_bits_as_kotlin_does`
+- `uuid_v7_id_provider::tests::concurrent_mints_from_one_state_never_repeat`
+- `uuid_v7_id_provider::tests::every_random_bit_the_generator_reads_varies`
+- `uuid_v7_id_provider::tests::the_production_generator_stamps_the_wall_clock`
+
+## Test fixtures, not tests
+
+`server/src/test/kotlin/com/plainbase/domain/service/TestIdProvider.kt` and `TestProposalIdProvider.kt` are deterministic fakes of
+`IdProvider` and `ProposalIdProvider` (`01900000-0000-7000-8000-%012d` and `01900000-0000-7000-9000-%012d` from a counter starting at 1).
+They have no tests of their own and are not ported here; the units whose tests use them port them with those tests. The Rust ports take
+`&self`, so a fake needs interior mutability for its counter.
