@@ -689,10 +689,10 @@ whole for `url` assertions.
 | domain/service/IndexSourceReaderIssueBufferingTest.kt | should record issues from a materialized incomplete scan | deferred | asserts the same urls and issue (:176-184). Needs `IndexSourceReader` and the incomplete-scan store |
 | domain/service/IndexIdentityAssignmentsTest.kt | mixed scan identity and alias issues retain their exact persisted order | deferred | the first expected issue is the builder's `PathSlugCollision` from a real rebuild (:317-335). Needs `IndexBuilder` and `IndexIdentityAssignments` |
 | domain/service/WritePipelineTest.kt | CREATE confirmation rejects incomplete, buffered, and unavailable evidence | deferred | one fixture check asserts exactly one `PathSlugCollision` for two pages with `slug: same` (:671). Needs `WritePipeline` and `IndexHarness` |
-| domain/service/TreeBuilderTest.kt | tree shape golden: types, membership, and field values (incl. url) match | deferred | the golden's folder and page urls come from `folderUrlPaths` and the page assignments. Needs `TreeBuilder` and `IndexHarness` |
-| domain/service/TreeBuilderTest.kt | configured folder labels override sidecar titles without changing canonical urls | deferred | asserts a folder url is unchanged by a label. Needs `TreeBuilder` |
-| domain/service/TreeBuilderTest.kt | the deeply nested page sits four folders down with its full url | deferred | needs `TreeBuilder`. The folder prefix `notes/deeply/nested/folder` is asserted at the builder by the extra fixture test, the page URL by its golden row |
-| domain/service/TreeBuilderTest.kt | folder url is percent-encoded on emit; a collision-loser folder (and its subtree) carries null | deferred | needs `TreeBuilder` and `IndexHarness`. The builder half, same folders and emitted values, is the extra test `canonical_url_builder::tests::the_tree_builder_collision_tree_gives_the_winner_folder_a_url_and_the_loser_subtree_none` |
+| domain/service/TreeBuilderTest.kt | tree shape golden: types, membership, and field values (incl. url) match | deferred | the golden's folder and page urls come from `folderUrlPaths` and the page assignments. Needs `IndexHarness`. Tree half: `tree_builder::tests::the_demo_docs_tree_matches_the_tree_shape_golden` (row under TreeBuilder) |
+| domain/service/TreeBuilderTest.kt | configured folder labels override sidecar titles without changing canonical urls | deferred | asserts a folder url is unchanged by a label. Needs `IndexHarness`. Tree half: `tree_builder::tests::folder_labels_override_the_guides_sidecar_title_without_changing_its_url` |
+| domain/service/TreeBuilderTest.kt | the deeply nested page sits four folders down with its full url | deferred | needs `IndexHarness`. The folder prefix `notes/deeply/nested/folder` is asserted at the builder by the extra fixture test, the page URL by its golden row. Tree half: `tree_builder::tests::the_treasure_page_sits_four_folders_down_with_its_full_url` |
+| domain/service/TreeBuilderTest.kt | folder url is percent-encoded on emit; a collision-loser folder (and its subtree) carries null | deferred | needs `IndexHarness`. The builder half, same folders and emitted values, is the extra test `canonical_url_builder::tests::the_tree_builder_collision_tree_gives_the_winner_folder_a_url_and_the_loser_subtree_none`; the tree half is `tree_builder::tests::a_percent_encoded_folder_url_and_a_collision_loser_folder_subtree_without_urls` |
 | domain/service/IndexBuilderCheckpointTest.kt | the checkpoint listener upserts on every publish, with collision losers checkpointed as null | deferred | the checkpointed `a-b` and the loser's null are this builder's url paths for `a b.md` and `a-b.md` (:165-176). Needs `RestartableHarness` and the checkpoint repository |
 | nativeTest/domain/service/IndexBuilderNativeTest.kt | rebuild publishes a snapshot with canonical URLs and a rescan after a move records the alias | deferred | asserts `/docs/docs/start` and `/docs/archive/start` (:70, :77). Needs `IndexBuilder`, `LocalContentStore` and the SQLDelight repositories. The Rust tests are already native code |
 | frameworks/ktor/RestRedirectTest.kt | redirect_from: a root-qualified alias URL is ONE 301 hop to the canonical URL; the rootless form is a miss | deferred | the alias path comes from `redirectUrlPath`. Needs the REST harness |
@@ -972,3 +972,91 @@ subject, belongs to the route, CLI, wiring or adapter unit. Of the files whose b
 `SearchRetirementLifecycleNativeTest`, and `frameworks/search/*` with its native tests other than
 `SearchRetirementWiringNativeTest`, which has rows above. The `search/` contract fixtures in that list do not reach
 `SearchIndexer` at all.
+
+## TreeBuilder
+
+Rust tests are in `service/tree_builder.rs`, written below as `tree_builder::tests::<name>`. Found by `rg` over
+`server/src/test/kotlin` and `server/src/nativeTest/kotlin` for `TreeBuilder`, `TreeNode`, `TreeJsonCache`,
+`api/v1/tree`, `folderLabels`, `pageCount`, `tree-shape`, `tree-order` and `tree.json`, then reading each hit's assertion.
+Every `TreeBuilderTest.kt` test builds its index through `IndexHarness` (`IndexBuilder`, `LocalContentStore`, the
+frontmatter reader and the renderer's H1 title), none of which is ported, so each is deferred. Each has a builder half
+with the same expected values. The temp-tree tests hand the builder, as parsed frontmatter, the values Kotlin's
+`FrontmatterReader` gives for the same file text. The demo-docs tests scan `fixtures/demo-docs` with `std::fs` (folders
+with their `_folder.yaml` through `FolderMeta::parse`, `.md` files as pages, other files as assets), take slugs and URL
+paths from `CanonicalUrlBuilder::build`, and read `title`, `slug`, `status` and `updated` with a line scan of the
+frontmatter block plus the first `# ` line, a stand-in for the unported reader and renderer. On every fixture page the
+stand-in gives the same values for those four keys as Kotlin's `FrontmatterReader`, the titles the golden freezes, and
+the same folder sidecars and asset set (no `.mmd`). It is not the harness's input in three ways: it drops every other frontmatter key
+(`tags`, `aliases`, `redirect_from`, `owner`, `review_after`), it hands pages and folders over in name order where the
+harness sorts pages by path and lists folders in directory-stream order, and its sidecar source label differs (log text
+only). No fixture folder holds two children with the same (order, lowercased title) key, so the order never shows; the
+dropped keys weaken the shape-golden test (its row says how).
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| domain/service/TreeBuilderTest.kt | tree shape golden: types, membership, and field values (incl. url) match | deferred | needs `IndexHarness`. Builder half: `tree_builder::tests::the_demo_docs_tree_matches_the_tree_shape_golden`, which reads `golden/tree-shape.txt` in place with the Kotlin normalization and a port of `shapeDump` (children sorted by `kt::cmp_utf16`, Kotlin's `sorted()`). It proves less than the Kotlin test: the scan drops the frontmatter keys the builder never reads, among them the valid `review_after` dates of `guides/getting-started.md` and `guides/advanced/backup-restore.md`, so a builder that took `updated` or `status` from another key would pass here and fail the Kotlin golden. Leaks of `owner`, `tags` and `review` into `updated` are covered by the `updated` builder half |
+| domain/service/TreeBuilderTest.kt | ordering: guides first (order=1), api second (order=2), the rest by lowercased title | deferred | needs `IndexHarness`. Builder half: `tree_builder::tests::the_demo_docs_root_orders_guides_then_api_then_the_rest_by_lowercased_title`, same nine names |
+| domain/service/TreeBuilderTest.kt | configured folder labels override sidecar titles without changing canonical urls | deferred | needs `IndexHarness`. Builder half: `tree_builder::tests::folder_labels_override_the_guides_sidecar_title_without_changing_its_url`, same labels (`guides` to `Planning`, `missing` to `Inert`) and assertions |
+| domain/service/TreeBuilderTest.kt | a folder containing only assets is omitted (infra/assets), and empty folders never appear | deferred | needs `IndexHarness`. Builder half: `tree_builder::tests::the_asset_only_infra_assets_folder_is_omitted` |
+| domain/service/TreeBuilderTest.kt | the deeply nested page sits four folders down with its full url | deferred | needs `IndexHarness`. Builder half: `tree_builder::tests::the_treasure_page_sits_four_folders_down_with_its_full_url`, same folder and page urls |
+| domain/service/TreeBuilderTest.kt | pageCount counts DIRECT child pages only: guides=6 excludes advanced's 3, advanced=3 | deferred | needs `IndexHarness`. Builder half: `tree_builder::tests::guides_counts_its_six_direct_pages_and_advanced_its_three` |
+| domain/service/TreeBuilderTest.kt | updated: a valid frontmatter date passes verbatim; absent or malformed yields null; no other frontmatter leaks | deferred | needs `IndexHarness` and the frontmatter reader over a temp tree. Builder half: `tree_builder::tests::updated_passes_a_valid_date_and_drops_absent_malformed_impossible_and_signed_values`, the same eight pages with their frontmatter given as parsed values (`tags: [a, b]` as a `StringList`) and the same eight expected values |
+| domain/service/TreeBuilderTest.kt | the api/overview fixture carries its editorial updated date verbatim | deferred | needs `IndexHarness`. Builder half: `tree_builder::tests::the_api_overview_page_carries_its_editorial_updated_date` |
+| domain/service/TreeBuilderTest.kt | folder url is percent-encoded on emit; a collision-loser folder (and its subtree) carries null | deferred | needs `IndexHarness` over a temp tree (row also under CanonicalUrlBuilder). Builder half: `tree_builder::tests::a_percent_encoded_folder_url_and_a_collision_loser_folder_subtree_without_urls`, the same three pages and four folders |
+| domain/service/TreeBuilderTest.kt | lowercase mmd files are typed leaves, retain exact source paths, and do not affect pageCount | deferred | needs `IndexHarness` over a temp tree. Builder half: `tree_builder::tests::lowercase_mmd_files_are_typed_leaves_with_exact_source_paths_and_no_page_count`, the same page and assets, the same `Diagram` and `pageCount`. Not ported: the Kotlin read of the file bytes through the diagram path (`Files.readString`), which tests the content store, not this file |
+| frameworks/ktor/RestGoldenTest.kt | GET /api/v1/tree matches the SHAPE-scoped golden (M4: types, membership, field values incl url) | deferred | needs the REST harness, `TreeJsonCache` and the tree DTOs (`golden/rest/tree.json`). The field values this file produces there are the ones `golden/tree-shape.txt` freezes, checked by `tree_builder::tests::the_demo_docs_tree_matches_the_tree_shape_golden`, which proves less for the reason in the shape-golden row (the scan drops the frontmatter keys the builder never reads) |
+| frameworks/ktor/RestGoldenTest.kt | tree child ORDERING matches the documented (not frozen) collation: updatable with review | deferred | needs the REST harness. Builder half: `tree_builder::tests::the_demo_docs_walk_matches_the_rest_tree_order_golden`, which reads `golden/rest/tree-order.txt` in place and walks the tree the same way, with the wire's `""` for the root's null path |
+| acceptance/ForeverApiGoldenSuite.kt | PB-REST-1: the REST snapshot corpus (8 frozen-shape tests) | deferred | runs the Kotest `RestGoldenTest` class through `SelectedSuite` (:220); two of its tests have rows above. The suite wrapper belongs to the acceptance harness |
+| frameworks/ktor/RestRoutingTest.kt | tree JSON is memoized per snapshot and invalidated by a rescan (§C4) | deferred | besides the memo identity (`TreeJsonCache`'s), it asserts the tree built from the rescanned snapshot equals the first (`second shouldBe first`, :171), which needs this file to build equal trees from equal snapshots. Needs the REST harness and `TreeJsonCache` |
+| frameworks/ktor/SearchInvariantTest.kt | url and title agree with the tree endpoint (§B7: snapshot fields, never engine copies) | deferred | the tree's page `url` and `title` are the `IndexedPage` fields this file copies (`TreeBuilder.kt:130`, `TreeBuilder.kt:133`). Needs the REST harness and the search engine |
+| frameworks/ktor/MultiRootRuntimeTest.kt | tree display names are optional labels and never replace root url segments | deferred | asserts the root folder url `/extra` (:118), which this file builds at `TreeBuilder.kt:91`. Needs the multi-root REST harness. Builder half: `tree_builder::tests::an_empty_index_and_an_unknown_root_give_the_bare_root_folder` |
+| frameworks/ktor/MultiRootRuntimeTest.kt | the tree flips its entry to available:false with an EMPTY subtree - never the stale carried listing | deferred | `TreeJsonCache` builds an unavailable root over `PageIndex.EMPTY`, and this file gives it no children. Needs the multi-root REST harness. Builder half: `tree_builder::tests::an_empty_index_and_an_unknown_root_give_the_bare_root_folder` |
+| nativeTest/frameworks/ktor/RestApiNativeTest.kt | rest surface serves page json, tree, error envelope, and permalink natively | deferred | asserts the `guides` folder url as the root's first child and the two `updated` values (valid kept, `2026-02-30` null). Needs the REST services. Builder half: `tree_builder::tests::the_native_rest_pages_put_guides_first_and_keep_only_the_real_updated_date`. The Rust tests are already native code |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | `EXPECTED_SERVICE_PATHS` names `TreeBuilder.kt` (:4425). Checks the Kotlin source tree, not behavior |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-declaration inventory | not applicable | `EXPECTED_SERVICE_DECLARATIONS` names `TreeNode`, its three subtypes, `TreeBuilder` and `TreeBuilder.Sortable` (:4623-4625). Checks the Kotlin source tree, not behavior |
+
+Left out, because their assertion is not about this file's output: `MultiRootRuntimeTest.kt` "both roots serve: pages, tree
+entries in D7 order, and cross-root search hits" and "the tree's `primary` flag is the REGISTRY's primary, never the list's
+first entry" (root names, `available` and `primary` are `TreeJsonCache`'s), `RootPolicyAuthzMatrixTest.kt` :507 (`editable`,
+`TreeJsonCache`'s), `AuthMatrixTest.kt` :88 and :99 (status codes), `ServerBootCliContractTest.kt` :216 and :218 (the
+path and an `unauthorized` error body), `SearchGrammarTest.kt` :193 (an invalid query), `PendingLaunchLifecycleLauncher.kt`
+:274 and :319 (a `server_starting` 503 before admission opens), `CompanionClientIsolationObservation.kt` :98 (a `main` that
+records the management-authority response for the desktop companion checks, not a test), and `WireTypeGoldenTest.kt` :90
+and :481 and `ReadDtoNativeTest.kt` :34 (hand-built `TreeNodeDto` values, the DTO unit's subject).
+
+### Rust-only tests for TreeBuilder
+
+Expected values from the compiled Kotlin `TreeBuilder` on JDK 25 (GraalVM CE 25.3.4.1, kotlinx-datetime 0.8.0), run over
+the same inputs (the classes under the native-desktop worktree's `server/build/classes/kotlin/main`, compiled after the
+last change to its `domain/` sources, which are identical to this branch's):
+
+- `tree_builder::tests::ordering_uses_the_max_order_sentinel_then_jdk_lowercase_code_points_and_keeps_ties_stable`: orders
+  `MIN`, `-1`, an explicit `MAX` tied with no order, folder-page-diagram ties on one key, a proper prefix, `Α-Σ` against
+  `α-σ` (the JDK's final sigma after a hyphen), U+A7D2 against U+A7D3 (Unicode 17 only), U+E000 against U+1F600, and the
+  three assets that are not browser-addressable (`X.MMD`, `a\b.mmd`, `q.png`)
+- `tree_builder::tests::a_label_or_sidecar_title_counts_even_when_empty_and_ties_keep_folder_order`: an empty label and an
+  empty `_folder.yaml` title are titles (Kotlin's `?:` tests null only), and a tie keeps folder input order
+- `tree_builder::tests::updated_and_status_follow_the_compiled_kotlin_tree_builder`: sixteen `updated` values (year 0000
+  and the leap rules, months and days 00, a trailing newline, a leading space, an eleventh digit, Arabic-Indic and
+  fullwidth digits) and four `status` or list-valued cases
+- `tree_builder::tests::a_wide_folder_of_tied_keys_keeps_input_order_within_each_key`: 60 siblings on three keys, past
+  the small-slice cutoff under which `sort_unstable_by` happens to keep order
+- `tree_builder::tests::code_points_order_a_proper_prefix_first_and_differ_from_utf_16_order`: the comparator alone
+
+Seen red, each mutant applied to `tree_builder.rs` alone and the file restored after: `kt::cmp_utf16` for the comparator
+(2 tests), comparing the `Option` order (3), `sort_unstable_by` (1), `str::to_lowercase` (1), no lowercasing (4), a
+prefix shape gate (1), a Unicode-digit shape gate with `kt::to_int_or_null` fields (1), pages before folders (1), a
+folder title falling back to its name (2) and labels ignored in the sort title (1).
+
+Differential, outside the repository: 150,000 generated cases (1,920,254 tree nodes) run through this port and through
+the compiled Kotlin class, comparing every node's fields and the child order: zero mismatches. The cases hold one or two
+roots, builds for an unknown root, nested and orphan folders with and without `_folder.yaml` (orders `MIN`, `-1`, `0`,
+`1`, `2`, `MAX - 1`, `MAX`; empty and Unicode titles), folder labels including a missing path, pages with titles built
+from supplementary, U+E000 to U+FFFF, sigma, dotted I, Kelvin, sharp s and Unicode-17 letters, null url paths, `status`
+absent, scalar or list, `updated` from a pool of 30 edge values and random `YYYY-MM-DD` strings, wide folders of 40 to 80
+tied siblings, and `.mmd`, `.MMD`, backslash and non-diagram assets. A second run over every `updated` value of 16 years
+(0000 to 9999, leap and non-leap centuries) by months 00 to 13 by days 00 to 32 (7,392 values) also matched, with 5,847
+accepted. Each mutant above also mismatched on the generated cases: `kt::cmp_utf16` 9,219 cases, `Option` order 52,835,
+`sort_unstable_by` 9,938, `str::to_lowercase` 237, no lowercasing 52,514, prefix shape gate 8,987, Unicode-digit shape
+gate 8,988, pages before folders 3,294, folder title falling back to its name 97,014, labels ignored in the sort title
+11,345.
