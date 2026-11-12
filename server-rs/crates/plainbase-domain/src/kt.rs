@@ -153,6 +153,56 @@ fn jdk_decimal_digit(c: char) -> Option<u8> {
         .and_then(|digit| u8::try_from(digit).ok())
 }
 
+/// Kotlin `Uuid.parseOrNull(text)`: the 36-character hyphenated form, with ASCII `-` at 8, 13, 18 and 23,
+/// or the 32-character hex form, hex digits in either case, and nothing else: no braces, no `urn:uuid:`
+/// prefix, no surrounding whitespace, no sign, no non-ASCII digits. Established against kotlin-stdlib
+/// 2.4.20.
+// hazard 9: hand-written because `uuid::Uuid::parse_str` also accepts the braced and URN forms.
+// The byte-length gate stands in for Kotlin's UTF-16 length gate: every accepted character is ASCII, so
+// non-ASCII input fails either the length check or the digit check.
+pub fn uuid_parse_or_null(text: &str) -> Option<uuid::Uuid> {
+    let hyphens: &[usize] = match text.len() {
+        36 => &[8, 13, 18, 23],
+        32 => &[],
+        _ => return None,
+    };
+    let mut value = 0u128;
+    for (index, byte) in text.bytes().enumerate() {
+        if hyphens.contains(&index) {
+            if byte != b'-' {
+                return None;
+            }
+        } else {
+            // hazard 8: one digit at a time, because `u128::from_str_radix` would accept a leading `+`.
+            value = value << 4 | u128::from(char::from(byte).to_digit(16)?);
+        }
+    }
+    Some(uuid::Uuid::from_u128(value))
+}
+
+/// Kotlin `Uuid.fromByteArray(bytes)`: exactly 16 bytes, most significant first. Any other length is the
+/// stdlib's `IllegalArgumentException`, returned here as its message, which lists the bytes as signed
+/// decimals, at most 32 of them, then `...` when there are more. Established against kotlin-stdlib 2.4.20.
+pub fn uuid_from_byte_array(bytes: &[u8]) -> Result<uuid::Uuid, String> {
+    const LISTED: usize = 32;
+    let exact = <[u8; 16]>::try_from(bytes).map_err(|_| {
+        let mut listed: Vec<String> = bytes
+            .iter()
+            .take(LISTED)
+            .map(|&b| i8::from_ne_bytes([b]).to_string())
+            .collect();
+        if bytes.len() > LISTED {
+            listed.push("...".to_owned());
+        }
+        format!(
+            "Expected exactly 16 bytes, but was [{}] of size {}",
+            listed.join(", "),
+            bytes.len()
+        )
+    })?;
+    Ok(uuid::Uuid::from_bytes(exact))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,5 +312,150 @@ mod tests {
         ] {
             assert_eq!(to_int_or_null(refused), None, "{refused:?}");
         }
+    }
+
+    #[test]
+    fn uuid_parse_or_null_accepts_what_kotlin_accepts() {
+        // Expected values from kotlin-stdlib 2.4.20 `Uuid.parseOrNull` and `Uuid.toString`.
+        let lower = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
+        let accepted = [
+            ("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a", lower),
+            ("0197A3F2-8C4D-7E91-B3A2-4F8E9D1C6B5A", lower),
+            ("0197A3f2-8C4d-7e91-B3a2-4f8E9d1c6B5a", lower),
+            ("0197a3f28c4d7e91b3a24f8e9d1c6b5a", lower),
+            ("0197A3F28C4D7E91B3A24F8E9D1C6B5A", lower),
+            (
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            ),
+            (
+                "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
+                "ffffffff-ffff-ffff-ffff-ffffffffffff",
+            ),
+            (
+                "00000000-0000-0000-0000-000000000000",
+                "00000000-0000-0000-0000-000000000000",
+            ),
+        ];
+        for (text, expected) in accepted {
+            assert_eq!(
+                uuid_parse_or_null(text).map(|u| u.to_string()).as_deref(),
+                Some(expected),
+                "{text:?}"
+            );
+        }
+        let rejected = [
+            "",
+            "not-a-uuid",
+            "1-1-1-1-1",
+            "{0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a}",
+            "urn:uuid:0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a",
+            "URN:UUID:0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a",
+            "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5",
+            "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5az",
+            " 0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a",
+            "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a ",
+            "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a\n",
+            "0197a3f28-c4d-7e91-b3a2-4f8e9d1c6b5a",
+            "0197a3f2_8c4d_7e91_b3a2_4f8e9d1c6b5a",
+            "0197a3f2-8c4d-7e91-b3a2+4f8e9d1c6b5a",
+            "+197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a",
+            "-197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a",
+            "0197a3f2-+c4d-7e91-b3a2-4f8e9d1c6b5a",
+            "0197a3f2-8c4d-7e91-b3a2-+f8e9d1c6b5a",
+            "+197a3f28c4d7e91b3a24f8e9d1c6b5a",
+            "0197a3f2-8c4d7e91-b3a2-4f8e9d1c6b5a-",
+            "0197a3f28c4d7e91b3a24f8e9d1c6b5",
+            "0197a3f28c4d7e91b3a24f8e9d1c6b5a0",
+            "0197a3f2-8c4d-7e91-b3a24f8e9d1c6b5a",
+            "g197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a",
+            "g197a3f28c4d7e91b3a24f8e9d1c6b5a",
+            "\u{FF10}197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a",
+            "\u{0660}197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a",
+            "\u{FF21}197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a",
+            "\u{FF10}197a3f28c4d7e91b3a24f8e9d1c6b5a",
+            "0197a3f2\u{2010}8c4d-7e91-b3a2-4f8e9d1c6b5a",
+            "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5\u{0130}",
+            "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5\u{212A}",
+            "\u{0000}197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a",
+            "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b\u{1F600}",
+            "0x97a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a",
+            "0x97a3f28c4d7e91b3a24f8e9d1c6b5a",
+        ];
+        for text in rejected {
+            assert_eq!(uuid_parse_or_null(text), None, "{text:?}");
+        }
+        // The `uuid` crate's own parser takes the braced and URN forms this parser refuses.
+        assert!(uuid::Uuid::parse_str("{0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a}").is_ok());
+        assert!(uuid::Uuid::parse_str("urn:uuid:0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a").is_ok());
+    }
+
+    proptest::proptest! {
+        /// Restates the rule the Kotlin runs showed: hex digits in either case at every position, except
+        /// ASCII `-` at 8, 13, 18 and 23 in the 36-character form.
+        #[test]
+        fn uuid_parse_or_null_takes_a_one_character_substitution_iff_it_keeps_the_shape(
+            bits: u128,
+            hyphenated: bool,
+            index in 0usize..36,
+            replacement in proptest::prop_oneof![
+                proptest::char::range('\0', '\x7f'),
+                proptest::arbitrary::any::<char>(),
+            ],
+        ) {
+            let uuid = uuid::Uuid::from_u128(bits);
+            let mut text = if hyphenated { uuid.hyphenated().to_string() } else { uuid.simple().to_string() };
+            let index = index % text.len();
+            text.replace_range(index..=index, replacement.encode_utf8(&mut [0; 4]));
+            let keeps_shape = if hyphenated && [8, 13, 18, 23].contains(&index) {
+                replacement == '-'
+            } else {
+                replacement.is_ascii_hexdigit()
+            };
+            proptest::prop_assert_eq!(uuid_parse_or_null(&text).is_some(), keeps_shape, "{:?}", text);
+        }
+    }
+
+    #[test]
+    fn uuid_from_byte_array_takes_16_bytes_and_carries_the_kotlin_message() {
+        // Expected messages from kotlin-stdlib 2.4.20 `Uuid.fromByteArray`.
+        let pattern = |n: u8| {
+            (0..n)
+                .map(|i| i.wrapping_mul(13).wrapping_add(5))
+                .collect::<Vec<u8>>()
+        };
+        let listed32 = "5, 18, 31, 44, 57, 70, 83, 96, 109, 122, -121, -108, -95, -82, -69, -56, -43, -30, -17, \
+                        -4, 9, 22, 35, 48, 61, 74, 87, 100, 113, 126, -117, -104";
+        let zeros32 = "0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0";
+        let cases: [(Vec<u8>, String); 5] = [
+            (
+                vec![],
+                "Expected exactly 16 bytes, but was [] of size 0".to_owned(),
+            ),
+            (
+                vec![0xff, 0x7f, 0x80, 1],
+                "Expected exactly 16 bytes, but was [-1, 127, -128, 1] of size 4".to_owned(),
+            ),
+            (
+                pattern(32),
+                format!("Expected exactly 16 bytes, but was [{listed32}] of size 32"),
+            ),
+            (
+                vec![0; 33],
+                format!("Expected exactly 16 bytes, but was [{zeros32}, ...] of size 33"),
+            ),
+            (
+                pattern(40),
+                format!("Expected exactly 16 bytes, but was [{listed32}, ...] of size 40"),
+            ),
+        ];
+        for (bytes, expected) in cases {
+            assert_eq!(uuid_from_byte_array(&bytes), Err(expected));
+        }
+        let sixteen = pattern(16);
+        assert_eq!(
+            uuid_from_byte_array(&sixteen).map(|u| *u.as_bytes()),
+            Ok(<[u8; 16]>::try_from(sixteen.as_slice()).unwrap())
+        );
     }
 }
