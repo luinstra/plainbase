@@ -645,3 +645,125 @@ No Kotlin counterpart:
 - `link_resolver::tests::the_fixture_slug_reader_matches_the_java_pattern`: the fixture's hand-written `slug:` matcher
   against `java.util.regex` on 15 lines
 - `link_resolver::tests::link_context_defaults_to_ordinary_as_the_kotlin_default_argument`
+
+## CanonicalUrlBuilder
+
+`CanonicalUrlBuilderTest.kt` is ported whole. Rust tests are in `service/canonical_url_builder.rs`, written below as
+`canonical_url_builder::tests::<name>`.
+
+Row rule: a row for each Kotlin test whose asserted value is produced by `CanonicalUrlBuilder` and reaches the assertion
+unchanged except for the root prefix and percent-encoding: a page's `url`, `urlPath` or `slug`, a folder's tree `url`, a
+`PathSlugCollision` issue, or an alias path converted by `redirectUrlPath`; plus the route tests whose names are about
+canonical slugs or collision losers. Found by `rg` over `server/src/test/kotlin` and `server/src/nativeTest/kotlin` for
+`CanonicalUrlBuilder`, `PathSlugCollision|PATH_SLUG_COLLISION|redirect_from|folderUrlPaths|redirectUrlPath|slugOverride`,
+`FolderUrlWalk|slug_conflict|create_slug_conflict` and `canonical-urls`, and over `server/src/test/kotlin` for test names
+matching (case-insensitive) `slug|collision|canonical|url path|folder url|landing|segment`, kept to `domain/service`,
+`frameworks/ktor`, `frameworks/mcp` and `acceptance`; then reading each hit's assertion. `WriteGoldenTest.kt` was read
+whole for `url` assertions.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| domain/service/CanonicalUrlBuilderTest.kt | ancestor segments and the page slug are slugified; frontmatter slug overrides the stem | `canonical_url_builder::tests::ancestor_segments_and_the_page_slug_are_slugified_frontmatter_slug_overrides_the_stem` | ported, same inputs and values |
+| domain/service/CanonicalUrlBuilderTest.kt | a _folder.yaml slug override replaces the directory segment and is itself slugified | `canonical_url_builder::tests::a_folder_yaml_slug_override_replaces_the_directory_segment_and_is_itself_slugified` | ported |
+| domain/service/CanonicalUrlBuilderTest.kt | empty slugification results fall back to the frozen literals: page / folder | `canonical_url_builder::tests::empty_slugification_results_fall_back_to_the_frozen_literals_page_folder` | ported |
+| domain/service/CanonicalUrlBuilderTest.kt | same-parent page collision: raw-unsigned-byte-order winner owns the path; loser url is null + issue | `canonical_url_builder::tests::same_parent_page_collision_raw_unsigned_byte_order_winner_owns_the_path_loser_url_is_null_issue` | ported; `shouldContainExactly` is `assert_eq!` on the issue `Vec` |
+| domain/service/CanonicalUrlBuilderTest.kt | the tie-break is UNSIGNED byte order: a high UTF-8 byte sorts after every ASCII byte | `canonical_url_builder::tests::the_tie_break_is_unsigned_byte_order_a_high_utf_8_byte_sorts_after_every_ascii_byte` | ported; the Kotlin literals are NFC U+00E9 (checked by hex), written as `\u{00e9}`. UTF-16 order gives the same winner here, so `canonical_url_builder::tests::the_winner_is_the_first_raw_name_in_byte_order_where_utf_16_order_disagrees` pins the byte rule |
+| domain/service/CanonicalUrlBuilderTest.kt | a page and a sibling folder sharing a slug do NOT collide: distinct URLs, no issue (ADR-0002) | `canonical_url_builder::tests::a_page_and_a_sibling_folder_sharing_a_slug_do_not_collide_distinct_urls_no_issue_adr_0002` | ported |
+| domain/service/CanonicalUrlBuilderTest.kt | a losing folder takes its whole subtree out of path space | `canonical_url_builder::tests::a_losing_folder_takes_its_whole_subtree_out_of_path_space` | ported |
+| domain/service/CanonicalUrlBuilderTest.kt | folderUrlPaths: each folder's /docs prefix from its slugified segment chain, overrides honored (ADR-0003) | `canonical_url_builder::tests::folder_url_paths_each_folders_docs_prefix_from_its_slugified_segment_chain_overrides_honored_adr_0003` | ported |
+| domain/service/CanonicalUrlBuilderTest.kt | folderUrlPaths: a losing folder and its whole subtree have no URL prefix | `canonical_url_builder::tests::folder_url_paths_a_losing_folder_and_its_whole_subtree_have_no_url_prefix` | ported |
+| domain/service/CanonicalUrlBuilderTest.kt | redirect_from values convert through the same construction: strip .md, slugify segments | `canonical_url_builder::tests::redirect_from_values_convert_through_the_same_construction_strip_md_slugify_segments` | ported |
+| domain/service/IndexBuilderFixtureTest.kt | golden URL set: the complete fixture page->url map matches §A4 construction | deferred | needs `IndexHarness`, `IndexBuilder`, `LocalContentStore` and the frontmatter reader. The builder half is the extra test `canonical_url_builder::tests::the_demo_docs_fixture_builds_the_golden_canonical_url_set`, which scans `fixtures/demo-docs` with `std::fs`, reads `golden/canonical-urls.tsv` in place and compares the whole map plus the two named rows |
+| domain/service/IndexBuilderFixtureTest.kt | every page has a stable id, and byRootedId/byPath/byUrlPath agree | deferred | `byUrlPath.size == pages.size` holds because the builder finds no collision in the fixture. Needs `IndexBuilder` and the id map. The extra fixture test asserts the builder's empty issue list |
+| domain/service/IndexBuilderFixtureTest.kt | notes/deeply/nested/folder/treasure.md is nested correctly with the full slugified URL | deferred | needs `IndexBuilder`. The URL is one row of the golden the extra fixture test checks |
+| domain/service/IndexBuilderFixtureTest.kt | redirect_from on deploy-guide registers an alias through the same URL construction | deferred | the alias key is `redirectUrlPath("/old/deployment.md")`. Needs `IndexBuilder` and the alias registry (row also under UrlAliasRegistry). The extra fixture test asserts that conversion |
+| domain/service/IndexBuilderRescanTest.kt | slug collision: raw-byte-order winner owns the path; loser is id-only with a persisted issue | deferred | needs `IndexHarness`. The builder half, same pages and values (winner url, loser url null, loser slug `a-b`, the issue), is the extra test `canonical_url_builder::tests::the_rescan_collision_tree_keeps_the_loser_slug_and_only_the_winner_url` |
+| domain/service/IndexBuilderRescanTest.kt | a page and a sibling folder sharing a slug both resolve: no collision (ADR-0002) | deferred | needs `IndexHarness`. Same tree as the ported `a_page_and_a_sibling_folder_sharing_a_slug_do_not_collide_distinct_urls_no_issue_adr_0002` |
+| domain/service/IndexBuilderRescanTest.kt | a slug-only change is a move too: editing frontmatter slug records the old canonical path | deferred | the old and new canonical paths come from the frontmatter slug override. Needs `IndexHarness` and the alias registry |
+| domain/service/IndexBuilderRescanTest.kt | redirect_from claiming a live canonical path is refused with a redirect_conflict issue | deferred | the alias path `real` is `redirectUrlPath("/real.md")`. Needs `IndexHarness` |
+| domain/service/IndexBuilderRescanTest.kt | redirect_from registers and survives a rescan; scalar form is accepted (the §C2 list collapse) | deferred | the alias path `old/guide` is `redirectUrlPath("/old/guide.md")`. Needs `IndexHarness` |
+| domain/service/IndexBuilderRescanTest.kt | redirect_from onto a path already aliased to a DIFFERENT page names the incumbent's BARE id, not its RootedPageId | deferred | the alias path `shared` is `redirectUrlPath("/shared")`. Needs `IndexHarness` |
+| domain/service/IndexBuilderRescanTest.kt | the first page claiming a redirect_from keeps it when another page makes the same claim | deferred | the alias path `shared` is `redirectUrlPath("/shared.md")`. Needs `IndexHarness` |
+| domain/service/IndexBuilderMultiRootTest.kt | per-root URL space: identical slugs in two roots BOTH keep their urlPath and emit DISTINCT root-qualified urls (C3) | deferred | asserts both `urlPath`s, the within-root loser's null `urlPath` and the single issue's root (:419-428). Needs `IndexBuilder` over two roots |
+| domain/service/IndexSourceReaderIssueBufferingTest.kt | should discard buffered issues on a live history failure and record them once on retry | deferred | asserts the collision winner's url, the loser's null url and the `PathSlugCollision` the retry records (:122-145). Needs `IndexBuilder`, `IndexSourceReader` and the buffering graph |
+| domain/service/IndexSourceReaderIssueBufferingTest.kt | should record issues from a materialized incomplete scan | deferred | asserts the same urls and issue (:176-184). Needs `IndexSourceReader` and the incomplete-scan store |
+| domain/service/IndexIdentityAssignmentsTest.kt | mixed scan identity and alias issues retain their exact persisted order | deferred | the first expected issue is the builder's `PathSlugCollision` from a real rebuild (:317-335). Needs `IndexBuilder` and `IndexIdentityAssignments` |
+| domain/service/WritePipelineTest.kt | CREATE confirmation rejects incomplete, buffered, and unavailable evidence | deferred | one fixture check asserts exactly one `PathSlugCollision` for two pages with `slug: same` (:671). Needs `WritePipeline` and `IndexHarness` |
+| domain/service/TreeBuilderTest.kt | tree shape golden: types, membership, and field values (incl. url) match | deferred | the golden's folder and page urls come from `folderUrlPaths` and the page assignments. Needs `TreeBuilder` and `IndexHarness` |
+| domain/service/TreeBuilderTest.kt | configured folder labels override sidecar titles without changing canonical urls | deferred | asserts a folder url is unchanged by a label. Needs `TreeBuilder` |
+| domain/service/TreeBuilderTest.kt | the deeply nested page sits four folders down with its full url | deferred | needs `TreeBuilder`. The folder prefix `notes/deeply/nested/folder` is asserted at the builder by the extra fixture test, the page URL by its golden row |
+| domain/service/TreeBuilderTest.kt | folder url is percent-encoded on emit; a collision-loser folder (and its subtree) carries null | deferred | needs `TreeBuilder` and `IndexHarness`. The builder half, same folders and emitted values, is the extra test `canonical_url_builder::tests::the_tree_builder_collision_tree_gives_the_winner_folder_a_url_and_the_loser_subtree_none` |
+| domain/service/IndexBuilderCheckpointTest.kt | the checkpoint listener upserts on every publish, with collision losers checkpointed as null | deferred | the checkpointed `a-b` and the loser's null are this builder's url paths for `a b.md` and `a-b.md` (:165-176). Needs `RestartableHarness` and the checkpoint repository |
+| nativeTest/domain/service/IndexBuilderNativeTest.kt | rebuild publishes a snapshot with canonical URLs and a rescan after a move records the alias | deferred | asserts `/docs/docs/start` and `/docs/archive/start` (:70, :77). Needs `IndexBuilder`, `LocalContentStore` and the SQLDelight repositories. The Rust tests are already native code |
+| frameworks/ktor/RestRedirectTest.kt | redirect_from: a root-qualified alias URL is ONE 301 hop to the canonical URL; the rootless form is a miss | deferred | the alias path comes from `redirectUrlPath`. Needs the REST harness |
+| frameworks/ktor/RestRedirectTest.kt | an alias to a collision loser 301s to its /p/{root}/{id} permalink: its one durable URL | deferred | the loser's null url decides the permalink target. Needs the REST harness |
+| frameworks/ktor/RestRedirectTest.kt | /browse/{file-path} 302s the exact content-relative file path to the canonical URL | deferred | each `Location` is a page's canonical url (:201-218), including `release-notes-2026` and the percent-encoded Japanese slug. Needs the REST harness |
+| frameworks/ktor/WriteGoldenTest.kt | write-post-ok.json: a 201 create returns {id, url, content_hash, commit:null}; warning ABSENT | deferred | the golden's `url` and the published `/docs/guides/golden-create` (:99-100) come from this builder. Needs `WritePipeline` and the REST harness |
+| frameworks/ktor/WriteGoldenTest.kt | write-post-ok-unicode.json: a 201 create's url is the slugified urlPath, NOT the raw on-disk path | deferred | the url `/docs/guides/caf%C3%A9-%CF%89` (:120-121) is the slug override `Café Ω` through this builder, then percent-encoded. Needs `WritePipeline` and the REST harness |
+| frameworks/ktor/WriteGoldenTest.kt | the 201 identity falls back to the /p/{root}/{id} permalink for a path-space loser (no fabricated /docs/<raw path>) | deferred | the loser's null url (:144) decides the permalink fallback. Needs `WritePipeline` and the REST harness |
+| frameworks/ktor/WriteGoldenTest.kt | the 201 resolves by the WRITTEN LOCATION, so a bare id held by another root can never leak its url | deferred | the url `/docs/guides/ours` (:183) comes from this builder. Needs `WritePipeline` and the multi-root REST harness |
+| acceptance/ForeverApiGoldenSuite.kt | PB-WRITE-1: the write snapshot corpus (13 tests; raw round-trip, 409/422 split, present-null commit, 201 create id+url + url-divergence, unindexed-create url:null, loser permalink fallback, P5 PUT degrade 202 DTO + C1 create degrade 202 DTO) | deferred | runs the Kotest `WriteGoldenTest` class through `SelectedSuite` and requires at least 13 tests (:230); four of them have rows above. The suite wrapper belongs to the acceptance harness |
+| frameworks/ktor/RestRoutingTest.kt | by-path resolves canonical AND alias paths; the alias response carries the CURRENT canonical url | deferred | the canonical url and the alias path `old/deployment` come from this builder. Needs the REST harness |
+| frameworks/ktor/RestRoutingTest.kt | a slug-collision loser keeps url=null yet stays reachable at the bare /p/{id} (serves the shell) | deferred | the loser's null url. Needs the REST harness |
+| frameworks/ktor/WriteRouteCreateTest.kt | a supplied slug drives the filename and the canonical url/slug | deferred | the created page's url and slug come from this builder on the next rebuild. Needs `WritePipeline` and the REST harness |
+| frameworks/ktor/WriteRouteCreateTest.kt | a create colliding on canonical slug is 409 slug_conflict, writes nothing, and does not displace the owner | deferred | the owner's URL `foo` comes from its frontmatter slug override; the 409 is `WritePipeline`'s decision over it. Needs `WritePipeline` and the REST harness |
+| frameworks/ktor/WriteRouteCreateTest.kt | a new folder slug-colliding with an existing folder is 409 slug_conflict and keeps the owner's URLs | deferred | `WritePipeline.kt:303` walks `folderUrlPaths`, and the owner's by-path URL `foo/old` comes from this builder. Needs `WritePipeline` and the REST harness |
+| frameworks/ktor/WriteRouteCreateTest.kt | a create whose URL is owned by an existing redirect_from alias is 409 slug_conflict | deferred | the alias `bar` is `redirectUrlPath("bar")`. Needs `WritePipeline` and the REST harness (row also under UrlAliasRegistry) |
+| frameworks/ktor/WriteRouteCreateTest.kt | two concurrent creates in case-variant folders (same folder URL, different files) yield exactly one 201 and one conflict | deferred | `Foo` and `foo` slug to one folder segment, which `WritePipeline.kt:303` reads from `folderUrlPaths` once the first create is published; the 409 is the pipeline's decision. Needs `WritePipeline` and the REST harness |
+| frameworks/ktor/ObjectHybridRouteParityTest.kt | create SlugConflict: a canonical-slug collision is 409 slug_conflict, writes nothing - same as local | deferred | same owner URL from a frontmatter slug as the local case. Needs the hybrid object store and the REST harness |
+| domain/service/IndexCollaboratorAuthorityTest.kt | passive schema | not applicable | names `CanonicalUrlBuilder$Result` as the JVM type of `SourceScan.urls` (:1680, :1703, :1810). Checks the Kotlin class shape, not behavior |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | `EXPECTED_SERVICE_PATHS` also names `CanonicalUrlBuilder.kt` (:4412). Checks the Kotlin source tree, not behavior |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-declaration inventory | not applicable | `EXPECTED_SERVICE_DECLARATIONS` also names `CanonicalUrlBuilder` and its five nested classes (:4508-4511). Checks the Kotlin source tree, not behavior |
+
+Left out, because the builder's value only feeds the asserted one or serves as a fixture:
+`IndexIdentityAssignmentsTest.kt` "direct helper: identity issues are persisted before immediate ordered append" seeds a
+hand-built `PathSlugCollision` (:374-386) and builds an empty `CanonicalUrlBuilder.Result` as a fixture (:395);
+`SqlDelightIdMapRepositoryTest.kt` (:522, :604) stores hand-built issues (rows in `ledger/domain/repository.md`);
+`RestRoutingTest.kt` "a folder's URL prefix stays out of by-path space (ADR-0003: landing views are client-rendered)"
+asserts a by-path 404 and a shell 200 that hold whatever the folder's URL is; `WriteRouteCreateTest.kt` "a POST creates a
+page at the §A4 path with composed frontmatter + body; 201 + content_hash + ETag" asserts the on-disk file name, which the
+create route composes without this builder; `MultiRootRuntimeTest.kt` "tree display names are optional labels and never
+replace root url segments" asserts the root segment, not a slug; `ReadAuthzRouteTest.kt` "an enforced READ_ONLY agent
+receives the same Markdown source through ID, by-path, and canonical URLs" asserts the served bytes;
+`ApplyDispositionTest.kt` :72 and `ProposalServiceTest.kt` "apply of a CREATE claims APPLYING + drives the
+writer; each create-reachable WriteOutcome maps to its terminal" map a stubbed `SlugConflict`; the `IndexBuilderRescanTest`
+move-alias tests and every other `IndexBuilder`, route, REST or MCP golden test that asserts a page `url` incidentally
+(their subject is move detection, a route or a wire DTO, ported with that unit); `WritePipelineTest.kt` "a slug change is
+rejected; a redirect_from change is rejected; an id change is rejected" and `WriteRouteTest.kt` "a slug change is 422
+slug_change_unsupported; a redirect_from change is 422 redirect_from_change_unsupported" (edit classification, which
+never calls this builder); `FrontmatterExtractionTest.kt` :34 (the frontmatter reader). `HeadingSlugger` tests are in
+`ledger/domain/render.md`.
+
+### Rust-only tests for CanonicalUrlBuilder
+
+Expected values from the compiled Kotlin `CanonicalUrlBuilder` on OpenJDK 25 (the classes under the native-desktop
+worktree's `server/build/classes/kotlin/main`, built from a source identical to this branch's `CanonicalUrlBuilder.kt`,
+`HeadingSlugger.kt`, `content/` and `IdentityIssue.kt`), unless the row names the Kotlin test whose values it repeats:
+
+- `canonical_url_builder::tests::the_winner_is_the_first_raw_name_in_byte_order_where_utf_16_order_disagrees`: raw names
+  `q` + U+1F600 and `q` + U+E000, loser first in input order. Seen red with `kt::cmp_utf16` in place of
+  `RawByteOrder::compare`; no ported Kotlin test goes red under that change
+- `canonical_url_builder::tests::issues_follow_group_order_then_raw_byte_order_and_equal_raw_names_keep_input_order`: the
+  issue order (page groups in first-appearance order, losers in raw byte order, folders after pages), a tie on equal raw
+  names kept in input order, empty slug overrides (page and `_folder.yaml`) falling back to `page` and `folder`,
+  ancestors missing from the folder list, and the `folder_url_paths` order
+- `canonical_url_builder::tests::a_repeated_page_path_takes_the_last_slug_and_collides_with_itself`: Kotlin's
+  `associate` keeps the last slug for a repeated path, so the two inputs contest one segment and the path loses to itself
+- `canonical_url_builder::tests::redirect_values_trim_the_kotlin_whitespace_set_and_strip_md_from_the_leaf_once`: U+3000,
+  U+001C and U+001F trim and U+0085 does not; one leading `/` removed; `.md` stripped once and case-sensitively
+- `canonical_url_builder::tests::the_rescan_collision_tree_keeps_the_loser_slug_and_only_the_winner_url`: values from
+  `IndexBuilderRescanTest`
+- `canonical_url_builder::tests::the_tree_builder_collision_tree_gives_the_winner_folder_a_url_and_the_loser_subtree_none`:
+  values from `TreeBuilderTest`
+- `canonical_url_builder::tests::the_demo_docs_fixture_builds_the_golden_canonical_url_set`: values from
+  `golden/canonical-urls.tsv`. It scans the fixture with `std::fs` and reads `slug:` with a line scan of the frontmatter
+  block, a stand-in for the frontmatter reader, and first asserts that it found exactly the four overrides the golden's
+  header names
+
+Differential, outside the repository: 150,000 generated cases (trees of up to about 15 folders and 8 pages with colliding
+names, NFC and NFD raw names, supplementary and U+E000 to U+FFFF raw names, empty and colliding overrides, missing
+ancestors, repeated paths, shuffled order, and three `redirect_from` values each) run through this port and through the
+compiled Kotlin class, comparing every `build` assignment and issue in order, every `folderUrlPaths` entry in order and
+every `redirectUrlPath` result: zero mismatches and zero exceptions. At least 423 of the 65,164 collision issues are
+decided differently by UTF-16 order (counted only where kept and loser differ and each raw name is unique in its case),
+and the `kt::cmp_utf16` mutant mismatched on 518 cases.
