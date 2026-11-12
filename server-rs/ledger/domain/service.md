@@ -3237,3 +3237,41 @@ the ones marked "seen red" failed under the named mutation and passed once it wa
   `an_attached_signal_forwards_each_call_and_only_schedules` (each call reaches a real `AnchorPrecompute` and only arms its
   alarm; only `root_synced` reads the current index) and `attach_replaces_the_earlier_precompute`. The forwarding test was
   seen red (`[false]` for `[true]`) when `reindexed` held the signal's read guard across the forwarded call
+
+## Round 7 ReadFacade
+
+Found by `rg -l "ReadFacade|PermalinkResolution|AssetReadOutcome"` over the Kotlin test tree, then by `rg` for the facade's
+method names (`pageById`, `pageByUrlPath`, `pageHtml`, `validateLinks`, `pageMetadata`, `browseTarget`,
+`resolveRootContentRedirect`, `permalink`, `permalinkAt`, `assetRead`, `gitEnabled`, `currentSnapshot`, `preview`, `tree`,
+`history`, `diff`, `search`) on the receivers that hold a `ReadFacade`. Each hit was read for whether the assertion is on this
+unit's output. No Kotlin test exercises this unit alone, so every row is deferred or not applicable. Left out as fixtures for
+another subject: `frameworks/mcp/McpFacadeIdentityTest.kt`. Its recording factory checks that the MCP server receives the same
+guarded `read` instance (:167), and its tests assert MCP identity and the 401 path; no assertion reads a value this trait
+returns. No test in `server/src/test` or `server/src/nativeTest` calls `history`, `diff` or `search` on a `ReadFacade`
+receiver: those reads reach the trait only through HTTP or MCP, and the history and diff ones are the `HistoryRoutesTest.kt`
+and `MultiRootRuntimeTest.kt` rows of this ledger. `nativeTest` names none of the three types. Comment-only mentions with no test: `ForeverApiGoldenSuite.kt` (:173), `RestHarness.kt` (:106) and
+`AmbiguousIdMap.kt` (:158). The `preview`, `tree` and `history` calls in the CLI, protocol and
+`WriteGoldenTest.kt` files are on other types (`DiscussionRequestParser`, the CLI fixtures, the response helper), and the
+`preview` calls in `GuardedDiscussionFacadeTest.kt` are on the discussion facade.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/ktor/ProposalContentPolicyTest.kt | hidden live and retired content stays an ordinary REST miss, including assets | deferred | needs IndexHarness, the REST harness and `GuardedReadFacade`, none ported. Asserts `permalink` and `permalinkAt` return `Unknown` for a hidden page (:119, :120) |
+| frameworks/ktor/ProposalContentPolicyTest.kt | hidden proposals disclose nothing and remain pending until the target is re-included | deferred | needs IndexHarness, the REST harness, `GuardedReadFacade`, `GuardedMutatingFacade` and a proposal store. Asserts `pageById` (:163, :164), `permalink` and `permalinkAt` (:165, :166), `resolveRootContentRedirect` (:167) and `pageByUrlPath` (:168) answer null or `Unknown` for a hidden page |
+| frameworks/ktor/GuardedApplicationFactoryTest.kt | the returned graph keeps the supplied holders | deferred | needs IndexHarness, `GuardedTestGraph` and `GuardedReadFacade`. Its `pageById` (:66) is a reachability probe on the guarded impl, not this trait's contract |
+| frameworks/ktor/GuardedApplicationFactoryTest.kt | a known page refuses after the supplied root becomes unavailable | deferred | needs IndexHarness, `GuardedTestGraph` and the availability holder over the real `GuardedReadFacade`. Asserts `pageById` throws `RootUnavailable` naming the root (:82, :83), the availability rule of this trait |
+| frameworks/ktor/MarkdownRouteTest.kt | a permalink loser maps a second-read ambiguity to permalink 300 links | not applicable | a relaxed mock of `ReadFacade` feeds `permalink` and `pageById` (:170, :171). The assertions are the route's 300 status, `Link` headers and `ambiguous_page_id` body, so the subject is `PermalinkRoute`, not this unit |
+| frameworks/ktor/MarkdownRouteTest.kt | a permalink loser second-read miss and outage remain structured | not applicable | same mock: `pageById` answers `null` (404) or throws `RootUnavailable` (503) (:207, :209). The subject is the route's status mapping |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | compares the Kotlin service tree against `EXPECTED_SERVICE_PATHS`, which names `ReadFacade.kt`. A scanner test; no behavior of this unit |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-declaration inventory | not applicable | compares the declared types against `EXPECTED_SERVICE_DECLARATIONS`, which names `ReadFacade`, `PermalinkResolution` and `AssetReadOutcome` with their subtypes. A scanner test |
+| domain/service/IndexCollaboratorAuthorityTest.kt | loadability and source ownership cross-check | not applicable | cross-checks declaration ownership against the same inventory (:2309). A scanner test |
+| ChokePointArchitectureTest.kt | the scan sees every expected file in every registered root | not applicable | a source scan of the expected file list for every root. It names neither `ReadFacade.kt` nor `GuardedReadFacade.kt`, so it tests no output of this unit |
+| ChokePointArchitectureTest.kt | no route-facing source references a raw mutator type, facade impl, or grant mint | not applicable | a source scan that forbids the impl name `GuardedReadFacade` (:91) in route sources, alongside the mutator and grant tokens. It tests the Kotlin route tree, not this unit's output |
+
+### Rust-only tests for this unit
+
+- `read_facade::tests::read_facade_is_object_safe_and_thread_safe`: the trait is object-safe and `Send + Sync`, as the
+  sibling facades are.
+- `read_facade::tests::asset_read_outcome_found_is_equal_by_content_and_unequal_for_different_bytes` (hazard 13,
+  ReadFacade.kt:226): two `Found` values with equal bytes are equal, different bytes are unequal, and `Found` is not
+  `IndexedButMissing`.
