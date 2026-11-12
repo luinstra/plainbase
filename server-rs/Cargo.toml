@@ -43,6 +43,8 @@ sha2 = "=0.11.1"
 thiserror = "=2.0.21"
 time = "=0.3.55"
 tracing = "=0.1.44"
+# Compile-fail probes for the D10 capabilities (round 6 plan Q2): stable rustdoc does not check a doctest's error code.
+trybuild = "=1.0.122"
 # Unicode data (decision D7): ICU4X 2.0.x with its compiled Unicode 16.0 data, the JDK 25 version. A newer
 # ICU4X carries newer Unicode data and changes slugs, so moving these pins is a URL-affecting change.
 icu_casemap = "=2.0.1"
