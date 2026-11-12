@@ -264,3 +264,53 @@ RevokeAllOnPasswordChangeTest name these same tests and point at the same Rust t
 `IdProvider` and `ProposalIdProvider` (`01900000-0000-7000-8000-%012d` and `01900000-0000-7000-9000-%012d` from a counter starting at 1).
 They have no tests of their own and are not ported here; the units whose tests use them port them with those tests. The Rust ports take
 `&self`, so a fake needs interior mutability for its counter.
+
+## IdResolution, AmbiguousPageId and DiscussionReadFailed
+
+No Kotlin test exercises `IdResolution`, `AmbiguousPageId` or `DiscussionReadFailed` alone, so no Kotlin test is ported
+here. The rows below are the tests that assert a resolution variant, an `AmbiguousPageId` answer, or a
+`DiscussionReadFailed` outcome or message, each deferred to the unit that owns the subject. `IdResolution.Ambiguous`
+carries no default for `hasRetiredCandidate` in Rust; every constructor passes it.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| domain/service/PageRootResolverResolveTest.kt | One always names a durable claimant: resolve(One).root in rootsHoldingId(id) | deferred | Needs `PageRootResolver` and the id_map repository, not ported. Asserts the `IdResolution.One` root |
+| domain/service/PageRootResolverResolveTest.kt | no claimant -> None | deferred | Needs `PageRootResolver`, not ported. Asserts `IdResolution.None` |
+| domain/service/PageRootResolverResolveTest.kt | COUNT is unconditional: two durable claimants -> Ambiguous, ranked in D7 order (never collapsed by a snapshot) | deferred | Needs `PageRootResolver`, not ported. Asserts the `IdResolution.Ambiguous` candidates in rank order |
+| domain/service/PageRootResolverResolveTest.kt | an UNREGISTERED claimant is filtered out (detached root) | deferred | Needs `PageRootResolver`, not ported. Asserts the `IdResolution` root |
+| domain/service/PageRootResolverResolveTest.kt | resolvePinned: a DETACHED pin is None even when it durably binds the id | deferred | Needs `PageRootResolver`, not ported. Asserts `IdResolution.None` |
+| domain/service/PageRootResolverResolveTest.kt | resolvePinned: a REGISTERED pin that holds no live binding is None (fail-CLOSED, never a re-resolve) | deferred | Needs `PageRootResolver`, not ported. Asserts `IdResolution.None` |
+| domain/service/PageRootResolverResolveTest.kt | resolvePinned: a registered pin holding a LIVE binding is One(pin) | deferred | Needs `PageRootResolver`, not ported. Asserts `IdResolution.One` |
+| frameworks/ktor/AmbiguousPageIdWireTest.kt | ${surface.label}: an ambiguous id -> 409 ambiguous_page_id naming THIS endpoint's retry urls | deferred | Needs the REST routes and the `AmbiguousPageId` funnel, not ported. Asserts the 409 body built from the candidates |
+| frameworks/ktor/AmbiguousPageIdWireTest.kt | the AGENT PUT of an ambiguous id -> 409 - a separate facade arm from the human PUT, so it is pinned separately | deferred | Needs the REST PUT route and the mutating facade, not ported. Asserts the 409 |
+| frameworks/ktor/AmbiguousPageIdWireTest.kt | POST /changes edit of an ambiguous id -> 409 naming the BODY field, with NO retry url | deferred | Needs the proposal route, not ported. Asserts the 409 with no retry url |
+| frameworks/ktor/AmbiguousPageIdWireTest.kt | bare permalink /p/{id} of an ambiguous LIVE id -> 300 + one Link per candidate (rank order) | deferred | Needs the permalink route, not ported. Asserts the 300 `Link` list |
+| frameworks/ktor/AmbiguousPageIdWireTest.kt | bare permalink /p/{id} of an ambiguous RETIRED id -> 300 (the tombstone disambiguation) | deferred | Needs the permalink route, not ported. Asserts the 300 answer |
+| frameworks/ktor/BareArmFailClosedTest.kt | R31: a SINGLE registered tombstone (no live) -> bare /p 410, bare REST read 404, bare propose StaleBase | deferred | Needs the bare-arm routes and `GuardedProposalFacade`, not ported. The real resolver over a registered tombstone answers `IdResolution.None`, and the test asserts the route answers |
+| frameworks/ktor/BareArmFailClosedTest.kt | R31: TWO registered tombstones (no live) -> bare /p 300 disambiguating WHICH tombstone, D7 rank order | deferred | Needs the permalink route, not ported. The real resolver answers `IdResolution.None` for the purely-retired id, and the test asserts the 300 candidate order the route builds from the tombstones |
+| frameworks/ktor/BareArmFailClosedTest.kt | R20/R21/R22/R22b: live in notes + a registered tombstone in main -> the fail-closed MIXED arms | deferred | Needs the bare-arm routes, not ported. The real resolver answers `IdResolution.Ambiguous` with the retired flag, and the test asserts the 300 and 409 answers, including the candidate rank order |
+| frameworks/ktor/MarkdownRouteTest.kt | a permalink loser maps a second-read ambiguity to permalink 300 links | deferred | Needs the permalink route, not ported. Stubs a thrown `AmbiguousPageId` and asserts the 300 answer |
+| nativeTest/frameworks/cli/ForceRetireCommandNativeTest.kt | force-retire un-wedges the id - a fresh resolver over the same file reads it as gone | deferred | Needs `ForceRetire` and the id map in the native image, not ported. Asserts `IdResolution.None` from the resolver |
+| nativeTest/frameworks/sqldelight/DualRootIdentitySurvivalTest.kt | a cross-root duplicate id survives displacement and reclaim in-image | deferred | Needs `PageRootResolver` and the id map in the native image, not ported. Asserts `IdResolution.Ambiguous` |
+| domain/service/DiscussionUnsyncedTest.kt | an unsynced page discussion count is refused before reading marker files | deferred | Needs `SyncedDiscussionIndex` and the discussion store, not ported. Asserts a thrown `DiscussionReadFailed` |
+| domain/service/DiscussionUnsyncedTest.kt | a page count database failure enters unsynced and surfaces as a discussion read failure | deferred | Needs `SyncedDiscussionIndex` and the discussion store, not ported. Asserts a thrown `DiscussionReadFailed` |
+| domain/service/DiscussionUnsyncedTest.kt | a failed detail read throws | deferred | Needs `DiscussionReads`, not ported. Asserts a thrown `DiscussionReadFailed` |
+| domain/service/DiscussionUnsyncedTest.kt | a failed or partial visit is never served | deferred | Needs `DiscussionReads`, not ported. Asserts a thrown `DiscussionReadFailed` |
+| domain/service/DiscussionUnsyncedTest.kt | a symlinked marker is rejected during a page listing | deferred | Needs `DiscussionReads`, not ported. Asserts a thrown `DiscussionReadFailed` |
+| domain/service/DiscussionUnsyncedTest.kt | a marker read failure does not hide an unknown page | deferred | Needs `DiscussionReads`, not ported. Asserts a thrown `DiscussionReadFailed` and its message `discussion read failed for root docs: marker failed` |
+| domain/service/DiscussionAnchorMatchesTest.kt | a failed marker read in a match throws | deferred | Needs `AnchorMatches`, not ported. Asserts a thrown `DiscussionReadFailed` and its message |
+| frameworks/discussion/DiscussionReadsTest.kt | detail refuses a second selected-read change | deferred | Needs `DiscussionReads` and the discussion store, not ported. Asserts a thrown `DiscussionReadFailed` (:307) |
+| frameworks/discussion/DiscussionBootTest.kt | a symlinked collection is unsynced across delete and restart | deferred | Needs `DiscussionBoot` and `DiscussionReads`, not ported. Asserts a thrown `DiscussionReadFailed` from `rootDiscussions` (:203) |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | `EXPECTED_SERVICE_PATHS` also names `DiscussionReadFailed.kt` and `IdResolution.kt` (:4415, :4418). Checks the Kotlin source tree, not behavior |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-declaration inventory | not applicable | `EXPECTED_SERVICE_DECLARATIONS` also names `DiscussionReadFailed`, `IdResolution` with its three variants, and `AmbiguousPageId` (:4519, :4555-4556). Checks the Kotlin source tree, not behavior |
+
+Left out: `frameworks/ktor/GuardedDiscussionFacadeTest.kt` stubs `IdResolution.One` as the resolver's answer for a facade
+test whose assertions are on the facade's outcome.
+
+Rust-only tests in this section (no Kotlin counterpart, pinning the Kotlin messages and the cause chain; the four expected
+messages are also what the compiled Kotlin `AmbiguousPageId` and `DiscussionReadFailed` give on the same inputs):
+`id_resolution::tests::the_ambiguous_message_names_the_candidates_in_rank_order`,
+`id_resolution::tests::the_mixed_case_adds_the_retired_clause_before_the_remedy`,
+`id_resolution::tests::the_resolution_variants_compare_by_their_fields`,
+`discussion_read_failed::tests::the_message_names_the_root_and_the_reason`,
+`discussion_read_failed::tests::a_cause_is_the_source_and_is_not_part_of_the_message`.

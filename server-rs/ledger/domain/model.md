@@ -5,7 +5,7 @@ Kotlin tests are under `server/src/test/kotlin/com/plainbase/` (JVM). Paths mark
 `server-rs/crates/plainbase-domain/src/model/<file>.rs`, written as `<file>::<test>`.
 
 Ported in this unit: `LinkOutcome` (with `BrokenReason`, and the flat `resolved_url` accessor), `PageLink`,
-`WriteOutcome`. Not ported here: `IdentityIssue` (another unit).
+`WriteOutcome`, `IdentityIssue` (with `Kind`, whose `name()` is the stored text). Rows for its tests are at the end.
 
 No Kotlin test exercises these files alone. Every test that asserts on their values also drives `WritePipeline`,
 `LinkResolver`, `ApplyDisposition`, `ProposalService`, `IndexSnapshotAssembler`, the Markdown renderer or the link
@@ -124,3 +124,77 @@ its assertions are about another subject. None has a row.
 - `frameworks/ktor/WriteRouteTest.kt`, `acceptance/ForeverApiGoldenSuite.kt`: the type appears only in KDoc; no test body names it. The suite's "PB-READ-2: validate_links (broken + clean) + get_page_metadata wire shapes are frozen (3 cases)" only re-runs `ReadGoldenTest`, whose validate-links case has its own row.
 - `frameworks/markdown/SelectionResolverRenderedTest.kt`, `native: frameworks/markdown/SelectionResolverRenderedNativeTest.kt`, `native: frameworks/markdown/SourceRangesNativeTest.kt`: a `PageIndexView` stub at file level; no test body names the type.
 - `native: frameworks/discussion/DiscussionConfigRestartNativeTest.kt`, `frameworks/discussion/*`: `DiscussionWriteOutcome` only, a different type.
+
+## IdentityIssue
+
+No Kotlin test exercises `IdentityIssue` alone. The rows below are the tests that read an issue the code recorded (the
+list of `IdentityIssue` values, or one variant of it) or that construct one as the expected value. Each is deferred to the
+unit that owns the subject. The `Kind` names are stored in the identity-issue table, so the round-trip row is the
+behavioral check of `Kind::name`. Em dashes in Kotlin test names are written as ` - `.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| domain/service/AdoptionPassTest.kt | dry-run lists exactly the unmaterialized pages and the would-refuse pages, and writes nothing | deferred | Needs `AdoptionPass`, the harness and `LocalContentStore`, not ported. Asserts the `PatchRefused` issue from the preview |
+| domain/service/AdoptionPassTest.kt | materialize: 100% of accepted pages patched (single-insertion byte-diff), second run = zero writes | deferred | Needs `AdoptionPass`, not ported. Asserts the `PatchRefused` issue |
+| domain/service/AdoptionPassTest.kt | duplicate-id fixture: the previously-bound path keeps the id, the copy is reassigned and the issue persisted | deferred | Needs `AdoptionPass`, not ported. Asserts a `DuplicateId` value equal to the expected one |
+| domain/service/AdoptionPassTest.kt | cross-root duplicate: the higher-ranked root keeps its own id AND the lower-ranked owner keeps theirs (no contest) | deferred | Needs `AdoptionPass`, not ported. Asserts that no `DuplicateId` is recorded |
+| domain/service/AdoptionPassTest.kt | a page's id_map-only claim in another root is honored - a cross-root duplicate is not a contest | deferred | Needs `AdoptionPass`, not ported. Asserts that no `DuplicateId` is recorded |
+| domain/service/AdoptionPassTest.kt | within-root loser reuses its own id_map binding even when the named id lives in ANOTHER root - no crash | deferred | Needs `AdoptionPass`, not ported. Asserts the `DuplicateId` `keptPath` |
+| domain/service/AdoptionPassTest.kt | a root that vanishes BETWEEN the plan and the write aborts the run: no file mutated, no partial binding | deferred | Needs `AdoptionPass`, not ported. Asserts that no issue is persisted |
+| domain/service/AdoptionPassTest.kt | a configured root this pass has no source for is untouched - the claimant keeps its own id, no contest | deferred | Needs `AdoptionPass`, not ported. Asserts that no issue is recorded |
+| domain/service/AdoptionPassTest.kt | PREVIEW over a same-id page in a sourceless root persists NOTHING - no bind, no row, no issue | deferred | Needs `AdoptionPass`, not ported. Asserts that no issue is recorded |
+| domain/service/AdoptionPassTest.kt | a binding under an UNREGISTERED root coexists with the live main claim - no supersede, no issue (detached, D2) | deferred | Needs `AdoptionPass`, not ported. Asserts that no issue is recorded |
+| domain/service/IndexIdentityAssignmentsTest.kt | registered but unscanned root keeps its incumbent and reassigns a competing claim | deferred | Needs `IndexIdentityAssignments`, not ported. Asserts the `DuplicateId` it records |
+| domain/service/IndexIdentityAssignmentsTest.kt | pre-pass id-map loser keeps its duplicate issue while binds replay in order | deferred | Needs `IndexIdentityAssignments`, not ported. Asserts the `DuplicateId` order |
+| domain/service/IndexIdentityAssignmentsTest.kt | later bind refusal leaves earlier durable effects and the old publication holder | deferred | Needs `IndexIdentityAssignments`, not ported. Asserts the recorded issues |
+| domain/service/IndexIdentityAssignmentsTest.kt | mixed scan identity and alias issues retain their exact persisted order | deferred | Needs `IndexIdentityAssignments`, not ported. Asserts the persisted `IdentityIssue` order |
+| domain/service/IndexIdentityAssignmentsTest.kt | direct helper: identity issues are persisted before immediate ordered append | deferred | Needs `IndexIdentityAssignments`, not ported. Asserts the persisted `IdentityIssue` values |
+| domain/service/IndexSourceReaderIssueBufferingTest.kt | should discard buffered issues on a live history failure and record them once on retry | deferred | Needs `IndexSourceReader`, not ported. Asserts the buffered `PathSlugCollision` list |
+| domain/service/IndexSourceReaderIssueBufferingTest.kt | should record issues from a materialized incomplete scan | deferred | Needs `IndexSourceReader`, not ported. Asserts the `PathSlugCollision` value |
+| domain/service/IndexSourceReaderIssueBufferingTest.kt | should discard every source buffer when a later source aborts unexpectedly | deferred | Needs `IndexSourceReader`, not ported. Asserts the buffered issues |
+| domain/service/IndexBuilderRescanTest.kt | slug collision: raw-byte-order winner owns the path; loser is id-only with a persisted issue | deferred | Needs `IndexBuilder`, not ported. Asserts the `PathSlugCollision` list |
+| domain/service/IndexBuilderRescanTest.kt | a page and a sibling folder sharing a slug both resolve - no collision (ADR-0002) | deferred | Needs `IndexBuilder`, not ported. Asserts that no `PathSlugCollision` is recorded |
+| domain/service/IndexBuilderRescanTest.kt | a move alias never displaces a new live canonical that claims the vacated path | deferred | Needs `IndexBuilder`, not ported. Asserts the `RedirectConflict` list |
+| domain/service/IndexBuilderRescanTest.kt | a pasted copy does NOT take an UNMATERIALIZED page's id: the previously-bound path keeps it (master plan 5.2) | deferred | Needs `IndexBuilder`, not ported. Asserts the `DuplicateId` value |
+| domain/service/IndexBuilderRescanTest.kt | two files swapping ids: the claimant reassigns and the abandoned id is RETIRED, not handed over | deferred | Needs `IndexBuilder`, not ported. Asserts the `DuplicateId` value |
+| domain/service/IndexBuilderRescanTest.kt | live canonical shadows an alias: the alias is dropped and a redirect_conflict issue persisted | deferred | Needs `IndexBuilder`, not ported. Asserts the `RedirectConflict` value |
+| domain/service/IndexBuilderRescanTest.kt | redirect_from claiming a live canonical path is refused with a redirect_conflict issue | deferred | Needs `IndexBuilder`, not ported. Asserts the `RedirectConflict` value |
+| domain/service/IndexBuilderRescanTest.kt | redirect_from registers and survives a rescan; scalar form is accepted (the §C2 list collapse) | deferred | Needs `IndexBuilder`, not ported. Asserts that no `RedirectConflict` is recorded |
+| domain/service/IndexBuilderRescanTest.kt | redirect_from onto a path already aliased to a DIFFERENT page names the incumbent's BARE id, not its RootedPageId | deferred | Needs `IndexBuilder`, not ported. Asserts the `RedirectConflict` message |
+| domain/service/IndexBuilderRescanTest.kt | the first page claiming a redirect_from keeps it when another page makes the same claim | deferred | Needs `IndexBuilder`, not ported. Asserts the `RedirectConflict` list |
+| domain/service/IndexBuilderRescanTest.kt | an NFC scan collision is persisted as a path_collision identity issue | deferred | Needs `IndexBuilder`, not ported. Asserts the `PathCollision` list |
+| domain/service/IndexBuilderMultiRootTest.kt | within-root loser reuses its own id_map binding even when the named id lives in ANOTHER root - no crash | deferred | Needs `IndexBuilder`, not ported. Asserts the `DuplicateId` value |
+| domain/service/IndexBuilderMultiRootTest.kt | a live main claim coexists with an UNREGISTERED root's identical-id binding - no supersede, no issue (D2) | deferred | Needs `IndexBuilder`, not ported. Asserts that no issue is recorded |
+| domain/service/IndexBuilderMultiRootTest.kt | per-root URL space: identical slugs in two roots BOTH keep their urlPath and emit DISTINCT root-qualified urls (C3) | deferred | Needs `IndexBuilder`, not ported. Asserts the `PathSlugCollision` root |
+| domain/service/WritePipelineTest.kt | CREATE confirmation rejects incomplete, buffered, and unavailable evidence | deferred | Needs `WritePipeline`, not ported. Asserts the `PathCollision` list |
+| domain/service/WritePipelineTest.kt | CREATE confirmation rejects absent, wrong-root, unmaterialized, and conflicted assignments | deferred | Needs `WritePipeline`, not ported. Asserts the `PathSlugCollision` and `DuplicateId` lists |
+| domain/service/PageIdentityServiceTest.kt | duplicate frontmatter id (copied file): previously-bound path keeps it, copy gets a fresh id + issue | deferred | Needs `PageIdentityService`, not ported. Asserts the `DuplicateId` issue |
+| domain/service/PageIdentityServiceTest.kt | the within-root policy ignores supersedability entirely: the previously-bound path keeps the id either way | deferred | Needs `PageIdentityService`, not ported. Asserts the `DuplicateId` issue |
+| domain/service/PageIdentityServiceTest.kt | duplicate rescan is stable: a copy with an existing id_map binding keeps it (source ID_MAP), no fresh mint | deferred | Needs `PageIdentityService`, not ported. Asserts the `DuplicateId` issue |
+| domain/service/PageIdentityServiceTest.kt | a cross-root duplicate is NOT a contest (per-root identity, C5): BOTH roots keep the same id, no issue | deferred | Needs `PageIdentityService`, not ported. Asserts that no issue is returned |
+| domain/service/PageIdentityServiceTest.kt | within-root loser: a mappedId ANOTHER claimant has already won is never reused - it mints fresh | deferred | Needs `PageIdentityService`, not ported. Asserts the `DuplicateId` issue |
+| domain/service/CanonicalUrlBuilderTest.kt | same-parent page collision: raw-unsigned-byte-order winner owns the path; loser url is null + issue | deferred | Needs `CanonicalUrlBuilder`, not ported. Asserts the `PathSlugCollision` list |
+| domain/service/CanonicalUrlBuilderTest.kt | the tie-break is UNSIGNED byte order: a high UTF-8 byte sorts after every ASCII byte | deferred | Needs `CanonicalUrlBuilder`, not ported. Asserts the `PathSlugCollision` winner |
+| domain/service/CanonicalUrlBuilderTest.kt | a losing folder takes its whole subtree out of path space | deferred | Needs `CanonicalUrlBuilder`, not ported. Asserts the `PathSlugCollision` list |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | every IdentityIssue variant survives the record/issues round-trip | deferred | Needs `SqlDelightIdMapRepository` and the app DB, not ported. Asserts every variant, and the stored `Kind` name |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | a path_collision keeps the NFD loser's raw name verbatim - never normalized back into keptPath | deferred | Needs `SqlDelightIdMapRepository`, not ported. Asserts the `PathCollision` `loserRawName` |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | recording the same issue twice keeps one row (re-running adopt never grows the list) | deferred | Needs `SqlDelightIdMapRepository`, not ported. Asserts the issue list |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | the natural key distinguishes roots: the same paths under different roots are two issue rows | deferred | Needs `SqlDelightIdMapRepository`, not ported. Asserts the issue list |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | re-recording an issue whose message changed refreshes it: one row, current guidance | deferred | Needs `SqlDelightIdMapRepository`, not ported. Asserts the `PatchRefused` message |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | dedup holds for variants with absent key columns (the SQLite NULL-distinct-in-UNIQUE trap) | deferred | Needs `SqlDelightIdMapRepository`, not ported. Asserts the issue list |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | other_root is the sentinel for EVERY surviving kind: none of them names a second root (direct SQL) | deferred | Needs `SqlDelightIdMapRepository`, not ported. Asserts `IdentityIssue.Kind.entries.size`, which is `Kind::ENTRIES`, and the stored kinds |
+| frameworks/sqldelight/AppDbMigrationTest.kt | v10 baseline migrates to v11 preserving EVERY affected table's data, all rows stamped root='main' | deferred | Needs the migration harness and `SqlDelightIdMapRepository`, not ported. Asserts a `PatchRefused` value read back |
+| nativeTest/frameworks/sqldelight/AppDbMigrationNativeTest.kt | a v10 database migrates to the current schema in-image with every row stamped main and UNIQUE(id, root) enforced | deferred | Needs the migration harness in the native image, not ported. Asserts a `PatchRefused` read back |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | canonical-shadow drop: the shadowed alias is removed and recorded as a redirect_conflict issue | deferred | Needs `SqlDelightUrlAliasRepository`, not ported. Asserts the `RedirectConflict` value |
+| domain/service/IndexCollaboratorAuthorityTest.kt | identity helper direct surface | not applicable | Reflects over `IndexIdentityAssignments`' JVM fields and constructor. Checks the Kotlin class shape, not behavior |
+| domain/service/IndexCollaboratorAuthorityTest.kt | passive schema | not applicable | Compares the JVM field types of a Kotlin index-state class by reflection (`issues` as `java.util.List<IdentityIssue>`). Checks the Kotlin class shape, not behavior |
+
+The 13 test files that name `IdentityIssue` (`rg -l IdentityIssue server/src/test server/src/nativeTest`) are the files of the
+rows above. Tests in them that touch no issue are outside this type and have no row. The files that name only
+`AmbiguousPageId` or `IdResolution` are in the `service` ledger.
+
+Rust-only tests in this section (no Kotlin counterpart, pinning behavior read from the Kotlin source; the expected names are
+the compiled Kotlin `IdentityIssue.Kind.values()` names in order):
+`identity_issue::tests::kind_names_are_the_kotlin_constants_in_declaration_order`,
+`identity_issue::tests::each_variant_reports_its_own_kind`,
+`identity_issue::tests::a_path_collision_keeps_the_raw_loser_name_verbatim`.

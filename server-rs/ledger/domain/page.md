@@ -4,11 +4,41 @@ Kotlin tests are under `server/src/test/kotlin/com/plainbase/`. Rust tests are `
 `server-rs/crates/plainbase-domain/src/page/<file>.rs`, written as `<file>::<test>`.
 
 Ported in this unit: `Frontmatter`, `FrontmatterValue` (with `Scalar` and `StringList`), `FrontmatterBlock` (with
-`Detection`, `Present` and `Absent`), `FrontmatterParser`, `Heading`, `PageId`, `ProposalId`. Not yet ported (later
-rounds): `Citation`, `PageIndex`. `PageIndexView` is ported by the model-page unit (see below). The Kotlin stdlib behaviors `Uuid.parseOrNull` and
+`Detection`, `Present` and `Absent`), `FrontmatterParser`, `Heading`, `PageId`, `ProposalId`, `Citation`. Not yet ported
+(later rounds): `PageIndex`. `PageIndexView` is ported by the model-page unit (see below). The Kotlin stdlib behaviors `Uuid.parseOrNull` and
 `Uuid.fromByteArray` live in `kt` (`kt::uuid_parse_or_null`, `kt::uuid_from_byte_array`) and are tested there.
 
 A Rust identifier cannot start with a digit, so a Kotlin name starting with "16" gets a leading underscore.
+
+## Citation
+
+No Kotlin test constructs `Citation` directly or checks `Citation.uri` alone, so no Kotlin test is ported here. The Rust
+`uri()` is a method derived from the fields, and the three Rust tests below pin its text against the Kotlin format string
+`plainbase://{root}/{page_id}["#"heading_id]"@"ref`. Their two expected URIs are also what the compiled Kotlin `Citation`
+returns on the same inputs.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/ktor/RestGoldenTest.kt | GET /api/v1/pages/{id} matches the frozen golden (deploy-guide) | deferred | Needs the REST page route and its payload, not ported. Asserts the whole payload against `page-deploy-guide.json`, whose citation `uri` is `plainbase://docs/<id>@{{content_hash}}`, then that the `uri` matches the citation grammar and that `commit` is present and null |
+| frameworks/ktor/RestGoldenTest.kt | GET /api/v1/pages/{id} matches the frozen golden (index.md) | deferred | Needs the REST page route, not ported. Asserts the whole payload, citation `uri` included, against `page-index.json` |
+| frameworks/ktor/RestGoldenTest.kt | an UPPERCASE {id} path parameter resolves to the same page; the response carries lowercase | deferred | Needs the REST page route, not ported. Asserts the payload against `page-deploy-guide.json`, so the citation `uri` carries the lowercase id |
+| frameworks/ktor/RestGoldenTest.kt | GET /api/v1/pages/by-path/{path} returns the IDENTICAL shape and values as by-id | deferred | Needs the REST page routes, not ported. Asserts the payload, citation `uri` included, against `page-deploy-guide.json` |
+| frameworks/ktor/RestGoldenTest.kt | GET /api/v1/pages/{id}/html matches the frozen golden (html markup itself is non-frozen) | deferred | Needs the REST html route, not ported. Asserts the payload, citation `uri` included, against `page-html-deploy-guide.json` |
+| frameworks/ktor/SearchGoldenTest.kt | GET /api/v1/search matches the frozen sentinel single-hit golden (score-normalized) | deferred | Needs the search route, not ported. Asserts the hit against `search-sentinel-hit.json`, whose citation `uri` has the `#postmortems` heading fragment |
+| acceptance/ForeverApiGoldenSuite.kt | PB-REST-1: the REST snapshot corpus (8 frozen-shape tests) | deferred | Runs the `RestGoldenTest` class through `SelectedSuite`; its citation rows are above. The suite wrapper belongs to the acceptance harness |
+| acceptance/ForeverApiGoldenSuite.kt | PB-SEARCH-1: the search snapshot corpus (5 frozen-shape tests, score-normalized) | deferred | Runs the `SearchGoldenTest` class through `SelectedSuite`; its citation row is above. The suite wrapper belongs to the acceptance harness |
+| frameworks/ktor/HistoryCitationTest.kt | GET /pages/{id} carries a normalized non-null commit in Git mode | deferred | Needs the REST page route and the Git history provider, not ported. Asserts the citation `commit` |
+| frameworks/ktor/HistoryCitationTest.kt | a search hit carries a normalized non-null commit in Git mode | deferred | Needs the search route and the Git history provider, not ported. Asserts the search hit's citation `commit` |
+| domain/service/SearchServiceTest.kt | display fields come from the snapshot: title, url, and the recomputed breadcrumb incl. skipped levels (§B7) | deferred | Needs `SearchService` and the search provider, not ported. Asserts the citation `uri` |
+
+Left out: `frameworks/ktor/WireTypeGoldenTest.kt` builds the citation DTO with a literal `uri` string, so its subject is the
+wire DTO, not `Citation`. `frameworks/ktor/SearchRouteShapeContract.kt` (:134) only checks that the hit's citation `uri` is a
+JSON string, a wire-shape check.
+
+Rust-only tests in this section (no Kotlin counterpart, pinning the Kotlin URI grammar):
+`citation::tests::a_page_level_citation_has_no_fragment_and_the_hash_ref`,
+`citation::tests::a_heading_citation_puts_the_slug_between_the_id_and_the_ref`,
+`citation::tests::the_commit_and_the_path_are_not_part_of_the_uri`.
 
 | Kotlin file | Kotlin test name | Rust test | Reason |
 | --- | --- | --- | --- |

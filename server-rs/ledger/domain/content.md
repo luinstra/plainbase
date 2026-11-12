@@ -3,9 +3,8 @@
 Kotlin tests are under `server/src/test/kotlin/com/plainbase/`. Rust tests are `#[cfg(test)] mod tests` in
 `server-rs/crates/plainbase-domain/src/content/<file>.rs`, written as `<file>::<test>`.
 
-Ported in this unit: `ContentEntry`, `ContentRoot`, `FolderMeta`, `Nfc`, `PercentCoding`, `RawByteOrder`,
-`ScanResult`, `TreePath`. Not yet ported: `ContentPathPolicy`, `DiagramAsset`, `ContentStore` (no Kotlin tests
-in this directory exercise them).
+Ported in this unit: `ContentEntry`, `ContentRoot`, `ContentPathPolicy`, `DiagramAsset`, `FolderMeta`, `Nfc`, `PercentCoding`,
+`RawByteOrder`, `ScanResult`, `TreePath`. Not yet ported: `ContentStore` (no Kotlin tests in this directory exercise it).
 
 | Kotlin file | Kotlin test name | Rust test | Reason |
 | --- | --- | --- | --- |
@@ -101,3 +100,61 @@ Rust tests with no Kotlin counterpart, pinning behavior read from the Kotlin sou
 `folder_meta::key_and_value_split_at_the_first_colon_and_quotes_need_two_units`,
 `raw_byte_order::a_proper_prefix_sorts_first_and_supplementary_characters_sort_by_bytes`,
 `content_entry::a_folder_defaults_its_raw_name_to_the_path_name_and_entries_expose_their_path`.
+
+## ContentPathPolicy and DiagramAsset
+
+No Kotlin test exercises `ContentPathPolicy` or `DiagramAsset` alone, so no Kotlin test is ported here. The rows below
+are the tests whose assertions read a policy decision (`allowsFile`, `mayTraverse`, `allowsMetadata`) built by a policy
+constructor, or a `DiagramAsset` URL or classification. `ContentPathPolicy.ALL` is `ContentPathPolicy::all()`, one
+process-wide instance, so the identity assertion has a Rust counterpart.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/filesystem/LocalContentPolicyTest.kt | wildcard exclude prefixes do not prune unrelated traversal | deferred | Needs `localContentPathPolicy` (`frameworks/filesystem/LocalContentPolicy.kt`), not ported. Asserts `mayTraverse` and `allowsFile` on the policy it builds |
+| frameworks/filesystem/LocalContentPolicyTest.kt | file eligibility independently enforces configured and legacy ancestor exclusions | deferred | Needs `localContentPathPolicy`, not ported. Asserts `allowsFile` |
+| frameworks/filesystem/LocalContentPolicyTest.kt | literal subtree optimization prunes traversal without changing JDK file-match semantics | deferred | Needs `localContentPathPolicy`, not ported. Asserts `mayTraverse` and `allowsFile` |
+| frameworks/filesystem/LocalContentPolicyTest.kt | a non-recursive include prunes child-directory traversal while retaining root files | deferred | Needs `localContentPathPolicy`, not ported. Asserts `mayTraverse` and `allowsFile` |
+| frameworks/filesystem/LocalContentPolicyTest.kt | bounded includes keep JDK file matching and only their needed ancestors | deferred | Needs `localContentPathPolicy`, not ported. Asserts `mayTraverse` and `allowsFile` |
+| frameworks/filesystem/LocalContentPolicyTest.kt | degenerate admitted globs retain their existing prefix semantics | deferred | Needs `localContentPathPolicy`, not ported. Asserts `mayTraverse` and `allowsFile` |
+| frameworks/filesystem/LocalContentPolicyTest.kt | hidden authorization requires the full literal prefix through the hidden segment | deferred | Needs `localContentPathPolicy`, not ported. Asserts `allowsFile` |
+| frameworks/filesystem/LocalContentPolicyTest.kt | the reserved directory is never content even when an include names it | deferred | Needs `localContentPathPolicy`, not ported. Asserts `mayTraverse` and `allowsFile` |
+| frameworks/filesystem/LocalContentPolicyTest.kt | metadata follows folder reachability but honors an explicit sidecar exclusion | deferred | Needs `localContentPathPolicy`, not ported. Asserts `allowsMetadata` and `allowsFile` |
+| frameworks/filesystem/LocalContentPolicyTest.kt | shared policy construction excludes a DATA_DIR nested under the local root | deferred | Needs `localContentPathPolicy`, not ported. Asserts `mayTraverse` and `allowsFile` |
+| frameworks/filesystem/LocalContentPolicyTest.kt | shared policy construction maps an object primary to ALL | deferred | Needs `localContentPathPolicy`, not ported. Asserts identity with `ContentPathPolicy.ALL`, which is `ContentPathPolicy::all()` on the Rust side |
+| frameworks/filesystem/LocalContentPolicyTest.kt | production policy and store exclude a physical DATA_DIR through a symlinked root | deferred | Needs `localContentPathPolicy` and `LocalContentStore`, not ported. Asserts `mayTraverse` and `allowsFile` |
+| nativeTest/frameworks/filesystem/LocalContentPolicyNativeTest.kt | jdk glob semantics are preserved for immediate and top-level files | deferred | Needs `localContentPathPolicy` in the native image, not ported. Asserts `allowsFile` |
+| nativeTest/frameworks/filesystem/LocalContentPolicyNativeTest.kt | bounded traversal keeps an eligible parent but prunes beyond the file boundary | deferred | Needs `localContentPathPolicy` in the native image, not ported. Asserts `mayTraverse` and `allowsFile` |
+| frameworks/filesystem/LocalContentStoreTest.kt | a DATA_DIR spelled through a root alias is excluded from a physical root | deferred | Needs `localContentPathPolicy` and `LocalContentStore`, not ported. Asserts `allowsFile` on the policy it builds (:155) |
+| frameworks/filesystem/LocalContentStoreTest.kt | a prospective DATA_DIR through an alias is excluded before it exists | deferred | Needs `localContentPathPolicy` and `LocalContentStore`, not ported. Asserts `mayTraverse` and `allowsFile` (:183-184) |
+| frameworks/filesystem/LocalContentStoreTest.kt | alias-equivalent and physical ancestor exclusions remain no-ops | deferred | Needs `localContentPathPolicy` and `LocalContentStore`, not ported. Asserts `allowsFile` (:1179) |
+| frameworks/config/RootsConfigTest.kt | reserved directory excludes and near names are legal | deferred | Needs config loading (`frameworks/config`), not ported. Asserts `allowsFile` on the policy the config builds |
+| frameworks/config/RootsConfigTest.kt | brace and bracket globs load and never expose the reserved directory | deferred | Needs config loading, not ported. Asserts `allowsFile` on the policy the config builds |
+| domain/service/TreeBuilderTest.kt | lowercase mmd files are typed leaves, retain exact source paths, and do not affect pageCount | deferred | Needs `TreeBuilder`, not ported. Asserts the `url` and `sourceUrl` that `DiagramAsset` builds for the leaf |
+| domain/service/LinkResolutionGoldenTest.kt | ordinary mmd links browse while image mmd links fetch guarded source bytes | deferred | Needs `LinkResolver`, not ported. Asserts the browse and source URLs that `DiagramAsset` builds |
+| frameworks/ktor/RestRedirectTest.kt | a valid rooted mmd address returns the shell while source bytes stay on the guarded asset route | deferred | Needs the browse and asset routes, not ported. The shell answer follows `DiagramAsset.isBrowserAddressable` |
+| frameworks/ktor/RestRedirectTest.kt | the diagram browser arm follows the shared decode-once path corpus | deferred | Needs the browse route, not ported. Its `DiagramAsset.isStandalone` check decides the mmd answers in `diagram-paths.json` |
+| frameworks/ktor/ProposalContentPolicyTest.kt | standalone Mermaid files are refused by both proposal and direct create guards | deferred | Needs the guarded facades, not ported. `DiagramAsset.isStandalone` decides the refusal (`GuardedProposalFacade.kt:163`) |
+| frameworks/ktor/ShellCachePolicyTest.kt | $path serves a shell with exactly one no-cache and no validators | deferred | Needs the browse route and the REST harness, not ported. For `/browse/docs/a%5Cb.mmd` (404) and `/browse/docs/x.mmd` (200) the status follows `DiagramAsset.isBrowserAddressable` (`BrowseRedirectRoute.kt:50`) |
+
+Left out: a test that uses a policy as configured input to a different subject. Their assertions are on the subject's
+output (store scans and gates, proposal states, MCP and REST answers, index membership, watcher events), not on a
+policy decision: `frameworks/filesystem/LocalContentStoreTest.kt` (the other tests in it),
+`nativeTest/frameworks/filesystem/LocalContentStorePolicyNativeTest.kt`, `frameworks/filesystem/CreateGatesTest.kt`,
+`frameworks/filesystem/FileWatcherTest.kt`, `frameworks/ktor/ProposalContentPolicyTest.kt` (the other tests in it),
+`frameworks/mcp/McpRootPinTest.kt`, `domain/service/IndexContentPolicyTest.kt`, and the tests that pass
+`ContentPathPolicy.ALL` or a `create` policy to the subject in `domain/service/` (AdoptionPassTest, GitAbsenceConvergenceTest,
+WritePipelineReconcileTest, DiscussionPageResolverTest, SearchIndexerTest, SearchServiceTest, AbsenceClassifierTest),
+`frameworks/runtime/IndexRuntimeFactoryTest.kt`, `frameworks/cli/LostDataDirRecoveryTest.kt` and `frameworks/discussion/`
+(DiscussionWireGoldenTest, DiscussionPageSupplierCacheTest, DiscussionHeapProbeTest). The helpers
+`domain/service/AbsenceWorld.kt`, `domain/service/IndexHarness.kt`, `frameworks/ktor/RestHarness.kt`,
+`domain/service/ContentPolicyTestConstructors.kt`, `nativeTest/domain/service/ContentPolicyNativeTestSupport.kt`,
+`frameworks/mcp/McpHarness.kt` and `frameworks/mcp/McpSurfaceTest.kt` build policies as fixtures.
+
+Rust-only tests in this section (no Kotlin counterpart, pinning behavior read from the Kotlin source; the compiled Kotlin
+`ContentPathPolicy` and `DiagramAsset` give the same answers and URLs on the same paths):
+`content_path_policy::tests::legacy_hides_git_and_dot_segments_from_files_traversal_and_metadata`,
+`content_path_policy::tests::all_is_one_shared_instance_that_admits_everything`,
+`content_path_policy::tests::the_shared_all_policy_can_sit_in_a_root_map_with_its_identity`,
+`content_path_policy::tests::map_lookups_fail_closed_for_an_unregistered_root`,
+`diagram_asset::tests::standalone_is_a_lowercase_mmd_suffix_and_a_backslash_is_not_browser_addressable`,
+`diagram_asset::tests::urls_use_the_server_segments_and_percent_encode_the_path`.
