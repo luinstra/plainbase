@@ -453,3 +453,91 @@ messages are also what the compiled Kotlin `AmbiguousPageId` and `DiscussionRead
 `id_resolution::tests::the_resolution_variants_compare_by_their_fields`,
 `discussion_read_failed::tests::the_message_names_the_root_and_the_reason`,
 `discussion_read_failed::tests::a_cause_is_the_source_and_is_not_part_of_the_message`.
+
+## UrlAliasRegistry
+
+No Kotlin test has `UrlAliasRegistry.kt` as its subject, so nothing is ported word for word. Found by `rg` over both test
+trees for `UrlAliasRegistry`, `aliasRegistry`, `registry.find`, `registry.all`, `registry.register`, `aliases.all()`,
+`dropShadowed`, test names containing `alias`, and every `MovedPermanently` assertion. The rows below are the tests whose
+asserted value comes out of the registry's `find`, `all` or constructor load; each needs `IndexBuilder`, the REST harness
+or the SQLDelight adapter, none of which is ported.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| domain/service/IndexPublicationStateTest.kt | should publish updated content without an obsolete plural observation read | deferred | asserts `graph.aliases.find(old-slug)` is the updated page (:95) after a rebuild's move alias. Needs `IndexBuilder` and the SQLDelight repositories |
+| domain/service/IndexPublicationStateTest.kt | should propagate required singular observation failure and recover on retry | deferred | asserts `graph.aliases.all()` equals the pre-failure snapshot after a failed rebuild (:114, :127, value equality) and `find(old-slug)` after the retry (:147). Needs `IndexBuilder`. The registry half (a held snapshot is not changed by a later write) is the extra test `url_alias_registry::tests::a_snapshot_taken_before_a_write_is_not_changed_by_it` |
+| domain/service/IndexBuilderFixtureTest.kt | redirect_from on deploy-guide registers an alias through the same URL construction | deferred | asserts `harness.registry.find(old/deployment)` is the deploy guide (:75). Needs `IndexBuilder` and `IndexHarness` |
+| domain/service/IndexBuilderRescanTest.kt | move alias: re-index after a move records old path -> id; a second move collapses the chain | deferred | asserts `harness.registry.all()` with `shouldContainExactly` after each move (:94, :100). Needs `IndexBuilder` and `IndexHarness` |
+| domain/service/IndexBuilderRescanTest.kt | a move alias never displaces a new live canonical that claims the vacated path | deferred | asserts `harness.registry.find(docs/start)` is null (:125). Needs `IndexBuilder` and `IndexHarness` |
+| domain/service/IndexBuilderRescanTest.kt | a slug-only change is a move too: editing frontmatter slug records the old canonical path | deferred | asserts `harness.registry.find(guide)` (:229). Needs `IndexBuilder` and `IndexHarness` |
+| domain/service/IndexBuilderRescanTest.kt | live canonical shadows an alias: the alias is dropped and a redirect_conflict issue persisted | deferred | asserts `find(docs/start)` before (:243) and after (:251) the shadow sweep that calls `dropShadowed`. Needs `IndexBuilder` and `IndexHarness`. The registry half is the extra test `url_alias_registry::tests::drop_shadowed_removes_the_hit_and_keeps_the_order_of_the_rest` |
+| domain/service/IndexBuilderRescanTest.kt | redirect_from claiming a live canonical path is refused with a redirect_conflict issue | deferred | asserts `harness.registry.find(real)` is null (:267). Needs `IndexBuilder` and `IndexHarness` |
+| domain/service/IndexBuilderRescanTest.kt | redirect_from registers and survives a rescan; scalar form is accepted (the §C2 list collapse) | deferred | asserts `harness.registry.find(old/guide)` before and after a rescan (:281, :283). Needs `IndexBuilder` and `IndexHarness` |
+| domain/service/IndexBuilderRescanTest.kt | redirect_from onto a path already aliased to a DIFFERENT page names the incumbent's BARE id, not its RootedPageId | deferred | asserts `harness.registry.find(shared)` keeps the incumbent (:300, :308). Needs `IndexBuilder` and `IndexHarness` |
+| domain/service/IndexBuilderRescanTest.kt | the first page claiming a redirect_from keeps it when another page makes the same claim | deferred | asserts `harness.registry.find(shared)` (:325). Needs `IndexBuilder` and `IndexHarness` |
+| domain/service/IndexBuilderMultiRootTest.kt | R19: a cross-root 'move' records NO alias - a bare-id cross-root move is undecidable (per-root identity, C5) | deferred | asserts `world.aliasRegistry.find` is null in both roots (:460, :461). Needs `IndexBuilder` and the SQLDelight repositories |
+| domain/service/IndexBuilderMultiRootTest.kt | R19: a SAME-root move still records its alias in that root's namespace | deferred | asserts `world.aliasRegistry.find(extra, notes/origin)` (:479). Needs `IndexBuilder` |
+| domain/service/IndexBuilderMultiRootTest.kt | the rooted checkpoint closes a down-time SAME-root move: the first rebuild aliases from the persisted (root, url) | deferred | asserts `world.aliasRegistry.find(extra, notes/origin)` (:498). Needs `IndexBuilder` and the checkpoint repository |
+| domain/service/IndexBuilderCheckpointTest.kt | a MATERIALIZED page moved while the server was down records its alias from the checkpoint; the old URL 301s | deferred | the restarted process builds a fresh registry over the same database; the 301 and its `Location` (:96-98) come from that registry's `find`. Needs `IndexBuilder`, the restartable harness and the REST module |
+| nativeTest/domain/service/IndexBuilderNativeTest.kt | rebuild publishes a snapshot with canonical URLs and a rescan after a move records the alias | deferred | asserts `registry.find(docs/start)` is not null (:78). Needs `IndexBuilder`, `LocalContentStore` and the SQLDelight repositories |
+| frameworks/ktor/MultiRootRuntimeTest.kt | a LIVE cross-root alias whose target root is DOWN keeps the promise: by-path 503, /docs redirects then the permalink 503s | deferred | seeds `harness.index.registry.register` (:556); the by-path 503 and the 301 `Location` `/p/extra/<id>` (:563-572) need `find` to return the cross-root target. Needs the multi-root REST harness |
+| frameworks/ktor/MultiRootRuntimeTest.kt | a LIVE cross-root alias whose target root is UP but whose page is unwitnessed: by-path 503 absence_unverified | deferred | seeds `harness.index.registry.register` (:590); the 503 `absence_unverified` (:596-598) needs `find` to return the target. Needs the multi-root REST harness |
+| frameworks/ktor/RestRedirectTest.kt | moving a page 301s its old /docs URL to the new one (one hop), recorded at rescan | deferred | the 301 `Location` after a rescan (:53-62) comes from the move alias's `find`. Needs the REST harness |
+| frameworks/ktor/RestRedirectTest.kt | redirect_from: a root-qualified alias URL is ONE 301 hop to the canonical URL; the rootless form is a miss | deferred | the 301 `Location` (:70-72) comes from `find`. Needs the REST harness |
+| frameworks/ktor/RestRedirectTest.kt | an alias to a collision loser 301s to its /p/{root}/{id} permalink: its one durable URL | deferred | the 301 to the permalink (:92-99) comes from `find`. Needs the REST harness |
+| frameworks/ktor/RestRoutingTest.kt | by-path resolves canonical AND alias paths; the alias response carries the CURRENT canonical url | deferred | the by-path 200 with the deploy guide's id (:138-142) comes from `find`. Needs the REST harness |
+| frameworks/ktor/MarkdownRouteTest.kt | REST Markdown is the indexed source while JSON stays byte-identical | deferred | the by-path read of the alias `old/deployment` with `Accept: text/markdown` (:76-78) serving the deploy guide's source bytes (:89) comes from `find`. Needs the REST harness |
+| frameworks/ktor/MarkdownRouteTest.kt | ordinary document URLs serve Markdown directly but keep shells and aliases for HTML | deferred | the alias URL serving the source Markdown (:115-118) comes from `find`. Needs the REST harness |
+| frameworks/ktor/ShellCachePolicyTest.kt | /docs/old/deployment redirects without Cache-Control | deferred | one row of the `$path redirects without Cache-Control` data table (:82); its 301 `Location` comes from `find`. Needs the REST harness |
+| frameworks/ktor/MoveFileIntegrationTest.kt | master criterion: a materialized id survives a file move across a rescan | deferred | the old URL's 301 `Location` (:73-75) comes from the move alias's `find`. Needs `AdoptCommand` and the REST harness |
+| frameworks/ktor/WriteRouteCreateTest.kt | a create whose URL is owned by an existing redirect_from alias is 409 slug_conflict | deferred | the 409 needs `WritePipeline.kt:341`'s `find` to return the alias target, and the by-path 200 at :844-846 comes from `find`. Needs `WritePipeline` and the REST harness |
+
+Fixture-only uses, left out because a broken `find` or `register` would not change their assertion: the harnesses and worlds
+that construct a registry (`domain/service/IndexHarness.kt`, `AbsenceWorld.kt`, `SearchRetirementWorld.kt`,
+`frameworks/objectstore/ObjectAbsenceWorld.kt`, `frameworks/ktor/RestHarness.kt`, `AuthRouteHarness.kt`,
+`nativeTest/frameworks/ktor/NativeRestWiring.kt`), and the tests that only pass one into another subject
+(`RootDeleteAuthorityTest.kt`, `RequireDistinctIdsTest.kt`, `IndexBuilderReindexTargetedTest.kt`,
+`IndexSourceReaderIssueBufferingTest.kt`, `IndexIdentityAssignmentsTest.kt`, `frameworks/cli/LostDataDirRecoveryTest.kt`,
+`frameworks/objectstore/ObjectListReadCompletenessTest.kt`, `frameworks/sqldelight/AppDbMigrationTest.kt` at :631,
+`nativeTest/acceptance/Phase1AcceptanceNativeTest.kt`, `nativeTest/domain/service/WritePipelineNativeTest.kt`,
+`nativeTest/frameworks/search/SearchRetirementWiringNativeTest.kt`,
+`nativeTest/frameworks/objectstore/ObjectMirrorReadAfterCompleteScanNativeTest.kt`). Seeding uses whose assertion holds
+whether or not `find` returns the seeded alias: `frameworks/ktor/ProposalContentPolicyTest.kt` "hidden proposals disclose
+nothing and remain pending until the target is re-included" (asserts null), `WriteRouteCreateTest.kt` "a create whose URL
+matches a DANGLING alias (target page absent) is 201, not blocked", and `MultiRootRuntimeTest.kt` "a DANGLING alias (target
+id unbound) whose stored root is DOWN: by-path 404 and /docs serves the shell - never a 503/redirect". Wiring checks:
+`frameworks/runtime/IndexRuntimeFactoryTest.kt` and `frameworks/koin/IndexModuleWiringTest.kt` assert the same registry
+instance is shared (`shouldBeSameInstanceAs`), a property of the composition root. `RuntimeCompositionArchitectureTest.kt`
+(:177) and the `IndexCollaboratorAuthorityTest.kt` inventories (:2795, :4426, :4437, :4627) check the Kotlin source tree,
+not behavior. `acceptance/Phase1AcceptanceTest.kt` "chunk-6 move-file/permalink/alias master criterion is part of the gate"
+asserts only that the selected `MoveFileIntegrationTest` suite passed; that test has its own row above.
+`frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt` has its rows in `ledger/domain/repository.md`.
+Assertions on the repository's row rather than the registry get no row here: the `SqlDelightUrlAliasRepository.find` calls in
+`AppDbMigrationTest.kt` (:357-361), and three `IndexBuilder`-subject tests in `IndexBuilderCheckpointTest.kt` that assert only
+that `harness.aliases.find(...)` (the repository) is null: "companion (§5.2 trade-off pinned): an UNMATERIALIZED page moved
+while down gets a fresh id and no alias" (:115), "advisory: a checkpoint deleted before startup degrades to exactly the
+pre-Phase-2 behavior" (:132) and "advisory: garbage checkpoint rows load as the empty checkpoint: rebuild succeeds, no alias,
+no error" (:150). The repository `find` calls at `IndexBuilderFixtureTest.kt` :76 and `IndexBuilderRescanTest.kt` :105-106
+sit inside tests that already have a row above.
+
+### Rust-only tests for UrlAliasRegistry
+
+No Kotlin counterpart. Each runs the registry over an in-test `FakeAliases` table (a `Mutex<Vec<UrlAlias>>` with a
+failure switch and a call counter):
+
+- `url_alias_registry::tests::construction_loads_every_persisted_alias_once_and_find_reads_only_memory`: one repository
+  call at construction, the load order kept, a repeated path at its first position with its last target (`associate`),
+  and `find` never calling the repository
+- `url_alias_registry::tests::a_failed_load_fails_construction`
+- `url_alias_registry::tests::register_writes_through_and_re_registering_re_points_the_path_in_place`
+- `url_alias_registry::tests::a_failed_register_leaves_the_view_unchanged`: seen red with the view updated before the
+  repository result is checked
+- `url_alias_registry::tests::a_snapshot_taken_before_a_write_is_not_changed_by_it`
+- `url_alias_registry::tests::drop_shadowed_on_a_memory_miss_never_touches_the_repository`: seen red with the memory probe
+  removed
+- `url_alias_registry::tests::drop_shadowed_keeps_the_view_when_the_repository_drops_nothing`
+- `url_alias_registry::tests::drop_shadowed_removes_the_hit_and_keeps_the_order_of_the_rest`: seen red with
+  `swap_remove` in place of `shift_remove`
+- `url_alias_registry::tests::a_failed_drop_shadowed_leaves_the_view_unchanged`
+- `url_alias_registry::tests::the_registry_and_its_snapshots_can_be_shared_across_threads`: compile-time `Send + Sync`
+  check
