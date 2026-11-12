@@ -143,6 +143,8 @@ pub struct DiscussionReads {
     full_reads: Arc<DiscussionFullReads>,
     sync: Arc<DiscussionSyncState>,
     availability: Arc<RootAvailability>,
+    #[cfg(test)]
+    detail_state_failure: Option<&'static str>,
 }
 
 impl DiscussionReads {
@@ -163,6 +165,8 @@ impl DiscussionReads {
             full_reads,
             sync,
             availability,
+            #[cfg(test)]
+            detail_state_failure: None,
         }
     }
 
@@ -407,6 +411,11 @@ impl DiscussionReads {
         after_comment: Option<&CommentId>,
         limit: i32,
     ) -> Result<DetailPage, ReadFailure> {
+        // The store guards currently prevent the summary check from failing; inject it to test detail's catch.
+        #[cfg(test)]
+        if let Some(message) = self.detail_state_failure {
+            return Err(ReadFailure::State(message));
+        }
         let indexed = self.indexed_detail_row(root, id);
         if let Some(projected) = indexed.as_ref().and_then(indexed_detail_projection) {
             return Ok(projected);
@@ -3075,9 +3084,8 @@ mod tests {
         }
     }
 
-    // The present-discussion check (DiscussionReads.kt:371) inside detail's try (:200-213).
     #[test]
-    fn the_present_discussion_check_is_an_err_that_detail_answers_as_a_read_failure() {
+    fn the_present_discussion_summary_check_returns_a_state_failure() {
         let id = discussion(1);
         for read in [
             DiscussionRead::Absent,
@@ -3090,16 +3098,21 @@ mod tests {
                 failure,
                 ReadFailure::State("detail summary requires a present discussion")
             ));
-
-            let answered = ServiceError::from(rethrow_lifted(&root(), failure));
-
-            let failed = read_failed::<()>(Err(answered));
-            assert_eq!(
-                failed.reason,
-                "detail summary requires a present discussion"
-            );
-            assert_eq!(failed.root, root());
         }
+    }
+
+    // The present-discussion check (DiscussionReads.kt:371) inside detail's try (:200-213).
+    #[test]
+    fn the_present_discussion_check_is_an_err_that_detail_answers_as_a_read_failure() {
+        let mut world = world(FakeRows::default(), FakeStore::default(), false);
+        world.reads.detail_state_failure = Some("detail summary requires a present discussion");
+
+        let failed = read_failed(world.reads.detail(&root(), &discussion(1), None, 1));
+        assert_eq!(
+            failed.reason,
+            "detail summary requires a present discussion"
+        );
+        assert_eq!(failed.root, root());
     }
 
     // --- the split enum and its conversions (D3 rule 4) ---

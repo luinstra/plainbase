@@ -28,6 +28,10 @@ use crate::service::RootStoreError;
 /// summary pass (:418-437). A returned CollectionVisit.Failed follows each caller's result handling instead:
 /// DiscussionBoot still runs its trailing batch, then marks the root unsynced. `DiscussionReads::visit` preserves
 /// its visitor failure separately.
+///
+/// Before returning `RootStoreError::Unavailable` for a vanished root, adapters must mark it unavailable with
+/// `UnavailableCause::Vanished` in the shared `RootAvailability` (LocalDiscussionStore.kt:962-965,
+/// DiscussionModule.kt:78). The reparse executor relies on that state to stop recovery polling.
 // hazard 11: Kotlin throws `RootUnavailable` from every method when the root vanishes (LocalDiscussionStore.kt:962-965).
 // These callers tell it apart by type and rethrow it, answer Unknown or mark the root unavailable:
 // DiscussionReparser.kt:37, :80, :108 and :140, DiscussionReads.kt:140, :204, :388, :527 and :539, AnchorMatches.kt:107,

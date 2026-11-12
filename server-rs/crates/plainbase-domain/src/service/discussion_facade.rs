@@ -6,7 +6,7 @@ use crate::principal::Principal;
 use crate::root::RootName;
 use crate::service::{DiscussionWriteOutcome, ServiceError};
 
-/// The anchor a discussion starts on, or a comment is reattached to. Kotlin's sealed interface: `Page` anchors the whole
+/// The anchor a discussion starts on, or is reattached to. Kotlin's sealed interface: `Page` anchors the whole
 /// page, `Quote` a selection on it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DiscussionAnchorRequest {

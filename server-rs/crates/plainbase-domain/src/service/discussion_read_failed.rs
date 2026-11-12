@@ -9,10 +9,9 @@ use crate::root::RootName;
 /// `reason`: callers that re-wrap the message must use `to_string()`, or the prefix is lost.
 // hazard 11: Kotlin throws this from SyncedDiscussionIndex.kt:32 and :41, AnchorPrecompute.kt:273 and :276,
 // AnchorMatches.kt:112, :122 and :128, DiscussionReadProjection.kt:260, and DiscussionReads.kt.
-// DiscussionReads.kt:206 and :541 catch it and rethrow a new
-// one with the same root at :212 and :547, and DiscussionReads.kt:505 rethrows the same one. It reaches the wire at the
-// route catch-all RouteSupport.kt:453, which answers 503 CONTENT_UNREADABLE, and at PlainbaseMcpServer.kt:223, which
-// maps it to CONTENT_UNREADABLE.
+// DiscussionReads.kt:206, :505 and :541 rethrow the same instance; the catch-all arms at :211-212 and :546-547 wrap
+// other exceptions. The route catch-all (RouteSupport.kt:453) answers 503 CONTENT_UNREADABLE, and
+// PlainbaseMcpServer.kt:223 maps it to CONTENT_UNREADABLE.
 #[derive(Debug, thiserror::Error)]
 #[error("discussion read failed for root {root}: {reason}")]
 pub struct DiscussionReadFailed {
