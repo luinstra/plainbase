@@ -242,3 +242,142 @@ not rows here.
   frameworks/ktor/NativeRestWiring, ProposalDtoNativeTest, frameworks/objectstore/ObjectMirrorReadAfterCompleteScanNativeTest,
   frameworks/runtime/ContentRepositoriesNativeTest, frameworks/search/SearchRetirementWiringNativeTest,
   frameworks/sqldelight/AppDbMigrationNativeTest, SearchRetirementQueriesNativeTest.
+
+## IdMap repository
+
+Kotlin tests for the types declared in `IdMapRepository.kt` (`IdMapRepository`, `IdBinding`, `ClaimantState`,
+`Supersession`, `BindOutcome`). Same conventions as above. Found by `rg -l` under `server/src/test` and
+`server/src/nativeTest` for those five names, `mayDisplace`, and every port method name (`claimantState`,
+`confirmUnchangedBindings`, `rootsHoldingId`, `retiredRootsHoldingId`, `retiredAt`, `bindingInRoot`,
+`retiredUnboundIds`, `isRetiredUnbound`, `retiredBindings`, `markMaterialized`).
+
+Only `BindingVisibilityTest` exercises this file without the store: its `Supersession.mayDisplace` rows are ported. Its
+`isLive` and `isOwner` rows need `BindingVisibility` (`service/binding_visibility.rs`, not ported), including two rows
+that also assert `mayDisplace`; those are deferred whole rather than ported in half. Every other test below asserts a
+port contract through `SqlDelightIdMapRepository`, so it is deferred to the store crate.
+
+Already recorded elsewhere, not repeated here: the `SqlDelightIdMapRepositoryTest` row "a real accepted proof retires the
+rooted binding, deletes recovery state, and leaves authority reads read-only" and both `BindRevokesProofNativeTest` rows
+(earlier in this file); the seven `SqlDelightIdMapRepositoryTest` issue rows ("every IdentityIssue variant survives the
+record/issues round-trip", "a path_collision keeps the NFD loser's raw name verbatim: never normalized back into
+keptPath", "recording the same issue twice keeps one row (re-running adopt never grows the list)", "the natural key
+distinguishes roots: the same paths under different roots are two issue rows", "re-recording an issue whose message
+changed refreshes it: one row, current guidance", "dedup holds for variants with absent key columns (the SQLite
+NULL-distinct-in-UNIQUE trap)", "other_root is the sentinel for EVERY surviving kind: none of them names a second root
+(direct SQL)") in `ledger/domain/model.md`; and AbsenceInterleavingHarnessTest's "C5.1 confirmation advances freshness
+before stale proof apply, with a positive reap control" (earlier in this file).
+
+The Rust file also carries two Rust-only tests with no Kotlin counterpart:
+`id_map_repository::tests::an_ineligible_witnessed_incumbent_is_not_supersedable` (the `mayDisplace` half of the deferred
+"an ineligible incumbent remains an identity owner but is not supersedable", with a control showing the eligibility arm
+is what refuses) and `id_map_repository::tests::the_port_is_object_safe`.
+
+### Supersession gate (BindingVisibilityTest)
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| domain/service/BindingVisibilityTest.kt | a WITNESSED incumbent is supersedable - we are looking at the file, so rank may settle the contest | `id_map_repository::tests::a_witnessed_incumbent_is_supersedable_we_are_looking_at_the_file_so_rank_may_settle_the_contest` | ported |
+| domain/service/BindingVisibilityTest.kt | an UNSCANNED root's binding is NON-supersedable, however the two roots rank (D-C4-10) | `id_map_repository::tests::an_unscanned_roots_binding_is_non_supersedable_however_the_two_roots_rank_d_c4_10` | ported |
+| domain/service/BindingVisibilityTest.kt | an unwitnessed MATERIALIZED incumbent is supersedable: its id lives in the file and may travel with it | `id_map_repository::tests::an_unwitnessed_materialized_incumbent_is_supersedable_its_id_lives_in_the_file_and_may_travel_with_it` | ported |
+| domain/service/BindingVisibilityTest.kt | an unwitnessed UNMATERIALIZED incumbent is NEVER supersedable - the one loss nothing can undo | `id_map_repository::tests::an_unwitnessed_unmaterialized_incumbent_is_never_supersedable_the_one_loss_nothing_can_undo` | ported |
+| domain/service/BindingVisibilityTest.kt | ...unless a PROOF covers it: an absence proof is authority, and it is the only other thing that is | `id_map_repository::tests::unless_a_proof_covers_it_an_absence_proof_is_authority_and_it_is_the_only_other_thing_that_is` | ported |
+| domain/service/BindingVisibilityTest.kt | a DETACHED root's binding is sweepable - the operator already made the claim by removing the root (D2) | `id_map_repository::tests::a_detached_roots_binding_is_sweepable_the_operator_already_made_the_claim_by_removing_the_root_d2` | ported |
+| domain/service/BindingVisibilityTest.kt | Supersession.NONE displaces nothing at all - an unstated authority is no authority | `id_map_repository::tests::supersession_none_displaces_nothing_at_all_an_unstated_authority_is_no_authority` | ported; `Supersession.NONE` is `Supersession::none()` |
+| domain/service/BindingVisibilityTest.kt | witnessed page: a live owner | deferred | Needs `BindingVisibility::is_live` (service/binding_visibility.rs, not ported); returns at the witnessed arm before the gate |
+| domain/service/BindingVisibilityTest.kt | scanned root, MATERIALIZED page not found: the accepted move residue - not an owner, the id travels | deferred | Needs `BindingVisibility::is_live`; its answer is `!may_displace` |
+| domain/service/BindingVisibilityTest.kt | scanned root, UNMATERIALIZED page not found: an untouchable owner - that row is the ONLY record of its id | deferred | Needs `BindingVisibility::is_live`; its answer is `!may_displace` |
+| domain/service/BindingVisibilityTest.kt | unscanned-but-registered root: always an untouchable live owner | deferred | Needs `BindingVisibility::is_live` |
+| domain/service/BindingVisibilityTest.kt | unregistered root: detached, not an owner at all (D2 - the boot WARN is its visibility) | deferred | Needs `BindingVisibility::is_live` |
+| domain/service/BindingVisibilityTest.kt | an EMPTY registry detaches nothing: 'I do not know' is never a licence, on either side | deferred | Needs `BindingVisibility::is_live`. Its `mayDisplace` assertion uses the same input as the ported `Supersession.NONE` row's second assertion |
+| domain/service/BindingVisibilityTest.kt | an ineligible incumbent remains an identity owner but is not supersedable | deferred | Needs `BindingVisibility::is_live`. Its `mayDisplace` half is the Rust-only `an_ineligible_witnessed_incumbent_is_not_supersedable` |
+| domain/service/BindingVisibilityTest.kt | isOwner: a witnessed file carrying the SAME id is the page witnessing itself - still the owner | deferred | Needs `BindingVisibility::is_owner` |
+| domain/service/BindingVisibilityTest.kt | isOwner: a witnessed file carrying a DIFFERENT id is re-identification - the incumbent still owns the old id | deferred | Needs `BindingVisibility::is_owner` |
+| domain/service/BindingVisibilityTest.kt | isOwner: a witnessed file carrying NO id is reuse only when the binding was MATERIALIZED | deferred | Needs `BindingVisibility::is_owner` |
+| domain/service/BindingVisibilityTest.kt | isOwner: an UNWITNESSED owner short-circuits to the D16 rule, unchanged by the gate | deferred | Needs `BindingVisibility::is_owner`; its answer is `!may_displace` |
+
+### Adapter tests (the store crate's real-SQLite suite)
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | unchanged confirmation advances only the root binding epoch, once, with no per-page writes | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store); asserts one transaction and an epoch advance of one step per confirmed binding |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | invalid confirmation input returns false without opening a transaction | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | a missing root observation returns false without touching its live bindings | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | set mismatches, an extra row, and a matching tombstone fail closed without changing state | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | real, negative, and exhausted epochs fail before every binding mismatch or matching tombstone | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | confirmation is root-scoped across live and retired claims in another root | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | malformed, negative, and overflowing binding epochs throw before any confirmation write | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store); the Kotlin throw becomes the store's `Err` or panic, its unit's call |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | a failure in the guarded epoch update rolls the confirmation transaction back | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | a post-update confirmation failure leaves file-backed bindings and epoch unchanged after reopen | deferred | Needs the rusqlite `IdMapRepository` adapter on a file database (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | bind/find round-trip, including the materialized flag and the live rooted path | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | the composite key is per root: the same relative path binds independently under two roots | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | roots() is empty on a fresh db and distinct over bindings | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | markMaterialized flips only the flag | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | rebinding a key to a new id replaces the binding (duplicate reassignment) | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | an id moving to a new path supersedes its stale row (a moved file keeps its id) | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | ...but a bind that states NO authority takes the id from NOBODY: it is refused, and nothing is written | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store); binds under `Supersession::none()` |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | per-root identity (C5): the same relative path under ANOTHER root leaves BOTH bindings live - no cross-root supersede | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | the WITHIN-root move supersede is atomic: a failed upsert rolls the stale-unbind back, never orphaning the id | deferred | Needs the rusqlite `IdMapRepository` adapter and statement fault injection (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | binary at rest: every stored id_map.id is exactly 16 bytes (direct SQL, below the adapter) | deferred | Needs the rusqlite `IdMapRepository` adapter and raw SQL access (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | retired-unbound whole and point reads agree across roots, reclaim, refusal, and defensive live state | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| domain/service/AbsenceAuthorityTest.kt | bind REFUSES a retired id for another page of the SAME root - the tombstone reservation is per-root (C5) | deferred | Needs the rusqlite `IdMapRepository` and `RetirementRepository` adapters (plainbase-store) and `AbsenceWorld` (plainbase-testkit); asserts `bind`'s per-root tombstone refusal (`Refused { retired: true }`, nothing written), a foreign root's `Bound`, and the same page's reclaim |
+| frameworks/sqldelight/SqliteBusyBeginImmediateTest.kt | stock SQLDelight driver should report SQLITE_BUSY for the same race | deferred | The differential control for the native busy rows below: a deferred-begin transaction fails busy without waiting. The store needs its own control (a DEFERRED rusqlite transaction racing `bind`); the stock SQLDelight driver has no Rust counterpart |
+
+Native tests whose subject is the IdMap adapter. The native tier is dropped; these scenarios move to the store crate.
+`SearchRetirementQueriesNativeTest` is listed above as input-only for the retirement types; for this port it asserts the
+`retired_unbound_ids` and `is_retired_unbound` contract.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| nativeTest frameworks/sqldelight/IdMapClaimantQueriesNativeTest.kt | same binding preserves state while every bound bind advances the epoch in-image | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store); pins the epoch advance on every `Bound`, idempotent re-binds included |
+| nativeTest frameworks/sqldelight/IdMapClaimantQueriesNativeTest.kt | rootsHoldingId, retiredRootsHoldingId and retiredAt round-trip in-image | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| nativeTest frameworks/sqldelight/IdMapClaimantQueriesNativeTest.kt | the claimant queries return BOTH rows for a dual-root id in-image | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| nativeTest frameworks/sqldelight/ClaimantStateAtomicityTest.kt | claimantState reads live and retired in ONE statement with no transaction in-image | deferred | Needs the rusqlite `IdMapRepository` adapter and a statement-counting connection (plainbase-store); pins `claimant_state` as one statement off the write lock |
+| nativeTest frameworks/sqldelight/RetiredReclaimNativeTest.kt | same-path bind reclaims a retired id and removes its tombstone in-image | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| nativeTest frameworks/sqldelight/PerRootTombstoneTest.kt | two roots each hold their own tombstone for one id in-image | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store) |
+| nativeTest frameworks/sqldelight/DualRootIdentitySurvivalTest.kt | a cross-root duplicate id survives displacement and reclaim in-image | deferred | Needs the rusqlite `IdMapRepository` adapter (plainbase-store); every bind uses `Supersession::none()` |
+| nativeTest frameworks/sqldelight/SearchRetirementQueriesNativeTest.kt | whole and point reads agree across roots, reclaim, and tombstone cardinality in-image | deferred | Needs the rusqlite `IdMapRepository`, `RetirementRepository`, `PageCheckpointRepository` and `DirtyPageRepository` adapters (plainbase-store); also pins the query plans |
+| nativeTest frameworks/sqldelight/SearchRetirementQueriesNativeTest.kt | same-root live and retired imported state fails closed for whole and point reads | deferred | Needs the rusqlite `IdMapRepository` and `RetirementRepository` adapters and raw SQL access (plainbase-store) |
+| nativeTest frameworks/sqldelight/SqliteBusyBeginImmediateNativeTest.kt | a file-backed bind waits for a real writer in the native image | deferred | Needs the rusqlite `IdMapRepository` adapter on a file database (plainbase-store); `bind`'s own `BEGIN IMMEDIATE` waits out the busy budget |
+| nativeTest frameworks/sqldelight/SqliteBusyBeginImmediateNativeTest.kt | a failed begin leaves the same native worker transaction clean | deferred | Needs the rusqlite store's transaction handling on a file database (plainbase-store); `bind` is the vehicle |
+
+### Files that only use these types as inputs
+
+Found by the same search. They test other units (an IdMap call or a fake `IdMapRepository` is setup or a fixture) and
+are not rows here.
+
+- domain/service (ported with `IndexBuilder`, `IndexIdentityAssignments`, `AdoptionPass`, `PageRootResolver`,
+  `WritePipeline`, search and the absence pass): AbsenceAuthorityTest (the other tests), AbsenceInterleavingHarnessTest
+  (the other tests), AbsenceWorld, AdoptionPassTest, ContentPolicyTestConstructors, DiscussionPageResolverTest,
+  EpochMintRestoreRaceTest, GitAbsenceConvergenceTest, IndexBuilderCheckpointTest, IndexBuilderMultiRootTest,
+  IndexBuilderReindexConcurrencyTest, IndexBuilderReindexTargetedTest, IndexBuilderRescanTest,
+  IndexCollaboratorAuthorityTest (JVM reflection over `IndexBuilder` collaborators, including `bind$default`),
+  IndexContentPolicyTest, IndexHarness, IndexIdentityAssignmentsTest, IndexPublicationStateTest,
+  IndexSnapshotAssemblerTest, IndexSourceReaderIssueBufferingTest, MultiRootCorpusPerfTest,
+  ObservationEpochConvergenceTest, OnlineMoveIdentityTest, PageRootResolverResolveTest, RequireDistinctIdsTest,
+  RootDeleteAuthorityTest, SearchRetirementBacklogTest, SearchRetirementReclaimConcurrencyTest,
+  SearchRetirementRecoveryTest, SearchRetirementTargetedTest, SearchRetirementWorld, UnreadPageIsNotAbsentTest,
+  WritePathCorpusPerfTest, WritePipelineCreateRebuildRaceTest, WritePipelineCrossRootReindexTest,
+  WritePipelineLockOrderingTest, WritePipelineTest.
+- domain/root: InferredMintTripwireTest (an `IdBinding` list supplier as fixture).
+- frameworks/sqldelight (plainbase-store, other adapters and migrations): AppDbMigrationTest, RetirementCrossRootIsolationTest,
+  SqlDelightUrlAliasRepositoryTest.
+- frameworks/objectstore: ObjectAbsenceWorld, ObjectBindingLatchTest, ObjectContentStoreOracleTest,
+  ObjectListReadCompletenessTest, ObjectListRebindBetweenPollAndMintTest, ObjectMirrorReadAfterCompleteScanTest.
+- frameworks/ktor and frameworks/mcp (plainbase-guard and plainbase-http): AbsenceUnverifiedWireTest, AdminRouteTest,
+  AmbiguousIdMap, AssetUploadNoHistoryTest, AssetUploadRouteTest, BareArmFailClosedTest, HistoryCitationTest,
+  HistoryRoutesTest, HistoryWriteCommitTest, MarkdownRouteTest, McpHarness, MultiRootRestHarness, MultiRootRuntimeTest,
+  ObjectHybridRouteParityTest, PreviewRouteTest, ProposalContentPolicyTest, ReadGoldenTest, RestGoldenTest, RestHarness,
+  RestRoutingTest, RootPinRestTest, SearchGoldenTest, WatchingRestHarness, WriteGoldenTest, WriteRestHarness,
+  WriteRouteTest.
+- frameworks/search, frameworks/discussion, frameworks/runtime, frameworks/cli and the root package (plainbase-cli and
+  others): SearchEquivalenceTest, DiscussionHeapProbeTest, DiscussionPageSupplierCacheTest, DiscussionWireGoldenTest,
+  IndexRuntimeFactoryTest, ForceRetireCommandTest, ForceRetireSearchRecoveryTest, LostDataDirRecoveryTest,
+  ReindexCommandTest, RuntimeCompositionArchitectureTest, ServerRunTest.
+- perf: WriteLockHoldProbeTest (its `applyProofs` rows are recorded above).
+- frameworks/koin (not applicable, Koin is dropped): ContentModuleWiringTest, RepositoryModuleWiringTest,
+  SearchModuleWiringTest.
+- nativeTest (the native tier is dropped; scenarios move with their units): acceptance/Phase1AcceptanceNativeTest,
+  domain/service/IndexBuilderNativeTest, WritePipelineNativeTest, frameworks/cli/ForceRetireCommandNativeTest,
+  SearchRetirementLifecycleNativeTest, frameworks/ktor/NativeRestWiring,
+  frameworks/objectstore/ObjectMirrorReadAfterCompleteScanNativeTest, frameworks/search/SearchRetirementWiringNativeTest,
+  frameworks/sqldelight/AppDbMigrationNativeTest.
