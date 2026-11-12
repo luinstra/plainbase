@@ -64,6 +64,16 @@ pub enum BrokenReason {
 }
 
 impl BrokenReason {
+    /// Declaration order, as Kotlin `BrokenReason.entries`.
+    pub const ENTRIES: [BrokenReason; 6] = [
+        BrokenReason::Missing,
+        BrokenReason::CaseMismatch,
+        BrokenReason::Malformed,
+        BrokenReason::OutsideContentRoot,
+        BrokenReason::Ambiguous,
+        BrokenReason::BlockedScheme,
+    ];
+
     /// The frozen wire string. It appears in rendered output and in link reports.
     pub fn wire_value(self) -> &'static str {
         match self {

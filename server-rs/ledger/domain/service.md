@@ -600,3 +600,48 @@ names, not by tracing the pass; the pass rows above already cover the other test
 | AdoptionPassTest.kt | a binding under an UNREGISTERED root coexists with the live main claim - no supersede, no issue (detached, D2) | deferred | Needs `AdoptionPass`, not ported. The gate answer it depends on is the detached arm of `is_live` (`binding_visibility::tests::unregistered_root_detached_not_an_owner_at_all_d2_the_boot_warn_is_its_visibility`, ported) |
 | IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | `EXPECTED_SERVICE_PATHS` also names `BindingVisibility.kt` (:4412). Checks the Kotlin source tree, not behavior |
 | IndexCollaboratorAuthorityTest.kt | service-declaration inventory | not applicable | `EXPECTED_SERVICE_DECLARATIONS` also names the `BindingVisibility` object (:4508). Checks the Kotlin source tree, not behavior |
+
+## LinkResolver
+
+Found by `rg` over both test trees for `LinkResolver`, `LinkContext`, `linkResolver` and `link-resolution`. The Rust
+tests are in `service/link_resolver.rs`; the Kotlin fixture `FixtureIndexStub.kt` and the helpers `GoldenTsv.load`,
+`withTempTree` and `writePage` are ported inside its `mod tests`. Kotlin generates one test per golden row; the Rust
+walks all 34 rows in one test and names the row in every failure message, so each dynamic family is one Rust test.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| domain/service/LinkResolutionGoldenTest.kt | the golden corpus is fully transcribed (34 rows) | link_resolver::the_golden_corpus_is_fully_transcribed_34_rows | |
+| domain/service/LinkResolutionGoldenTest.kt | row $rowNo: "$link" -> $expectedOutcome ${expectedUrlOrHint.ifEmpty { "" }} (one dynamic test per row of `golden/link-resolution.tsv`, 34 rows) | link_resolver::row_row_no_link_expected_outcome_expected_url_or_hint | One test over the 34 rows with Kotlin's `assertOutcome`: the page URL against the NFC of the golden value, other URLs as written, broken rows by `BrokenReason` wire value |
+| domain/service/LinkResolutionGoldenTest.kt | ordinary mmd links browse while image mmd links fetch guarded source bytes | link_resolver::ordinary_mmd_links_browse_while_image_mmd_links_fetch_guarded_source_bytes | |
+| domain/service/SchemeAllowlistPropertyTest.kt | any scheme not on the allowlist resolves to blocked_scheme | link_resolver::any_scheme_not_on_the_allowlist_resolves_to_blocked_scheme | proptest with 1000 cases (Kotest's default) and no seed, as in Kotlin. Same generator as `Arb.stringPattern("[A-Za-z][A-Za-z0-9+.-]{0,6}")`: one of the 52 letters, then 0 to 6 of the 65 scheme characters, filtered on `lowercase()` not in the allowlist |
+| domain/service/SchemeAllowlistPropertyTest.kt | allowed schemes always pass through as external, in any letter casing | link_resolver::allowed_schemes_always_pass_through_as_external_in_any_letter_casing | proptest with 1000 cases and no seed: one allowlisted scheme picked uniformly, each letter uppercased on a coin flip |
+| frameworks/spike/ContractSmokeSpikeTest.kt | LINK spike row $rowNo: "$link" -> $expectedClass (one dynamic test per row of `golden/link-resolution.tsv`) | link_resolver::link_spike_row_row_no_link_expected_class | One test over the 34 rows with Kotlin's `assertLink`, which compares the page URL as written, without the golden test's NFC |
+| frameworks/markdown/RenderBridgeTest.kt | link bridge row $rowNo: "$link" renders as $outcomeClass (one dynamic test per renderable row of `golden/link-resolution.tsv`) | deferred | Needs the Markdown renderer (`FlexmarkRenderer`), not ported. Asserts the rendered `href` or `src`, or the inert `data-pb-link-error` class, that the renderer copies from this resolver's outcome |
+| frameworks/markdown/RenderBridgeTest.kt | reference destinations remain inert and escaped without changing source markers | deferred | Needs the Markdown renderer, not ported. The rendered `broken_missing` class is this resolver's outcome for the reference destination |
+| acceptance/ForeverApiGoldenSuite.kt | PB-LINK-1: the link-resolution golden corpus (34 rows + corpus-size pin) | deferred | Runs the Kotest `LinkResolutionGoldenTest` class through `SelectedSuite` and requires at least 35 tests (:212). The Rust walks the 34 rows in link_resolver::row_row_no_link_expected_outcome_expected_url_or_hint and pins the count in link_resolver::the_golden_corpus_is_fully_transcribed_34_rows. The suite wrapper belongs to the acceptance harness |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | `EXPECTED_SERVICE_PATHS` names `LinkResolver.kt` (:4421). Checks the Kotlin source tree, not behavior |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-declaration inventory | not applicable | `EXPECTED_SERVICE_DECLARATIONS` names `LinkResolver`, `LinkResolver.LinkContext` and `LinkResolver.Companion` (:4567-4568). Checks the Kotlin source tree, not behavior |
+
+The SLUG half of `ContractSmokeSpikeTest.kt` has its row in `ledger/domain/render.md`. Tests that observe this resolver
+only through the renderer or the link checker (`SanitizationTest.kt`, `CalloutsTaskListsTest.kt`, `SourceRangesTest.kt`,
+`native: CalloutsTaskListsNativeTest.kt`, `ReadGoldenTest.kt` validate-links, the `Phase1AcceptanceTest.kt` link gate and
+its native twin) have their rows in `ledger/domain/model.md`, deferred on those subjects.
+
+### Rust-only tests for LinkResolver
+
+No Kotlin counterpart:
+
+- `link_resolver::tests::resolution_branches_match_the_compiled_kotlin_resolver`: 43 cases over a fixed path table whose
+  URLs name the method that built them, covering branches no golden row reaches (`ambiguous` for a page, an extensionless
+  page and an asset; the extensionless rescue falling back to the bare asset form; an extensionless `.md` page winning
+  over a same-named asset, and its page-form rescue deciding before two asset hits; image versus ordinary asset URLs;
+  an asset `?query#fragment`; README fallback and index precedence; a `.md`-named directory; a directory shadowing a
+  same-named page; a NUL from `%00`; root-level targets; a `#` and a `?` inside fragments). Expected values from the
+  compiled Kotlin `LinkResolver` over the same table. Seen red three ways, each restored: the directory index names
+  swapped, the extensionless page and asset arms swapped, and the rescue candidates reversed
+- `link_resolver::tests::scheme_prefix_reproduces_the_java_find_of_the_scheme_pattern`: the hand-written scheme matcher
+  against `java.util.regex` on 27 inputs (later positions, `_`, non-ASCII letters, the Kelvin sign, line terminators)
+- `link_resolver::tests::split_once_cuts_at_the_first_delimiter_and_keeps_an_empty_tail`
+- `link_resolver::tests::the_fixture_slug_reader_matches_the_java_pattern`: the fixture's hand-written `slug:` matcher
+  against `java.util.regex` on 15 lines
+- `link_resolver::tests::link_context_defaults_to_ordinary_as_the_kotlin_default_argument`
