@@ -135,6 +135,8 @@ the unit that ports that consumer. Per-test rows are not written here, so this l
   EpochMintRestoreRaceTest, WritePathCorpusPerfTest, MultiRootCorpusPerfTest, RootDeleteAuthorityTest, TreeBuilderTest.
   Helpers (`AbsenceWorld`, `IndexHarness`, `SearchRetirementWorld`, `ContentPolicyTestConstructors`) are not tests.
   This list is by grep and is not exhaustive per file: the owning unit reads each file when it ports the consumer.
+  The rows for `SearchIndexerTest`, `SectionSplitterPropertyTest` and `SectionSplitterGoldenTest`, and for the consumer
+  tests that call `sync`, `rebuild` or `sync_page`, are in the `SectionSplitter and SearchIndexer` section of `service.md`.
 - `test/frameworks/ktor/`, `test/frameworks/mcp/`, `test/frameworks/cli/`, `test/frameworks/koin/`,
   `test/frameworks/runtime/`, `test/frameworks/lifecycle/`, `test/frameworks/objectstore/`,
   `test/frameworks/filesystem/`, `test/frameworks/git/`, `test/frameworks/config/`, `test/frameworks/sqldelight/`:

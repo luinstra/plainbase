@@ -121,7 +121,7 @@ mod tests {
     }
 
     /// The `Frontmatter` half of SectionSplitterPropertyTest's scalar-or-list collapse test, with its
-    /// inputs. The Kotlin test reads the values through `SectionSplitter`, which is not ported yet.
+    /// inputs. The full test, through `SectionSplitter`, is ported in `service/section_splitter.rs`.
     #[test]
     fn a_scalar_tags_aliases_value_reads_as_a_one_item_list() {
         let fm = Frontmatter {
