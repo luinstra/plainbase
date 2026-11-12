@@ -7,8 +7,8 @@ use indexmap::{IndexMap, IndexSet};
 use time::OffsetDateTime;
 
 use super::{Comment, DiscussionId, EntryName, Stamp};
-use crate::repository::StoreError;
 use crate::root::RootName;
+use crate::service::RootStoreError;
 
 /// Filesystem-facing port for the raw files that remain authoritative for a discussion.
 ///
@@ -18,19 +18,18 @@ use crate::root::RootName;
 /// caller reports the failure it kept, not that value.
 // hazard 11: Kotlin throws `RootUnavailable` from every method when the root vanishes (LocalDiscussionStore.kt:962-965),
 // and callers tell it apart by type: DiscussionReparser.kt:37, :80, :108 and :140, DiscussionReads.kt:97, :140, :388,
-// :503 and :539, AnchorMatches.kt:107 and DiscussionWriter.kt:517, :573 and :595 rethrow it or answer Unknown. That type
-// belongs to `PolicyService`, which is not ported yet, so every method returns `Result<_, StoreError>` for now. The
-// error type widens to carry `RootUnavailable` once `PolicyService` is ported. Other exceptions, such as the
-// `IOException` of `sweepBootResidue` (LocalDiscussionStore.kt:327-328), reach the callers' catch-alls, for example
-// DiscussionBoot.kt:66-73, which marks the root unsynced.
+// :503 and :539, AnchorMatches.kt:107 and DiscussionWriter.kt:517, :573 and :595 rethrow it or answer Unknown. Here it is
+// `RootStoreError::Unavailable`. Other exceptions, such as the `IOException` of `sweepBootResidue`
+// (LocalDiscussionStore.kt:327-328), reach the callers' catch-alls, for example DiscussionBoot.kt:66-73, which marks the
+// root unsynced.
 pub trait DiscussionStore: Send + Sync {
     fn visit(
         &self,
         root: &RootName,
         visitor: &mut dyn FnMut(&DiscussionId, bool) -> ControlFlow<()>,
-    ) -> Result<CollectionVisit, StoreError>;
+    ) -> Result<CollectionVisit, RootStoreError>;
 
-    fn stamp(&self, root: &RootName, id: &DiscussionId) -> Result<Option<Stamp>, StoreError>;
+    fn stamp(&self, root: &RootName, id: &DiscussionId) -> Result<Option<Stamp>, RootStoreError>;
 
     /// Kotlin defaults `min_age` to 24 hours; its one caller (DiscussionBoot.kt:53) passes that explicitly. A std
     /// `Duration` cannot be negative, which LocalDiscussionStore.kt:324 requires.
@@ -39,13 +38,13 @@ pub trait DiscussionStore: Send + Sync {
         root: &RootName,
         now: OffsetDateTime,
         min_age: Duration,
-    ) -> Result<Vec<BootTombstone>, StoreError>;
+    ) -> Result<Vec<BootTombstone>, RootStoreError>;
 
     fn tombstone_bytes(
         &self,
         _root: &RootName,
         _tombstone: &Tombstone,
-    ) -> Result<Option<Vec<u8>>, StoreError> {
+    ) -> Result<Option<Vec<u8>>, RootStoreError> {
         Ok(None)
     }
 
@@ -57,9 +56,13 @@ pub trait DiscussionStore: Send + Sync {
         root: &RootName,
         id: &DiscussionId,
         only: Option<&IndexSet<EntryName>>,
-    ) -> Result<EntriesRead, StoreError>;
+    ) -> Result<EntriesRead, RootStoreError>;
 
-    fn list_entries(&self, root: &RootName, id: &DiscussionId) -> Result<EntryListing, StoreError>;
+    fn list_entries(
+        &self,
+        root: &RootName,
+        id: &DiscussionId,
+    ) -> Result<EntryListing, RootStoreError>;
 
     /// Read a name already validated by a membership scan, with the same path and entry guards as `read`.
     // hazard 3: Kotlin passes `setOf(name)`, a one-element set, so its order cannot matter.
@@ -68,7 +71,7 @@ pub trait DiscussionStore: Send + Sync {
         root: &RootName,
         id: &DiscussionId,
         name: &EntryName,
-    ) -> Result<EntriesRead, StoreError> {
+    ) -> Result<EntriesRead, RootStoreError> {
         self.read(root, id, Some(&IndexSet::from([name.clone()])))
     }
 
@@ -77,7 +80,7 @@ pub trait DiscussionStore: Send + Sync {
         root: &RootName,
         id: &DiscussionId,
         puts: Vec<EntryPut>,
-    ) -> Result<StoreWrite, StoreError>;
+    ) -> Result<StoreWrite, RootStoreError>;
 
     fn replace(
         &self,
@@ -85,18 +88,20 @@ pub trait DiscussionStore: Send + Sync {
         entry: &EntryPath,
         version: &EntryVersion,
         bytes: &[u8],
-    ) -> Result<StoreWrite, StoreError>;
+    ) -> Result<StoreWrite, RootStoreError>;
 
     fn purge(
         &self,
         root: &RootName,
         entry: &EntryPath,
         version: &EntryVersion,
-    ) -> Result<StoreWrite, StoreError>;
+    ) -> Result<StoreWrite, RootStoreError>;
 
-    fn restore(&self, root: &RootName, tombstone: &Tombstone) -> Result<StoreWrite, StoreError>;
+    fn restore(&self, root: &RootName, tombstone: &Tombstone)
+    -> Result<StoreWrite, RootStoreError>;
 
-    fn discard(&self, root: &RootName, tombstone: &Tombstone) -> Result<StoreWrite, StoreError>;
+    fn discard(&self, root: &RootName, tombstone: &Tombstone)
+    -> Result<StoreWrite, RootStoreError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

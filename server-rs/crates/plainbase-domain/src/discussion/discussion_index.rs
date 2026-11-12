@@ -4,9 +4,8 @@ use std::error::Error;
 
 use super::{DiscussionId, EntriesRead};
 use crate::page::PageId;
-use crate::repository::StoreError;
 use crate::root::RootName;
-use crate::service::DiscussionReadFailed;
+use crate::service::{DiscussionReadFailed, RootStoreError};
 
 /// Rebuildable read and publication seam for discussions; the files remain authoritative.
 pub trait DiscussionIndex: Send + Sync {
@@ -14,7 +13,7 @@ pub trait DiscussionIndex: Send + Sync {
     // apart from the not-a-scope-root `IllegalArgumentException` of `DiscussionSyncState`, which marks a bug. Neither
     // DiscussionWriter.kt:164 nor `write` (:133-143) nor GuardedDiscussionFacade.kt:192 catches it; REST's `guarded`
     // (RouteSupport.kt:453) answers 503 `content_unreadable` and MCP (PlainbaseMcpServer.kt:223) `CONTENT_UNREADABLE`.
-    // `StoreError` would lose that distinction, so this keeps the ported type.
+    // A broader error type would lose that distinction, so this keeps the ported type.
     fn page_discussion_count(
         &self,
         root: &RootName,
@@ -24,16 +23,15 @@ pub trait DiscussionIndex: Send + Sync {
     /// Derives the row from `read` and writes it; `marker_changed` drops the cached anchor match.
     // hazard 11: Kotlin throws a persistence failure, `IllegalStateException` for an Unknown read
     // (SyncedDiscussionIndex.kt:26), or `RootUnavailable` from the store. DiscussionWriter.kt:595-603 contains every one
-    // with `publishFailed`, and rethrows only `RootUnavailable`. That type belongs to `PolicyService`, which is not
-    // ported yet, so this returns `Result<_, StoreError>` for now and widens to carry `RootUnavailable` once
-    // `PolicyService` is ported.
+    // with `publishFailed`, and rethrows only `RootUnavailable`. So the store's `RootStoreError::Unavailable` stays on
+    // top, and the other two arrive as `RootStoreError::Other`.
     fn publish(
         &self,
         root: &RootName,
         id: &DiscussionId,
         marker_changed: bool,
-        read: &mut dyn FnMut() -> Result<EntriesRead, StoreError>,
-    ) -> Result<(), StoreError>;
+        read: &mut dyn FnMut() -> Result<EntriesRead, RootStoreError>,
+    ) -> Result<(), RootStoreError>;
 
     /// Records that publishing failed. Kotlin's implementation swallows any failure of its own here, so the write
     /// result is never obscured (SyncedDiscussionIndex.kt:46-50).

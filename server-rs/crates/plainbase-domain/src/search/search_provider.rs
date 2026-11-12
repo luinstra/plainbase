@@ -23,8 +23,8 @@ pub enum RebuildError {
 /// The search engine port: index, delete, search, rebuild, plus the reconciliation addition `indexed_state`.
 /// One implementation exists, the FTS5 adapter in plainbase-store. Everything above the port (section splitting,
 /// document shaping, the engine-truth diff sync) is engine-agnostic domain code and stays put when an engine changes.
-/// The derived search.db reports its failures as `StoreError` too, until decision D3 gives the search engine its own
-/// error type.
+/// The derived search.db reports its failures as the app database's `StoreError`: no caller tells a search.db failure
+/// apart from any other backend failure.
 ///
 /// Atomicity tiers (frozen behavior, engine-agnostic): `index` replaces per page atomically; `rebuild` is
 /// generation/atomic-swapped, so concurrent searches never error and always see one complete corpus, old or new.

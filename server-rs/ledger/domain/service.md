@@ -1060,3 +1060,141 @@ accepted. Each mutant above also mismatched on the generated cases: `kt::cmp_utf
 `sort_unstable_by` 9,938, `str::to_lowercase` 237, no lowercasing 52,514, prefix shape gate 8,987, Unicode-digit shape
 gate 8,988, pages before folders 3,294, folder title falling back to its name 97,014, labels ignored in the sort title
 11,345.
+
+## D3 error types
+
+This unit adds `Action`, `DenyReason`, `AccessDenied`, `RootUnavailable`, `ServiceError` and `RootStoreError`
+(`policy_service.rs`), `AbsenceUnverified` (`absence_classifier.rs`), `DiscussionRefusal` (`discussion_writer.rs`),
+`RootLossCandidate` (`root_loss_classifier.rs`) and `RowReadError` (`discussion/discussion_rows.rs`). It also re-types
+`DiscussionStore`, `DiscussionIndex::publish`, `DiscussionRows`, `DiscussionRowWriter`, `PageAttachment::rows` and
+`AdminFacade`.
+
+No Kotlin test has one of these types as its subject alone, so no Kotlin test is ported here. The rows below are the
+tests whose assertion is on one of these types: a thrown `AccessDenied`, `AbsenceUnverified` or `RootUnavailable`, a
+`DenyReason`, an audit `action` string (an `Action` name), or the `absence_unverified` wire code. Each is deferred to the
+unit that owns its subject. They were found by `rg` over both test trees for `shouldThrow`, `assertFailsWith`,
+`shouldBeInstanceOf` and `is` on the three exception types, `DenyReason.`, and `action shouldBe`, then paired with their
+test names mechanically.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| domain/service/PolicyServiceTest.kt | the full role x action matrix for a Human subject | deferred | asserts `AccessDenied` from `checkEdit`, `checkCreate` and `checkManage`. Needs `PolicyService`, not ported |
+| domain/service/PolicyServiceTest.kt | anonymous and an unknown identity (no subject_role row) deny everything | deferred | asserts `AccessDenied` from `checkRead`, `checkEdit` and `checkManage`. Needs `PolicyService` |
+| domain/service/PolicyServiceTest.kt | an Agent's mode maps onto the role axis: READ_ONLY -> VIEWER, PROPOSE/COMMIT -> EDITOR | deferred | asserts `AccessDenied` for agent modes. Needs `PolicyService` and `ApiTokenService`'s repository |
+| domain/service/PolicyServiceTest.kt | checkEdit returns a grant on allow and audits exactly one 'allowed' row; checkRead audits nothing | deferred | asserts the audit row's `action` is `EDIT`, the `Action::Edit` name. Needs `PolicyService` and the audit repository |
+| domain/service/PolicyServiceTest.kt | a denied mutating check audits exactly one 'denied' row before throwing | deferred | asserts `AccessDenied` after the denied row. Needs `PolicyService` and the audit repository |
+| domain/service/PolicyServiceTest.kt | non-escalation: a 'role: admin' claim has ZERO effect: privilege is only the subject_role row | deferred | asserts `AccessDenied` from `checkManage`. Needs `PolicyService` |
+| domain/service/CheckApproveMatrixTest.kt | ADMIN gets an ApproveGrant and the audit row is action=APPROVE decision=allowed | deferred | asserts the audit `action` `APPROVE`. Needs `PolicyService` |
+| domain/service/CheckApproveMatrixTest.kt | VIEWER, EDITOR, every agent mode, and Anonymous are DENIED: the deny row is written BEFORE the throw | deferred | asserts `AccessDenied` from `checkApprove`. Needs `PolicyService` |
+| domain/service/DiscussionPolicyTest.kt | viewer ownership allows only matching mutations and records one decision | deferred | asserts `AccessDenied` from `checkDiscussion`. Needs `PolicyService` |
+| domain/service/DiscussionPolicyTest.kt | human discussion matrix keeps edits author-owned and viewer status starter-owned | deferred | asserts `AccessDenied` from `checkDiscussion`. Needs `PolicyService` |
+| domain/service/DiscussionPolicyTest.kt | agent mode remains live and separate from the human DISCUSS role | deferred | asserts `AccessDenied` from `checkDiscussion` and `checkDiscussionRead`. Needs `PolicyService` |
+| domain/service/DiscussionPolicyTest.kt | off-mode agents still require live tokens and discussion mode capability | deferred | asserts `AccessDenied` from `checkDiscussion` and `checkDiscussionRead`. Needs `PolicyService` |
+| domain/service/DiscussionPolicyTest.kt | configured disable precedes mode role and ownership for every known-root write | deferred | asserts `AccessDenied.reason` `DISCUSSIONS_DISABLED` and `POLICY`, and `checkDiscussionRead` returning `DISCUSSIONS_DISABLED`, `ROOT_NOT_EDITABLE` and `DISCUSSIONS_UNSUPPORTED`. Needs `PolicyService` |
+| domain/service/DiscussionPolicyTest.kt | null-root missing facts preserve caller permissions without consulting topology | deferred | asserts `AccessDenied` and a `checkDiscussionRead` of `DISCUSSIONS_DISABLED`. Needs `PolicyService` and `RootRegistry` |
+| nativeTest/frameworks/ktor/ProposalDtoNativeTest.kt | checkApprove enforced deny+allow holds natively | deferred | asserts `AccessDenied` from `checkApprove` under the image. Needs `PolicyService` |
+| frameworks/koin/DiscussionConfigWiringTest.kt | production policy and facade honor disabled detail and PURGE with an enabled sibling | deferred | asserts `AccessDenied.reason` `DISCUSSIONS_DISABLED`. Needs the Koin module and `ConfigLoader` |
+| frameworks/ktor/FacadeGuardTest.kt | save(editor) mints the grant and writes; save(viewer) throws and never reaches the mutator | deferred | asserts `AccessDenied` from the mutating facade. Needs `GuardedMutatingFacade` |
+| frameworks/ktor/FacadeGuardTest.kt | a denied save audits exactly one denied-EDIT row (the audited edit-check precedes any read) | deferred | asserts `AccessDenied` and the audit `action` `EDIT`. Needs `GuardedMutatingFacade` |
+| frameworks/ktor/FacadeGuardTest.kt | rescan is manage-gated: viewer denied, admin reaches the rebuild | deferred | asserts `AccessDenied` from `rescan`. Needs `GuardedMutatingFacade` |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | preview checks read-only topology before page or discussion I O without an audit | deferred | asserts `AccessDenied.reason` `ROOT_NOT_EDITABLE`. Needs `GuardedDiscussionFacade` |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | enforced anonymous receives one denied audit before a target refusal | deferred | asserts `AccessDenied.reason` `POLICY`. Needs `GuardedDiscussionFacade` |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | availability is checked after the bare decision on uncertain claimants | deferred | asserts `RootUnavailable.root`. Needs `GuardedDiscussionFacade` |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | a pinned failed row retains its root and a purge may use the raw writer | deferred | asserts the audit `action` `PURGE`. Needs `GuardedDiscussionFacade` |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | read-only and object topology deny before an unavailable root or store lookup | deferred | asserts `AccessDenied.reason` `ROOT_NOT_EDITABLE` and `DISCUSSIONS_UNSUPPORTED`. Needs `GuardedDiscussionFacade` |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | disabled pins deny every write and preview before claims author or bytes | deferred | asserts `AccessDenied.reason` `DISCUSSIONS_DISABLED`. Needs `GuardedDiscussionFacade` |
+| frameworks/ktor/ProposalAuthzRouteTest.kt | enforced: a DENIED propose does NO author resolution before the deny is audited+thrown (check-first) | deferred | asserts `AccessDenied`. Needs `GuardedProposalFacade` and the REST harness |
+| frameworks/ktor/DiscussionRoutesTest.kt | comment $action uses the path comment id despite a valid query id | deferred | asserts the audit `action` `PURGE` or `DISCUSS`. Needs the discussion routes and the REST harness |
+| frameworks/ktor/DiscussionRoutesTest.kt | enforced role and agent decisions use one rooted audit row and preserve denied files | deferred | asserts the audit `action` `PURGE` or `DISCUSS`. Needs the discussion routes and the REST harness |
+| frameworks/ktor/DiscussionRoutesTest.kt | off mode permits anonymous purge but still restricts agents | deferred | asserts the audit `action` `PURGE`. Needs the discussion routes and the REST harness |
+| frameworks/ktor/WriteAuthzOrderAndAuditOnceTest.kt | audits-exactly-once: a degrading agent PUT records ONE allowed EDIT row (the inner propose's), never a second EDIT@page row | deferred | asserts the audit `action` `EDIT`. Needs `GuardedMutatingFacade` and the REST harness |
+| domain/service/AbsenceClassifierTest.kt | adopt ABORTS on an unverified absence - it writes ids into the operator's own files, and it will not guess | deferred | asserts `AbsenceUnverified` from `AdoptionPass`. Needs `AdoptionPass` and `AbsenceClassifier` |
+| domain/service/GitAbsenceConvergenceTest.kt | a deletion without an ancestral checkpoint or epoch remains limbo after re-inclusion | deferred | asserts `AbsenceUnverified` from `AbsenceClassifier.requireVerifiedAbsence` after a rebuild. Needs `AbsenceClassifier`, `IndexBuilder` and the harness |
+| domain/service/ProposalServiceTest.kt | rebase against an UNVERIFIED absence throws 503 - it does NOT stamp the row terminally rebase_target_gone | deferred | asserts `AbsenceUnverified` from `rebase`. Needs `ProposalService` |
+| domain/service/ProposalServiceTest.kt | proposeEdit against an UNVERIFIED absence throws 503 - never StaleBase ('your base moved' is a lie here) | deferred | asserts `AbsenceUnverified` from `proposeEdit`. Needs `ProposalService` |
+| frameworks/ktor/AbsenceUnverifiedWireTest.kt | a read for an indexed page whose bytes are unavailable is 503 absence_unverified, NEVER 404 | deferred | asserts the `absence_unverified` code and `Retry-After: 30`. Needs the REST funnel and harness |
+| frameworks/ktor/AbsenceUnverifiedWireTest.kt | absence_unverified is NOT root_unavailable - two 503s, two facts, two remedies | deferred | asserts the `absence_unverified` code beside `root_unavailable` and `Retry-After: 300`. Needs the REST funnel and harness |
+| frameworks/ktor/AbsenceUnverifiedWireTest.kt | the permalink of a limbo page is 503, not the 404 that tells an agent its citation was never real | deferred | asserts the `absence_unverified` code on the permalink. Needs the permalink route |
+| frameworks/filesystem/LocalDiscussionStoreTest.kt | a vanished root throws root unavailable | deferred | asserts `RootUnavailable` from `visit`. Needs `LocalDiscussionStore` |
+| frameworks/filesystem/LocalDiscussionStoreTest.kt | a root lost mid read throws root unavailable | deferred | asserts `RootUnavailable` from `read`. Needs `LocalDiscussionStore` |
+| frameworks/filesystem/LocalDiscussionStoreTest.kt | a root lost mid replace throws root unavailable | deferred | asserts `RootUnavailable` from `replace`. Needs `LocalDiscussionStore` |
+| frameworks/discussion/DiscussionBootTest.kt | an unavailable root at boot is unsynced and never an empty listing | deferred | asserts `RootUnavailable` from `DiscussionReads`. Needs `DiscussionBoot` and `DiscussionReads` |
+| frameworks/discussion/DiscussionBootTest.kt | a root found corpus missing after boot never serves an empty listing | deferred | asserts `RootUnavailable` from `DiscussionReads`. Needs `DiscussionBoot` and `DiscussionReads` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a tree replaced by a blank directory at runtime is root unavailable | deferred | asserts `RootUnavailable` from `visit`. Needs `LocalDiscussionStore` and the discussion world |
+| frameworks/ktor/GuardedApplicationFactoryTest.kt | a known page refuses after the supplied root becomes unavailable | deferred | asserts `RootUnavailable` from a guarded read. Needs the guarded application factory |
+| domain/service/AdoptionPassTest.kt | a root that vanishes BETWEEN the plan and the write aborts the run: no file mutated, no partial binding | deferred | asserts `RootUnavailable` from `apply`. Needs `AdoptionPass` and `LocalContentStore` |
+| domain/service/AdoptionPassTest.kt | a root that vanishes DURING the write loop aborts - it is never RESURRECTED as a partial skeleton tree | deferred | asserts `RootUnavailable` from `run`. Needs `AdoptionPass` and `LocalContentStore` |
+| domain/service/DiscussionUnsyncedTest.kt | a root lost mid read propagates | deferred | asserts `RootUnavailable` from `detail`. Needs `DiscussionReads` |
+| domain/service/DiscussionUnsyncedTest.kt | an unavailable root returns unknown facts and refuses lists | deferred | asserts `RootUnavailable` from `rootDiscussions` and `detail`. Needs `DiscussionReads` |
+| domain/service/DiscussionWriterTest.kt | page absence is classified | deferred | asserts `RootUnavailable` from `write`. Needs `DiscussionWriter` |
+| domain/service/DiscussionWriterTest.kt | a root lost during a committed purge discard publishes failure and propagates | deferred | asserts `RootUnavailable`. Needs `DiscussionWriter` |
+| domain/service/DiscussionWriterTest.kt | a root lost during undo publishes failure and propagates | deferred | asserts `RootUnavailable`. Needs `DiscussionWriter` |
+| domain/service/DiscussionWriterTest.kt | a root lost during the publish reread publishes failure and propagates | deferred | asserts `RootUnavailable`. Needs `DiscussionWriter` |
+| domain/service/DiscussionWriterTest.kt | the writer maps every store and page arm | deferred | asserts `RootUnavailable` among other arms. Needs `DiscussionWriter` |
+| nativeTest/frameworks/filesystem/LocalContentStoreRootLossNativeTest.kt | CAS Deleted on a gone root is RootUnavailable - NEVER 409 page_deleted | deferred | asserts `RootUnavailable` from `compareAndSwapWrite`. Needs `LocalContentStore` |
+| nativeTest/frameworks/filesystem/LocalContentStoreRootLossNativeTest.kt | CAS Unreadable on a gone root is RootUnavailable - NEVER 503 content_unreadable | deferred | asserts `RootUnavailable` from `compareAndSwapWrite`. Needs `LocalContentStore` |
+| nativeTest/frameworks/filesystem/LocalContentStoreRootLossNativeTest.kt | a CLEANUP throw on a GONE root is classified - the classifier sits at the frame's EXIT, not at its outcomes | deferred | asserts `RootUnavailable` from `compareAndSwapWrite`. Needs `LocalContentStore` |
+| nativeTest/frameworks/filesystem/LocalContentStoreRootLossNativeTest.kt | createExclusive into a gone root is RootUnavailable, and the root is NOT recreated | deferred | asserts `RootUnavailable` from `createExclusive`. Needs `LocalContentStore` |
+| nativeTest/frameworks/filesystem/LocalContentStoreRootLossNativeTest.kt | writeAssetExclusive into a gone root is RootUnavailable - NEVER 404 PageMissing | deferred | asserts `RootUnavailable` from `writeAssetExclusive`. Needs `LocalContentStore` |
+| nativeTest/frameworks/filesystem/LocalContentStoreRootLossNativeTest.kt | a write into an UNMOUNTED root is refused - the page is never written to the mount point underneath | deferred | asserts `RootUnavailable` from `createExclusive`. Needs `LocalContentStore` |
+| nativeTest/frameworks/filesystem/LocalDiscussionStoreNativeTest.kt | vanishedRootThrowsRootUnavailable | deferred | asserts the failure `is RootUnavailable`. Needs `LocalDiscussionStore` |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-declaration inventory | not applicable | `EXPECTED_SERVICE_DECLARATIONS` also names `AbsenceUnverified`, `DiscussionRefusal`, `Action`, `AccessDenied`, `DenyReason` and `RootUnavailable` (:4492, :4543, :4585, :4588, :4589). Checks the Kotlin source tree, not behavior |
+
+Left out, read and judged to need no row:
+
+- Fakes that throw `RootUnavailable` to drive another subject: `DiscussionWriterTest.kt` (`throwOn`), `AnchorPrecomputeTest.kt:287`,
+  `DiscussionUnsyncedTest.kt:360`, `DiscussionReparseInterleavingTest.kt:410` and `MarkdownRouteTest.kt:200`.
+- `DiscussionWriteOutcome.Refused` assertions in `DiscussionWriterTest.kt`: their subject is `DiscussionWriter`, and
+  `DiscussionRefusal` only carries its status and code.
+- Tests that assert the wire codes `root_unavailable`, `absence_unverified`, `root_not_editable`, `discussions_disabled`
+  or `discussions_unsupported`: their subject is the edge funnel's mapping, or `DiscussionWriter`'s refusal codes. Found
+  by `rg -c` over both test trees: `frameworks/ktor/RootPolicyAuthzMatrixTest.kt`, `MultiRootRuntimeTest.kt`,
+  `AssetUploadRouteTest.kt`, `DiscussionRoutesTest.kt`, `RootedPermalinkMatrixTest.kt`, `WriteRouteTest.kt`,
+  `ObjectHybridRouteParityTest.kt`, `RootPinRestTest.kt`, `ProposalRouteTest.kt`, `WriteGoldenTest.kt`,
+  `routes/ProposeCommandParserTest.kt`, `frameworks/mcp/McpAvailabilityResultTest.kt`, `McpDiscussionTest.kt`,
+  `McpServerEnforcedTest.kt`, `McpRootPinTest.kt`, the harness `McpHarness.kt`, `ServerRunTest.kt`,
+  `acceptance/ForeverApiGoldenSuite.kt`, `domain/service/DiscussionWriterTest.kt` (the `absence_unverified` refusal
+  code), `nativeTest/PendingLaunchLifecycleLauncher.kt`, and the name of a `LocalContentStoreRootLossNativeTest.kt` test
+  already in a row above. `AbsenceUnverifiedWireTest.kt`'s other four tests (an honest 404, a retired 410, the
+  self-heal, which asserts only the 503 status, and `/healthz`) are left out for the same reason. The 401 `unauthorized`
+  and 403 `forbidden` assertions across the route and MCP suites follow the same rule; they are too many to list and
+  were not enumerated.
+- `frameworks/sqldelight/SqlDelightAuditRepositoryTest.kt:43` round-trips the string `EDIT` through the audit table; no
+  `Action` is involved.
+- `RootDeleteAuthorityTest.kt`, `DiscussionWatcherTest.kt`, `ObjectContentStoreQ8Test.kt`, `EnrolledRootNativeTest.kt`,
+  `LocalContentStoreRootLossNativeTest.kt:110` and `:216`, and `S3ObjectClientTest.kt` name the JDK's
+  `AccessDeniedException` or S3's `AccessDenied` code, not this type.
+
+Rust-only tests in this unit (no Kotlin counterpart). The expected messages come from the Kotlin templates named in each
+test's comment. Validation checked them on the JVM (GraalVM 25.3.4.1, kotlin-stdlib 2.4.20) against compiled classes
+whose `domain/` and `DiscussionReadRefused.kt` sources are identical to this tree's. It compared the `message` of
+`AccessDenied` (Human, Agent and Anonymous principals, and the defaulted `reason`), `RootUnavailable` (all five
+`UnavailableCause` names), `AbsenceUnverified` (both constructors) and `DiscussionReadRefused`, and the `Action` and
+`DenyReason` names, byte for byte with each test literal and each Rust `Display` template: 0 mismatches. Each test was
+seen to fail under a mutation of the line it guards:
+
+- `policy_service::tests::action_and_deny_reason_names_are_the_kotlin_enum_names`
+- `policy_service::tests::the_access_denied_message_names_the_principal_kind_and_the_reason`
+- `policy_service::tests::the_root_unavailable_message_names_the_root_and_the_cause`
+- `policy_service::tests::access_denied_lifts_to_denied`
+- `policy_service::tests::root_unavailable_lifts_to_root_unavailable`
+- `policy_service::tests::absence_unverified_lifts_to_absence_unverified`
+- `policy_service::tests::ambiguous_page_id_lifts_to_ambiguous_page_id`
+- `policy_service::tests::discussion_read_failed_lifts_to_discussion_read_failed`
+- `policy_service::tests::a_refused_discussion_displays_its_code`
+- `policy_service::tests::a_store_unavailable_lifts_through_question_mark_to_root_unavailable`: covers both
+  `From<RootUnavailable> for RootStoreError` and the `Unavailable` arm of `From<RootStoreError> for ServiceError`
+- `policy_service::tests::an_internal_history_failure_keeps_the_adapter_error_on_the_source_chain`: the git adapter's
+  error, kept as a `HistoryCommandException` source, is still found by walking `source()` from the `ServiceError`
+- `policy_service::tests::every_other_port_failure_is_internal_with_its_text_kept`: `RootStoreError::Io` and `Other`,
+  `StoreError`, `HistoryError`, `DiscussionPersistenceFailure` and `RowReadError` all become `Internal`
+- `absence_classifier::tests::the_message_names_the_subject_and_the_root`
+- `absence_classifier::tests::a_rooted_path_gives_its_root_and_its_tree_path`
+- `root_loss_classifier::tests::a_root_store_failure_is_a_candidate_only_when_it_is_io`
+- `root_loss_classifier::tests::a_history_failure_is_a_candidate_when_it_is_a_command_failure_or_io`
+- `discussion_rows::tests::a_persistence_failure_converts_to_the_persistence_variant_and_keeps_its_cause`
+
+Re-typed tests, same names and assertions: `discussion_rows::tests::writing_returns_the_body_result_and_try_writing_skips_a_busy_lock`
+now uses `RowReadError` as the caller error (its `Decode` variant displays `body failure`) and `DiscussionPersistenceFailure`
+for the skipped write. `page_attachment::tests::a_store_failure_reaches_the_caller_as_err`'s fake returns
+`RowReadError::Decode("EIO")`, the variant whose text is its cause, so the `EIO` assertion stands.

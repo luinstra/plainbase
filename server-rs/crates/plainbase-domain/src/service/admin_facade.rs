@@ -3,9 +3,8 @@
 use std::fmt;
 
 use crate::principal::Principal;
-use crate::repository::{
-    AgentMode, ApiTokenMeta, AuditEntry, Role, StoreError, SubjectRoleRow, UserMeta,
-};
+use crate::repository::{AgentMode, ApiTokenMeta, AuditEntry, Role, SubjectRoleRow, UserMeta};
+use crate::service::ServiceError;
 
 /// The guarded ADMIN-management surface, the choke point for admin reads and mutators. Every method takes a
 /// [`Principal`] and runs the manage check FIRST (it mints a grant, records the pre-effect audit row, and refuses on
@@ -13,9 +12,8 @@ use crate::repository::{
 /// session repository: it reaches a mutator only through this facade. The implementation holds those raw dependencies
 /// as private fields and maps the refusal to 401 or 403 at the route.
 ///
-/// hazard 11: Kotlin throws `AccessDenied` from the manage check. That type belongs to `PolicyService`, which is not
-/// ported yet, so every method returns `Result<_, StoreError>` for now. The error type widens to carry the refusal
-/// once `PolicyService` is ported. In Kotlin, `guarded` (RouteSupport.kt:375-400) contains it as 401 or 403.
+/// hazard 11: Kotlin throws `AccessDenied` from the manage check, here `ServiceError::Denied`, which `guarded`
+/// (RouteSupport.kt:375-400) contains as 401 or 403. A store failure is `ServiceError::Internal`, the catch-all 500.
 pub trait AdminFacade: Send + Sync {
     /// Creates a user with `role` and mints a one-time reset token that the admin conveys out of band (no password in
     /// the create). Returns [`CreateUserOutcome::UsernameExists`] if the handle is taken, else
@@ -26,23 +24,23 @@ pub trait AdminFacade: Send + Sync {
         username: &str,
         display_name: Option<&str>,
         role: Role,
-    ) -> Result<CreateUserOutcome, StoreError>;
+    ) -> Result<CreateUserOutcome, ServiceError>;
 
     /// The user list: metadata only ([`UserMeta`]), no secret.
-    fn list_users(&self, principal: &Principal) -> Result<Vec<UserMeta>, StoreError>;
+    fn list_users(&self, principal: &Principal) -> Result<Vec<UserMeta>, ServiceError>;
 
     /// Soft-locks a user. Their sessions are revoked so the lock takes effect at once. `false` means an unknown id.
-    fn disable_user(&self, principal: &Principal, user_id: &str) -> Result<bool, StoreError>;
+    fn disable_user(&self, principal: &Principal, user_id: &str) -> Result<bool, ServiceError>;
 
     /// Admin-issues a reset token for `user_id`, revoking the user's sessions on issue. `None` means an unknown id.
     fn reset_user(
         &self,
         principal: &Principal,
         user_id: &str,
-    ) -> Result<Option<String>, StoreError>;
+    ) -> Result<Option<String>, ServiceError>;
 
     /// Revokes ALL of a target user's sessions (the admin-revoke hook).
-    fn revoke_sessions(&self, principal: &Principal, user_id: &str) -> Result<(), StoreError>;
+    fn revoke_sessions(&self, principal: &Principal, user_id: &str) -> Result<(), ServiceError>;
 
     /// Grants or regrants `role` to the `(issuer, external_id)` identity, through the same upsert path the CLI uses.
     fn grant_role(
@@ -51,10 +49,10 @@ pub trait AdminFacade: Send + Sync {
         issuer: &str,
         external_id: &str,
         role: Role,
-    ) -> Result<(), StoreError>;
+    ) -> Result<(), ServiceError>;
 
     /// Every API token's metadata. No secret hash and no plaintext (the list discipline). Independent of the mode.
-    fn list_tokens(&self, principal: &Principal) -> Result<Vec<ApiTokenMeta>, StoreError>;
+    fn list_tokens(&self, principal: &Principal) -> Result<Vec<ApiTokenMeta>, ServiceError>;
 
     /// Mints a new agent token. The plaintext rides [`CreatedApiToken`] ONCE and is never re-derivable.
     fn mint_token(
@@ -62,20 +60,20 @@ pub trait AdminFacade: Send + Sync {
         principal: &Principal,
         label: &str,
         mode: AgentMode,
-    ) -> Result<CreatedApiToken, StoreError>;
+    ) -> Result<CreatedApiToken, ServiceError>;
 
     /// Revokes a token by its public id. Idempotent: a no-op for an unknown or already-revoked id.
-    fn revoke_token(&self, principal: &Principal, id: &str) -> Result<(), StoreError>;
+    fn revoke_token(&self, principal: &Principal, id: &str) -> Result<(), ServiceError>;
 
     /// The most recent `limit` authorization decisions, newest first (the audit-view read).
     fn recent_audit(
         &self,
         principal: &Principal,
         limit: i32,
-    ) -> Result<Vec<AuditEntry>, StoreError>;
+    ) -> Result<Vec<AuditEntry>, ServiceError>;
 
     /// Every subject's role row (the role-list surface).
-    fn list_roles(&self, principal: &Principal) -> Result<Vec<SubjectRoleRow>, StoreError>;
+    fn list_roles(&self, principal: &Principal) -> Result<Vec<SubjectRoleRow>, ServiceError>;
 }
 
 /// The outcome of [`AdminFacade::create_user`]. `Created::reset_token` is the one-time plaintext, returned ONCE.

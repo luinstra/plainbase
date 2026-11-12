@@ -1,8 +1,7 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/PageAttachment.kt`.
 
-use super::{DiscussionId, DiscussionRow, DiscussionRows};
+use super::{DiscussionId, DiscussionRow, DiscussionRows, RowReadError};
 use crate::page::{IndexedPage, PageIndex};
-use crate::repository::StoreError;
 use crate::root::{RootName, RootedPageId};
 
 /// Kotlin `PagedDiscussionRows`: one keyset page of rows, and the cursor to pass as `after` for the next page.
@@ -30,9 +29,10 @@ impl PageAttachment {
     // Were a caller to pass another value, its Kotlin catch-all (DiscussionReads.kt:169, AnchorPrecompute.kt:158) would
     // contain it, and a Rust caller must check the range itself.
     //
-    // hazard 11: a store failure from `on_page_raw` comes back as the `Err` Kotlin throws as DiscussionPersistenceFailure.
-    // Its callers contain it: DiscussionReads.kt:169 and AnchorPrecompute.kt:156 both enter the unsynced state through
-    // `sync.enter`, so the service ports must not `expect` it.
+    // hazard 11: a failure of `on_page_raw` comes back as the `Err` Kotlin throws. Its callers contain it, so the service
+    // ports must not `expect` it. DiscussionReads.kt:169 enters the unsynced state through `sync.enter` for either
+    // variant. AnchorPrecompute.kt:156 does so for `RowReadError::Persistence` only; a `Decode` failure falls to its
+    // retry at :158-159.
     pub fn rows(
         rows: &dyn DiscussionRows,
         root: &RootName,
@@ -40,7 +40,7 @@ impl PageAttachment {
         snapshot: &PageIndex,
         after: Option<&DiscussionId>,
         limit: i32,
-    ) -> Result<PagedDiscussionRows, StoreError> {
+    ) -> Result<PagedDiscussionRows, RowReadError> {
         assert!(
             (1..=Self::RAW_BATCH_SIZE).contains(&limit),
             "Failed requirement."
@@ -113,6 +113,7 @@ mod tests {
 
     use super::*;
     use crate::content::TreePath;
+    use crate::discussion::DiscussionPersistenceFailure;
     use crate::page::{Frontmatter, PageId, RootSection};
 
     /// Stands in for `JdbcDiscussionRows`: `on_page_raw` applies the filter, order and cursor of the SQL in
@@ -123,19 +124,29 @@ mod tests {
     }
 
     impl DiscussionRows for FakeRows {
-        fn write(&self, _: crate::discussion::RowWriterBody<'_>) -> Result<(), StoreError> {
+        fn write(
+            &self,
+            _: crate::discussion::RowWriterBody<'_>,
+        ) -> Result<(), DiscussionPersistenceFailure> {
             Ok(())
         }
 
-        fn try_write(&self, _: crate::discussion::RowWriterBody<'_>) -> Result<bool, StoreError> {
+        fn try_write(
+            &self,
+            _: crate::discussion::RowWriterBody<'_>,
+        ) -> Result<bool, DiscussionPersistenceFailure> {
             Ok(false)
         }
 
-        fn page_count(&self, _: &RootName, _: PageId) -> Result<i32, StoreError> {
+        fn page_count(&self, _: &RootName, _: PageId) -> Result<i32, DiscussionPersistenceFailure> {
             Ok(0)
         }
 
-        fn row(&self, _: &RootName, _: &DiscussionId) -> Result<Option<DiscussionRow>, StoreError> {
+        fn row(
+            &self,
+            _: &RootName,
+            _: &DiscussionId,
+        ) -> Result<Option<DiscussionRow>, RowReadError> {
             Ok(None)
         }
 
@@ -144,7 +155,7 @@ mod tests {
             _: &RootName,
             _: &DiscussionId,
             _: &crate::discussion::EntryName,
-        ) -> Result<Option<crate::discussion::EntryRow>, StoreError> {
+        ) -> Result<Option<crate::discussion::EntryRow>, RowReadError> {
             Ok(None)
         }
 
@@ -155,9 +166,10 @@ mod tests {
             path: &TreePath,
             after: Option<&DiscussionId>,
             limit: i32,
-        ) -> Result<Vec<DiscussionRow>, StoreError> {
+        ) -> Result<Vec<DiscussionRow>, RowReadError> {
             if self.fail {
-                return Err(StoreError::new("EIO"));
+                // `Decode` because it displays its cause, which the failure test asserts.
+                return Err(RowReadError::Decode("EIO".into()));
             }
             let mut matched: Vec<DiscussionRow> = self
                 .rows
@@ -180,7 +192,7 @@ mod tests {
             _: &RootName,
             _: Option<&DiscussionId>,
             _: i32,
-        ) -> Result<Vec<DiscussionId>, StoreError> {
+        ) -> Result<Vec<DiscussionId>, RowReadError> {
             Ok(Vec::new())
         }
 
@@ -189,7 +201,7 @@ mod tests {
             _: &RootName,
             _: Option<&DiscussionId>,
             _: i32,
-        ) -> Result<Vec<DiscussionRow>, StoreError> {
+        ) -> Result<Vec<DiscussionRow>, RowReadError> {
             Ok(Vec::new())
         }
 
@@ -197,7 +209,7 @@ mod tests {
             &self,
             _: &RootName,
             _: &DiscussionId,
-        ) -> Result<Option<crate::discussion::CachedMatch>, StoreError> {
+        ) -> Result<Option<crate::discussion::CachedMatch>, DiscussionPersistenceFailure> {
             Ok(None)
         }
     }

@@ -1,9 +1,10 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/DiscussionRows.kt`.
 
-use super::{AnchorMatch, DiscussionId, EntryName};
+use std::error::Error;
+
+use super::{AnchorMatch, DiscussionId, DiscussionPersistenceFailure, EntryName};
 use crate::content::TreePath;
 use crate::page::PageId;
-use crate::repository::StoreError;
 use crate::root::RootName;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -131,29 +132,43 @@ pub type RowWriterBody<'a> = Box<dyn FnOnce(&mut dyn DiscussionRowWriter) + 'a>;
 /// The derived discussions.db rows. Callers write through `writing` and `try_writing` on `dyn DiscussionRows`, which
 /// return the body's own result.
 ///
-/// The derived discussions.db reports its failures as `StoreError`, until decision D3 gives it its own error type.
+/// A SQL failure is a [`DiscussionPersistenceFailure`], including the `SQLException` guards on a bad stored page id,
+/// page path or entry name (JdbcDiscussionRows.kt:283, :284, :300). The five reads that decode a stored root name or
+/// discussion id (`row`, `entry`, `on_page_raw`, `ids`, `rows_after`) return [`RowReadError`], whose `Decode` variant
+/// is Kotlin's `IllegalArgumentException` from `RootName.require` or `DiscussionId.require` (JdbcDiscussionRows.kt:93,
+/// :278-279, :298-299), raised outside the SQL wrappers. Callers route the two apart.
 // hazard 11: Kotlin throws `DiscussionPersistenceFailure` for a SQL failure (DiscussionDb.kt:186-190). Callers contain
 // it: SyncedDiscussionIndex.kt:38-41 as `DiscussionReadFailed` after marking the root unsynced, DiscussionReads.kt:102-104
-// and :512-514 and AnchorMatches.kt:62-65 and :91-95 by marking the root unsynced, and DiscussionReparser.kt:39-40 and
-// :142-143 by rethrowing it out of the re-parse.
+// and :512-514 and AnchorMatches.kt:62-65 and :91-95 by marking the root unsynced, AnchorPrecompute.kt:156-157 by marking
+// the root unsynced, and DiscussionReparser.kt:39-40 and :142-143 by rethrowing it out of the re-parse. A decode failure
+// reaches each caller's broad catch instead: AnchorPrecompute.kt:158-159 retries, DiscussionReparser.kt:147-148 makes it
+// an outcome, and DiscussionReads marks the root unsynced.
 pub trait DiscussionRows: Send + Sync {
     /// Waits for the write lock, calls `body` once with the writer, then releases the lock. Kotlin's `writing` is the
     /// lock plus SQL-failure mapping, not a transaction: each writer method opens its own.
-    fn write(&self, body: RowWriterBody<'_>) -> Result<(), StoreError>;
+    fn write(&self, body: RowWriterBody<'_>) -> Result<(), DiscussionPersistenceFailure>;
 
     /// Like `write`, but returns `Ok(false)` without calling `body` when another writer holds the lock.
-    fn try_write(&self, body: RowWriterBody<'_>) -> Result<bool, StoreError>;
+    fn try_write(&self, body: RowWriterBody<'_>) -> Result<bool, DiscussionPersistenceFailure>;
 
-    fn page_count(&self, root: &RootName, page_id: PageId) -> Result<i32, StoreError>;
+    fn page_count(
+        &self,
+        root: &RootName,
+        page_id: PageId,
+    ) -> Result<i32, DiscussionPersistenceFailure>;
 
-    fn row(&self, root: &RootName, id: &DiscussionId) -> Result<Option<DiscussionRow>, StoreError>;
+    fn row(
+        &self,
+        root: &RootName,
+        id: &DiscussionId,
+    ) -> Result<Option<DiscussionRow>, RowReadError>;
 
     fn entry(
         &self,
         root: &RootName,
         id: &DiscussionId,
         name: &EntryName,
-    ) -> Result<Option<EntryRow>, StoreError>;
+    ) -> Result<Option<EntryRow>, RowReadError>;
 
     fn on_page_raw(
         &self,
@@ -162,30 +177,44 @@ pub trait DiscussionRows: Send + Sync {
         path: &TreePath,
         after: Option<&DiscussionId>,
         limit: i32,
-    ) -> Result<Vec<DiscussionRow>, StoreError>;
+    ) -> Result<Vec<DiscussionRow>, RowReadError>;
 
     fn ids(
         &self,
         root: &RootName,
         after: Option<&DiscussionId>,
         limit: i32,
-    ) -> Result<Vec<DiscussionId>, StoreError>;
+    ) -> Result<Vec<DiscussionId>, RowReadError>;
 
     fn rows_after(
         &self,
         root: &RootName,
         after: Option<&DiscussionId>,
         limit: i32,
-    ) -> Result<Vec<DiscussionRow>, StoreError>;
+    ) -> Result<Vec<DiscussionRow>, RowReadError>;
 
-    fn cached(&self, root: &RootName, id: &DiscussionId)
-    -> Result<Option<CachedMatch>, StoreError>;
+    fn cached(
+        &self,
+        root: &RootName,
+        id: &DiscussionId,
+    ) -> Result<Option<CachedMatch>, DiscussionPersistenceFailure>;
+}
+
+/// A failed decoding read of discussions.db: a SQL failure, or a stored root name or discussion id that no longer
+/// parses.
+#[derive(Debug, thiserror::Error)]
+pub enum RowReadError {
+    #[error(transparent)]
+    Persistence(#[from] DiscussionPersistenceFailure),
+    /// The `RootNameError` or `DiscussionIdError` from a stored value.
+    #[error(transparent)]
+    Decode(Box<dyn Error + Send + Sync>),
 }
 
 impl dyn DiscussionRows + '_ {
     /// Kotlin `writing`: runs `block` under the write lock and returns its result. A failure of the lock call itself
-    /// becomes `E` through `From<StoreError>`.
-    pub fn writing<T, E: From<StoreError>>(
+    /// becomes `E` through `From<DiscussionPersistenceFailure>`.
+    pub fn writing<T, E: From<DiscussionPersistenceFailure>>(
         &self,
         block: impl FnOnce(&mut dyn DiscussionRowWriter) -> Result<T, E>,
     ) -> Result<T, E> {
@@ -195,7 +224,7 @@ impl dyn DiscussionRows + '_ {
     }
 
     /// Kotlin `tryWriting`: `Ok(None)` without running `block` when another writer holds the lock.
-    pub fn try_writing<T, E: From<StoreError>>(
+    pub fn try_writing<T, E: From<DiscussionPersistenceFailure>>(
         &self,
         block: impl FnOnce(&mut dyn DiscussionRowWriter) -> Result<T, E>,
     ) -> Result<Option<T>, E> {
@@ -212,7 +241,7 @@ impl dyn DiscussionRows + '_ {
 /// The writes a `DiscussionRows` body may make. Handed out bound to the open write connection, so, as the
 /// repositories a unit of work hands out, it has no `Send + Sync` supertrait.
 pub trait DiscussionRowWriter {
-    fn truncate(&mut self) -> Result<(), StoreError>;
+    fn truncate(&mut self) -> Result<(), DiscussionPersistenceFailure>;
 
     /// Applies `update`. `stamp` is stored only when it is not racy.
     // hazard 11: Kotlin's JDBC writer throws IllegalStateException for `RowUpdate.Unknown` (JdbcDiscussionRows.kt:137).
@@ -225,7 +254,7 @@ pub trait DiscussionRowWriter {
         update: &RowUpdate,
         stamp: Option<&Stamp>,
         drop_match: bool,
-    ) -> Result<(), StoreError>;
+    ) -> Result<(), DiscussionPersistenceFailure>;
 
     fn store_match(
         &mut self,
@@ -234,7 +263,7 @@ pub trait DiscussionRowWriter {
         anchor_hash: &str,
         page_hash: &str,
         r#match: &AnchorMatch,
-    ) -> Result<(), StoreError>;
+    ) -> Result<(), DiscussionPersistenceFailure>;
 }
 
 #[cfg(test)]
@@ -257,7 +286,7 @@ mod tests {
     }
 
     impl DiscussionRowWriter for Recorded {
-        fn truncate(&mut self) -> Result<(), StoreError> {
+        fn truncate(&mut self) -> Result<(), DiscussionPersistenceFailure> {
             self.truncated += 1;
             Ok(())
         }
@@ -269,7 +298,7 @@ mod tests {
             _: &RowUpdate,
             _: Option<&Stamp>,
             _: bool,
-        ) -> Result<(), StoreError> {
+        ) -> Result<(), DiscussionPersistenceFailure> {
             Ok(())
         }
 
@@ -280,7 +309,7 @@ mod tests {
             _: &str,
             _: &str,
             _: &AnchorMatch,
-        ) -> Result<(), StoreError> {
+        ) -> Result<(), DiscussionPersistenceFailure> {
             Ok(())
         }
     }
@@ -292,12 +321,12 @@ mod tests {
     }
 
     impl DiscussionRows for LockedRows {
-        fn write(&self, body: RowWriterBody<'_>) -> Result<(), StoreError> {
+        fn write(&self, body: RowWriterBody<'_>) -> Result<(), DiscussionPersistenceFailure> {
             body(&mut *self.writer.lock().unwrap());
             Ok(())
         }
 
-        fn try_write(&self, body: RowWriterBody<'_>) -> Result<bool, StoreError> {
+        fn try_write(&self, body: RowWriterBody<'_>) -> Result<bool, DiscussionPersistenceFailure> {
             if self.busy {
                 return Ok(false);
             }
@@ -305,11 +334,15 @@ mod tests {
             Ok(true)
         }
 
-        fn page_count(&self, _: &RootName, _: PageId) -> Result<i32, StoreError> {
+        fn page_count(&self, _: &RootName, _: PageId) -> Result<i32, DiscussionPersistenceFailure> {
             Ok(0)
         }
 
-        fn row(&self, _: &RootName, _: &DiscussionId) -> Result<Option<DiscussionRow>, StoreError> {
+        fn row(
+            &self,
+            _: &RootName,
+            _: &DiscussionId,
+        ) -> Result<Option<DiscussionRow>, RowReadError> {
             Ok(None)
         }
 
@@ -318,7 +351,7 @@ mod tests {
             _: &RootName,
             _: &DiscussionId,
             _: &EntryName,
-        ) -> Result<Option<EntryRow>, StoreError> {
+        ) -> Result<Option<EntryRow>, RowReadError> {
             Ok(None)
         }
 
@@ -329,7 +362,7 @@ mod tests {
             _: &TreePath,
             _: Option<&DiscussionId>,
             _: i32,
-        ) -> Result<Vec<DiscussionRow>, StoreError> {
+        ) -> Result<Vec<DiscussionRow>, RowReadError> {
             Ok(Vec::new())
         }
 
@@ -338,7 +371,7 @@ mod tests {
             _: &RootName,
             _: Option<&DiscussionId>,
             _: i32,
-        ) -> Result<Vec<DiscussionId>, StoreError> {
+        ) -> Result<Vec<DiscussionId>, RowReadError> {
             Ok(Vec::new())
         }
 
@@ -347,7 +380,7 @@ mod tests {
             _: &RootName,
             _: Option<&DiscussionId>,
             _: i32,
-        ) -> Result<Vec<DiscussionRow>, StoreError> {
+        ) -> Result<Vec<DiscussionRow>, RowReadError> {
             Ok(Vec::new())
         }
 
@@ -355,7 +388,7 @@ mod tests {
             &self,
             _: &RootName,
             _: &DiscussionId,
-        ) -> Result<Option<CachedMatch>, StoreError> {
+        ) -> Result<Option<CachedMatch>, DiscussionPersistenceFailure> {
             Ok(None)
         }
     }
@@ -368,17 +401,19 @@ mod tests {
             busy: false,
         };
         let rows: &dyn DiscussionRows = &free;
-        let written: Result<usize, StoreError> = rows.writing(|writer| {
+        // `RowReadError` stands for any caller error that a persistence failure converts into.
+        let written: Result<usize, RowReadError> = rows.writing(|writer| {
             writer.truncate()?;
             Ok(7)
         });
         assert_eq!(written.unwrap(), 7);
-        let tried: Result<Option<&str>, StoreError> = rows.try_writing(|writer| {
+        let tried: Result<Option<&str>, RowReadError> = rows.try_writing(|writer| {
             writer.truncate()?;
             Ok("ran")
         });
         assert_eq!(tried.unwrap(), Some("ran"));
-        let failed: Result<(), StoreError> = rows.writing(|_| Err(StoreError::new("body failure")));
+        let failed: Result<(), RowReadError> =
+            rows.writing(|_| Err(RowReadError::Decode("body failure".into())));
         assert_eq!(failed.unwrap_err().to_string(), "body failure");
         assert_eq!(free.writer.lock().unwrap().truncated, 2);
 
@@ -387,9 +422,23 @@ mod tests {
             busy: true,
         };
         let rows: &dyn DiscussionRows = &held;
-        let skipped: Result<Option<()>, StoreError> = rows.try_writing(|writer| writer.truncate());
+        let skipped: Result<Option<()>, DiscussionPersistenceFailure> =
+            rows.try_writing(|writer| writer.truncate());
         assert_eq!(skipped.unwrap(), None);
         assert_eq!(held.writer.lock().unwrap().truncated, 0);
+    }
+
+    // Not in the Kotlin suite.
+    #[test]
+    fn a_persistence_failure_converts_to_the_persistence_variant_and_keeps_its_cause() {
+        let failure = DiscussionPersistenceFailure::new(std::io::Error::other("disk I/O error"));
+        let read = RowReadError::from(failure);
+        assert!(matches!(read, RowReadError::Persistence(_)));
+        assert_eq!(read.to_string(), "discussion persistence failed");
+        assert_eq!(
+            read.source().map(ToString::to_string).as_deref(),
+            Some("disk I/O error")
+        );
     }
 
     // Not in the Kotlin suite.
