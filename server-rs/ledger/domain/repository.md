@@ -99,3 +99,138 @@ units and are not rows here.
 - nativeTest (the native tier is dropped; scenarios move with their units): ServerLifecycleLauncher,
   frameworks/cli/MintTokenCommandNativeTest, frameworks/ktor/AgentDirectCommitNativeTest, BearerExtractionTest,
   NativeRestWiring, ProposalDtoNativeTest, TokenAntiEnumerationTest.
+
+## DirtyPage, Proposal, Retirement, RootTopology and UrlAlias repositories
+
+Kotlin tests for the types declared in `DirtyPageRepository.kt`, `ProposalRepository.kt`, `RetirementRepository.kt`,
+`RootTopologyRepository.kt` and `UrlAliasRepository.kt`. Same conventions as above. No Kotlin test exercises these
+files alone: every one below asserts a port contract through the SQLDelight adapter, so none is ported here. The Rust
+files carry Rust-only tests for the stored enum names (`dirty_page_repository::tests`, `proposal_repository::tests`)
+and for the two null objects (`retirement_repository::tests::no_retirements_retires_nothing_and_mints_nothing`,
+`root_topology_repository::tests::no_topology_records_nothing_and_never_trusts`); they have no Kotlin counterpart.
+
+Found by `rg -l` under `server/src/test` and `server/src/nativeTest` for the five port names, their row and enum types,
+`NoRetirements`, `NoTopology`, and every port method name (`applyProofs`, `observeBinding`, `dropShadowed`,
+`claimApplying`, `markApplied`, `rebaseToPending`, `isDirty`, `gitHead`, and the rest).
+
+### Adapter tests (the store crate's real-SQLite suite)
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/sqldelight/SqlDelightDirtyPageRepositoryTest.kt | mark/all/get round-trip the root | deferred | Needs the rusqlite `DirtyPageRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightDirtyPageRepositoryTest.kt | get/clear are root-scoped: the same id under another root is a different journal key | deferred | Needs the rusqlite `DirtyPageRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightDirtyPageRepositoryTest.kt | isDirty is root-scoped: the same relative path under another root does not match | deferred | Needs the rusqlite `DirtyPageRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightRootTopologyRepositoryTest.kt | malformed, future-version, and invalid-binding snapshots all fail closed and can never earn trust | deferred | Needs the rusqlite `RootTopologyRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightRootTopologyRepositoryTest.kt | the ERROR level does not change what observeBinding RETURNS: Unreadable whether the level is off or on | deferred | Needs the rusqlite `RootTopologyRepository` adapter (plainbase-store) and a tracing capture |
+| frameworks/sqldelight/SqlDelightRootTopologyRepositoryTest.kt | a manifest from the previous binding cannot promote the currently configured binding | deferred | Needs the rusqlite `RootTopologyRepository` adapter (plainbase-store) and `BindingLatch` (domain/root) |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | register/find round-trip and aliases() | deferred | Needs the rusqlite `UrlAliasRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | a cross-root target round-trips its OWN root, not the alias path's root (C2) | deferred | Needs the rusqlite `UrlAliasRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | chain-collapse on write: after two moves both old paths point at the page id, one hop each | deferred | Needs the rusqlite `UrlAliasRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | re-registering a path re-points it (one row per rooted path) | deferred | Needs the rusqlite `UrlAliasRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | re-pointing an alias to a target in a DIFFERENT root carries the new target_root (FIX BLOCKING 1) | deferred | Needs the rusqlite `UrlAliasRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | the same alias path in two roots is two independent rows (per-root URL space, C2) | deferred | Needs the rusqlite `UrlAliasRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | canonical-shadow drop: the shadowed alias is removed and recorded as a redirect_conflict issue | deferred | Needs the rusqlite `UrlAliasRepository` and `IdMapRepository` adapters (plainbase-store) |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | dropShadowed only drops its own root's row (a cross-root canonical never sheds another root's alias) | deferred | Needs the rusqlite `UrlAliasRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | dropShadowed is null when no alias claims the canonical path | deferred | Needs the rusqlite `UrlAliasRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | binary at rest: every stored url_alias.id is exactly 16 bytes (direct SQL, below the adapter) | deferred | Needs the rusqlite `UrlAliasRepository` adapter and raw SQL access (plainbase-store) |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | a fresh insert lands the current primary root='docs' (the domain row stays root-blind until C4) | deferred | Needs the rusqlite `ProposalRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | a stored proposal round-trips every column (proposed_content byte-identical) | deferred | Needs the rusqlite `ProposalRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | all() returns proposals newest-first, stable for same-millis inserts via the id DESC tie-break | deferred | Needs the rusqlite `ProposalRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | reject flips PENDING -> REJECTED once; a second reject of the now-terminal row returns false | deferred | Needs the rusqlite `ProposalRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | reconcileApplyingToPending returns an APPLYING row to PENDING and leaves terminal rows untouched | deferred | Needs the rusqlite `ProposalRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | claimApplying is a CAS: a PENDING row claims once, then a re-claim of the now-APPLYING row returns false | deferred | Needs the rusqlite `ProposalRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | markApplied flips APPLYING -> APPLIED once, stamping commit/reason/approver; a second markApplied is false | deferred | Needs the rusqlite `ProposalRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | markApplied with a NULL approver pair stamps APPLIED with approver columns NULL (the recovery shape) | deferred | Needs the rusqlite `ProposalRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | markConflicted and markFailed flip APPLYING -> terminal once; a second call is false | deferred | Needs the rusqlite `ProposalRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | failConflicted flips CONFLICTED -> FAILED once; false on a non-CONFLICTED row | deferred | Needs the rusqlite `ProposalRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | rebaseToPending flips CONFLICTED -> PENDING once, re-pinning base/diff + leaving proposed_content byte-identical | deferred | Needs the rusqlite `ProposalRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | markPendingFromApplying flips APPLYING -> PENDING once (per-row); false on a non-APPLYING row | deferred | Needs the rusqlite `ProposalRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | allApplying returns only APPLYING rows with full proposed_content + pageId | deferred | Needs the rusqlite `ProposalRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/ProposalStatusCasTest.kt | two concurrent claimApplying calls: exactly one wins, the row ends APPLYING | deferred | Needs the rusqlite `ProposalRepository` adapter on a file database (plainbase-store) |
+| frameworks/sqldelight/RetirementCrossRootIsolationTest.kt | retiring (main, X) reaps only main's dirty_page + page_checkpoint rows; extra's same-id rows survive | deferred | Needs the rusqlite `RetirementRepository` adapter (plainbase-store) and an inferred-proof test mint (absence pass `test-mint`) |
+| frameworks/sqldelight/DeferredProofLogEmissionTest.kt | byte identity at one occurrence: every record renders exactly the text the in-transaction call wrote | deferred | Needs the rusqlite `RetirementRepository` adapter and its deferred proof log (plainbase-store) |
+| frameworks/sqldelight/DeferredProofLogEmissionTest.kt | dedupe suffix: proofs sharing one key render ONE line carrying the occurrence count | deferred | Needs the rusqlite `RetirementRepository` adapter and its deferred proof log (plainbase-store) |
+| frameworks/sqldelight/DeferredProofLogEmissionTest.kt | refusal summing: several partial refutations of one root and source render one SUMMED line | deferred | Needs the rusqlite `RetirementRepository` adapter and its deferred proof log (plainbase-store) |
+| frameworks/sqldelight/DeferredProofLogEmissionTest.kt | cap overflow: the budget is JOINT across notes and refusals, and the overflow is announced | deferred | Needs the rusqlite `RetirementRepository` adapter and its deferred proof log (plainbase-store) |
+| frameworks/sqldelight/DeferredProofLogEmissionTest.kt | null-token staleness is dropped at ACCUMULATION, so it never spends a budget slot | deferred | Needs the rusqlite `RetirementRepository` adapter and its deferred proof log (plainbase-store) |
+| frameworks/sqldelight/DeferredProofLogEmissionTest.kt | a rolled-back transaction emits nothing, and the same batch that commits emits its records | deferred | Needs the rusqlite `RetirementRepository` adapter and its deferred proof log (plainbase-store) |
+| frameworks/sqldelight/DeferredProofLogEmissionTest.kt | levels off at CONSTRUCTION accumulate nothing, even when the level is turned on inside the transaction | deferred | Needs the rusqlite `RetirementRepository` adapter and its deferred proof log (plainbase-store) |
+| frameworks/sqldelight/DeferredProofLogEmissionTest.kt | emission order: notes, then refusal totals, then the overflow notice, then the pass summary | deferred | Needs the rusqlite `RetirementRepository` adapter and its deferred proof log (plainbase-store) |
+| frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | a real accepted proof retires the rooted binding, deletes recovery state, and leaves authority reads read-only | deferred | Needs the rusqlite `RetirementRepository` and `IdMapRepository` adapters (plainbase-store) |
+| perf/WriteLockHoldProbeTest.kt | H2 surviving applyProofs write-lock hold | deferred | Write-lock hold probe of the rusqlite `apply_proofs` transaction (plainbase-store) |
+| perf/WriteLockHoldProbeTest.kt | H2-full covers-full applyProofs write-lock hold | deferred | Write-lock hold probe of the rusqlite `apply_proofs` transaction (plainbase-store) |
+| perf/WriteLockHoldProbeTest.kt | H3a stale applyProofs write-lock hold | deferred | Write-lock hold probe of the rusqlite `apply_proofs` transaction (plainbase-store) |
+| perf/WriteLockHoldProbeTest.kt | H3b stale applyProofs write-lock hold | deferred | Write-lock hold probe of the rusqlite `apply_proofs` transaction (plainbase-store) |
+| perf/WriteLockHoldProbeTest.kt | H4 witnessed applyProofs write-lock hold | deferred | Write-lock hold probe of the rusqlite `apply_proofs` transaction (plainbase-store) |
+
+Native tests whose subject is one of these ports. The native tier is dropped, but these scenarios assert the port
+contract (a bind revokes a proof; nothing logs inside the transaction), so they move to the store crate:
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| nativeTest frameworks/sqldelight/BindRevokesProofNativeTest.kt | unchanged confirmation revokes an epoch proof without changing observation or recovery state | deferred | Needs the rusqlite `RetirementRepository` and `IdMapRepository` adapters (plainbase-store) |
+| nativeTest frameworks/sqldelight/BindRevokesProofNativeTest.kt | a re-bind revokes a proof minted before it - the re-created binding and its dirty_page recovery row survive | deferred | Needs the rusqlite `RetirementRepository`, `IdMapRepository` and `DirtyPageRepository` adapters (plainbase-store) |
+| nativeTest frameworks/sqldelight/TransactionLogEmissionNativeTest.kt | a blocked log consumer does not hold the write lock through a stale proof | deferred | Needs the rusqlite `RetirementRepository` adapter and a blocking tracing sink (plainbase-store) |
+| nativeTest frameworks/sqldelight/TransactionLogEmissionNativeTest.kt | a blocked log consumer does not hold the write lock through a revoke | deferred | Needs the rusqlite `RetirementRepository` adapter and a blocking tracing sink (plainbase-store) |
+| nativeTest frameworks/sqldelight/TransactionLogEmissionNativeTest.kt | a blocked log consumer does not hold the write lock through a binding change | deferred | Needs the rusqlite `RootTopologyRepository` adapter and a blocking tracing sink (plainbase-store) |
+| nativeTest frameworks/sqldelight/TransactionLogEmissionNativeTest.kt | a blocked log consumer does not hold the write lock through a corrupt at-risk snapshot | deferred | Needs the rusqlite `RootTopologyRepository` adapter and a blocking tracing sink (plainbase-store) |
+
+### Retirement contract tests through the absence world
+
+These call `applyProofs` (or drive a pass into it) on a real SQLite store and assert its result: the freshness
+compares, the cross-root and binding re-reads, the witness refutation, the standing gate, the advances early return
+and the checkpoint compare. They need the store and the `AbsenceWorld` harness, which builds an `IndexBuilder`.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| domain/service/AbsenceAuthorityTest.kt | path reuse preserves the old permalink: a DIFFERENT page at the same path takes a fresh id, the tombstone stands | deferred | Needs the rusqlite `RetirementRepository` (plainbase-store) and `AbsenceWorld` (plainbase-testkit, with `IndexBuilder`) |
+| domain/service/AbsenceAuthorityTest.kt | a revocation committed BEFORE the reap transaction yields ZERO deletes | deferred | Needs the rusqlite `RetirementRepository` (plainbase-store), `AbsenceWorld` and an inferred-proof test mint |
+| domain/service/AbsenceAuthorityTest.kt | a proof minted for root A cannot retire anything in root B - no cross-root replay | deferred | Needs the rusqlite `RetirementRepository` (plainbase-store), `AbsenceWorld` and an inferred-proof test mint |
+| domain/service/AbsenceAuthorityTest.kt | a live X in root B does NOT refute root A's retirement of X - the per-root witness (R11 wedge-fix) | deferred | Needs the rusqlite `RetirementRepository` (plainbase-store), `AbsenceWorld` and an inferred-proof test mint |
+| domain/service/AbsenceAuthorityTest.kt | SEEING the page refutes an INFERRED absence, and refutes a CAUSED one NOT AT ALL - the fault line is the source | deferred | Needs the rusqlite `RetirementRepository` (plainbase-store), `AbsenceWorld` and an inferred-proof test mint |
+| domain/service/AbsenceAuthorityTest.kt | a proof whose binding no longer carries that id retires NOTHING - the page at that path is someone else's now | deferred | Needs the rusqlite `RetirementRepository` (plainbase-store), `AbsenceWorld` and an inferred-proof test mint |
+| domain/service/AbsenceAuthorityTest.kt | an advances-only call (no proofs) still runs the transaction and lands the checkpoint - the widened early return | deferred | Needs the rusqlite `RetirementRepository` (plainbase-store) and `AbsenceWorld` |
+| domain/service/AbsenceAuthorityTest.kt | an advance whose token matches lands; one whose token was revoked does not - the same compare a proof rides | deferred | Needs the rusqlite `RetirementRepository` (plainbase-store) and `AbsenceWorld` |
+| domain/service/AbsenceAuthorityTest.kt | gitHead round-trips through upsert - a later advance overwrites the recorded head | deferred | Needs the rusqlite `RetirementRepository` (plainbase-store) and `AbsenceWorld` |
+| domain/service/GitAbsenceConvergenceTest.kt | force-retiring a hidden git deletion lets the retained checkpoint advance | deferred | Needs the rusqlite `RetirementRepository` (plainbase-store), `AbsenceWorld` and the absence pass (domain/service `IndexBuilder`) |
+| domain/service/GitAbsenceConvergenceTest.kt | a revoke from OUTSIDE the pass drops the git proof AND its advance in the same transaction | deferred | Needs the rusqlite `RetirementRepository` (plainbase-store), `AbsenceWorld` and the absence pass (domain/service `IndexBuilder`) |
+| domain/service/GitAbsenceConvergenceTest.kt | a root marked UNAVAILABLE after the scan drops the git proof AND withholds its advance - a lost root has no standing | deferred | Needs the rusqlite `RetirementRepository` (plainbase-store), `AbsenceWorld` and the absence pass (domain/service `IndexBuilder`) |
+| domain/service/GitAbsenceConvergenceTest.kt | a mark landing between the CALL and the apply TRANSACTION still drops the proof - standing is read inside the boundary | deferred | Needs the rusqlite `RetirementRepository` (plainbase-store), `AbsenceWorld` and the absence pass (domain/service `IndexBuilder`); pins the in-transaction `unavailable_now` read |
+| domain/service/AbsenceInterleavingHarnessTest.kt | C5.1 confirmation advances freshness before stale proof apply, with a positive reap control | deferred | Needs the rusqlite `RetirementRepository` and `IdMapRepository` (plainbase-store), `AbsenceWorld` and an inferred-proof test mint |
+| domain/service/AbsenceInterleavingHarnessTest.kt | EPOCH provenance - the stale-discard line names EPOCH | deferred | Needs the rusqlite `RetirementRepository` and its deferred proof log (plainbase-store), `AbsenceWorld` and the absence pass |
+| domain/service/AbsenceInterleavingHarnessTest.kt | CONTROL ($source) - with NO event injected the pass DOES reap; without this the matrix passes vacuously | deferred | Two cells (EPOCH, GIT). Needs the rusqlite `RetirementRepository` (plainbase-store), `AbsenceWorld` and the absence pass |
+| domain/service/AbsenceInterleavingHarnessTest.kt | $source: $event at $boundary reaps NOTHING - evidence gathered before it authorizes nothing after | deferred | Thirty cells (2 sources x 5 boundaries x 3 events). The apply-side compares and standing gate are what save the REBIND, WATCHER_BREAK at ON_APPLY_ENTRY and AVAILABILITY_MARK cells. Needs the rusqlite `RetirementRepository` (plainbase-store), `AbsenceWorld` and the absence pass |
+
+### Files that only use these types as inputs
+
+Found by the same search. They test other units (the call into one of these ports is setup or a fixture value) and are
+not rows here.
+
+- domain/service (ported with `IndexBuilder`, the absence pass, `WritePipeline`, `ProposalService` and search):
+  the other tests of AbsenceAuthorityTest, GitAbsenceConvergenceTest and AbsenceInterleavingHarnessTest (CARRY),
+  AbsenceClassifierTest, AbsenceWorld, DiscussionPageResolverTest, EpochMintRestoreRaceTest,
+  IndexBuilderCheckpointTest, IndexBuilderMultiRootTest, IndexBuilderReindexTargetedTest,
+  IndexCollaboratorAuthorityTest, IndexHarness, IndexIdentityAssignmentsTest, IndexPublicationStateTest,
+  IndexSourceReaderIssueBufferingTest, ProposalServiceTest, RequireDistinctIdsTest, RootDeleteAuthorityTest,
+  SearchRetirementReclaimConcurrencyTest, SearchRetirementRecoveryTest, SearchRetirementTargetedTest,
+  SearchRetirementWorld, WritePipelineReconcileTest.
+- domain/root: ObservationEpochTest (a hand-written `RetirementRepository` fake as fixture).
+- frameworks/sqldelight (plainbase-store, other adapters and migrations): AppDbMigrationTest, the other tests of
+  SqlDelightIdMapRepositoryTest.
+- frameworks/objectstore: ObjectAbsenceWorld, ObjectListReadCompletenessTest, ObjectListRebindBetweenPollAndMintTest,
+  ObjectPollDirtyLiveCheckTest.
+- frameworks/ktor and frameworks/mcp (plainbase-guard and plainbase-http): AbsenceUnverifiedWireTest, AdminRouteTest,
+  AgentDirectCommitAuthzRouteTest, McpErrorContainmentTest, McpHarness, MultiRootRuntimeTest,
+  ProposalApplyAuthzRouteTest, ProposalContentPolicyTest, ProposalGoldenTest, ProposalRouteTest, RestHarness,
+  RootPolicyAuthzMatrixTest, WriteGoldenTest, WriteRouteTest.
+- frameworks/runtime, frameworks/cli, frameworks/discussion and the root package (plainbase-cli and others):
+  IndexRuntimeFactoryTest, LostDataDirRecoveryTest, DiscussionReparseInterleavingTest, ServerRunTest,
+  ChokePointArchitectureTest, RuntimeCompositionArchitectureTest.
+- perf: the other tests of WriteLockHoldProbeTest (CAL-LONG-HOLD, H1, C2 spot-check).
+- frameworks/koin (not applicable, Koin is dropped): ContentModuleWiringTest, IndexModuleWiringTest,
+  RepositoryModuleWiringTest, SearchModuleWiringTest, ThemeDataDirExclusionTest.
+- nativeTest (the native tier is dropped; scenarios move with their units): acceptance/Phase1AcceptanceNativeTest,
+  domain/service/IndexBuilderNativeTest, WritePipelineNativeTest, frameworks/cli/ForceRetireCommandNativeTest,
+  frameworks/ktor/NativeRestWiring, ProposalDtoNativeTest, frameworks/objectstore/ObjectMirrorReadAfterCompleteScanNativeTest,
+  frameworks/runtime/ContentRepositoriesNativeTest, frameworks/search/SearchRetirementWiringNativeTest,
+  frameworks/sqldelight/AppDbMigrationNativeTest, SearchRetirementQueriesNativeTest.
