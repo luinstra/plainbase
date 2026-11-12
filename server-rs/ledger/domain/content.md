@@ -93,7 +93,9 @@ Rust tests with no Kotlin counterpart, pinning behavior read from the Kotlin sou
 `percent_coding::the_first_failure_in_scan_order_wins_and_utf8_is_checked_last`,
 `percent_coding::allow_encoded_slash_decodes_slashes_and_keeps_every_other_rule`,
 `percent_coding::decode_errors_display_as_the_kotlin_enum_names`, `percent_coding::encode_path_keeps_empty_segments`,
-`nfc::decompose_inverts_a_precomposed_character`, `folder_meta::order_accepts_what_kotlin_to_int_or_null_accepts`,
+`nfc::decompose_inverts_a_precomposed_character`, `nfc::normalization_matches_the_jdk_on_unicode_16` (a table of
+JDK 25 `java.text.Normalizer` results; the full differential lives outside the repository),
+`folder_meta::order_accepts_what_kotlin_to_int_or_null_accepts`,
 `folder_meta::every_jdk_digit_run_maps_zero_to_nine`,
 `folder_meta::a_bad_order_keeps_an_earlier_good_one_and_later_keys_win`,
 `folder_meta::lines_split_on_a_bare_cr_and_trim_uses_the_kotlin_whitespace_set`,
