@@ -3275,3 +3275,116 @@ and `MultiRootRuntimeTest.kt` rows of this ledger. `nativeTest` names none of th
 - `read_facade::tests::asset_read_outcome_found_is_equal_by_content_and_unequal_for_different_bytes` (hazard 13,
   ReadFacade.kt:226): two `Found` values with equal bytes are equal, different bytes are unequal, and `Found` is not
   `IndexedButMissing`.
+
+## Round 7 DiscussionReparseExecutor
+
+This unit adds `DiscussionReparseExecutor`, `DiscussionReparseExecutorPorts` and `ClearHook`
+(`discussion_reparse_executor.rs`). Found by `rg` over both test trees for `DiscussionReparseExecutor`, `executor(`,
+`discussionChanged`, `collectionChanged`, `sinkFor`, `MAX_PENDING_ONES`, `DEFAULT_CHECK_DELAY` and `DEFAULT_RECOVERY`,
+then each hit read for whether an assertion is on the executor's output. The native tree's one hit is a recording sink
+(below).
+
+Every executor test runs over `DiscussionWorld` or `withReparseFixture`, both built on `DiscussionDb`,
+`JdbcDiscussionRows` and `LocalDiscussionStore` (T2), so none ports. Where a Rust-only test runs a row's flow over the
+in-crate fakes (`TestAlarm`, after Kotlin's `ManualDiscussionAlarm`: it queues each action, sleeps until it is due before
+running it, and never runs one on the scheduling thread; a scripted `Store`; a recording `Rows`), the row names it; those
+are extra tests with other inputs, not ports. All tests named below are in `discussion_reparse_executor::tests`. Rows
+elsewhere in this file that call the executor "not ported" are superseded by these rows (the first table, "DiscussionFullReads
+and SyncedDiscussionIndex", "Round 6 U2 DiscussionReads" and "Round 7 discussion internals"); their other blockers stand.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | closing a blocked reparse cancels it without changing the healthy row | deferred | `close` interrupts a reparse blocked in the full permit's `acquire` (D5); also `ExecutorAlarm` (`plainbase-lifecycle`) and T2 |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a re-parse racing a comment write never outlives the write | deferred | T2. The lock order it leans on is the reparser's (see "Round 7 discussion internals") |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | one unreadable discussion is isolated as failed | deferred | T2; its ERROR-log-once assertion is not reproduced (no log capture). The drained `failed` row and `Synced(0)` over fakes: the first half of `a_failed_row_heals_on_the_next_tick` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | strict recovery re-reads every id and never trusts stamps | deferred | T2. The strict rescan: `discussion_reparser::tests::a_strict_rescan_settles_every_discussion_without_reading_its_row`; a recovery clears after a `Complete` rescan: `a_failed_recovery_retries_with_backoff_then_clears` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a discussions entry insert failure keeps recovery unsynced | deferred | `DbFaults` and T2 |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a root lost during a re-parse changes no row | deferred | T2. Over fakes: `a_root_lost_during_a_re_parse_changes_no_row` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a racy stamp is stored null and re-parsed on the next rescan | deferred | T2 (real directory stamps) |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a symlinked discussion stamps stably and reparses once across two rescans | deferred | T2 (a real symlink and its stamp) |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a re-parse during a refused commit is corrected by the concurrent write | deferred | T2; the writer is ported |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a failed row heals on the next tick | deferred | T2. Over fakes: `a_failed_row_heals_on_the_next_tick` (the fake's healed row is `incomplete` where Kotlin's is `ok`) |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a rescan reparses only discussions whose stamp changed | deferred | T2. The stamp rule: `discussion_reparser::tests::a_rescan_skips_a_discussion_whose_stored_stamp_is_current_and_settles_the_rest` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a directory recreated before the lock is never deleted | deferred | T2 |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a symlinked collection enters cause symlink at runtime | deferred | T2. Over fakes: `a_symlinked_collection_enters_cause_symlink_at_runtime` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | root rescans are single flight with one dirty rerun | deferred | T2. Over fakes, with the same blocked first visit, two changes during it and 2 visits: `root_rescans_are_single_flight_with_one_dirty_rerun` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | events past the id bound leave a bounded alarm queue while the worker is blocked | deferred | T2. Over fakes, the same 3,072 events and bound of 4: `events_past_the_id_bound_leave_a_bounded_alarm_queue_while_the_worker_is_blocked` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | pending delayed checks past the bound collapse to one root check | deferred | T2. Over fakes: `pending_delayed_checks_past_the_bound_collapse_to_one_root_check`. Kotlin counts delays of exactly 50; the fake counts 40 to 50, because a check's delay is the time left rounded up |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | an id added late waits for its own delayed check | deferred | T2. Over fakes, the same delays and sleep: `an_id_added_late_waits_for_its_own_delayed_check` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a repeat event moves that id's delayed check | deferred | T2. Over fakes: `a_repeat_event_moves_that_ids_delayed_check` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a failed recovery schedule can be armed by a later enter | deferred | `withReparseFixture` (T2), though its reparser is never called. Over fakes: `a_failed_recovery_schedule_can_be_armed_by_a_later_enter` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a failed immediate schedule can be retried for one id and a root | deferred | T2. Over fakes: `a_failed_immediate_schedule_can_be_retried_for_one_id_and_a_root` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a recovery timer that fires during scheduling is re-posted | deferred | T2. Over fakes: `a_recovery_timer_that_fires_during_scheduling_is_re_posted`. Kotlin's alarm runs the 50 ms action inline; the fake runs it on another thread and joins it before `after` returns, the interleaving a threaded alarm produces when its thread wins the race. `Alarm` (`rebuild_scheduler.rs:15-21`) forbids only running `action` on the calling thread before `after` returns, so a conforming alarm reaches the `SCHEDULING` / `firedWhileScheduling` path. The fake's join is safe only because the executor never calls `after` while holding its own lock |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a recorded failed row does not reset recovery backoff | deferred | T2. Over fakes, the same 2 full reads and last delay 200: `a_recorded_failed_row_does_not_reset_recovery_backoff` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | folder events schedule delayed checks for each discussion id | deferred | T2. Over fakes, the same reads 3 and 2 and no visit: `folder_events_schedule_delayed_checks_for_each_discussion_id` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a failed recovery retries with backoff then clears | deferred | T2. Over fakes, delays `[50, 100, 200]`: `a_failed_recovery_retries_with_backoff_then_clears` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | an enter after a successful clear is never lost | deferred | T2. Over fakes: `an_enter_after_a_successful_clear_is_never_lost`, which also shows `enter` from a clear hook takes no lock the run holds |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | after recovery clears then becomes unsynced, the next delay is the base delay | deferred | T2. Over fakes, delays `[50, 50]`: `after_recovery_clears_then_becomes_unsynced_the_next_delay_is_the_base_delay` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | afterClear is skipped when a newer generation prevents clear | deferred | T2. Over fakes: `after_clear_is_skipped_when_a_newer_generation_prevents_clear` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a run that finds the root already synced resets the backoff | deferred | T2. Over fakes, delays `[1000, 1000]`: `a_run_that_finds_the_root_already_synced_resets_the_backoff` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | an apply during a root rescan resets the backoff | deferred | T2. Over fakes, the `incomplete` row and last delay 100: `an_apply_during_a_root_rescan_resets_the_backoff` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a failed row found during the root visit keeps recovery backoff | deferred | T2. Over fakes: `a_failed_row_found_during_the_root_visit_keeps_recovery_backoff` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a failed row found in the saved row pass keeps recovery backoff | deferred | T2. Over fakes: `a_failed_row_found_in_the_saved_row_pass_keeps_recovery_backoff` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a sticky unavailable root is not polled | deferred | T2. Over fakes: `a_sticky_unavailable_root_is_not_polled` |
+| domain/service/DiscussionUnsyncedTest.kt | a comment write failure during running recovery keeps the root unsynced | deferred | `DbFaults` and T2; the writer is ported |
+| domain/service/DiscussionUnsyncedTest.kt | enters during a pending timer start one recovery | deferred | T2. Over fakes, delays `[50]` and 1 visit: `enters_during_a_pending_timer_start_one_recovery`, which also shows the `enter` callback only schedules (no visit before the alarm runs) |
+| domain/service/DiscussionUnsyncedTest.kt | a successful apply resets the recovery backoff | deferred | T2. Over fakes, the same delays, 1 read, 3 visits and last delay 100: `a_successful_apply_resets_the_recovery_backoff` (the fake's row is `incomplete` where Kotlin's is `ok`) |
+| frameworks/discussion/DiscussionWatchFreshnessTest.kt | a folder moved into the collection appears and a deleted one disappears within 5 s | deferred | `withFreshnessHarness` runs the executor behind the discussion watcher (`plainbase-fs`) on an `ExecutorAlarm` (`plainbase-lifecycle`); also T2 |
+| frameworks/discussion/DiscussionWatchFreshnessTest.kt | a folder made with mkdir then written converges within 5 s | deferred | as above |
+| frameworks/discussion/DiscussionWatchFreshnessTest.kt | a folder copied marker first then comments later converges within 5 s | deferred | as above |
+| frameworks/discussion/DiscussionWatchFreshnessTest.kt | a recreated discussions folder is watched again before its scan | deferred | as above |
+| frameworks/discussion/DiscussionWatchFreshnessTest.kt | an in-place edit inside a folder converges within one rescan period | deferred | as above |
+| frameworks/discussion/DiscussionWatchFreshnessTest.kt | a rename out of the collection removes the row | deferred | as above |
+| frameworks/discussion/DiscussionWatchFreshnessTest.kt | twenty rounds of create comment and resolve stay fresh | deferred | the discussion watcher and T2 (its alarm is `DiscussionWorld`'s). Its `pendingImmediateCount shouldBe 1` after repeated `sinkFor(..).collectionChanged()`, over fakes: `a_sink_forwards_each_event_to_its_root` |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | `EXPECTED_SERVICE_PATHS` also names `DiscussionReparseExecutor.kt` (:4416). Checks the Kotlin source tree, not behavior |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-declaration inventory | not applicable | `EXPECTED_SERVICE_DECLARATIONS` also names `DiscussionReparseExecutor`, its `RootTaskState`, `RecoverySlot`, `RecoveryState` and companion (:4527-4530). Checks the Kotlin source tree, not behavior |
+
+Left out, read and judged to use these types only as fixtures for another subject:
+
+- The harness `DiscussionWorld.kt` (`executor()`, :120-134, and `ManualAlarm`).
+- Recording `DiscussionWatchSink`s whose subject is the watcher: `DiscussionWatcherTest.kt` (:507-511) and the native
+  `DiscussionWatcherNativeTest.kt` (:96-110).
+- DiscussionWatchFreshnessTest.kt "a malformed file becomes unreadable" and "incomplete is listed on the root and never on
+  the page": they build no executor (rows in "Round 7 discussion internals").
+
+No private error enum is added: the bodies return `ServiceError`, and a caught panic becomes `ServiceError::Internal`
+through `contained`, so D3 section 2's count of six split bodies is unchanged.
+
+Rust-only tests in this unit (no Kotlin counterpart, or the counterpart named above). Each liveness reset and D3 site has
+one; the ones marked "seen red" failed under the named mutation and passed once it was restored:
+
+- the 24 flow tests named in the table
+- `a_drain_re_parses_queued_ids_in_arrival_order` (hazard 3)
+- `a_panicking_immediate_schedule_can_be_retried_for_one_id_and_a_root` (:139-165 with a panicking alarm). Seen red, with
+  `a_failed_immediate_schedule_can_be_retried_for_one_id_and_a_root`, when the drain token was not released and, separately,
+  when the pending root was not released; seen red, with the two below, when `alarm.after` ran without `catch_unwind`
+- `a_failed_or_panicking_check_schedule_can_be_armed_by_the_next_event` (:317-327). Seen red when the check token was not
+  released
+- `a_panicking_recovery_schedule_can_be_armed_by_a_later_enter` (:404-425). Seen red, with
+  `a_failed_recovery_schedule_can_be_armed_by_a_later_enter`, when a failed `after` left the slot pending
+- `a_failed_re_post_can_be_armed_by_a_later_enter` (:427-437, a failed and a panicking alarm). Seen red when a failed
+  re-post left the slot pending
+- `a_panicking_unsynced_callback_still_resets_the_recovery_slot_and_then_leaves_the_run` (:471-479). The port's one
+  deliberate divergence: Kotlin calls `finishRecovery` after the try, so a throwing catch arm leaves the slot running; the
+  port resets it on every path. Seen red (slot still running, delays `[50]`) when the arms ran without `catch_unwind`
+- `a_panic_in_a_root_rescan_unsyncs_the_root_and_releases_running` (:345-387)
+- `a_panicking_unsynced_callback_still_releases_running_and_then_leaves_the_rescan` (:372, `finally` after a throwing catch
+  arm). Seen red when the arms ran without `catch_unwind`
+- `a_panic_in_a_drained_re_parse_unsyncs_the_root_keeps_the_id_and_ends_the_drain` (:218-233 and :171)
+- `a_panicking_unsynced_callback_still_ends_the_drain_and_then_leaves_it` (:171). Seen red when the drain ran without
+  `catch_unwind`
+- `a_lost_root_during_a_drain_unsyncs_it_with_the_failure_text_and_keeps_the_id` (:222-225)
+- `a_persistence_failure_unsyncs_the_root_with_its_text` (D3 rule 8: `discussion persistence failed`)
+- `a_panic_in_a_delayed_check_unsyncs_the_root_with_its_text` (:331-343)
+- `a_panic_in_recovery_is_counted_as_a_failure_and_rescheduled` (:454-479)
+- `a_panicking_after_clear_hook_keeps_the_clear_and_reschedules_at_the_base_delay` (:461-463, `cleared` outlives a throw)
+- `close_closes_the_alarm_once_contains_its_failure_and_drops_later_work` (:62-69, hazard 13)
+- `a_root_outside_the_scope_is_refused_by_every_entry` (:502-504)
+- `a_sink_forwards_each_event_to_its_root` (:54-60)
+- `the_recovery_delay_doubles_from_the_base_to_the_cap` (:494-498, hazard 14)
+- `contained_keeps_a_panic_text_and_falls_back_when_there_is_none`: Kotlin's `failure.message ?: fallback`
+- `is_due_compares_by_difference_across_a_wrap` (:329, hazard 14)
+
+The five panic-in-body tests above (root rescan, drained re-parse, delayed check, recovery, after-clear hook) and
+`contained_keeps_a_panic_text_and_falls_back_when_there_is_none` were seen red when `contained` ran its body without
+`catch_unwind`.
