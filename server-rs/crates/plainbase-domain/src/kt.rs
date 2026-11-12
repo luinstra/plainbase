@@ -1,4 +1,4 @@
-//! Kotlin-compatible text helpers.
+//! Kotlin standard library behavior the port relies on: text helpers, UUID parsing and the clock.
 //!
 //! Kotlin strings are UTF-16 and its text functions follow the JDK character tables. The Rust standard
 //! library differs on every point below without failing to compile. Ported code calls these instead of the
@@ -201,6 +201,21 @@ pub fn uuid_from_byte_array(bytes: &[u8]) -> Result<uuid::Uuid, String> {
         )
     })?;
     Ok(uuid::Uuid::from_bytes(exact))
+}
+
+/// Kotlin `kotlin.time.Clock`, the injectable time source. Services hold `Arc<dyn Clock>` where Kotlin takes a
+/// `Clock`, so tests can fix the time.
+pub trait Clock: Send + Sync {
+    fn now(&self) -> time::OffsetDateTime;
+}
+
+/// Kotlin `Clock.System`: the wall clock, in UTC.
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> time::OffsetDateTime {
+        time::OffsetDateTime::now_utc()
+    }
 }
 
 #[cfg(test)]
