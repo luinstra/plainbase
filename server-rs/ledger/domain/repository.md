@@ -3,10 +3,12 @@
 Kotlin tests for the types declared in `ApiTokenRepository.kt`, `AuditRepository.kt`, `RoleRepository.kt`,
 `SessionRepository.kt`, `SetupTokenRepository.kt`, `TransactionRunner.kt` and `UserRepository.kt`. Kotlin paths are
 relative to `server/src/test/kotlin/com/plainbase/`. Test names are verbatim, except that an em dash is written as a
-colon. Rust tests are in `crates/plainbase-domain/src/repository/`.
+colon. Rust tests are in `crates/plainbase-domain/src/repository/`, except the transaction-contract ports, which are in
+`crates/plainbase-domain/src/service/`.
 
-The ports are tested through their SQLDelight adapters and through the services that compose them. Neither is ported
-yet, so only one Kotlin test exercises these files alone.
+The ports are tested through their SQLDelight adapters and through the services that compose them. The adapters are not
+ported yet, so only one Kotlin test exercises these files alone. The auth services are ported, and their
+transaction-contract tests run over an in-test fake store.
 
 ## Adapter tests (the store crate's real-SQLite suite)
 
@@ -45,30 +47,36 @@ yet, so only one Kotlin test exercises these files alone.
 
 These pin the behavior the D2 design must keep: all-or-nothing, rollback on failure, early outcomes commit, hashing
 outside the transaction. Four of these files (SetupServiceTest, LoginRaceDisableTest, RevokeAllOnPasswordChangeTest,
-DisableUserAtomicTest) run on real in-memory SQLite.
+DisableUserAtomicTest) run on real in-memory SQLite in Kotlin.
+
+The Rust ports of the SetupServiceTest, LoginServiceTest, LoginRaceDisableTest and RevokeAllOnPasswordChangeTest rows run
+over `FakeStore` in `service::setup_service::tests`, not SQLite: a transaction body works on a copy of the state that
+replaces it only on commit, one transaction at a time, and a bare call on the thread holding the transaction fails.
+Atomicity and locking on real SQLite stay the store crate's to prove (D2 section 2). The per-test reasons are in
+`ledger/domain/service.md`.
 
 | Kotlin file | Kotlin test name | Rust test | Reason |
 | --- | --- | --- | --- |
-| domain/service/SetupServiceTest.kt | bootstrap creates a user + a builtin ADMIN grant and marks the token used | deferred | Needs `SetupService` (domain/service) and the store |
-| domain/service/SetupServiceTest.kt | a second consume of the same token fails: single-use | deferred | Needs `SetupService` (domain/service) and the store |
-| domain/service/SetupServiceTest.kt | a bootstrap consume with an already-taken username → UsernameExists (409), NOT a 500, and the token is not burned | deferred | Needs `SetupService` and the store; the rollback must be real, not a fake that commits on `Err` |
-| domain/service/SetupServiceTest.kt | consumeBootstrap REJECTS a RESET token: no cross-purpose privilege escalation to a new ADMIN | deferred | Needs `SetupService` (domain/service) and the store |
-| domain/service/SetupServiceTest.kt | consumeReset REJECTS a BOOTSTRAP token: purpose-bound symmetry can't regress | deferred | Needs `SetupService` (domain/service) and the store |
-| domain/service/SetupServiceTest.kt | the argon2 hash is NOT run for a bogus/cross-purpose token, but IS for a valid one (fix E) | deferred | Needs `SetupService` (domain/service) |
-| domain/service/SetupServiceTest.kt | a concurrent double-consume of one token admits exactly one (atomic markUsed + txn) | deferred | Needs `SetupService` and the store |
-| domain/service/LoginServiceTest.kt | correct credentials → Success with a minted session (re-read inside the txn still enabled) | deferred | Needs `LoginService` (domain/service) |
-| domain/service/LoginServiceTest.kt | disabled between the verify and the txn re-read → Disabled, no session (B2a) | deferred | Needs `LoginService` (domain/service); the held repository answers `find_by_username`, a decorated scope's `users()` answers the in-body re-read (D2 section 2) |
-| domain/service/LoginServiceTest.kt | user vanished between the verify and the txn re-read → InvalidCredentials, no session (no existence leak) | deferred | Needs `LoginService` (domain/service); the held repository answers `find_by_username`, a decorated scope's `users()` answers the in-body re-read (D2 section 2) |
-| domain/service/LoginServiceTest.kt | wrong password → InvalidCredentials, no session | deferred | Needs `LoginService` (domain/service) |
-| domain/service/LoginServiceTest.kt | a disabled user → Disabled, and the dummy hash is still verified (timing parity) | deferred | Needs `LoginService` (domain/service) |
-| domain/service/LoginServiceTest.kt | an unknown user → InvalidCredentials, and the dummy hash is verified exactly once (anti-enumeration) | deferred | Needs `LoginService` (domain/service) |
-| domain/service/LoginRaceDisableTest.kt | a disable+revoke committed during the verify window leaves NO valid session for the user | deferred | Needs `LoginService`, `GuardedAdminFacade` and the store |
-| domain/service/LoginRaceDisableTest.kt | a password change+revoke committed during the verify window leaves NO valid session for the user | deferred | Needs `LoginService`, `SetupService` and the store |
-| domain/service/RevokeAllOnPasswordChangeTest.kt | changePassword revokes ALL of the user's sessions; a wrong current password leaves them intact | deferred | Needs `SetupService` and the store |
-| domain/service/RevokeAllOnPasswordChangeTest.kt | consumeReset revokes ALL of the user's sessions | deferred | Needs `SetupService` and the store |
-| domain/service/RevokeAllOnPasswordChangeTest.kt | changePassword rolls BOTH writes back when revoke fails: the old hash + the old sessions survive (B2b) | deferred | Needs `SetupService` and the store; fault injection decorates the scope, whose `sessions()` fails the revoke (D2 section 2) |
-| domain/service/RevokeAllOnPasswordChangeTest.kt | a user deleted between the verify and the txn body → UserNotFound, no rows mutated (B2b) | deferred | Needs `SetupService` and the store; the Kotlin call counter splits: the held repository answers the bare read, a decorated scope's `users().find_by_id` returns `None` (D2 section 2) |
-| domain/service/RevokeAllOnPasswordChangeTest.kt | a concurrent password change committed before the txn body → WrongCurrentPassword, the newer hash survives (B2b drift) | deferred | Needs `SetupService` and the store; the racing reset stays on the held repository's bare first read |
+| domain/service/SetupServiceTest.kt | bootstrap creates a user + a builtin ADMIN grant and marks the token used | `service::setup_service::tests::bootstrap_creates_a_user_a_builtin_admin_grant_and_marks_the_token_used` | ported over `FakeStore` |
+| domain/service/SetupServiceTest.kt | a second consume of the same token fails: single-use | `service::setup_service::tests::a_second_consume_of_the_same_token_fails_single_use` | ported over `FakeStore` |
+| domain/service/SetupServiceTest.kt | a bootstrap consume with an already-taken username → UsernameExists (409), NOT a 500, and the token is not burned | `service::setup_service::tests::a_bootstrap_consume_with_an_already_taken_username_username_exists_409_not_a_500_and_the_token_is_not_burned` | ported over `FakeStore`, whose rollback is real (the body's copy is dropped); also asserts the commit decisions `[true, false, true]` |
+| domain/service/SetupServiceTest.kt | consumeBootstrap REJECTS a RESET token: no cross-purpose privilege escalation to a new ADMIN | `service::setup_service::tests::consume_bootstrap_rejects_a_reset_token_no_cross_purpose_privilege_escalation_to_a_new_admin` | ported over `FakeStore` |
+| domain/service/SetupServiceTest.kt | consumeReset REJECTS a BOOTSTRAP token: purpose-bound symmetry can't regress | `service::setup_service::tests::consume_reset_rejects_a_bootstrap_token_purpose_bound_symmetry_cant_regress` | ported over `FakeStore` |
+| domain/service/SetupServiceTest.kt | the argon2 hash is NOT run for a bogus/cross-purpose token, but IS for a valid one (fix E) | `service::setup_service::tests::the_argon2_hash_is_not_run_for_a_bogus_cross_purpose_token_but_is_for_a_valid_one_fix_e` | ported over `FakeStore` |
+| domain/service/SetupServiceTest.kt | a concurrent double-consume of one token admits exactly one (atomic markUsed + txn) | `service::setup_service::tests::a_concurrent_double_consume_of_one_token_admits_exactly_one_atomic_mark_used_txn` | ported over `FakeStore`, two real threads |
+| domain/service/LoginServiceTest.kt | correct credentials → Success with a minted session (re-read inside the txn still enabled) | `service::login_service::tests::correct_credentials_success_with_a_minted_session_re_read_inside_the_txn_still_enabled` | ported over `FakeStore` |
+| domain/service/LoginServiceTest.kt | disabled between the verify and the txn re-read → Disabled, no session (B2a) | `service::login_service::tests::disabled_between_the_verify_and_the_txn_re_read_disabled_no_session_b2a` | ported; the held repository answers `find_by_username`, the `Injecting` scope's `users().find_by_id` answers the in-body re-read (D2 section 2) |
+| domain/service/LoginServiceTest.kt | user vanished between the verify and the txn re-read → InvalidCredentials, no session (no existence leak) | `service::login_service::tests::user_vanished_between_the_verify_and_the_txn_re_read_invalid_credentials_no_session_no_existence_leak` | ported as the row above, the re-read answering `None` |
+| domain/service/LoginServiceTest.kt | wrong password → InvalidCredentials, no session | `service::login_service::tests::wrong_password_invalid_credentials_no_session` | ported over `FakeStore` |
+| domain/service/LoginServiceTest.kt | a disabled user → Disabled, and the dummy hash is still verified (timing parity) | `service::login_service::tests::a_disabled_user_disabled_and_the_dummy_hash_is_still_verified_timing_parity` | ported over `FakeStore` |
+| domain/service/LoginServiceTest.kt | an unknown user → InvalidCredentials, and the dummy hash is verified exactly once (anti-enumeration) | `service::login_service::tests::an_unknown_user_invalid_credentials_and_the_dummy_hash_is_verified_exactly_once_anti_enumeration` | ported over `FakeStore` |
+| domain/service/LoginRaceDisableTest.kt | a disable+revoke committed during the verify window leaves NO valid session for the user | `service::login_service::tests::a_disable_revoke_committed_during_the_verify_window_leaves_no_valid_session_for_the_user` | ported over `FakeStore`; the adversary is the disable shape written inline (`set_disabled` and `revoke_all_for_user_in` in one transaction), so it needs no `GuardedAdminFacade` |
+| domain/service/LoginRaceDisableTest.kt | a password change+revoke committed during the verify window leaves NO valid session for the user | `service::login_service::tests::a_password_change_revoke_committed_during_the_verify_window_leaves_no_valid_session_for_the_user` | ported over `FakeStore` |
+| domain/service/RevokeAllOnPasswordChangeTest.kt | changePassword revokes ALL of the user's sessions; a wrong current password leaves them intact | `service::setup_service::tests::change_password_revokes_all_of_the_users_sessions_a_wrong_current_password_leaves_them_intact` | ported over `FakeStore` |
+| domain/service/RevokeAllOnPasswordChangeTest.kt | consumeReset revokes ALL of the user's sessions | `service::setup_service::tests::consume_reset_revokes_all_of_the_users_sessions` | ported over `FakeStore` |
+| domain/service/RevokeAllOnPasswordChangeTest.kt | changePassword rolls BOTH writes back when revoke fails: the old hash + the old sessions survive (B2b) | `service::setup_service::tests::change_password_rolls_both_writes_back_when_revoke_fails_the_old_hash_the_old_sessions_survive_b2b` | ported; fault injection decorates the scope, whose `sessions()` fails the revoke (D2 section 2) |
+| domain/service/RevokeAllOnPasswordChangeTest.kt | a user deleted between the verify and the txn body → UserNotFound, no rows mutated (B2b) | `service::setup_service::tests::a_user_deleted_between_the_verify_and_the_txn_body_user_not_found_no_rows_mutated_b2b` | ported; the Kotlin call counter splits: the held repository answers the bare read, the `Injecting` scope's `users().find_by_id` returns `None` (D2 section 2) |
+| domain/service/RevokeAllOnPasswordChangeTest.kt | a concurrent password change committed before the txn body → WrongCurrentPassword, the newer hash survives (B2b drift) | `service::setup_service::tests::a_concurrent_password_change_committed_before_the_txn_body_wrong_current_password_the_newer_hash_survives_b2b_drift` | ported; the racing reset stays on the held repository's bare first read |
 | frameworks/ktor/DisableUserAtomicTest.kt | success: disable sets the flag AND every pre-existing session fails authenticate (no valid session survives) | deferred | Needs `GuardedAdminFacade` (plainbase-guard) and the store |
 | frameworks/ktor/DisableUserAtomicTest.kt | rollback: a failure after setDisabled leaves the user STILL ENABLED and sessions STILL VALID (all-or-nothing) | deferred | Needs `GuardedAdminFacade` and the store; fault injection decorates the scope, whose `sessions()` fails the revoke (D2 section 2) |
 | frameworks/ktor/DisableUserAtomicTest.kt | a non-existent userId returns false without opening a transaction | deferred | Needs `GuardedAdminFacade`; the shared fake runner must count begins |
