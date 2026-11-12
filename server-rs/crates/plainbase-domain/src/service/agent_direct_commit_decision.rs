@@ -507,6 +507,19 @@ mod tests {
         assert!(CommitGlob::parse("\u{0085}", RootName::PRIMARY).is_ok());
     }
 
+    /// Rust-only. NFC must be the JDK's Unicode 16: under Unicode 18 data, U+1AEB reorders before U+0301 and `e` plus
+    /// U+0301 composes to the glob's precomposed U+00E9, which would grant a direct commit that Kotlin sends to review
+    /// (found by the round 3 validator's differential against the compiled Kotlin, which degrades).
+    #[test]
+    fn a_mark_unassigned_in_unicode_16_does_not_widen_a_direct_commit_glob() {
+        let globs = [CommitGlob::parse("docs/caf\u{e9}*", RootName::PRIMARY).unwrap()];
+        let target = path("docs/cafe\u{1AEB}\u{0301}.md");
+        assert!(matches!(
+            agent_write_decision(AgentMode::Commit, &globs, &RootName::PRIMARY, &target),
+            AgentWriteDecision::DegradeToProposal { .. }
+        ));
+    }
+
     /// The decision half of `RootPolicyAuthzMatrixTest` test 7, on its inputs: a pattern declared for the primary
     /// authorizes nothing in the extra root `open`, and the same pattern under `open`'s key does.
     #[test]
