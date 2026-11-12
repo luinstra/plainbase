@@ -222,8 +222,8 @@ Test names are verbatim, except that an em dash in a Kotlin name is written as a
 | domain/service/DiscussionUnsyncedTest.kt | a comment write failure during running recovery keeps the root unsynced | deferred | asserts `isUnsynced` across a recovery. Needs `DiscussionReparseExecutor` and `DiscussionWorld` |
 | domain/service/DiscussionUnsyncedTest.kt | enters during a pending timer start one recovery | deferred | two `enter` calls run the attached callback twice and the executor schedules once; asserts `isUnsynced` is false after recovery. Needs `DiscussionReparseExecutor` and `DiscussionWorld`. The callback-on-every-enter half is `discussion_sync_state::tests::enter_runs_the_callback_after_publishing_and_outside_every_lock` |
 | domain/service/DiscussionUnsyncedTest.kt | a successful apply resets the recovery backoff | deferred | asserts `isUnsynced` stays true. Needs `DiscussionReparseExecutor` and `DiscussionWorld` |
-| domain/service/DiscussionWriterTest.kt | a post-write publish failure turns the root unsynced once | deferred | asserts `current` is `Unsynced` at generation 1. `SyncedDiscussionIndex` is ported; needs `DiscussionWriter` and the test harness `DbFaults` (T2) |
-| domain/service/DiscussionWriterTest.kt | an interrupted post-write publish keeps the committed result and interrupt flag | deferred | asserts `current` is `Unsynced` at generation 1. Needs `DiscussionWriter` and thread interruption, which Rust does not have |
+| domain/service/DiscussionWriterTest.kt | a post-write publish failure turns the root unsynced once | deferred | asserts `current` is `Unsynced` at generation 1. `SyncedDiscussionIndex` and `DiscussionWriter` are ported; needs the fixture's `LocalDiscussionStore` (`plainbase-fs`), `DiscussionDb` and `JdbcDiscussionRows` (`plainbase-store`) and the test harness `DbFaults` (T2) |
+| domain/service/DiscussionWriterTest.kt | an interrupted post-write publish keeps the committed result and interrupt flag | deferred | asserts `current` is `Unsynced` at generation 1. `DiscussionWriter` is ported; needs thread interruption (D5), and `DiscussionDb` and `JdbcDiscussionRows` (T2) |
 | domain/service/AnchorPrecomputeTest.kt | cancelled marker permit clears running work without scheduling a retry | deferred | asserts `isUnsynced` is false. `AnchorPrecompute` is ported (round 6 U4); needs thread interruption (D5), IndexHarness (T1) and the discussion adapters (T2). See `## Round 6 U4` |
 | domain/service/AnchorPrecomputeTest.kt | a discussions db match cache write unsyncs its root | deferred | asserts `isUnsynced` turns true. `AnchorPrecompute` is ported (round 6 U4); needs IndexHarness (T1) and `JdbcDiscussionRows`, whose `writing` the test overrides to throw (T2). See `## Round 6 U4` |
 | domain/service/AnchorPrecomputeTest.kt | a page deferred by an unsynced root is retried after recovery | deferred | asserts `clearIf` of the current `Unsynced` generation returns true. `AnchorPrecompute` is ported (round 6 U4); needs IndexHarness (T1) and the discussion adapters (T2). The `clearIf` half is `discussion_sync_state::tests::clear_if_clears_only_the_unsynced_generation_it_names` |
@@ -1138,11 +1138,11 @@ test names mechanically.
 | domain/service/AdoptionPassTest.kt | a root that vanishes DURING the write loop aborts - it is never RESURRECTED as a partial skeleton tree | deferred | asserts `RootUnavailable` from `run`. Needs `AdoptionPass` and `LocalContentStore` |
 | domain/service/DiscussionUnsyncedTest.kt | a root lost mid read propagates | deferred | asserts `RootUnavailable` from `detail`. `DiscussionReads` is ported; needs `withDiscussionIndexFixture`, T2. Fake half: `discussion_reads::tests::a_lost_root_in_detail_propagates_and_a_store_error_is_a_read_failure_with_its_text` |
 | domain/service/DiscussionUnsyncedTest.kt | an unavailable root returns unknown facts and refuses lists | deferred | asserts `RootUnavailable` from `rootDiscussions` and `detail`. `DiscussionReads` is ported; needs `withDiscussionIndexFixture`, T2. Fake half: `discussion_reads::tests::an_unavailable_root_answers_unknown_facts_and_refuses_lists_and_detail` |
-| domain/service/DiscussionWriterTest.kt | page absence is classified | deferred | asserts `RootUnavailable` from `write`. Needs `DiscussionWriter` |
-| domain/service/DiscussionWriterTest.kt | a root lost during a committed purge discard publishes failure and propagates | deferred | asserts `RootUnavailable`. Needs `DiscussionWriter` |
-| domain/service/DiscussionWriterTest.kt | a root lost during undo publishes failure and propagates | deferred | asserts `RootUnavailable`. Needs `DiscussionWriter` |
-| domain/service/DiscussionWriterTest.kt | a root lost during the publish reread publishes failure and propagates | deferred | asserts `RootUnavailable`. Needs `DiscussionWriter` |
-| domain/service/DiscussionWriterTest.kt | the writer maps every store and page arm | deferred | asserts `RootUnavailable` among other arms. Needs `DiscussionWriter` |
+| domain/service/DiscussionWriterTest.kt | page absence is classified | `discussion_writer::tests::page_absence_is_classified` | ported in round 6 U7: asserts `ServiceError::RootUnavailable` from `write` |
+| domain/service/DiscussionWriterTest.kt | a root lost during a committed purge discard publishes failure and propagates | deferred | asserts `RootUnavailable`. `DiscussionWriter` is ported; needs `LocalDiscussionStore` (T2). Fake half under "Round 6 U7" |
+| domain/service/DiscussionWriterTest.kt | a root lost during undo publishes failure and propagates | deferred | asserts `RootUnavailable`. `DiscussionWriter` is ported; needs `LocalDiscussionStore` (T2). Fake half under "Round 6 U7" |
+| domain/service/DiscussionWriterTest.kt | a root lost during the publish reread publishes failure and propagates | deferred | asserts `RootUnavailable`. `DiscussionWriter` is ported; needs `LocalDiscussionStore` (T2). Fake half under "Round 6 U7" |
+| domain/service/DiscussionWriterTest.kt | the writer maps every store and page arm | deferred | asserts `RootUnavailable` among other arms. `DiscussionWriter` is ported; needs `LocalDiscussionStore` (T2). Fake halves under "Round 6 U7" |
 | nativeTest/frameworks/filesystem/LocalContentStoreRootLossNativeTest.kt | CAS Deleted on a gone root is RootUnavailable - NEVER 409 page_deleted | deferred | asserts `RootUnavailable` from `compareAndSwapWrite`. Needs `LocalContentStore` |
 | nativeTest/frameworks/filesystem/LocalContentStoreRootLossNativeTest.kt | CAS Unreadable on a gone root is RootUnavailable - NEVER 503 content_unreadable | deferred | asserts `RootUnavailable` from `compareAndSwapWrite`. Needs `LocalContentStore` |
 | nativeTest/frameworks/filesystem/LocalContentStoreRootLossNativeTest.kt | a CLEANUP throw on a GONE root is classified - the classifier sits at the frame's EXIT, not at its outcomes | deferred | asserts `RootUnavailable` from `compareAndSwapWrite`. Needs `LocalContentStore` |
@@ -1392,17 +1392,17 @@ D5.
 | domain/service/DiscussionUnsyncedTest.kt | a non scope root is refused by the discussion index | deferred | same fixture, T2. Kotlin asserts an `IllegalArgumentException`; the fake half asserts `RootStoreError::Other` holding `DiscussionSyncStateError` with the same message, and no write: `synced_discussion_index::tests::a_root_outside_the_scope_is_refused_by_publish_before_the_write` |
 | domain/service/DiscussionUnsyncedTest.kt | publishing reads under the writer lock | deferred | asserts `DiscussionDb.writeLock.isHeldByCurrentThread` (`plainbase-store`), T2. The fake half is `synced_discussion_index::tests::publish_reads_after_the_stamp_under_the_write_lock_and_the_full_read_permit` |
 | domain/service/DiscussionUnsyncedTest.kt | publishing reads the files once | deferred | `writeReadableDiscussion` writes through `LocalDiscussionStore` (`plainbase-fs`), T2. The fake half, over an absent read instead of a readable discussion, is `synced_discussion_index::tests::publish_calls_the_read_once_and_drops_the_match_when_the_marker_changed` |
-| domain/service/DiscussionWriterTest.kt | a post-write publish failure turns the root unsynced once | deferred | needs `DiscussionWriter` (not ported), its fixture's `LocalDiscussionStore` (`plainbase-fs`) and `DiscussionDb` (`plainbase-store`), and the test harness `DbFaults` (T2). The `publishFailed` half is `synced_discussion_index::tests::publish_failed_stores_the_text_of_the_publish_failure` |
+| domain/service/DiscussionWriterTest.kt | a post-write publish failure turns the root unsynced once | deferred | needs the fixture's `LocalDiscussionStore` (`plainbase-fs`) and `DiscussionDb` (`plainbase-store`), and the test harness `DbFaults` (T2); `DiscussionWriter` is ported (round 6 U7). The `publishFailed` half is `synced_discussion_index::tests::publish_failed_stores_the_text_of_the_publish_failure` |
 | domain/service/DiscussionWriterTest.kt | an interrupted post-write publish keeps the committed result and interrupt flag | deferred | thread interruption (D5), plus `DiscussionWriter` and the fixture above |
 | frameworks/discussion/DiscussionReadPermitLifetimeTest.kt | a detail read waits while the reparser holds raw entries through its final stamp | deferred | needs `DiscussionReparser` (not ported) and `DiscussionWorld` (T2); `DiscussionReads` is ported. The full-permit exclusion half is `discussion_full_reads::tests::full_reads_never_overlap` |
-| frameworks/discussion/DiscussionReadPermitLifetimeTest.kt | a ninth narrowed facts read waits until a raw marker is consumed | deferred | needs `DiscussionWorld` (T2); `DiscussionReads` is ported. The eight-permit half is `discussion_full_reads::tests::narrowed_reads_never_exceed_eight` |
+| frameworks/discussion/DiscussionReadPermitLifetimeTest.kt | a ninth narrowed facts read waits until a raw marker is consumed | deferred | needs `DiscussionReads` (not ported) and `DiscussionWorld` (T2). The eight-permit half is `discussion_full_reads::tests::narrowed_reads_never_exceed_eight` |
 | frameworks/discussion/DiscussionCancellationTest.kt | interrupted full reads stop detail and nested root listing without a failed summary | deferred | interrupts a thread blocked in the full permit's `acquire` (DiscussionFullReads.kt:21), D5; also needs `DiscussionWorld` (T2). `DiscussionReads` is ported |
 | frameworks/discussion/DiscussionCancellationTest.kt | interrupted narrowed reads stop facts and the marker inside a page visit | deferred | interrupts the narrowed `acquire`, D5; also needs `DiscussionWorld` (T2). `DiscussionReads` is ported |
 | frameworks/discussion/DiscussionCancellationTest.kt | interrupted JDBC reader acquisition stops indexed queries before file fallback | deferred | drives the `pageDiscussionCount` interruption arm (SyncedDiscussionIndex.kt:35-37), D5; also needs `DiscussionDb`'s reader pool (`plainbase-store`) and `DiscussionWorld` (T2). `DiscussionReads` is ported |
 | frameworks/discussion/DiscussionCancellationTest.kt | interrupted anchor marker permit stops before cache work | deferred | interrupts the narrowed `acquire`, D5; also needs `AnchorMatches` (not ported) and `DiscussionWorld` (T2) |
 | domain/service/AnchorPrecomputeTest.kt | cancelled marker permit clears running work without scheduling a retry | deferred | interrupts `AnchorPrecompute` blocked in the narrowed `acquire`, D5; `AnchorPrecompute` is ported (round 6 U4), and its world needs IndexHarness (T1) and the discussion adapters (T2) |
-| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a re-parse racing a comment write never outlives the write | deferred | its 100 ms negative wait asserts that the writer's `publish` blocks while the reparser holds the row write lock and the full permit (SyncedDiscussionIndex.kt:22-24), and the final row count of 2 is that `publish` running after the reparse. Needs `DiscussionWriter`, `DiscussionReparser`, `DiscussionReparseExecutor` (not ported) and `DiscussionWorld` (T2). The lock half is `synced_discussion_index::tests::publish_reads_after_the_stamp_under_the_write_lock_and_the_full_read_permit` |
-| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a re-parse during a refused commit is corrected by the concurrent write | deferred | the applied counts `[2, 1]` and the final row count of 1 are the writer's `publish` applying the undone discussion after the reparse, with the match dropped because the commit was refused. Needs `DiscussionWriter`, `DiscussionReparseExecutor` (not ported) and `DiscussionWorld` (T2) |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a re-parse racing a comment write never outlives the write | deferred | its 100 ms negative wait asserts that the writer's `publish` blocks while the reparser holds the row write lock and the full permit (SyncedDiscussionIndex.kt:22-24), and the final row count of 2 is that `publish` running after the reparse. Needs `DiscussionReparser`, `DiscussionReparseExecutor` (not ported) and `DiscussionWorld` (T2); `DiscussionWriter` is ported (round 6 U7). The lock half is `synced_discussion_index::tests::publish_reads_after_the_stamp_under_the_write_lock_and_the_full_read_permit` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a re-parse during a refused commit is corrected by the concurrent write | deferred | the applied counts `[2, 1]` and the final row count of 1 are the writer's `publish` applying the undone discussion after the reparse, with the match dropped because the commit was refused. Needs `DiscussionReparseExecutor` (not ported) and `DiscussionWorld` (T2); `DiscussionWriter` is ported (round 6 U7) |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | closing a blocked reparse cancels it without changing the healthy row | deferred | `close` interrupts a reparse blocked in the full permit's `acquire`, D5; also needs `DiscussionReparser`, `DiscussionReparseExecutor` (not ported), `ExecutorAlarm` (`plainbase-lifecycle`) and `DiscussionWorld` (T2) |
 | frameworks/koin/DiscussionModuleTest.kt | the discussion index single is the synced index | deferred | asserts the Koin binding of `DiscussionIndex` to `SyncedDiscussionIndex`. Needs the composition root (`plainbase-cli`) |
 | frameworks/koin/DiscussionModuleTest.kt | the boot and index share the full read limiter | deferred | asserts `DiscussionBoot.fullReads`, `SyncedDiscussionIndex.fullReads` and the `DiscussionFullReads` single are one instance; in Rust `Arc::ptr_eq` over `SyncedDiscussionIndex::full_reads()`. Needs the composition root (`plainbase-cli`) and `DiscussionBoot` (`plainbase-store`) |
@@ -2075,3 +2075,162 @@ source:
 - `index_identity_assignments::tests::the_owner_lookup_falls_through_a_disqualified_live_binding_to_the_tombstone`:
   :60-67
 - `index_identity_assignments::tests::an_id_map_failure_while_resolving_is_the_stores_failure`: :57
+
+## Round 6 U7
+
+This unit adds the rest of `discussion_writer.rs` (`DiscussionCommand` and its seven command structs, `DiscussionWriteOutcome`,
+`DiscussionWriterPorts`, `DiscussionWriter`) and `content_write_monitor.rs` (`ContentWriteMonitor`).
+
+Found by `rg -l "DiscussionWriter|ContentWriteMonitor"` over both test trees, then by the writer's refusal codes
+(`discussion_resolved`, `discussion_full`, `page_discussion_limit`, `discussion_too_large`, `comment_retracted`,
+`already_resolved`, `already_open`, `reattach_page_level`, `stale_discussion`, `discussion_path_refused`,
+`discussion_commit_uncertain`, `discussion_commit_failed`, `discussion_changed`, `page_changed`) and by
+`DiscussionWriteOutcome`, each hit read for whether its assertion is on the writer's output.
+
+Homes of the blockers: `WriterFixture` (DiscussionWriterTest.kt:1830-1899) builds a `LocalDiscussionStore`
+(`frameworks/filesystem`, `plainbase-fs`, not ported) for every test; `DiscussionDb`, `JdbcDiscussionRows` (`plainbase-store`)
+and the harness `DbFaults` are T2, as is `DiscussionWorld`; IndexHarness is T1; `GitCliHistoryProvider` and `GitExecutor` are
+`plainbase-git`; the logback `ListAppender` log captures have no counterpart until the crate has a test subscriber (none in
+its dependencies); thread interruption is D5. "Fake half" names the Rust-only test below that makes the same assertions over
+port fakes.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| domain/service/DiscussionWriterTest.kt | start and comment mint comment ids from the provider | deferred | `LocalDiscussionStore` (T2). Fake half for the start: `a_start_commits_one_change_set_with_the_kotlin_message_identity_and_entry_paths` |
+| domain/service/DiscussionWriterTest.kt | a comment on a missing discussion is not found | deferred | `LocalDiscussionStore` (T2). Fake half: `every_store_read_arm_maps_to_its_refusal` (`Absent`) |
+| domain/service/DiscussionWriterTest.kt | a comment on an incomplete discussion is not found | deferred | writes the comment file directly, then reads through `LocalDiscussionStore` (T2). Fake half: `every_store_read_arm_maps_to_its_refusal` (a comment without a marker) |
+| domain/service/DiscussionWriterTest.kt | a missing comment is not found | deferred | `LocalDiscussionStore` (T2). Fake half: `the_refusal_codes_follow_the_discussion_state_and_the_relied_identities` |
+| domain/service/DiscussionWriterTest.kt | a malformed marker refuses writes | deferred | `LocalDiscussionStore` (T2). Fake half: `every_store_read_arm_maps_to_its_refusal` (marker bytes `[1]`) |
+| domain/service/DiscussionWriterTest.kt | page absence is classified | `discussion_writer::tests::page_absence_is_classified` | ported, same inputs and expected values. Kotlin's fixture builds the filesystem store, but none of the three arms reaches it; the fake store logs every call and the test asserts none was made |
+| domain/service/DiscussionWriterTest.kt | a changed page is page changed | deferred | the reattach half installs through `LocalDiscussionStore` (T2). Fake half: `the_refusal_codes_follow_the_discussion_state_and_the_relied_identities` (both halves) |
+| domain/service/DiscussionWriterTest.kt | reattach reads the page the marker names | deferred | `LocalDiscussionStore` (T2) |
+| domain/service/DiscussionWriterTest.kt | edit relies on the comment author rather than the actor or discussion starter | deferred | `LocalDiscussionStore` (T2). Fake half: `the_refusal_codes_follow_the_discussion_state_and_the_relied_identities` (the three relied authors) |
+| domain/service/DiscussionWriterTest.kt | retract relies on the comment author rather than the actor | deferred | `LocalDiscussionStore` (T2); the shared relied check is in the edit fake half |
+| domain/service/DiscussionWriterTest.kt | status relies on the discussion starter rather than the actor | deferred | `LocalDiscussionStore` (T2). Fake half: `the_refusal_codes_follow_the_discussion_state_and_the_relied_identities` (the refused half) |
+| domain/service/DiscussionWriterTest.kt | reattach relies on the discussion starter rather than the actor | deferred | `LocalDiscussionStore` (T2) |
+| domain/service/DiscussionWriterTest.kt | an author appearing after policy facts cannot be edited or retracted without a relied identity | deferred | also `PolicyService` (U6) over the SqlDelight role, token and audit repositories. Fake half, with the grant `checkDiscussion` would mint (ownership required, nothing relied on): `the_refusal_codes_follow_the_discussion_state_and_the_relied_identities` |
+| domain/service/DiscussionWriterTest.kt | a discussion grant cannot be reused for another action | deferred | `LocalDiscussionStore` (T2). Fake half: `a_grant_for_another_action_panics` (Kotlin's `require` is a panic with its message) |
+| domain/service/DiscussionWriterTest.kt | writer refuses an invalid anchor commit before storing it | deferred | asserts no directory under the filesystem store (T2). Fake half: `a_record_that_cannot_be_read_back_is_an_internal_error_before_any_write` (Kotlin's IllegalArgumentException is `ServiceError::Internal` with its message) |
+| domain/service/DiscussionWriterTest.kt | writer refuses an 11-digit anchor offset before storing it | deferred | `LocalDiscussionStore` (T2); same read-back check as the row above |
+| domain/service/DiscussionWriterTest.kt | a null relied field skips its check | deferred | `LocalDiscussionStore` (T2) |
+| domain/service/DiscussionWriterTest.kt | a relied author is ignored on status | deferred | `LocalDiscussionStore` (T2). Fake half: `the_refusal_codes_follow_the_discussion_state_and_the_relied_identities` |
+| domain/service/DiscussionWriterTest.kt | transition refusals and allowed edits follow the current status | deferred | `LocalDiscussionStore` (T2). Fake half for the refusals: `the_refusal_codes_follow_the_discussion_state_and_the_relied_identities` |
+| domain/service/DiscussionWriterTest.kt | reattach refuses resolved and page-level discussions before reading the page | deferred | `LocalDiscussionStore` (T2). Fake half, without the page-read count: `the_refusal_codes_follow_the_discussion_state_and_the_relied_identities` |
+| domain/service/DiscussionWriterTest.kt | a body change between read and replace is stale discussion | deferred | `ScriptedDiscussionStore` delegates to `LocalDiscussionStore` (T2). The shared `persist` arm is in `every_store_write_arm_maps_to_its_refusal` |
+| domain/service/DiscussionWriterTest.kt | a refused edit restores raw CRLF bytes with an unknown key before format | deferred | `LocalDiscussionStore` (T2). Fake half, same raw bytes: `a_refused_commit_writes_back_the_exact_prior_comment_bytes` |
+| domain/service/DiscussionWriterTest.kt | start onto an existing id is an internal error | deferred | `LocalDiscussionStore` answers `Exists` (T2). Fake half: `a_start_onto_an_existing_id_panics` (Kotlin's IllegalStateException is a panic with its message) |
+| domain/service/DiscussionWriterTest.kt | purge publishes the surviving comments | deferred | `LocalDiscussionStore` (T2) |
+| domain/service/DiscussionWriterTest.kt | purge removes the malformed comment that made a discussion unreadable | deferred | `LocalDiscussionStore` (T2) |
+| domain/service/DiscussionWriterTest.kt | purge needs the marker file but does not decode it | deferred | writes the files directly (T2). Fake half: `every_store_read_arm_maps_to_its_refusal` (marker bytes `[0xff]`) |
+| domain/service/DiscussionWriterTest.kt | an unknown purge keeps its tombstone and a committed purge discards it | deferred | asserts `.pbpurge.` files on disk (T2). Fake halves: `a_failed_or_panicking_commit_call_is_uncertain_and_keeps_the_files`, `a_committed_purge_keeps_its_result_whatever_the_discard_does_but_a_lost_root` |
+| domain/service/DiscussionWriterTest.kt | an unknown commit emits one warning | deferred | log capture, and `LocalDiscussionStore` (T2) |
+| domain/service/DiscussionWriterTest.kt | a refused commit logs its cause after a successful undo | deferred | log capture, and `LocalDiscussionStore` (T2) |
+| domain/service/DiscussionWriterTest.kt | store write and read failures log their root, discussion, and cause | deferred | log capture, and `LocalDiscussionStore` (T2) |
+| domain/service/DiscussionWriterTest.kt | history lookup failure rolls back stored changes | deferred | `LocalDiscussionStore` (T2). Fake half, with a lookup that panics: `a_history_lookup_that_panics_is_not_committed_and_undoes_the_created_files` |
+| domain/service/DiscussionWriterTest.kt | a thrown commit call keeps stored changes as uncertain | deferred | `LocalDiscussionStore` (T2). Fake half: `a_failed_or_panicking_commit_call_is_uncertain_and_keeps_the_files` |
+| domain/service/DiscussionWriterTest.kt | a missing purge tombstone during undo logs an error and leaves a residual | deferred | log capture, and `LocalDiscussionStore` (T2). Fake half: `undo_returns_the_failure_that_stopped_it_and_only_a_lost_root_as_err` |
+| domain/service/DiscussionWriterTest.kt | a publish failure never changes the result | deferred | `LocalDiscussionStore` (T2). Fake half: `a_publish_failure_never_changes_the_result_and_only_a_lost_root_propagates` |
+| domain/service/DiscussionWriterTest.kt | a post-write publish failure turns the root unsynced once | deferred | `LocalDiscussionStore` (T2), `DiscussionDb`, `JdbcDiscussionRows` and `DbFaults` (T2). The `publishFailed` half is `synced_discussion_index::tests::publish_failed_stores_the_text_of_the_publish_failure` |
+| domain/service/DiscussionWriterTest.kt | an interrupted post-write publish keeps the committed result and interrupt flag | deferred | thread interruption (D5), and `DiscussionDb` and `JdbcDiscussionRows` (T2) |
+| domain/service/DiscussionWriterTest.kt | a failed post-write reread reaches the index and still returns the commit result | deferred | log capture, and `LocalDiscussionStore` (T2) |
+| domain/service/DiscussionWriterTest.kt | an interrupted refused start still undoes cleanly | deferred | thread interruption (D5), and `LocalDiscussionStore` (T2) |
+| domain/service/DiscussionWriterTest.kt | an interrupted unknown keeps the flag | deferred | thread interruption (D5), and `LocalDiscussionStore` (T2) |
+| domain/service/DiscussionWriterTest.kt | an uninterrupted undo leaves the flag clear | deferred | thread interruption (D5), and `LocalDiscussionStore` (T2) |
+| domain/service/DiscussionWriterTest.kt | fifty concurrent starts at 199 admit exactly one | deferred | `LocalDiscussionStore` (T2). Fake half, the same 50 threads over the in-memory store: `concurrent_starts_at_199_admit_exactly_one` |
+| domain/service/DiscussionWriterTest.kt | unreadable discussions count toward the page cap | `discussion_writer::tests::unreadable_discussions_count_toward_the_page_cap` | ported, same inputs and expected values over Kotlin's `FakeDiscussionIndex`, ported as `FakeIndex`. No store call is reached; the test asserts none was made |
+| domain/service/DiscussionWriterTest.kt | fifty concurrent comments at 999 admit exactly one | deferred | `LocalDiscussionStore` (T2) |
+| domain/service/DiscussionWriterTest.kt | a failing page count writes nothing | deferred | asserts the filesystem store's `visit` is `Absent` (T2) |
+| domain/service/DiscussionWriterTest.kt | a store residual is republished from disk | deferred | `LocalDiscussionStore` (T2). Fake half: `every_store_write_arm_maps_to_its_refusal` (the residual arm publishes once) |
+| domain/service/DiscussionWriterTest.kt | unknown keys survive every rewrite | deferred | `LocalDiscussionStore` (T2) |
+| domain/service/DiscussionWriterTest.kt | a malformed other comment does not block writes | deferred | `LocalDiscussionStore` (T2) |
+| domain/service/DiscussionWriterTest.kt | unknown entries do not count toward the comment cap | deferred | the comment count is the filesystem store's listing (T2) |
+| domain/service/DiscussionWriterTest.kt | a start under a heading larger than the marker cap writes nothing | deferred | asserts the filesystem store's `visit` (T2). Fake half: `oversized_records_are_refused_before_storage` |
+| domain/service/DiscussionWriterTest.kt | a reattach under a heading larger than the marker cap writes nothing | deferred | `LocalDiscussionStore` (T2) |
+| domain/service/DiscussionWriterTest.kt | a comment with oversized escaped identities is refused before storage | deferred | `LocalDiscussionStore` (T2). Fake half, with an oversized body: `oversized_records_are_refused_before_storage` |
+| domain/service/DiscussionWriterTest.kt | resolving a hand-placed marker ten bytes under the cap is refused | deferred | writes the marker file directly (T2) |
+| domain/service/DiscussionWriterTest.kt | resolving a cap-sized marker without a final newline is refused | deferred | writes the marker file directly (T2) |
+| domain/service/DiscussionWriterTest.kt | a lone surrogate label fails before any write | not applicable | a Rust `String` cannot hold the lone surrogate `\uD800`; the codec's strict-UTF-8 refusal moves to the request parser that turns JSON into text |
+| domain/service/DiscussionWriterTest.kt | a refused commit republishes after a clean undo | deferred | `LocalDiscussionStore` (T2). Fake half: `a_refused_commit_writes_back_the_exact_prior_comment_bytes` |
+| domain/service/DiscussionWriterTest.kt | a failed undo leaves the residual and still republishes | deferred | log capture, and `LocalDiscussionStore` (T2). Fake half: `an_undo_that_fails_errs_or_panics_still_answers_commit_failed_and_republishes`; the logged text is in `undo_returns_the_failure_that_stopped_it_and_only_a_lost_root_as_err` |
+| domain/service/DiscussionWriterTest.kt | an oversized purge under a refused commit restores exact bytes | deferred | writes the file directly (T2) |
+| domain/service/DiscussionWriterTest.kt | discard failure after a committed purge keeps the successful result | deferred | log capture, and `LocalDiscussionStore` (T2). Fake half: `a_committed_purge_keeps_its_result_whatever_the_discard_does_but_a_lost_root`; the logged text is in `store_answers_render_as_the_kotlin_data_class_text` |
+| domain/service/DiscussionWriterTest.kt | a root lost during a committed purge discard publishes failure and propagates | deferred | `LocalDiscussionStore` (T2). Fake half: the last block of `a_committed_purge_keeps_its_result_whatever_the_discard_does_but_a_lost_root` |
+| domain/service/DiscussionWriterTest.kt | a root lost during undo publishes failure and propagates | deferred | `LocalDiscussionStore` (T2). Fake half: `a_root_lost_during_the_undo_is_reported_and_propagates_without_a_publish` |
+| domain/service/DiscussionWriterTest.kt | a root lost during the publish reread publishes failure and propagates | deferred | `LocalDiscussionStore` (T2). Fake half: the last block of `a_publish_failure_never_changes_the_result_and_only_a_lost_root_propagates` |
+| domain/service/DiscussionWriterTest.kt | over the comment bound comment is full and purge restores readability | deferred | `LocalDiscussionStore` (T2). Fake half for the refusal: `the_refusal_codes_follow_the_discussion_state_and_the_relied_identities` |
+| domain/service/DiscussionWriterTest.kt | published records equal their files at millisecond precision | deferred | `LocalDiscussionStore` (T2). Fake half: `a_start_commits_one_change_set_with_the_kotlin_message_identity_and_entry_paths` (the published marker's `created` is the clock's whole millisecond) |
+| domain/service/DiscussionWriterTest.kt | the writer maps every store and page arm | deferred | `LocalDiscussionStore` (T2). Fake halves: `every_store_write_arm_maps_to_its_refusal`, `every_store_read_arm_maps_to_its_refusal`, `page_absence_is_classified` |
+| frameworks/git/DiscussionWriterGitTest.kt | each action is one prefixed commit touching only its discussion | deferred | `LocalDiscussionStore` (T2), `GitCliHistoryProvider` and `GitExecutor` (`plainbase-git`), IndexHarness (T1). The prefixed message is in `a_start_commits_one_change_set_with_the_kotlin_message_identity_and_entry_paths` |
+| frameworks/git/DiscussionWriterGitTest.kt | purge commits the deletion and leaves a clean worktree | deferred | same blockers |
+| frameworks/git/DiscussionWriterGitTest.kt | purging an uncommitted file logs that there is no audit commit | deferred | same blockers, and log capture |
+| frameworks/git/DiscussionWriterGitTest.kt | a refused start leaves no id directory | deferred | same blockers |
+| frameworks/git/DiscussionWriterGitTest.kt | a symlinked collection refuses a start before git | deferred | same blockers |
+| frameworks/git/DiscussionWriterGitTest.kt | a refused edit restores raw bytes and leaves HEAD unchanged | deferred | same blockers |
+| frameworks/git/DiscussionWriterGitTest.kt | a page save cannot land inside a discussion commit | deferred | same blockers, and `WritePipeline` (U9). It also sees the saver BLOCKED on the monitor through `ThreadMXBean` and the Kotlin `internal` field `monitor.lock` (:920-930); the Rust lock is a private `Mutex`, so the port needs another way to observe that wait |
+| frameworks/git/DiscussionWriterGitTest.kt | concurrent page saves and discussion comments all commit | deferred | same blockers, and `WritePipeline` (U9) |
+| frameworks/git/DiscussionWriterGitTest.kt | unknown commit outcome keeps the discussion files | deferred | same blockers |
+| frameworks/git/DiscussionWriterGitTest.kt | writer keeps files when post-update-ref hydration fails | deferred | same blockers, and log capture |
+| frameworks/git/DiscussionWriterGitTest.kt | a failed born HEAD read refuses purge and restores its tombstone | deferred | same blockers |
+| frameworks/git/DiscussionWriterGitTest.kt | a born HEAD misread as absent keeps the purge tombstone | deferred | same blockers |
+| frameworks/git/DiscussionWriterGitTest.kt | a landed unborn first commit with an exit one empty reread keeps new files | deferred | same blockers |
+| frameworks/git/DiscussionWriterGitTest.kt | writer accepts an external descendant after update-ref without undoing files | deferred | same blockers |
+| frameworks/git/DiscussionWriterGitTest.kt | an external commit before hydration still publishes the discussion | deferred | same blockers |
+| domain/service/DiscussionAnchorMatchesTest.kt | a new comment keeps the cached match | deferred | asserts the cached match survives the writer's comment (`markerChanged = false`). Needs `AnchorMatches` (not ported), `LocalDiscussionStore` (T2), `DiscussionDb` and `JdbcDiscussionRows` (T2); the writer is ported |
+| domain/service/DiscussionAnchorMatchesTest.kt | a reattach on an unchanged page recomputes | deferred | asserts the writer's reattach drops the cached match (`markerChanged = true`). Same blockers |
+| frameworks/ktor/DiscussionRoutesTest.kt | resolved discussion rejects a new comment but permits the author's edit and retract | deferred | asserts the writer's `discussion_resolved` through REST. Needs the discussion routes and the REST harness (T3) |
+| frameworks/ktor/DiscussionRoutesTest.kt | page root and detail cursors preserve immediate visibility and preview ranges | deferred | asserts the writer's `page_changed` through REST, among cursor assertions. Needs the REST harness (T3) |
+| frameworks/mcp/McpDiscussionTest.kt | should match REST refusal codes for stale pages and resolved discussions | deferred | asserts the writer's `page_changed` through MCP and REST. Needs the MCP and REST harnesses (T3) |
+| frameworks/koin/IndexModuleWiringTest.kt | the serving projection keeps the observed graph shared and defers request-time root status | deferred | asserts the writer and the write pipeline hold one `ContentWriteMonitor` instance (:212-216); in Rust `Arc::ptr_eq` on `DiscussionWriterPorts::monitor`. Needs the composition root (`plainbase-cli`) and `WritePipeline` (U9) |
+| nativeTest/frameworks/discussion/DiscussionConfigRestartNativeTest.kt | disable boot preserves authoritative bytes and history and reenable reparses and writes | deferred | writes through a `DiscussionWriter` after re-enabling (:164-171) among its `DiscussionBoot` assertions; its other row is under the DiscussionSyncState rows. Needs `DiscussionBoot`, `ConfigLoader`, `LocalDiscussionStore` and git |
+
+Left out, read and judged to use the writer or the monitor only as setup for another subject: `DiscussionBootTest.kt`
+(:711, :766-791, a writer to seed discussions), `DiscussionReadsTest.kt`, `DiscussionUnsyncedTest.kt` (:550),
+`DiscussionHeapProbeTest.kt`, `DiscussionWatchFreshnessTest.kt`, `DiscussionConfigWiringTest.kt` (a `Done` as a
+precondition), `GuardedDiscussionFacadeTest.kt` (its writer is the facade's collaborator), the harnesses
+`DiscussionWorld.kt`, `McpDiscussionFixture.kt`, `IndexHarness.kt` (:200) and `DiscussionWriterTestSupport.kt` (the test
+grant helper, ported as the tests' `write`), `WritePipelineGitConcurrencyTest.kt` (a KDoc mention), and
+`DiscussionModuleTest.kt` (a monitor single for the module). `IndexCollaboratorAuthorityTest.kt` lists
+`ContentWriteMonitor.kt` and the writer's declarations; the rows under "D3 error types" cover it (it checks the Kotlin source
+tree). DiscussionAnchorMatchesTest's other ten tests have AnchorMatches as their subject; their rows are elsewhere in this
+file. DiscussionReparseInterleavingTest's two writer rows are under
+"DiscussionFullReads and SyncedDiscussionIndex". The route and MCP tests that only start or comment as setup were not
+enumerated.
+
+Rust-only tests in this unit (no Kotlin counterpart, or the fake half of a deferred row above). The D3 containment sites
+each have one: the provider lookup (DiscussionWriter.kt:472-478), the commit call (:482-491), the typed catch (:494-526),
+the discard (:528-542), the undo (:544-577) and the publish (:579-605). Two were seen red under a mutation: the uncertain test
+when the `Unknown` arm also ran the undo, and the prior-bytes test when `load` did not rebuild the undo entry (the
+assembly's second `take` panicked).
+
+- `discussion_writer::tests::each_command_names_the_gate_action_that_authorizes_it`: DiscussionWriter.kt:103-111
+- `discussion_writer::tests::a_start_commits_one_change_set_with_the_kotlin_message_identity_and_entry_paths`: the commit
+  message (:485), the synthetic identity (:466-469), the entry paths (:632) and the millisecond records (:607)
+- `discussion_writer::tests::a_retraction_rewrites_the_body_with_the_actor_label_at_a_whole_millisecond`: the retraction body
+  (:270)
+- `discussion_writer::tests::the_clock_is_floored_to_the_millisecond_before_the_epoch`: `toEpochMilliseconds` floors
+- `discussion_writer::tests::a_history_lookup_that_panics_is_not_committed_and_undoes_the_created_files`: the lookup site;
+  the undo runs
+- `discussion_writer::tests::a_failed_or_panicking_commit_call_is_uncertain_and_keeps_the_files`: the commit call site and
+  the `discussion_commit_uncertain` 503 (:503): no undo, as Kotlin
+- `discussion_writer::tests::a_refused_commit_writes_back_the_exact_prior_comment_bytes`: the undo of a refused commit, and
+  the hazard 13 rebuild at :398
+- `discussion_writer::tests::an_undo_that_fails_errs_or_panics_still_answers_commit_failed_and_republishes`: the undo site's
+  result and publication only. It stays green with the undo skipped, and no test observes the undo's store-error arm
+  (`Ok(Err(..))` becoming the failure): only the log differs, and log capture is deferred
+- `discussion_writer::tests::undo_returns_the_failure_that_stopped_it_and_only_a_lost_root_as_err`: each exit of the undo
+- `discussion_writer::tests::a_root_lost_during_the_undo_is_reported_and_propagates_without_a_publish`: the typed catch
+- `discussion_writer::tests::a_committed_purge_keeps_its_result_whatever_the_discard_does_but_a_lost_root`: the discard site
+- `discussion_writer::tests::a_publish_failure_never_changes_the_result_and_only_a_lost_root_propagates`: the publish site,
+  rule 4 at :595-597 and rule 8 (the stored text)
+- `discussion_writer::tests::every_store_write_arm_maps_to_its_refusal`
+- `discussion_writer::tests::every_store_read_arm_maps_to_its_refusal`
+- `discussion_writer::tests::the_refusal_codes_follow_the_discussion_state_and_the_relied_identities`
+- `discussion_writer::tests::oversized_records_are_refused_before_storage`
+- `discussion_writer::tests::a_record_that_cannot_be_read_back_is_an_internal_error_before_any_write`
+- `discussion_writer::tests::a_grant_for_another_action_panics`
+- `discussion_writer::tests::a_start_onto_an_existing_id_panics`
+- `discussion_writer::tests::concurrent_starts_at_199_admit_exactly_one`: the shared monitor serializes writes
+- `discussion_writer::tests::store_answers_render_as_the_kotlin_data_class_text`: the logged `StoreWrite` text, including
+  the two strings DiscussionWriterTest asserts (:1363, :1407)
+- `content_write_monitor::tests::with_lock_returns_the_block_value_and_serializes_threads`
+- `content_write_monitor::tests::a_panic_inside_the_block_leaves_the_monitor_usable`: poison recovery by `into_inner`
