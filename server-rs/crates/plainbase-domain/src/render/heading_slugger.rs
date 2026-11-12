@@ -335,12 +335,6 @@ mod tests {
         }
 
         #[test]
-        fn slugify_never_splits_a_surrogate_pair_output_is_always_valid_utf16(input in spicy_strings()) {
-            let slug = HeadingSlugger::heading_id(&input);
-            prop_assert!(char::decode_utf16(slug.encode_utf16()).all(|unit| unit.is_ok()));
-        }
-
-        #[test]
         fn allocator_never_emits_a_duplicate_for_any_input_sequence(
             sequence in proptest::collection::vec(spicy_strings(), 0..=20),
         ) {

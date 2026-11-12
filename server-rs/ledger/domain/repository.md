@@ -399,7 +399,7 @@ as a listener. 37 blocks have a row; every other file and block is accounted for
 Only `SqlDelightPageCheckpointRepositoryTest`'s R18 has the merge as its whole subject; it is ported over the in-memory
 `MemoryCheckpoints` port in `page_checkpoint_repository::tests`, not SQLite, so the same scenario against the rusqlite
 adapter is still the store crate's to add. Every other row needs the rusqlite adapter (plainbase-store) and, for the
-publication rows, `IndexBuilder` (domain/service), which is not ported.
+publication rows, the real-adapter fixtures (T1/T3). `IndexBuilder` is ported (domain/service).
 
 | Kotlin file | Kotlin test name | Rust test | Reason |
 | --- | --- | --- | --- |
