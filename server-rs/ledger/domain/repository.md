@@ -381,3 +381,111 @@ are not rows here.
   SearchRetirementLifecycleNativeTest, frameworks/ktor/NativeRestWiring,
   frameworks/objectstore/ObjectMirrorReadAfterCompleteScanNativeTest, frameworks/search/SearchRetirementWiringNativeTest,
   frameworks/sqldelight/AppDbMigrationNativeTest.
+
+## PageCheckpoint repository
+
+Kotlin tests for `PageCheckpointRepository.kt` (the port and its `replaceFrom` extension, `replace_from` on
+`dyn PageCheckpointRepository` in Rust). Same conventions as above.
+
+Method, so the set can be recomputed: `rg -l 'PageCheckpointRepository|replaceFrom|page_checkpoint|heckpoints?\.load\(\)|replaceCalls|repo\.load\(\)'`
+over `server/src/test` and `server/src/nativeTest` lists 44 files; in each, every Kotest `test("...")` and JUnit `@Test fun`
+block whose body, or a helper it calls, reads the checkpoint was read and classified. Row rule: a block has a row when its
+expected checkpoint value depends on what `replace_from` merges and retains after a publication, or on a `replace`/`load`
+round trip. Left out: blocks where `load()` is only a before/after probe across an operation that publishes nothing (a
+refused rebuild, a search-only rebuild, an admin reindex, an admission refusal), blocks whose checkpoint change is
+`apply_proofs`' own row delete with no publication after it, and blocks that only seed a checkpoint or wire `replaceFrom`
+as a listener. 37 blocks have a row; every other file and block is accounted for below.
+
+Only `SqlDelightPageCheckpointRepositoryTest`'s R18 has the merge as its whole subject; it is ported over the in-memory
+`MemoryCheckpoints` port in `page_checkpoint_repository::tests`, not SQLite, so the same scenario against the rusqlite
+adapter is still the store crate's to add. Every other row needs the rusqlite adapter (plainbase-store) and, for the
+publication rows, `IndexBuilder` (domain/service), which is not ported.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/sqldelight/SqlDelightPageCheckpointRepositoryTest.kt | R18: replaceFrom retains a DOWN root's (root, id) checkpoint when a LIVE root holds the SAME id | `page_checkpoint_repository::tests::r18_replace_from_retains_a_down_roots_root_id_checkpoint_when_a_live_root_holds_the_same_id` | ported over the in-memory port with the same ids, paths and expected map; seen red with the loaded rows dropped. The adapter half is deferred to plainbase-store: it stores one id under two roots, so it pins the store's `(root, id)` primary key (as `RetirementCrossRootIsolationTest`, also deferred, does), and an id-only key in the rusqlite adapter passes every Rust test today |
+| frameworks/sqldelight/SqlDelightPageCheckpointRepositoryTest.kt | replace/load round-trip the rooted key, including a null urlPath (collision loser) | deferred | Needs the rusqlite `PageCheckpointRepository` adapter (plainbase-store) |
+| frameworks/sqldelight/SqlDelightPageCheckpointRepositoryTest.kt | a corrupt root name degrades load() to the empty checkpoint (§B3 advisory, never a startup failure) | deferred | Needs the rusqlite adapter and raw SQL access (plainbase-store). Pins the total `load`: one undecodable row makes the whole load empty |
+| domain/service/IndexBuilderCheckpointTest.kt | a MATERIALIZED page moved while the server was down records its alias from the checkpoint; the old URL 301s | deferred | asserts `load()` after the first publish (:81). Needs `IndexBuilder`, the restartable harness and the rusqlite adapter |
+| domain/service/IndexBuilderCheckpointTest.kt | advisory: garbage checkpoint rows load as the empty checkpoint: rebuild succeeds, no alias, no error | deferred | asserts `load()` is empty over a 3-byte id BLOB (:143), the adapter's degrade. Needs the rusqlite adapter and `IndexBuilder` |
+| domain/service/IndexBuilderCheckpointTest.kt | the checkpoint listener upserts on every publish, with collision losers checkpointed as null | deferred | asserts `load()` after two publishes (:165, :174). Needs `IndexBuilder`. The `replace_from` half, over the snapshots those publishes hand the listener, is `page_checkpoint_repository::tests::a_publish_upserts_what_it_saw_with_a_collision_loser_as_none_and_a_second_publish_keeps_the_unseen_row` |
+| domain/service/IndexBuilderReindexTargetedTest.kt | reindex's render, search, AND checkpoint work are independent of corpus size | deferred | asserts zero `replace` calls on a targeted reindex (:123), the builder's rule that only a full publication writes the checkpoint. Needs `IndexBuilder` |
+| domain/service/IndexBuilderReindexTargetedTest.kt | a full rebuild DOES write the checkpoint once: proving the reindex asymmetry | deferred | asserts one `replace` per full publication (:134). Needs `IndexBuilder`. The `replace_from` half is `page_checkpoint_repository::tests::replace_from_writes_the_checkpoint_with_exactly_one_replace` |
+| domain/service/IndexPublicationStateTest.kt | should publish updated content without an obsolete plural observation read | deferred | asserts the exact checkpoint before and after a publish (:70, :96). Needs `IndexBuilder`'s publication graph and the rusqlite adapter |
+| domain/service/IndexPublicationStateTest.kt | should propagate required singular observation failure and recover on retry | deferred | asserts the checkpoint is unchanged by the failed rebuild (:113, :125) and exact after the retry publishes (:148). Needs `IndexBuilder` and the rusqlite adapter |
+| domain/service/IndexSourceReaderIssueBufferingTest.kt | should discard buffered issues on a live history failure and record them once on retry | deferred | asserts exact checkpoint maps after publishes, directly (:73) and as seen by a later listener (:100, :134). Needs `IndexSourceReader`, `IndexBuilder` and the rusqlite adapter |
+| domain/service/AbsenceAuthorityTest.kt | the handbook decoy: a 3-page scan of a DIFFERENT tree reaps NOTHING from the 497 rows it cannot see | deferred | asserts every corpus id keeps its checkpoint row after the decoy publish (:77), the retain rule. Needs `AbsenceWorld`, `IndexBuilder` and the store |
+| domain/service/AbsenceAuthorityTest.kt | partial restore: 40 pages of 1000 come back, and the other 960 rows survive it | deferred | asserts 1001 checkpoint rows after the partial publish (:106). Needs `AbsenceWorld`, `IndexBuilder` and the store |
+| domain/service/AbsenceAuthorityTest.kt | inode reuse + a ZERO-page scan reaps nothing - and 'this process saw the corpus once' is not evidence | deferred | asserts the rollback id keeps its row (:162). Needs `AbsenceWorld`, `IndexBuilder` and the store |
+| domain/service/ObservationEpochConvergenceTest.kt | an ONLINE DELETE inside an unbroken epoch REAPS - the binding retires, the checkpoint and the search row go with it | deferred | asserts the retired (extra, id) row is gone after the reaping publish (:60). Needs `AbsenceWorld`, `IndexBuilder` and the store; also a row in `root.md` |
+| domain/service/ObservationEpochConvergenceTest.kt | RESTART into a decoy tree: the OPENING scan mints NO proofs, and looking twice does not promote it | deferred | asserts every corpus id keeps its row (:100). Needs `AbsenceWorld`, `IndexBuilder` and the store |
+| domain/service/RootDeleteAuthorityTest.kt | a scan that vanishes MID-WALK and returns SHORT gets NO delete authority: the section carries, the checkpoints stay | deferred | asserts the rollback id keeps its row (:74, :84). Needs `IndexBuilder` and the store |
+| domain/service/RootDeleteAuthorityTest.kt | a root that scans to ZERO pages with durable rows, whose corpus we never saw, is a BROKEN VIEW: nothing is deleted | deferred | asserts the rollback id keeps its row (:140, :157). Needs `IndexBuilder` and the store |
+| domain/service/RootDeleteAuthorityTest.kt | a watched drain without an accepted proof does NOT reap - it remains in LIMBO | deferred | asserts the rollback id keeps its row (:199). Needs `IndexBuilder` and the store |
+| frameworks/ktor/MultiRootRuntimeTest.kt | an extra root vanishing mid-run is marked, its section is CARRIED, and no durable row is deleted for it | deferred | asserts the row count is unchanged across the carrying publish (:144). Needs the multi-root REST harness (plainbase-http), `IndexBuilder` and the store |
+| frameworks/ktor/MultiRootRuntimeTest.kt | an UNMOUNTED root looks empty and is NOT: it is marked, carried, and nothing is deleted for it | deferred | asserts the row count is unchanged across the publish (:454). Needs the multi-root REST harness, `IndexBuilder` and the store |
+| frameworks/ktor/MultiRootRuntimeTest.kt | the FIRST publish under a boot-unavailable root preserves checkpoints and the live binding | deferred | asserts the down root's seeded row survives the first publish (:511). Needs the multi-root REST harness, `IndexBuilder` and the store |
+| frameworks/ktor/MultiRootRuntimeTest.kt | the first publish after a root is DETACHED does not delete its page_checkpoint rows | deferred | asserts the row count and the detached root's row after the publish (:637, :638). Needs the multi-root REST harness, `IndexBuilder` and the store |
+| frameworks/objectstore/ObjectListReadCompletenessTest.kt | should retain every bound page when one enumerated candidate loses bytes after a complete scan | deferred | asserts the exact checkpoint after the initial publish (`prepareInitial`, :450) and after the poll (:116). Needs `ObjectAbsenceWorld` (plainbase-objectstore), `IndexBuilder` and the store |
+| frameworks/objectstore/ObjectListReadCompletenessTest.kt | should publish bytes without identity as an unmaterialized page | deferred | asserts the exact checkpoint (:450, :164). Needs `ObjectAbsenceWorld`, `IndexBuilder` and the store |
+| frameworks/objectstore/ObjectListReadCompletenessTest.kt | should retire prior bindings when a complete generation has zero Markdown candidates | deferred | asserts the checkpoint is empty after the retiring publish (:450, :194). Needs `ObjectAbsenceWorld`, `IndexBuilder` and the store |
+| frameworks/objectstore/ObjectListReadCompletenessTest.kt | should retire prior pages while excluding assets and ignored or metadata descendants | deferred | asserts the checkpoint is empty after the retiring publish (:450, :242). Needs `ObjectAbsenceWorld`, `IndexBuilder` and the store |
+| frameworks/objectstore/ObjectListReadCompletenessTest.kt | should retain bindings when the walk is incomplete even though every read succeeds | deferred | asserts the checkpoint is unchanged after an incomplete walk's publish (:450, :287). Needs `ObjectAbsenceWorld`, `IndexBuilder` and the store |
+| frameworks/objectstore/ObjectListReadCompletenessTest.kt | should isolate object-list retirement between programmatic object roots | deferred | asserts the exact checkpoint after the retirement in one root (:371). Needs `ObjectAbsenceWorld`, `IndexBuilder` and the store |
+| frameworks/objectstore/ObjectMirrorReadAfterCompleteScanTest.kt | should retain the materialized binding when the mirror loses the renamed page after a complete scan | deferred | asserts checkpoint rows after the initial publish (`prepareInitial`, :301) and the poll (:100, :105, :138, `requirePostPollState` :338). Needs `ObjectAbsenceWorld`, `IndexBuilder` and the store |
+| frameworks/objectstore/ObjectMirrorReadAfterCompleteScanTest.kt | should preserve the renamed page when its mirror bytes remain readable | deferred | asserts the checkpoint keys and values (:189, :190, :192). Needs `ObjectAbsenceWorld`, `IndexBuilder` and the store |
+| frameworks/objectstore/ObjectMirrorReadAfterCompleteScanTest.kt | should retire the old binding when the bucket genuinely deletes the page | deferred | asserts only the anchor's row remains (:240). Needs `ObjectAbsenceWorld`, `IndexBuilder` and the store |
+| frameworks/runtime/IndexRuntimeFactoryTest.kt | observed and offline profiles forward real sources and keep authority boundaries distinct | deferred | asserts the offline publish leaves exactly the snapshot's (rooted, urlPath) pairs (:353), and two `load` calls with one `replace` across that rebuild (:344, :345): the builder's startup load plus `replace_from`'s one `load` and one `replace`. Needs the runtime factory (plainbase-cli), `IndexBuilder` and the store |
+| frameworks/koin/CheckpointModuleWiringTest.kt | the serve module graph collects both publication listeners; a rebuild persists the checkpoint | not applicable | Koin is dropped. The plainbase-cli composition root must register `replace_from` as a publication listener, and its own wiring test replaces this one |
+| nativeTest frameworks/objectstore/ObjectMirrorReadAfterCompleteScanNativeTest.kt | renamed page disappearing after a complete scan retains the materialized binding | deferred | The native tier is dropped; the scenario is the JVM row above. Asserts checkpoint rows (:131, `prepare` :280) |
+| nativeTest frameworks/objectstore/ObjectMirrorReadAfterCompleteScanNativeTest.kt | readable rename preserves the materialized page without retirement | deferred | The native tier is dropped; the scenario is the JVM row above. Asserts checkpoint values (:189, :192) |
+| nativeTest frameworks/objectstore/ObjectMirrorReadAfterCompleteScanNativeTest.kt | genuine deletion retires the old binding while the anchor remains | deferred | The native tier is dropped; the scenario is the JVM row above. Asserts the exact checkpoint (:222) |
+
+Already recorded elsewhere, not repeated here: `RetirementCrossRootIsolationTest` "retiring (main, X) reaps only main's
+dirty_page + page_checkpoint rows; extra's same-id rows survive" and `SqlDelightIdMapRepositoryTest` "a real accepted
+proof retires the rooted binding, deletes recovery state, and leaves authority reads read-only" (both `apply_proofs`' row
+delete, earlier in this file); `AbsenceInterleavingHarnessTest` "C5.1 confirmation advances freshness before stale proof
+apply, with a positive reap control" and its `runPass` matrix rows (earlier in this file); `SearchRetirementQueriesNativeTest`
+"whole and point reads agree across roots, reclaim, and tombstone cardinality in-image" (earlier in this file);
+`IndexBuilderMultiRootTest` "the rooted checkpoint closes a down-time SAME-root move: the first rebuild aliases from the
+persisted (root, url)" (asserts the alias registry; `ledger/domain/service.md`).
+
+Left out, by the row rule:
+- Before/after probes across an operation that publishes nothing: `IndexIdentityAssignmentsTest` "later bind refusal
+  leaves earlier durable effects and the old publication holder" and "eligible CREATE confirmation refusal preserves
+  ordered fallback and old publication" (their one successful retry at :205 compares a later listener's view with the
+  stored checkpoint, a listener-ordering property of `IndexBuilder`); `IndexSourceReaderIssueBufferingTest` "should
+  discard every source buffer when a later source aborts unexpectedly"; `SearchRetirementRecoveryTest` "retirement failure
+  and carried section recover through explicit rebuild after search outage", "partial retired deletion commits one page,
+  rolls back the late page, and retries durably", "restored old search rows survive failed delivery, then explicit
+  search-only cleanup" and "a detached explicit root removes its retired victim while carrying its unretired rows" (search
+  recovery; the checkpoint is part of the application-metadata snapshot that must not move); `AdminRouteTest` "reindex
+  reports accepted pages and removes a proven victim without changing the holder"; `ManagedAdmissionTest` "managed refusal
+  precedes collaborators body entry and all index or filesystem effects"; `SearchModuleWiringTest` "production
+  search-only rebuild uses shared durable retirement authority and leaves checkpoints unchanged" (Koin, dropped);
+  `nativeTest SearchRetirementWiringNativeTest` "sequential retirement exclusion refusal reclaim and targeted upsert use
+  real callbacks in-image".
+- The checkpoint change is `apply_proofs`' row delete under a failed render, with no publication: `SearchRetirementRecoveryTest`
+  "retirement followed by failed render is recovered by immediate explicit rebuild" (:186; its :199 is a search-only probe).
+- `IndexBuilder`-subject tests that seed or empty the checkpoint and assert the URL or alias: `IndexBuilderCheckpointTest`
+  "companion (§5.2 trade-off pinned): an UNMATERIALIZED page moved while down gets a fresh id and no alias" and "advisory:
+  a checkpoint deleted before startup degrades to exactly the pre-Phase-2 behavior" (rows in `page.md` and `service.md`).
+- Migrations, which read `page_checkpoint` through raw SQL (plainbase-store): `AppDbMigrationTest`, `nativeTest
+  AppDbMigrationNativeTest`. Perf seeding and its shape check: `WriteLockHoldProbeTest` (`checkH1Shape` :1235).
+- Harnesses, worlds and listener wiring with no checkpoint assertion: `IndexHarness`, `AbsenceWorld`, `SearchRetirementWorld`,
+  `ObjectAbsenceWorld`, `MultiRootRestHarness` (`detachedRoot` seeds a row), `RequireDistinctIdsTest`,
+  `LostDataDirRecoveryTest`, `ObjectMirrorLossTest` (KDoc only), `nativeTest NativeRestWiring`, `WritePipelineNativeTest`,
+  `IndexBuilderNativeTest`, `Phase1AcceptanceNativeTest`; source-tree checks `IndexCollaboratorAuthorityTest`,
+  `RuntimeCompositionArchitectureTest`, `ServerRunTest`; Koin wiring `RepositoryModuleWiringTest` (not applicable).
+
+Rust-only tests in `page_checkpoint_repository::tests`, no Kotlin counterpart:
+- `only_a_retired_row_is_dropped_and_the_snapshot_wins_in_place_while_new_rows_append_in_page_order`: the retired filter,
+  a retired key held only by another root, the snapshot value replacing a retained row at its position, and new rows
+  appended in page order (the order `replace` inserts). Seen red with the retired filter removed, and with the snapshot
+  rows moved to the end (`shift_remove` then `insert`).
+- `a_failed_replace_reaches_the_caller_as_the_store_error`.
+
+Differential (not a test in the tree): `replace_from` over the in-memory port against the compiled Kotlin `replaceFrom`
+over a recording `java.lang.reflect.Proxy` port, 5000 generated cases (prior rows in random order with null url paths,
+1-3 roots, ids shared across roots, retired sets mixing prior, snapshot and unknown keys), comparing the replaced rows in
+order and the `replace` count: 0 mismatches.

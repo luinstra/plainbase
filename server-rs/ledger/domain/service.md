@@ -477,7 +477,7 @@ or the SQLDelight adapter, none of which is ported.
 | domain/service/IndexBuilderRescanTest.kt | the first page claiming a redirect_from keeps it when another page makes the same claim | deferred | asserts `harness.registry.find(shared)` (:325). Needs `IndexBuilder` and `IndexHarness` |
 | domain/service/IndexBuilderMultiRootTest.kt | R19: a cross-root 'move' records NO alias - a bare-id cross-root move is undecidable (per-root identity, C5) | deferred | asserts `world.aliasRegistry.find` is null in both roots (:460, :461). Needs `IndexBuilder` and the SQLDelight repositories |
 | domain/service/IndexBuilderMultiRootTest.kt | R19: a SAME-root move still records its alias in that root's namespace | deferred | asserts `world.aliasRegistry.find(extra, notes/origin)` (:479). Needs `IndexBuilder` |
-| domain/service/IndexBuilderMultiRootTest.kt | the rooted checkpoint closes a down-time SAME-root move: the first rebuild aliases from the persisted (root, url) | deferred | asserts `world.aliasRegistry.find(extra, notes/origin)` (:498). Needs `IndexBuilder` and the checkpoint repository |
+| domain/service/IndexBuilderMultiRootTest.kt | the rooted checkpoint closes a down-time SAME-root move: the first rebuild aliases from the persisted (root, url) | deferred | asserts `world.aliasRegistry.find(extra, notes/origin)` (:498). Needs `IndexBuilder` and the rusqlite checkpoint adapter (the port is ported, `repository/page_checkpoint_repository.rs`) |
 | domain/service/IndexBuilderCheckpointTest.kt | a MATERIALIZED page moved while the server was down records its alias from the checkpoint; the old URL 301s | deferred | the restarted process builds a fresh registry over the same database; the 301 and its `Location` (:96-98) come from that registry's `find`. Needs `IndexBuilder`, the restartable harness and the REST module |
 | nativeTest/domain/service/IndexBuilderNativeTest.kt | rebuild publishes a snapshot with canonical URLs and a rescan after a move records the alias | deferred | asserts `registry.find(docs/start)` is not null (:78). Needs `IndexBuilder`, `LocalContentStore` and the SQLDelight repositories |
 | frameworks/ktor/MultiRootRuntimeTest.kt | a LIVE cross-root alias whose target root is DOWN keeps the promise: by-path 503, /docs redirects then the permalink 503s | deferred | seeds `harness.index.registry.register` (:556); the by-path 503 and the 301 `Location` `/p/extra/<id>` (:563-572) need `find` to return the cross-root target. Needs the multi-root REST harness |
@@ -767,3 +767,59 @@ compiled Kotlin class, comparing every `build` assignment and issue in order, ev
 every `redirectUrlPath` result: zero mismatches and zero exceptions. At least 423 of the 65,164 collision issues are
 decided differently by UTF-16 order (counted only where kept and loser differ and each raw name is unique in its case),
 and the `kt::cmp_utf16` mutant mismatched on 518 cases.
+
+## LinkChecker
+
+Method, so the set can be recomputed: `rg` over both test trees for `LinkChecker`, `LinkReport`, `BrokenLink`,
+`BrokenLinkReason`, `UnknownAnchor`, `broken_anchor`, `validate-links`, `validate_links`, `validateLinks`, `.broken` and
+`["broken"]`, then every matching Kotest or JUnit block read. Row rule: an assertion reads the checker's report (its
+entries, order, wire values or emptiness), directly or as the validate-links response. Kotlin paths are relative to
+`server/src/test/kotlin/com/plainbase/` (or `nativeTest`).
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| domain/service/LinkCheckerRootedAnchorTest.kt | a same-page anchor is validated per root: the same id in another root never shadows a broken anchor | `link_checker::tests::a_same_page_anchor_is_validated_per_root_the_same_id_in_another_root_never_shadows_a_broken_anchor` | ported, same pages and expected list; seen red with the anchor memo keyed by bare page id |
+| domain/service/LinkCheckerRootedAnchorTest.kt | both roots resolve their own anchor -> nothing broken (the control) | `link_checker::tests::both_roots_resolve_their_own_anchor_nothing_broken_the_control` | ported |
+| domain/service/IndexBuilderMultiRootTest.kt | link reports are rooted: identical relative paths in two roots never merge their failures (the codex confirm-round pin) | deferred | Needs `IndexBuilder`, its multi-root world and the Markdown renderer to produce the outcomes. The checker half, over the snapshot those two `guides/g.md` pages render to, is `link_checker::tests::identical_relative_paths_in_two_roots_report_only_the_root_whose_anchor_is_broken` |
+| domain/service/WritePipelineCreateRebuildRaceTest.kt | materialized CREATE rebuild repairs an incoming broken link and fires its coordination scan | deferred | asserts one broken link before the create and none after (:159, :169). Needs `WritePipeline`, `IndexHarness` and the renderer |
+| acceptance/Phase1AcceptanceTest.kt | link gate: zero broken links across the fixture tree EXCEPT the pinned manifest set | deferred | Needs `IndexHarness` over the fixture tree and the renderer. Compares (page path, text, target, wire value) of every report entry, in order, with `golden/known-broken-links.json` read through `KnownBrokenLink`; the port reads that golden in place |
+| nativeTest acceptance/Phase1AcceptanceNativeTest.kt | link gate inside the image - zero broken links except the pinned manifest set | deferred | The native tier is dropped; the scenario is the JVM row above |
+| frameworks/ktor/ReadGoldenTest.kt | validate-links-broken.json: the PINNED 2-unresolved + 1-broken-anchor gate (master §2.6 acceptance 3) | deferred | Needs the validate-links route (plainbase-http), `GuardedReadFacade` (plainbase-guard) and the REST harness. The response's `broken` list is the report filtered to the page; compares it with `golden/rest/validate-links-broken.json` |
+| frameworks/ktor/ReadGoldenTest.kt | validate-links-clean.json: a page whose every link + anchor resolves reports `{broken:[]}` | deferred | Needs the validate-links route, `GuardedReadFacade` and the REST harness. Compares with `golden/rest/validate-links-clean.json` |
+| acceptance/ForeverApiGoldenSuite.kt | PB-READ-2: validate_links (broken + clean) + get_page_metadata wire shapes are frozen (3 cases) | deferred | Reruns `ReadGoldenTest`; its rows are above |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | `EXPECTED_SERVICE_PATHS` also names `LinkChecker.kt` (:4420). Checks the Kotlin source tree, not behavior |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-declaration inventory | not applicable | `EXPECTED_SERVICE_DECLARATIONS` also names `LinkChecker`, `LinkChecker.Sweep`, `LinkReport`, `BrokenLink` and the three `BrokenLinkReason` declarations (:4565-4566). Checks the Kotlin source tree, not behavior |
+
+Left out, because no assertion reads the report's content:
+- `frameworks/mcp/McpSurfaceTest.kt` "the six read/list/get tools are BYTE-identical to their REST endpoints (same fixture +
+  input)" (MCP against REST, one report through two transports), "the tool surface has the seven existing and four
+  discussion tools" and "page tools reject missing, non-string, and non-canonical ids with the frozen invalid_page_id
+  envelope"; `McpServerEnforcedTest.kt` "READ_ONLY agent: the read tools SUCCEED but propose_change is FORBIDDEN";
+  `McpRootPinTest.kt` "get_page_metadata + validate_links honor the same root pin (root=ghost -> invalid_root)".
+- `frameworks/ktor/ReadAuthzRouteTest.kt` "enforced: an unauthorized $suffix read DENIES present and absent ALIKE (no
+  existence leak)" for `validate-links` (status only) and "routing precedence: GET /{id}/metadata + /{id}/validate-links
+  are NOT shadowed by GET /{id}" (asserts the `broken` key is an array).
+- `frameworks/ktor/AmbiguousPageIdWireTest.kt` "GET validate-links: an ambiguous id -> 409 ambiguous_page_id naming THIS
+  endpoint's retry urls" (the `validate-links` surface at :97): the ambiguous id throws before `check` runs, and it asserts
+  the 409 envelope.
+- `frameworks/mcp/McpHarness.kt`: a harness that seeds one page with a broken link for `validate_links`; no assertion.
+- `nativeTest frameworks/ktor/ReadDtoNativeTest.kt` "the PB-READ-2 response DTOs ENCODE+DECODE round-trip through RestJson
+  natively": a hand-built `BrokenLinkDto` (plainbase-protocol), not checker output.
+- `acceptance/KnownBrokenLink.kt`: a helper that loads the manifest golden.
+
+Rust-only tests in `link_checker::tests`, no Kotlin counterpart:
+- `the_report_keeps_page_then_document_order_and_the_frozen_wire_values`: every outcome kind, emitted-form anchor matching
+  (percent-encoded and `/` headings), a bare `#`, a fragment after the first of two `#`, asset and external fragments
+  ignored, case-sensitive fragments, and a same-id page in another root. Seen red with the memo keyed by bare page id.
+- `every_broken_reason_passes_through_with_its_wire_value`.
+- `a_page_outcome_outside_the_snapshot_panics_even_without_a_fragment`: the target is looked up before the fragment is
+  read. Seen red with the lookup skipped for a fragment-less URL.
+- `a_page_outcome_resolves_within_the_source_pages_root`.
+
+Differential (not a test in the tree): the Rust checker against the compiled Kotlin `LinkChecker` over 20000 generated
+snapshots (1-3 roots, the same ids and paths across roots, collision losers, headings with `/`, `#`, `%`, spaces,
+combining and supplementary characters, fragments emitted from those headings and raw probes, `#a#b`, bare `#`, URLs with
+no `#`, asset and external fragments, every broken reason, and 181 snapshots with a page outcome outside the snapshot),
+comparing every report entry in order (root, path, target, text, wire value), `clean`, and the panic message: 0 mismatches.
+Lone surrogates are out of scope (a Rust `String` cannot hold one). The same run with the memo keyed by bare page id gives
+1214 mismatching snapshots.
