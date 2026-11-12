@@ -272,12 +272,18 @@ No Kotlin counterpart. Added in the validator fix round for the decode fix and t
 - `unified_diff::tests::seven_unchanged_lines_between_changes_start_two_hunks`
 - `unified_diff::tests::six_unchanged_lines_between_changes_merge_into_one_hunk`
 
-Added with the id providers. The first three pin exact ids that kotlin-stdlib 2.4.20's `Uuid.generateV7` minted for the same clock
-and random bytes (a JVM oracle run, each scenario in a fresh generator state):
+Added with the id providers. The first three, and the two added in the MINOR sweep after them, pin exact ids that
+kotlin-stdlib 2.4.20's `Uuid.generateV7` minted for the same clock and random bytes (a JVM oracle run, each scenario in a
+fresh generator state):
 
 - `uuid_v7_id_provider::tests::the_generator_mints_what_kotlin_mints_for_the_same_clock_and_bytes`
 - `uuid_v7_id_provider::tests::a_clock_before_1970_mints_what_kotlin_mints`
 - `uuid_v7_id_provider::tests::a_clock_past_48_bits_keeps_its_low_bits_as_kotlin_does`
+- `uuid_v7_id_provider::tests::a_lost_compare_and_set_re_reads_the_state_and_the_clock_as_kotlin_does`: the clock's first
+  reading stores another mint's state, so the first compare-and-set fails; Kotlin's minted id, its final state and its two
+  clock readings are pinned. Red when a failed compare-and-set is ignored, and when the clock is read once outside the loop
+- `uuid_v7_id_provider::tests::a_timestamp_in_the_sign_bit_still_counts_up_as_kotlin_does`: a millisecond in
+  [2^47, 2^48) sets bit 63 of the state; red when the unsigned `ushr` becomes a signed shift
 - `uuid_v7_id_provider::tests::concurrent_mints_from_one_state_never_repeat`
 - `uuid_v7_id_provider::tests::every_random_bit_the_generator_reads_varies`
 - `uuid_v7_id_provider::tests::the_production_generator_stamps_the_wall_clock`
@@ -290,7 +296,13 @@ on the same bytes:
 - `frontmatter_patcher::tests::each_refusal_carries_the_kotlin_message`
 - `frontmatter_patcher::tests::the_encoding_check_runs_before_the_size_bound`
 - `frontmatter_patcher::tests::the_strict_decode_refuses_what_the_jdk_decoder_reports`
-- `frontmatter_patcher::tests::read_id_value_skips_a_line_that_java_dot_does_not_match`
+- `frontmatter_patcher::tests::read_id_value_skips_a_line_that_java_dot_does_not_match` (all seven inputs re-run through
+  the compiled Kotlin `readIdValue` in the MINOR sweep, same results; red when U+0085 leaves the Java line terminators)
+- `frontmatter_patcher::tests::a_tab_after_an_exempt_indicator_or_before_a_quoted_value_is_not_plain`: the two tab arms of
+  `is_plain_scalar` (after an exempt `-`, and in the leading separation before a quote), with `-x` as the accepted control
+- `frontmatter_patcher::tests::the_post_check_skips_an_id_line_that_java_dot_does_not_match`: the U+0085 rule on the
+  post-check's `ID_KEY_LINE` path, which `patch` cannot reach (the mapping check refuses NEL first); Kotlin's internal
+  `postCheckHolds` returns true for it and false for the control
 - `frontmatter_patcher::tests::eol_rules_copy_the_opener_or_first_terminator`
 - `frontmatter_patcher::tests::the_create_proposal_route_inputs_refuse_already_present_and_patch`
 - `frontmatter_patcher::tests::the_adopt_cli_tree_patches_two_pages_and_refuses_the_quoted_key_one`

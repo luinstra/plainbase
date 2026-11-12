@@ -129,6 +129,55 @@ mod tests {
         assert_ne!(hit(0.0), hit(-0.0));
     }
 
+    // Each pair differs in one field and the compiled Kotlin `SearchHit.equals` calls every one of them unequal.
+    #[test]
+    fn hit_equality_compares_every_field() {
+        let base = || SearchHit {
+            page_id: PageId::require("0197bbbb-0000-7000-8000-000000000001")
+                .expect("valid page id"),
+            root: RootName::PRIMARY,
+            heading_id: Some("intro".to_owned()),
+            snippet: "snippet".to_owned(),
+            highlights: vec![Highlight { start: 0, end: 3 }],
+            score: 1.5,
+        };
+        assert_eq!(base(), base());
+        let differing = [
+            SearchHit {
+                page_id: PageId::require("0197bbbb-0000-7000-8000-000000000002")
+                    .expect("valid page id"),
+                ..base()
+            },
+            SearchHit {
+                root: RootName::require("notes").expect("valid root name"),
+                ..base()
+            },
+            SearchHit {
+                heading_id: Some("setup".to_owned()),
+                ..base()
+            },
+            SearchHit {
+                heading_id: None,
+                ..base()
+            },
+            SearchHit {
+                snippet: "Snippet".to_owned(),
+                ..base()
+            },
+            SearchHit {
+                highlights: vec![Highlight { start: 0, end: 4 }],
+                ..base()
+            },
+            SearchHit {
+                highlights: Vec::new(),
+                ..base()
+            },
+        ];
+        for other in differing {
+            assert_ne!(base(), other);
+        }
+    }
+
     #[test]
     fn search_query_keeps_int_edges_unclamped() {
         let query = SearchQuery::new("q".to_owned(), i32::MIN, -1);

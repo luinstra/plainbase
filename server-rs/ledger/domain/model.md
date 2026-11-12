@@ -9,10 +9,12 @@ Ported in this unit: `LinkOutcome` (with `BrokenReason`, and the flat `resolved_
 
 No Kotlin test exercises these files alone. Every test that asserts on their values also drives `WritePipeline`,
 `LinkResolver`, `ApplyDisposition`, `ProposalService`, `IndexSnapshotAssembler`, the Markdown renderer or the link
-gate, none of which is ported. So no Kotlin test is ported in this unit. Two extra Rust tests have no Kotlin
+gate, none of which is ported. So no Kotlin test is ported in this unit. Three extra Rust tests have no Kotlin
 counterpart: `link_outcome::broken_reason_wire_values_are_the_frozen_strings` pins the frozen strings, and
-`link_outcome::resolved_url_is_absent_only_for_broken` pins the accessor. `page_link.rs` has no test: no Kotlin test
-or Rust test targets it alone.
+`link_outcome::resolved_url_is_absent_only_for_broken` and `link_outcome::resolved_url_is_the_url_of_the_asset_and_anchor_arms`
+pin the accessor on all five arms (the Asset and Anchor urls are what the compiled Kotlin `Resolved.Asset(...).url` and
+`Resolved.Anchor(...).url` return for the same values). `page_link.rs` has no test: no Kotlin test or Rust test targets
+it alone.
 
 Row rule: a test has a row when one of its assertions reads a value of these types, or its subject is the
 classification of one of their cases, or it asserts a `BrokenReason` wire string that the renderer or a route copied

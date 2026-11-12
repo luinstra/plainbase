@@ -6,9 +6,12 @@ Kotlin tests are under `server/src/test/kotlin/com/plainbase/` (JVM). Paths mark
 
 Ported in this unit: `SearchQuery` (with `SearchResults`, `SearchHit`, `Highlight`), `PageDocuments` and
 `SectionDocument`, the `SearchProvider` port with `PageSearchState`. No Kotlin test exercises these files alone, so
-no Kotlin test is ported here. Two extra Rust tests have no Kotlin counterpart: `search_query::score_equality_follows_kotlin_double_compare`
-pins the NaN and signed-zero rule that the Kotlin data-class `equals` applies to `SearchHit.score`, and
-`search_query::search_query_keeps_int_edges_unclamped` pins that `limit`, `offset` and `total` are not clamped.
+no Kotlin test is ported here. Three extra Rust tests have no Kotlin counterpart: `search_query::score_equality_follows_kotlin_double_compare`
+pins the NaN and signed-zero rule that the Kotlin data-class `equals` applies to `SearchHit.score`,
+`search_query::hit_equality_compares_every_field` pins that a difference in any other field (page id, root, heading id
+set or absent, snippet, a highlight or the highlight list) makes two hits unequal, each pair checked against the compiled
+Kotlin `SearchHit.equals`, and `search_query::search_query_keeps_int_edges_unclamped` pins that `limit`, `offset` and
+`total` are not clamped.
 `search_provider::port_is_object_safe_and_send_sync` is a compile-time check with no Kotlin counterpart.
 `search_provider::rebuild_passes_a_producer_error_through_unchanged` runs an object-safe fake provider and checks that an
 `Err` page item comes back as `RebuildError::Producer` with its message unchanged.

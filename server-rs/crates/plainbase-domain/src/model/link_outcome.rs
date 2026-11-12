@@ -144,4 +144,26 @@ mod tests {
             None
         );
     }
+
+    // Not in the Kotlin suite. The expected urls are what the compiled Kotlin `Resolved.Asset(...).url` and
+    // `Resolved.Anchor(...).url` return for the same values.
+    #[test]
+    fn resolved_url_is_the_url_of_the_asset_and_anchor_arms() {
+        let asset = TreePath::require("img/logo.png").expect("valid path");
+        assert_eq!(
+            LinkOutcome::Asset {
+                asset,
+                url: "/assets/main/img/logo.png".to_owned(),
+            }
+            .resolved_url(),
+            Some("/assets/main/img/logo.png")
+        );
+        assert_eq!(
+            LinkOutcome::Anchor {
+                url: "#intro".to_owned(),
+            }
+            .resolved_url(),
+            Some("#intro")
+        );
+    }
 }

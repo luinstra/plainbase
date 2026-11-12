@@ -143,7 +143,9 @@ pub enum Epoch {
 pub struct Open {
     pub observation_id: ObservationId,
     // hazard 3: only probed for membership and unioned (ObservationEpoch.kt:221-222), so a HashSet loses nothing.
-    pub witnessed: HashSet<TreePath>,
+    // Shared behind an `Arc`, so a store's copy of the map shares every root's witness set as Kotlin's copy shares
+    // its immutable sets. Folding a scan in copies the one set it extends, as Kotlin's `+` does.
+    pub witnessed: Arc<HashSet<TreePath>>,
 }
 
 impl ObservationEpoch {
@@ -326,7 +328,7 @@ impl ObservationEpoch {
             observation_id,
             witnessed: mut folded,
         } = epoch;
-        folded.extend(witnessed.iter().cloned());
+        Arc::make_mut(&mut folded).extend(witnessed.iter().cloned());
         self.store(self.load_plus(
             root,
             Epoch::Open(Open {
@@ -365,7 +367,7 @@ impl ObservationEpoch {
             root,
             Epoch::Open(Open {
                 observation_id,
-                witnessed,
+                witnessed: Arc::new(witnessed),
             }),
         ));
         tracing::info!(
@@ -910,5 +912,22 @@ mod tests {
     #[should_panic(expected = "an epoch confirmation that names nothing gone confirms nothing")]
     fn an_epoch_confirmation_that_names_nothing_gone_is_refused() {
         EpochConfirmation::new(ObservationId::new(1), IndexSet::new());
+    }
+
+    #[test]
+    fn a_store_for_one_root_shares_every_other_roots_witness_set() {
+        let (handbook, extra) = (handbook(), extra());
+        let epochs = watching(&handbook);
+        let deploy = binding("guides/deploy.md");
+        scanned(&epochs, &handbook, &[&deploy.path], &durable(&[&deploy]));
+        let witnessed = |epochs: &ObservationEpoch| match epochs.load().get(&handbook) {
+            Some(Epoch::Open(open)) => Arc::clone(&open.witnessed),
+            other => panic!("expected an open epoch, got {other:?}"),
+        };
+        let before = witnessed(&epochs);
+
+        epochs.observing(&extra).unwrap();
+
+        assert!(Arc::ptr_eq(&before, &witnessed(&epochs)));
     }
 }

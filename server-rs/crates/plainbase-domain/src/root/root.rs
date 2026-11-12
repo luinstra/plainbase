@@ -1,5 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/root/Root.kt`.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
@@ -19,6 +20,28 @@ pub enum HistoryMode {
     Off,
     Auto,
     Native,
+}
+
+impl HistoryMode {
+    /// Declaration order, as Kotlin `HistoryMode.entries`.
+    pub const ENTRIES: [HistoryMode; 3] =
+        [HistoryMode::Off, HistoryMode::Auto, HistoryMode::Native];
+
+    /// The Kotlin enum name. Config files, the root commands and the migration inventory write it lowercased.
+    pub const fn name(self) -> &'static str {
+        match self {
+            HistoryMode::Off => "OFF",
+            HistoryMode::Auto => "AUTO",
+            HistoryMode::Native => "NATIVE",
+        }
+    }
+}
+
+/// Kotlin `toString`, which for an enum is its name.
+impl fmt::Display for HistoryMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
 }
 
 /// Where a root's authoritative content lives. A topology descriptor only: the domain never touches the filesystem.
@@ -65,6 +88,22 @@ pub struct Root {
 }
 
 impl Root {
+    /// Kotlin's constructor with its default arguments: no display name, the legacy include policy (`None`), no
+    /// excludes, no folder labels, and discussions enabled.
+    pub fn new(name: RootName, backend: RootBackend, editable: bool, history: HistoryMode) -> Self {
+        Root {
+            name,
+            backend,
+            editable,
+            history,
+            display_name: None,
+            includes: None,
+            excludes: Vec::new(),
+            folder_labels: IndexMap::new(),
+            discussions_enabled: true,
+        }
+    }
+
     /// Discussion-only eligibility; ordinary content and history keep their own rules.
     pub fn supports_discussions(&self) -> bool {
         self.discussions_enabled
@@ -130,5 +169,53 @@ mod tests {
             ..root
         };
         assert_eq!(object.local_path(), None);
+    }
+
+    // Not in the Kotlin suite. The defaults are what the compiled Kotlin `Root(name, backend, editable, history)`
+    // holds, read through its getters after a call to Kotlin's synthetic defaults constructor.
+    #[test]
+    fn new_fills_the_kotlin_default_arguments() {
+        let root = Root::new(
+            RootName::require("notes").unwrap(),
+            RootBackend::Local {
+                path: PathBuf::from("/roots/notes"),
+            },
+            true,
+            HistoryMode::Native,
+        );
+        assert_eq!(
+            root,
+            Root {
+                name: RootName::require("notes").unwrap(),
+                backend: RootBackend::Local {
+                    path: PathBuf::from("/roots/notes"),
+                },
+                editable: true,
+                history: HistoryMode::Native,
+                display_name: None,
+                includes: None,
+                excludes: Vec::new(),
+                folder_labels: IndexMap::new(),
+                discussions_enabled: true,
+            }
+        );
+    }
+
+    // Not in the Kotlin suite. Names and order are the compiled Kotlin `HistoryMode.entries`, with each constant's
+    // `name()` and `toString()`.
+    #[test]
+    fn history_mode_entries_names_and_display_are_the_kotlin_constants() {
+        let shown: Vec<(&str, String)> = HistoryMode::ENTRIES
+            .iter()
+            .map(|mode| (mode.name(), mode.to_string()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("OFF", "OFF".to_owned()),
+                ("AUTO", "AUTO".to_owned()),
+                ("NATIVE", "NATIVE".to_owned()),
+            ]
+        );
     }
 }

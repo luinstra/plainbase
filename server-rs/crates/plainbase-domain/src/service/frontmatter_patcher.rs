@@ -1089,6 +1089,40 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_after_an_exempt_indicator_or_before_a_quoted_value_is_not_plain() {
+        // A tab is separation like a space: after `-` it makes a sequence entry, and before `"x"` it is stripped
+        // ahead of the quote. `-x` stays plain.
+        for input in [
+            b"---\nk: -\tx\n---\n".as_slice(),
+            b"---\nk: - x\n---\n",
+            b"---\nk:\t\"x\"\n---\n",
+        ] {
+            assert_eq!(
+                refused(patcher().patch(input, id())).0,
+                RefusalReason::NotAMapping,
+                "{}",
+                input.escape_ascii()
+            );
+        }
+        assert_eq!(
+            patched(patcher().patch(b"---\nk: -x\n---\n", id())),
+            format!("---\nid: {ID_TEXT}\nk: -x\n---\n").into_bytes()
+        );
+    }
+
+    #[test]
+    fn the_post_check_skips_an_id_line_that_java_dot_does_not_match() {
+        // The post-check reads the id with `ID_KEY_LINE`, whose `.*` stops at U+0085, so a line holding one is not an
+        // id line and the next one wins. `patch` cannot reach this (the mapping check refuses NEL first); a direct
+        // call can. The control's first line is an ordinary id line, which wins and does not match.
+        let input = b"---\ntitle: x\n---\nbody\n";
+        let nel_first = format!("---\nid: a\u{0085}b\nid: {ID_TEXT}\ntitle: x\n---\nbody\n");
+        assert!(patcher().post_check_holds(input, nel_first.as_bytes(), id()));
+        let plain_first = format!("---\nid: ab\nid: {ID_TEXT}\ntitle: x\n---\nbody\n");
+        assert!(!patcher().post_check_holds(input, plain_first.as_bytes(), id()));
+    }
+
+    #[test]
     fn eol_rules_copy_the_opener_or_first_terminator() {
         let id_line = |eol: &str| format!("id: {ID_TEXT}{eol}");
         // A CR-only opener is copied into the block.

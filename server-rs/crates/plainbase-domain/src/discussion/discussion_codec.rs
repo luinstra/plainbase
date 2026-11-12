@@ -2942,9 +2942,15 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
     fn assert_discussion_oracle(bytes: &[u8], snakeyaml: &str) {
         let record = oracle_discussion(bytes);
-        let fields = record.fields();
-        assert_eq!(fields.extras.leading_length(), 0);
+        assert_eq!(record.fields().extras.leading_length(), 0);
         let actual = snakeyaml_mapping(snakeyaml);
+        for (key, value) in discussion_oracle_expected(record.fields()) {
+            assert_eq!(actual.get(key.as_str()), Some(&value), "{key}");
+        }
+    }
+
+    /// The Kotlin test's `expected` map for a discussion: each known key the record carries, in its insertion order.
+    fn discussion_oracle_expected(fields: &DiscussionRecordFields) -> Vec<(String, Yaml)> {
         let string = |value: &str| Yaml::Str(value.to_owned());
         let mut expected = vec![
             ("format".to_owned(), string("plainbase-discussion/1")),
@@ -3038,15 +3044,20 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
             }
             quote_fields(&mut expected, "reattach", &reattachment.anchor);
         }
-        for (key, value) in expected {
-            assert_eq!(actual.get(key.as_str()), Some(&value), "{key}");
-        }
+        expected
     }
 
     fn assert_comment_oracle(bytes: &[u8], snakeyaml: &str) {
         let record = oracle_comment(bytes);
         assert_eq!(record.extras.leading_length(), 0);
         let actual = snakeyaml_mapping(snakeyaml);
+        for (key, value) in comment_oracle_expected(&record) {
+            assert_eq!(actual.get(key.as_str()), Some(&value), "{key}");
+        }
+    }
+
+    /// The Kotlin test's `expected` map for a comment: each known key the record carries, in its insertion order.
+    fn comment_oracle_expected(record: &CommentRecord) -> Vec<(String, Yaml)> {
         let string = |value: &str| Yaml::Str(value.to_owned());
         let mut expected = vec![
             ("format".to_owned(), string("plainbase-comment/1")),
@@ -3099,9 +3110,46 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                 ),
             ]);
         }
-        for (key, value) in expected {
-            assert_eq!(actual.get(key.as_str()), Some(&value), "{key}");
+        expected
+    }
+
+    /// One seed's share of the SnakeYAML digest: the seed index, `C` or `D` for its kind, then its known keys sorted,
+    /// each with a tagged value (`S` text, `I` integer, `L` list of texts). Every text is its UTF-8 bytes after a
+    /// big-endian 4-byte length; integers are big-endian 8 bytes.
+    fn oracle_frame(index: usize, is_comment: bool, mut expected: Vec<(String, Yaml)>) -> Vec<u8> {
+        fn length(out: &mut Vec<u8>, len: usize) {
+            out.extend(u32::try_from(len).unwrap().to_be_bytes());
         }
+        fn text(out: &mut Vec<u8>, value: &str) {
+            length(out, value.len());
+            out.extend(value.as_bytes());
+        }
+        expected.sort_by(|left, right| left.0.cmp(&right.0));
+        let mut out = Vec::new();
+        length(&mut out, index);
+        out.push(if is_comment { b'C' } else { b'D' });
+        length(&mut out, expected.len());
+        for (key, value) in &expected {
+            text(&mut out, key);
+            match value {
+                Yaml::Str(value) => {
+                    out.push(b'S');
+                    text(&mut out, value);
+                }
+                Yaml::Int(value) => {
+                    out.push(b'I');
+                    out.extend(value.to_be_bytes());
+                }
+                Yaml::List(items) => {
+                    out.push(b'L');
+                    length(&mut out, items.len());
+                    for item in items {
+                        text(&mut out, item);
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// DiscussionCodecOracleTest's `pageBytes(label)`.
@@ -3174,15 +3222,29 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         assert_discussion_oracle(&reattached, ORACLE_REATTACHED);
         assert_comment_oracle(comment.as_bytes(), ORACLE_COMMENT);
         assert_comment_oracle(retracted.as_bytes(), ORACLE_RETRACTED);
-        // The seeded half keeps the Kotlin test's "never refused" assertion. Its SnakeYAML comparison needs the JVM
-        // referee; see the ledger row.
-        for generated in generate_seeds() {
-            if generated.is_comment {
-                oracle_comment(&generated.bytes);
+        // The seeded half: every seed decodes, and its known fields hash to the digest of SnakeYAML's own reading of
+        // the same keys. That digest was computed on the JVM over the compiled Kotlin seed generator's bytes, with the
+        // leading extras dropped as the Kotlin test drops them, after the compiled test's own per-seed comparison had
+        // passed on all 1,000 seeds.
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        for (index, generated) in generate_seeds().iter().enumerate() {
+            let expected = if generated.is_comment {
+                comment_oracle_expected(&oracle_comment(&generated.bytes))
             } else {
-                oracle_discussion(&generated.bytes);
-            }
+                discussion_oracle_expected(oracle_discussion(&generated.bytes).fields())
+            };
+            digest.update(oracle_frame(index, generated.is_comment, expected));
         }
+        let hex: String = digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            hex,
+            "5da0d466252f26bfda559d385b4c9cfa82dceb0b11ddacf5f7eee34f96391ed2"
+        );
     }
 
     #[test]
@@ -3601,6 +3663,44 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         );
         assert_eq!(label("\\u"), None);
         assert_eq!(label("\\x"), None);
+    }
+
+    #[test]
+    fn the_last_escaped_code_point_is_written_as_an_escape_and_refused_raw() {
+        // U+FFFF ends the escape set. The compiled Kotlin codec writes it as `\uFFFF`, reads that escape back in
+        // either hex case, and refuses it raw inside a quoted value.
+        let record = CommentRecord {
+            author: Author {
+                actor: actor("u-1", "\u{FFFF}", "builtin"),
+                kind: AuthorKind::Human,
+            },
+            ..comment_record()
+        };
+        let bytes = encode_comment(&record);
+        assert_eq!(
+            text(&bytes),
+            comment_text().replace("\"Ada\"", "\"\\uFFFF\"")
+        );
+        assert_eq!(ok(DiscussionCodec::decode_comment(&bytes)), record);
+        let lowercase = comment_text().replace("\"Ada\"", "\"\\uffff\"");
+        assert_eq!(
+            ok(DiscussionCodec::decode_comment(lowercase.as_bytes()))
+                .author
+                .actor
+                .label,
+            "\u{FFFF}"
+        );
+        for raw in ["\u{FFFF}", "a\u{FFFF}b"] {
+            let input = comment_text().replace("\"Ada\"", &format!("\"{raw}\""));
+            let refused = unreadable(DiscussionCodec::decode_comment(input.as_bytes()));
+            assert_eq!(
+                (refused.reason, refused.detail.as_str()),
+                (
+                    UnreadableReason::BadValue,
+                    "invalid quoted value for 'author_label'"
+                )
+            );
+        }
     }
 
     #[test]

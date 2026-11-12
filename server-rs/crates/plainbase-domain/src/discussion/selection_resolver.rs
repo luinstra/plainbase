@@ -127,9 +127,7 @@ fn resolve_agent(
     if occurrences.count > 1 {
         return refused(SelectionRefusal::AnchorNotUnique);
     }
-    let &[start] = occurrences.first.as_slice() else {
-        panic!("List is empty.");
-    };
+    let start = single(&occurrences.first);
     let end = start + selected.len();
     // hazard 11: Kotlin throws from `QuoteCapture.at` here (SelectionResolver.kt:82). GuardedDiscussionFacade.kt:359
     // has no catch around it, so KtorServer.kt:605-614 answers it as a 500 `internal_error` (REST), and
@@ -174,9 +172,7 @@ fn resolve_spa(
     } else {
         let occurrences = KmpMatcher::scan(raw, start, end, selected, AnchorLimits::MAX_CANDIDATES);
         if occurrences.count == 1 {
-            let &[found] = occurrences.first.as_slice() else {
-                panic!("List is empty.");
-            };
+            let found = single(&occurrences.first);
             (found, found + selected.len(), AnchorSelection::Narrowed)
         } else {
             (start, end, AnchorSelection::Snapped)
@@ -201,6 +197,16 @@ fn body_is_strict_utf8(raw: &[u8], body_start: usize) -> bool {
 
 fn refused(refusal: SelectionRefusal) -> Result<SelectionResult, QuoteCaptureError> {
     Ok(SelectionResult::Refused(refusal))
+}
+
+/// Kotlin `List.single()`: the only element, or a panic with the message Kotlin's exception carries. Both callers
+/// have just seen a count of exactly one, and the scan keeps that occurrence, so neither panic is reachable.
+fn single(list: &[usize]) -> usize {
+    match list {
+        [only] => *only,
+        [] => panic!("List is empty."),
+        _ => panic!("List has more than one element."),
+    }
 }
 
 #[cfg(test)]
@@ -546,5 +552,22 @@ mod tests {
             SelectionResolver::resolve(raw, &[], &[], &spa(0, 1, "id")),
             SelectionRefusal::InvalidAnchor,
         );
+    }
+
+    // Not in the Kotlin suite. The messages are what kotlin-stdlib 2.4.20's `List.single()` throws for an empty and
+    // for a two-element list.
+    #[test]
+    fn single_panics_with_the_kotlin_list_single_messages() {
+        let message = |list: Vec<usize>| {
+            let payload = std::panic::catch_unwind(|| single(&list)).expect_err("single panics");
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .expect("a text payload")
+        };
+        assert_eq!(single(&[7]), 7);
+        assert_eq!(message(Vec::new()), "List is empty.");
+        assert_eq!(message(vec![7, 9]), "List has more than one element.");
     }
 }

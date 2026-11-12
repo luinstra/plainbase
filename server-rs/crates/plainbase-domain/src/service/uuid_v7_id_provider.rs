@@ -146,10 +146,12 @@ mod tests {
     }
 
     // The tests below are not in the Kotlin suite. The expected strings were produced by kotlin-stdlib 2.4.20
-    // itself, each scenario in a fresh JVM (a fresh generator state): a Java program called the stdlib's internal
-    // entry point `Uuid.Companion.generateV7$kotlin_stdlib(Clock)` with a `kotlin.time.Clock` that returned the
-    // given millisecond, after `Security.insertProviderAt(provider, 1)` had installed a `SecureRandomSpi` that
-    // filled each 10-byte draw with exactly the bytes given here (and failed if a draw was not consumed).
+    // itself, each scenario from a fresh generator state (a fresh JVM, or its state field set to 0 by reflection;
+    // the lost compare-and-set by a clock that set that field on its first reading): a Java program called the
+    // stdlib's internal entry point `Uuid.Companion.generateV7$kotlin_stdlib(Clock)` with a `kotlin.time.Clock` that
+    // returned the given millisecond, after `Security.insertProviderAt(provider, 1)` had installed a
+    // `SecureRandomSpi` that filled each 10-byte draw with exactly the bytes given here (and failed if a draw was not
+    // consumed).
 
     const T0: i64 = 1_731_312_000_123;
 
@@ -258,6 +260,50 @@ mod tests {
         assert_eq!(
             mint([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x07, 0xff]),
             "00000000-0005-77ff-bfff-ffffffffffff"
+        );
+    }
+
+    #[test]
+    fn a_lost_compare_and_set_re_reads_the_state_and_the_clock_as_kotlin_does() {
+        // The clock's first reading lands another mint's state between this mint's load and its compare-and-set, so
+        // the first attempt fails. Kotlin retries from a fresh load and a second clock reading, and reseeds because
+        // the retry's millisecond is past the winner's.
+        let state = AtomicI64::new(0);
+        let winner = ((T0 + 5) << TIMESTAMP_BIAS_BITS) | 0x7123;
+        let mut reads = 0;
+        let minted = generate_v7(
+            &state,
+            || {
+                reads += 1;
+                if reads == 1 {
+                    state.store(winner, Ordering::SeqCst);
+                    T0
+                } else {
+                    T0 + 10
+                }
+            },
+            [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x05, 0x5a],
+        );
+        assert_eq!(minted.to_string(), "01931a3c-9c85-755a-8123-456789abcdef");
+        assert_eq!(reads, 2);
+        assert_eq!(state.load(Ordering::SeqCst), 0x0193_1a3c_9c85_755a);
+    }
+
+    #[test]
+    fn a_timestamp_in_the_sign_bit_still_counts_up_as_kotlin_does() {
+        // A millisecond in [2^47, 2^48) sets bit 63 of the stored state. Kotlin reads it back with an unsigned shift,
+        // so the next mint in the same millisecond counts up rather than reseeding.
+        let state = AtomicI64::new(0);
+        let high = (1_i64 << 47) + 7;
+        let mint = |random: [u8; 10]| generate_v7(&state, || high, random).to_string();
+        assert_eq!(
+            mint([0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x05, 0x5a]),
+            "80000000-0007-755a-8123-456789abcdef"
+        );
+        assert!(state.load(Ordering::SeqCst) < 0);
+        assert_eq!(
+            mint([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x07, 0xff]),
+            "80000000-0007-755b-bfff-ffffffffffff"
         );
     }
 

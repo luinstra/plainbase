@@ -2,6 +2,7 @@
 
 // hazard 12: Kotlin's `@file:OptIn(ExperimentalAtomicApi::class)` and its atomics imports exist only for
 // `AtomicReference`; the std lock and `Arc` below take its place (see `RootAvailability::holder`).
+use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use indexmap::IndexMap;
@@ -43,6 +44,15 @@ pub enum UnavailableCause {
 }
 
 impl UnavailableCause {
+    /// Declaration order, as Kotlin `UnavailableCause.entries`.
+    pub const ENTRIES: [UnavailableCause; 5] = [
+        UnavailableCause::MissingAtBoot,
+        UnavailableCause::Vanished,
+        UnavailableCause::WatcherFailed,
+        UnavailableCause::CorpusMissing,
+        UnavailableCause::Detached,
+    ];
+
     /// The Kotlin enum name. The health wire and the 503 messages send it lowercased, so it is a wire spelling.
     pub const fn name(self) -> &'static str {
         match self {
@@ -52,6 +62,13 @@ impl UnavailableCause {
             UnavailableCause::CorpusMissing => "CORPUS_MISSING",
             UnavailableCause::Detached => "DETACHED",
         }
+    }
+}
+
+/// Kotlin `toString`, which for an enum is its name.
+impl fmt::Display for UnavailableCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
     }
 }
 
@@ -455,6 +472,25 @@ mod tests {
         assert_eq!(UnavailableCause::WatcherFailed.name(), "WATCHER_FAILED");
         assert_eq!(UnavailableCause::CorpusMissing.name(), "CORPUS_MISSING");
         assert_eq!(UnavailableCause::Detached.name(), "DETACHED");
+    }
+
+    // Names and order are the compiled Kotlin `UnavailableCause.entries`, with each constant's `toString()`.
+    #[test]
+    fn cause_entries_and_display_are_the_kotlin_constants_in_declaration_order() {
+        let shown: Vec<String> = UnavailableCause::ENTRIES
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "MISSING_AT_BOOT",
+                "VANISHED",
+                "WATCHER_FAILED",
+                "CORPUS_MISSING",
+                "DETACHED",
+            ]
+        );
     }
 
     #[test]
