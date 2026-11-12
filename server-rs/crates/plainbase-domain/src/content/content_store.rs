@@ -18,7 +18,7 @@ use crate::service::RootStoreError;
 /// `readClassified`, `write`, the three typed writes and `watch`, and the mutation surfaces also throw
 /// `RootUnavailable`; here each of those returns `Err(RootStoreError)`, with `Io` holding only what Kotlin raises as an
 /// `IOException`. `list` and `stat` raise nothing in either store (`list` serves the scan snapshot, `stat` catches every
-/// `IOException` into `None`), so they return plain values; `available` is a plain value too (see its note).
+/// `IOException` into `None`), so they return plain values; `available` returns a `Result`, because its probe can throw (see its note).
 pub trait ContentStore: Send + Sync {
     /// Whether the backing tree is currently available to serve reads.
     ///
