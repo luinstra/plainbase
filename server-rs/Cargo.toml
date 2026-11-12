@@ -11,6 +11,14 @@ publish = false
 [workspace.lints.rust]
 unsafe_code = "deny"
 
+# Decision D3: containment points catch unwinds, as Kotlin's catch-alls contain a RuntimeException.
+# An aborting profile would turn every one of them into a process exit.
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"
+
 [workspace.dependencies]
 plainbase-domain = { path = "crates/plainbase-domain" }
 plainbase-lifecycle = { path = "crates/plainbase-lifecycle" }
