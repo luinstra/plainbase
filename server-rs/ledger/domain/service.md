@@ -224,11 +224,11 @@ Test names are verbatim, except that an em dash in a Kotlin name is written as a
 | domain/service/DiscussionUnsyncedTest.kt | a successful apply resets the recovery backoff | deferred | asserts `isUnsynced` stays true. Needs `DiscussionReparseExecutor` and `DiscussionWorld` |
 | domain/service/DiscussionWriterTest.kt | a post-write publish failure turns the root unsynced once | deferred | asserts `current` is `Unsynced` at generation 1. `SyncedDiscussionIndex` is ported; needs `DiscussionWriter` and the test harness `DbFaults` (T2) |
 | domain/service/DiscussionWriterTest.kt | an interrupted post-write publish keeps the committed result and interrupt flag | deferred | asserts `current` is `Unsynced` at generation 1. Needs `DiscussionWriter` and thread interruption, which Rust does not have |
-| domain/service/AnchorPrecomputeTest.kt | cancelled marker permit clears running work without scheduling a retry | deferred | asserts `isUnsynced` is false. Needs `AnchorPrecompute` |
-| domain/service/AnchorPrecomputeTest.kt | a discussions db match cache write unsyncs its root | deferred | asserts `isUnsynced` turns true. Needs `AnchorPrecompute` and `DbFaults` |
-| domain/service/AnchorPrecomputeTest.kt | a page deferred by an unsynced root is retried after recovery | deferred | asserts `clearIf` of the current `Unsynced` generation returns true. Needs `AnchorPrecompute`. The `clearIf` half is `discussion_sync_state::tests::clear_if_clears_only_the_unsynced_generation_it_names` |
-| domain/service/AnchorPrecomputeTest.kt | recovery uses the current page snapshot after an unsynced full pass | deferred | same `clearIf` assertion as above. Needs `AnchorPrecompute` and `IndexBuilder` |
-| domain/service/AnchorPrecomputeTest.kt | publication and reindex exclude disabled scope even with seeded derived rows | deferred | asserts `scopeRoots` of `DiscussionSyncState(emptyList())` is empty, then `AnchorPrecompute` behavior. Needs `AnchorPrecompute`. The empty-scope half is in `discussion_sync_state::tests::every_scope_root_starts_synced_at_generation_zero_in_the_given_order` |
+| domain/service/AnchorPrecomputeTest.kt | cancelled marker permit clears running work without scheduling a retry | deferred | asserts `isUnsynced` is false. `AnchorPrecompute` is ported (round 6 U4); needs thread interruption (D5), IndexHarness (T1) and the discussion adapters (T2). See `## Round 6 U4` |
+| domain/service/AnchorPrecomputeTest.kt | a discussions db match cache write unsyncs its root | deferred | asserts `isUnsynced` turns true. `AnchorPrecompute` is ported (round 6 U4); needs IndexHarness (T1) and `JdbcDiscussionRows`, whose `writing` the test overrides to throw (T2). See `## Round 6 U4` |
+| domain/service/AnchorPrecomputeTest.kt | a page deferred by an unsynced root is retried after recovery | deferred | asserts `clearIf` of the current `Unsynced` generation returns true. `AnchorPrecompute` is ported (round 6 U4); needs IndexHarness (T1) and the discussion adapters (T2). The `clearIf` half is `discussion_sync_state::tests::clear_if_clears_only_the_unsynced_generation_it_names` |
+| domain/service/AnchorPrecomputeTest.kt | recovery uses the current page snapshot after an unsynced full pass | deferred | same `clearIf` assertion as above. `AnchorPrecompute` is ported (round 6 U4); needs `IndexBuilder` (U8), IndexHarness (T1) and the discussion adapters (T2) |
+| domain/service/AnchorPrecomputeTest.kt | publication and reindex exclude disabled scope even with seeded derived rows | deferred | asserts `scopeRoots` of `DiscussionSyncState(emptyList())` is empty, then `AnchorPrecompute` behavior. `AnchorPrecompute` is ported (round 6 U4); needs IndexHarness (T1) and the discussion adapters (T2). The empty-scope half is in `discussion_sync_state::tests::every_scope_root_starts_synced_at_generation_zero_in_the_given_order` |
 | domain/service/DiscussionAnchorMatchesTest.kt | a cache read failure enters unsynced and still serves the file backed match | deferred | asserts `isUnsynced` turns true. Needs `AnchorMatches` and `DbFaults` |
 | domain/service/DiscussionAnchorMatchesTest.kt | a cache store failure still serves the computed match | deferred | same as above |
 | domain/service/DiscussionAnchorMatchesTest.kt | a non scope root is refused by the anchor matcher | deferred | asserts the message `not a discussion root: archive`, which is `DiscussionSyncState`'s, raised by the `current` call at AnchorMatches.kt:46 before any page read. Needs `AnchorMatches` and its anchor world, not ported. The message half is `discussion_sync_state::tests::a_root_outside_the_scope_is_refused_by_every_call` |
@@ -248,7 +248,7 @@ Test names are verbatim, except that an em dash in a Kotlin name is written as a
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a run that finds the root already synced resets the backoff | deferred | asserts `enter` then `clearIf(ROOT, 1)` is true and `current` is `Synced(1)`, then the executor's backoff. Needs `DiscussionReparseExecutor`. The sync-state half, on the same calls and values, is `discussion_sync_state::tests::clear_if_clears_only_the_unsynced_generation_it_names` |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a sticky unavailable root is not polled | deferred | asserts `isUnsynced` stays true. Needs `DiscussionReparseExecutor` and `RootAvailability` wiring |
 | frameworks/discussion/DiscussionCancellationTest.kt | interrupted JDBC reader acquisition stops indexed queries before file fallback | deferred | asserts `isUnsynced` stays false. `DiscussionReads` is ported; needs thread interruption (D5) and `DiscussionWorld` (T2) |
-| frameworks/discussion/DiscussionCancellationTest.kt | interrupted anchor marker permit stops before cache work | deferred | same as above, through `AnchorPrecompute` |
+| frameworks/discussion/DiscussionCancellationTest.kt | interrupted anchor marker permit stops before cache work | deferred | same as above, through `AnchorMatches` (DiscussionCancellationTest.kt:140), not `AnchorPrecompute` |
 | frameworks/discussion/DiscussionBootTest.kt | a boot step failure unsyncs only that root | deferred | asserts one root's `Unsynced` cause and the other's `Synced(0)`. Needs `DiscussionBoot` |
 | frameworks/discussion/DiscussionBootTest.kt | an interrupted reparse stops boot without marking the root unsynced | deferred | asserts `current` is `Synced(0)`. Needs `DiscussionBoot` and thread interruption |
 | frameworks/discussion/DiscussionBootTest.kt | a symlinked collection is unsynced across delete and restart | deferred | asserts the `Unsynced` cause is `symlink`. Needs `DiscussionBoot` and `LocalDiscussionStore` |
@@ -1260,7 +1260,7 @@ hash, an anchor, a DTO field) and asserts something else is left out, as listed 
 | frameworks/ktor/WriteRouteTest.kt | a GET ETag round-trips byte-for-byte through PUT (200, on-disk identical, hash == ETag) | deferred | Needs the HTTP harness (T3) and `LocalContentStore`, not ported. Asserts the ETag and `content_hash` against `CitationFactory.contentHash` |
 | frameworks/ktor/WriteRouteTest.kt | a BOM file and an invalid-UTF-8 file each round-trip byte-identically (RAW proves fidelity) | deferred | Same blockers. Asserts the ETag and `content_hash` against `CitationFactory.contentHash` |
 | frameworks/ktor/WriteRouteTest.kt | a post-write hook failure is 200 with warning reindex_deferred; the bytes are on disk | deferred | Same blockers. Asserts `content_hash` against `CitationFactory.contentHash` |
-| domain/service/AnchorPrecomputeTest.kt | a superseded snapshot is pre-computed on the next signal | deferred | Needs `AnchorPrecompute` (U4) and the discussion adapters `DiscussionDb`, `JdbcDiscussionRows` and `LocalDiscussionStore` (T2), none ported. Asserts the cached `pageHash` against `CitationFactory.contentHash` |
+| domain/service/AnchorPrecomputeTest.kt | a superseded snapshot is pre-computed on the next signal | deferred | `AnchorPrecompute` is ported (U4); needs `DiscussionPublicationSignal` (not ported), `IndexBuilder` (U8), IndexHarness (T1) and the discussion adapters `DiscussionDb`, `JdbcDiscussionRows` and `LocalDiscussionStore` (T2). Asserts the cached `pageHash` against `CitationFactory.contentHash` |
 | domain/service/IndexBuilderReindexTargetedTest.kt | a page save precomputes that page with watcher events disabled | deferred | Needs `IndexBuilder` (U8) and the adapters its imports name (`DiscussionDb`, `LocalDiscussionStore`, `FlexmarkRenderer`, SQLDelight repositories), none ported. Asserts the cached `pageHash` against `CitationFactory.contentHash` |
 | domain/service/IndexPublicationStateTest.kt | should publish updated content without an obsolete plural observation read | deferred | Needs `IndexBuilder` (U8) and `LocalContentStore` (imports), not ported. Asserts `contentHash` against `CitationFactory.contentHash` |
 | domain/service/IndexSnapshotAssemblerTest.kt | should preserve an unread incumbent and publish a fresh peer on a complete walk | deferred | Needs `IndexSnapshotAssembler` (U3), `LocalContentStore` and `FlexmarkRenderer` (imports), not ported. Asserts `peer.contentHash` against `CitationFactory.contentHash` |
@@ -1400,7 +1400,7 @@ D5.
 | frameworks/discussion/DiscussionCancellationTest.kt | interrupted narrowed reads stop facts and the marker inside a page visit | deferred | interrupts the narrowed `acquire`, D5; also needs `DiscussionWorld` (T2). `DiscussionReads` is ported |
 | frameworks/discussion/DiscussionCancellationTest.kt | interrupted JDBC reader acquisition stops indexed queries before file fallback | deferred | drives the `pageDiscussionCount` interruption arm (SyncedDiscussionIndex.kt:35-37), D5; also needs `DiscussionDb`'s reader pool (`plainbase-store`) and `DiscussionWorld` (T2). `DiscussionReads` is ported |
 | frameworks/discussion/DiscussionCancellationTest.kt | interrupted anchor marker permit stops before cache work | deferred | interrupts the narrowed `acquire`, D5; also needs `AnchorMatches` (not ported) and `DiscussionWorld` (T2) |
-| domain/service/AnchorPrecomputeTest.kt | cancelled marker permit clears running work without scheduling a retry | deferred | interrupts `AnchorPrecompute` blocked in the narrowed `acquire`, D5; also needs `AnchorPrecompute` (not ported) and its world (IndexHarness, T1, and the discussion adapters, T2) |
+| domain/service/AnchorPrecomputeTest.kt | cancelled marker permit clears running work without scheduling a retry | deferred | interrupts `AnchorPrecompute` blocked in the narrowed `acquire`, D5; `AnchorPrecompute` is ported (round 6 U4), and its world needs IndexHarness (T1) and the discussion adapters (T2) |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a re-parse racing a comment write never outlives the write | deferred | its 100 ms negative wait asserts that the writer's `publish` blocks while the reparser holds the row write lock and the full permit (SyncedDiscussionIndex.kt:22-24), and the final row count of 2 is that `publish` running after the reparse. Needs `DiscussionWriter`, `DiscussionReparser`, `DiscussionReparseExecutor` (not ported) and `DiscussionWorld` (T2). The lock half is `synced_discussion_index::tests::publish_reads_after_the_stamp_under_the_write_lock_and_the_full_read_permit` |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a re-parse during a refused commit is corrected by the concurrent write | deferred | the applied counts `[2, 1]` and the final row count of 1 are the writer's `publish` applying the undone discussion after the reparse, with the match dropped because the commit was refused. Needs `DiscussionWriter`, `DiscussionReparseExecutor` (not ported) and `DiscussionWorld` (T2) |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | closing a blocked reparse cancels it without changing the healthy row | deferred | `close` interrupts a reparse blocked in the full permit's `acquire`, D5; also needs `DiscussionReparser`, `DiscussionReparseExecutor` (not ported), `ExecutorAlarm` (`plainbase-lifecycle`) and `DiscussionWorld` (T2) |
@@ -1839,3 +1839,118 @@ Left out (fixture use; not rows):
   as the service declaration inventories), `GrantUnforgeabilityTest.kt:57` (not applicable under the grant mint, round 6
   U1a), `RuntimeCompositionArchitectureTest.kt:170`, `:180`, and `frameworks/koin/IndexModuleWiringTest.kt` (Koin is
   dropped).
+
+## Round 6 U4
+
+This unit adds `RebuildScheduler` and the `Alarm` port (`rebuild_scheduler.rs`) and `AnchorPrecompute` with
+`PageReindexListener` (`anchor_precompute.rs`). Found by `rg` over both test trees for `RebuildScheduler`,
+`AnchorPrecompute`, `PageReindexListener`, `DiscussionPublicationSignal`, `rootSynced`, `DEBOUNCE_MILLIS` and
+`MAX_LATENCY_MILLIS`, then each hit read for whether an assertion is on this unit's output. The native tree has none.
+
+`withPrecomputeWorld` (AnchorPrecomputeTest.kt:720-746) builds an IndexHarness over `LocalContentStore` (T1) and the
+discussion adapters `LocalDiscussionStore`, `DiscussionDb` and `JdbcDiscussionRows` (T2), so every AnchorPrecomputeTest
+row needs both; extra blockers are named per row. Where a Rust-only test runs the same flow over the in-crate fakes, the
+row names it; those are extra tests with other inputs, not ports.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| domain/service/RebuildSchedulerTest.kt | trailing debounce: nothing fires while events keep arriving; one rebuild fires when the tree goes quiet | `rebuild_scheduler::tests::trailing_debounce_nothing_fires_while_events_keep_arriving_one_rebuild_fires_when_the_tree_goes_quiet` | ported, same times and counts over the same fake clock |
+| domain/service/RebuildSchedulerTest.kt | no events, no rebuilds - the scheduler is purely event-driven | `rebuild_scheduler::tests::no_events_no_rebuilds_the_scheduler_is_purely_event_driven` | ported. The Kotlin name has an em dash where this row has a hyphen |
+| domain/service/RebuildSchedulerTest.kt | the 5s cap: a continuous event storm cannot starve the rebuild | `rebuild_scheduler::tests::the_5s_cap_a_continuous_event_storm_cannot_starve_the_rebuild` | ported, events every 100 ms through 9,900, fires at `[5000, 10000]` |
+| domain/service/RebuildSchedulerTest.kt | single-flight dirty flag: N events during a running rebuild collapse into exactly ONE follow-up | `rebuild_scheduler::tests::single_flight_dirty_flag_n_events_during_a_running_rebuild_collapse_into_exactly_one_follow_up` | ported; the rebuild reaches the scheduler through a `OnceLock<Weak<..>>` (Kotlin's `lateinit var`) and calls `schedule` five times, which also shows a rebuild can re-enter `schedule` without deadlock |
+| domain/service/RebuildSchedulerTest.kt | close() stops everything: pending work is dropped and later events are ignored | `rebuild_scheduler::tests::close_stops_everything_pending_work_is_dropped_and_later_events_are_ignored` | ported |
+| domain/service/RebuildSchedulerTest.kt | a throwing rebuild is contained: the scheduler keeps serving the next event | `rebuild_scheduler::tests::a_throwing_rebuild_is_contained_the_scheduler_keeps_serving_the_next_event` | ported; Kotlin's `error(...)` is a panic here, the translation of a check |
+| acceptance/Phase2AcceptanceTest.kt | criterion 15: the RebuildScheduler debounce/cap/single-flight is proven deterministically under a fake clock | not applicable | reruns RebuildSchedulerTest through `SelectedSuite` and requires at least 6 passing tests; the six are ported above and run under `cargo test` |
+| acceptance/Phase2AcceptanceTest.kt | criterion 7: a file edited on disk outside Plainbase is searchable within 5 s (watcher, Linux only) | deferred | its 5 s budget runs through the scheduler's debounce. Needs `WatchingRestHarness` (T3), `FileWatcher` and `LocalContentStore` (plainbase-fs) and `ExecutorAlarm` (plainbase-lifecycle) |
+| frameworks/filesystem/WatcherPipelineTest.kt | a 1,000-file burst converges with at most 3 rebuilds and a complete final snapshot | deferred | the rebuild bound is the scheduler's coalescing. Needs the real watcher (`LocalContentStore`, plainbase-fs), `ExecutorAlarm` (plainbase-lifecycle) and IndexHarness (T1). The coalescing rule alone is the ported dirty-flag test |
+| frameworks/filesystem/WatcherPipelineTest.kt | an external edit reaches the published page index - within 5s on Linux (criterion 7, page-index half) | deferred | same blockers. The Kotlin name has an em dash where this row has a hyphen |
+| frameworks/lifecycle/Stage0cW1AlarmShutdownTest.kt | a real rebuild remains live through both alarm waits and retains DATA_DIR ownership | deferred | closes the scheduler, whose `close` must reach the alarm (RebuildScheduler.kt:58), and asserts the alarm's shutdown waits. Needs `ExecutorAlarm` and `CompletionWait` (plainbase-lifecycle) and the server-run ownership fixture. The delegation half is `rebuild_scheduler::tests::close_closes_the_alarm_after_the_scheduler_and_returns_its_failure` |
+| domain/service/IndexBuilderReindexTargetedTest.kt | a page save precomputes that page with watcher events disabled | deferred | asserts the cached `pageHash` after the precompute runs. Needs `IndexBuilder` (U8), `DiscussionPublicationSignal` (not ported), the ReindexHarness adapters (`LocalContentStore`, `FlexmarkRenderer`, SQLDelight repositories, T1) and the discussion adapters (T2) |
+| frameworks/koin/DiscussionModuleTest.kt | the discussion listeners are one registered instance | deferred | asserts the publication listener and the `PageReindexListener` single are one instance. Needs the composition root (`plainbase-cli`) and `DiscussionPublicationSignal` (not ported) |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | `EXPECTED_SERVICE_PATHS` also names `AnchorPrecompute.kt` and `RebuildScheduler.kt` (:4411, :4423). Checks the Kotlin source tree, not behavior |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-declaration inventory | not applicable | `EXPECTED_SERVICE_DECLARATIONS` also names `PageReindexListener`, `AnchorPrecompute` and its companion (:4503-4504), and `RebuildScheduler`, `RebuildScheduler.Alarm` and its companion (:4608-4609). Checks the Kotlin source tree, not behavior |
+| domain/service/AnchorPrecomputeTest.kt | cancelled marker permit clears running work without scheduling a retry | deferred | interrupts the worker blocked in the narrowed permit (thread interruption, D5); also needs `withHeldReads` (the T2 test helper), T1 and T2 |
+| domain/service/AnchorPrecomputeTest.kt | a precompute stores the hash of the marker it matched | deferred | also needs `AnchorMatches` (not ported) for its last assertion. The stored version, page hash and `Exact(9, 29)` match over fakes: `anchor_precompute::tests::a_precompute_stores_the_match_under_the_marker_version_and_the_page_hash` |
+| domain/service/AnchorPrecomputeTest.kt | a superseded snapshot is pre-computed on the next signal | deferred | also needs `DiscussionPublicationSignal` (not ported) and `IndexBuilder.reindex` (U8). The re-queue of a changed page: `anchor_precompute::tests::a_changed_page_is_requeued_from_inside_the_run` |
+| domain/service/AnchorPrecomputeTest.kt | a failed pre-compute page is retried with backoff | deferred | T1 and T2. The same flow over fakes (delays `[0, 1000]`, then the retry stores): `anchor_precompute::tests::a_failed_marker_read_is_retried_with_backoff_and_then_stores_the_match` |
+| domain/service/AnchorPrecomputeTest.kt | absent incomplete and unreadable markers do not block later rows on the page | deferred | T1 and T2. Over fakes: `anchor_precompute::tests::skipped_markers_leave_the_later_rows_of_the_page_to_run` |
+| domain/service/AnchorPrecomputeTest.kt | a discussions db match cache write unsyncs its root | deferred | T1 and T2. Over fakes: `anchor_precompute::tests::a_persistence_failure_writing_the_match_unsyncs_the_root` |
+| domain/service/AnchorPrecomputeTest.kt | a failed retry alarm leaves the page eligible again | deferred | T1 and T2. The same flow over fakes: `anchor_precompute::tests::a_failed_retry_alarm_makes_the_page_ready_at_once` |
+| domain/service/AnchorPrecomputeTest.kt | a root unavailable during pre-compute is not retried | deferred | T1 and T2. Over fakes: `anchor_precompute::tests::an_unavailable_root_is_marked_and_its_page_is_not_retried` |
+| domain/service/AnchorPrecomputeTest.kt | a precompute stores matches with the blocking row writer | deferred | T1 and T2. The fakes' `try_write` is `unreachable!`, so every Rust-only test that stores a match also shows the blocking writer is used |
+| domain/service/AnchorPrecomputeTest.kt | a page change precomputes every quote discussion on it | deferred | also needs `DiscussionPublicationSignal` (not ported) |
+| domain/service/AnchorPrecomputeTest.kt | a publication revisits an unchanged page | deferred | also needs `DiscussionPublicationSignal` (not ported) |
+| domain/service/AnchorPrecomputeTest.kt | a precompute drains reindexed pages before its publication full pass | deferred | T1 and T2. No Rust-only counterpart: the fakes hold one page |
+| domain/service/AnchorPrecomputeTest.kt | a page reindexed during a full pass runs before the remaining full pass pages | deferred | T1 and T2. No Rust-only counterpart: the fakes hold one page |
+| domain/service/AnchorPrecomputeTest.kt | a failing page backs off while other pages and the next full pass run immediately | deferred | T1 and T2. The growing backoff of one page: `anchor_precompute::tests::a_page_that_fails_again_backs_off_longer` |
+| domain/service/AnchorPrecomputeTest.kt | a page deferred by an unsynced root is retried after recovery | deferred | T1 and T2. Over fakes: `anchor_precompute::tests::an_unsynced_root_defers_its_pages_until_root_synced` |
+| domain/service/AnchorPrecomputeTest.kt | recovery uses the current page snapshot after an unsynced full pass | deferred | also needs `IndexBuilder.reindex` (U8) |
+| domain/service/AnchorPrecomputeTest.kt | a full pass skips an unavailable scope root | deferred | T1 and T2. Over fakes: the second half of `anchor_precompute::tests::a_root_outside_the_scope_or_unavailable_is_never_precomputed` |
+| domain/service/AnchorPrecomputeTest.kt | the precompute never skips a large page | deferred | T1 and T2 (a 1.1 MB page written to a real tree) |
+| domain/service/AnchorPrecomputeTest.kt | the precompute only touches discussions attached to the page | deferred | T1 and T2. The attachment rule is `PageAttachment`'s, tested in `discussion/page_attachment.rs` |
+| domain/service/AnchorPrecomputeTest.kt | publication and reindex exclude disabled scope even with seeded derived rows | deferred | T1 and T2. Over fakes: the first half of `anchor_precompute::tests::a_root_outside_the_scope_or_unavailable_is_never_precomputed` |
+
+Left out, read and judged to use these types only as fixtures for another subject:
+
+- `ServerRunOwnershipTest.kt` "a later watcher registration failure drains the earlier watcher and transferred alarm" and
+  "HTTP construction refusal owns earlier watcher and scheduler services": the ownership fixture registers the alarm's own
+  `close` (:308, :1011); the subject is the server run's cleanup.
+- `Stage0cW1AlarmShutdownTest.kt` "a healthy actual owner return closes the graph without arming a held rebuild": the
+  scheduler is built and never armed.
+- `RebuildScheduler.Alarm` fakes handed to other subjects: `GitBundleDrActualCompletionTest.kt`, `GitBundleDrShipTest.kt`,
+  `Stage0cW3DrShutdownTest.kt` (GitBundleDr), `DiscussionReparseInterleavingTest.kt` and `DiscussionWorld.kt`'s
+  `ManualAlarm` (DiscussionReparseExecutor), `DiscussionWatchFreshnessTest.kt`.
+- `DiscussionHeapProbeTest.kt` "local profile heap probe": environment-gated; builds and closes a precompute (:135, :250)
+  and asserts nothing about its output.
+- `PageReindexListener` as a recording fixture whose subject is the builder (U8): `IndexBuilderReindexTargetedTest.kt` "a
+  failing search sync never loses the page precompute", `IndexModuleWiringTest.kt` "IndexModule passes page reindex
+  listeners", `IndexRuntimeFactoryTest.kt` "observed and offline profiles forward real sources and keep authority boundaries
+  distinct".
+- `WritePathCorpusPerfTest.kt` "serve-shape create: ...": records the full-pass count and never fails on it (:228-236).
+- The harnesses `WatchingRestHarness.kt` and `MultiRootRestHarness.kt`.
+
+Rust-only tests in this unit (no Kotlin counterpart). Each D3 site has one; the ones marked "seen red" failed under the
+named mutation and passed once it was restored:
+
+- `rebuild_scheduler::tests::a_failing_rebuild_is_contained_and_the_scheduler_keeps_serving_the_next_event`: the `Err` a
+  rebuild returns (RebuildScheduler.kt:84-95). Seen red, with the ported panic test, when the rebuild ran without
+  `catch_unwind` and an `Err` skipped the reset
+- `rebuild_scheduler::tests::close_closes_the_alarm_after_the_scheduler_and_returns_its_failure`: `Alarm::close` is reached
+  (hazard 13) and its failure returned
+- `rebuild_scheduler::tests::a_failed_alarm_is_returned_from_schedule_and_leaves_the_scheduler_armed`: Kotlin parity, `armed`
+  stays set after a failed `after` (RebuildScheduler.kt:62-66)
+- `rebuild_scheduler::tests::the_source_chain_names_every_cause_in_order`: the log text at both containment points (D3 rule 7)
+- `rebuild_scheduler::tests::a_panic_message_keeps_a_str_or_string_payload`
+- `rebuild_scheduler::tests::the_default_clock_reads_the_wall_clock_in_milliseconds`
+- `anchor_precompute::tests::a_precompute_stores_the_match_under_the_marker_version_and_the_page_hash`
+- `anchor_precompute::tests::a_persistence_failure_reading_the_match_cache_unsyncs_the_root_with_its_text`: the stored cause
+  is `discussion persistence failed` at generation 1 (D3 rule 8)
+- `anchor_precompute::tests::a_persistence_failure_writing_the_match_unsyncs_the_root`
+- `anchor_precompute::tests::a_persistence_failure_reading_the_page_rows_unsyncs_the_root`: `RowReadError::Persistence`
+- `anchor_precompute::tests::a_panicking_unsynced_callback_still_resets_running_and_then_leaves_the_run`: Kotlin's `finally`
+  after a throwing catch arm (AnchorPrecompute.kt:160). Seen red (`running` stayed set) when the arms ran without
+  `catch_unwind`
+- `anchor_precompute::tests::an_undecodable_row_is_retried_with_backoff_and_the_root_stays_synced`: `RowReadError::Decode`
+  goes to the retry. Seen red when it was routed to the persistence arm
+- `anchor_precompute::tests::a_failed_marker_read_is_retried_with_backoff_and_then_stores_the_match` (AnchorPrecompute.kt:273)
+- `anchor_precompute::tests::a_symlinked_marker_fails_the_page_into_a_retry` (:276)
+- `anchor_precompute::tests::skipped_markers_leave_the_later_rows_of_the_page_to_run`
+- `anchor_precompute::tests::an_unavailable_root_is_marked_and_its_page_is_not_retried` (:150-155)
+- `anchor_precompute::tests::a_content_store_io_failure_is_retried`: `RootStoreError::Io` goes to the retry
+- `anchor_precompute::tests::a_missing_content_store_is_retried`: the composition root's refusal of a root without a store
+- `anchor_precompute::tests::a_panic_in_the_run_is_retried_and_later_work_still_arms`: the body's `catch_unwind`
+  (:147-164). Seen red when the body ran without it
+- `anchor_precompute::tests::a_failed_wake_alarm_lets_the_next_signal_arm_again` and
+  `anchor_precompute::tests::a_panicking_wake_alarm_is_handled_like_a_failed_one`: the new D3 site at :110-119. Both seen red
+  when the wake slot was not cleared
+- `anchor_precompute::tests::a_failed_retry_alarm_makes_the_page_ready_at_once`: the new D3 site at :302-316. Seen red when
+  the slot kept its alarm token instead of the ready one
+- `anchor_precompute::tests::a_page_that_fails_again_backs_off_longer`
+- `anchor_precompute::tests::a_changed_page_is_requeued_from_inside_the_run`: the `reindexed` call made from inside a run
+  (:143) takes the lock again without deadlock
+- `anchor_precompute::tests::an_unsynced_root_defers_its_pages_until_root_synced`
+- `anchor_precompute::tests::a_root_outside_the_scope_or_unavailable_is_never_precomputed`
+- `anchor_precompute::tests::close_drops_pending_work_and_closes_the_alarm` (hazard 13)
+- `anchor_precompute::tests::the_retry_delay_doubles_from_one_second_to_a_five_minute_cap`
+- `anchor_precompute::tests::each_failure_converts_to_the_arm_kotlin_catches_it_in`: one assertion per `From` (D3 rule 4).
+  Seen red with the `Decode` mutation above
