@@ -103,17 +103,54 @@ pub fn decode_to_string(bytes: &[u8]) -> String {
     }
 }
 
-/// Kotlin `String.toIntOrNull()`.
-// shortcut: ASCII digits only. Kotlin also accepts other Unicode decimal digits. Replace with the Kotlin
-// digit table before any caller parses untrusted text that could carry them.
+/// Kotlin `String.toIntOrNull()`: an optional `+` or `-`, then one or more decimal digits, in `i32` range.
 pub fn to_int_or_null(s: &str) -> Option<i32> {
-    s.parse().ok()
+    i32::try_from(to_signed_or_null(s, i64::from(i32::MAX))?).ok()
 }
 
-/// Kotlin `String.toLongOrNull()`.
-// shortcut: ASCII digits only, as `to_int_or_null`.
+/// Kotlin `String.toLongOrNull()`, with the same digit rule as `to_int_or_null`.
 pub fn to_long_or_null(s: &str) -> Option<i64> {
-    s.parse().ok()
+    i64::try_from(to_signed_or_null(s, i128::from(i64::MAX))?).ok()
+}
+
+fn to_signed_or_null<T: Into<i128>>(s: &str, max: T) -> Option<i128> {
+    let limit = max.into() + 1;
+    let (negative, digits) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let mut magnitude: i128 = 0;
+    for c in digits.chars() {
+        magnitude = magnitude * 10 + i128::from(jdk_decimal_digit(c)?);
+        if magnitude > limit {
+            return None;
+        }
+    }
+    let value = if negative { -magnitude } else { magnitude };
+    (value < limit).then_some(value)
+}
+
+/// The first code point of each run of ten BMP decimal digits that JDK 25's `Character.digit(c, 10)` accepts,
+/// read from the JDK itself. Kotlin parses UTF-16 units, so a supplementary-plane digit is two surrogates, neither
+/// a digit, and only BMP runs apply.
+// hazard 8: tied to the JDK's Unicode 16 tables; revisit with decision D7.
+const JDK_DIGIT_ZEROS: [u32; 37] = [
+    0x0030, 0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6,
+    0x0D66, 0x0DE6, 0x0E50, 0x0ED0, 0x0F20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80,
+    0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0,
+    0xFF10,
+];
+
+fn jdk_decimal_digit(c: char) -> Option<u8> {
+    let c = u32::from(c);
+    JDK_DIGIT_ZEROS
+        .iter()
+        .find_map(|&zero| c.checked_sub(zero).filter(|&digit| digit < 10))
+        .and_then(|digit| u8::try_from(digit).ok())
 }
 
 #[cfg(test)]
@@ -187,9 +224,43 @@ mod tests {
     fn number_parsing_accepts_one_sign_and_rejects_overflow() {
         assert_eq!(to_int_or_null("+7"), Some(7));
         assert_eq!(to_int_or_null("-2147483648"), Some(i32::MIN));
+        assert_eq!(
+            to_int_or_null("000000000000000000002147483647"),
+            Some(i32::MAX)
+        );
         assert_eq!(to_int_or_null("2147483648"), None);
+        assert_eq!(to_int_or_null("-2147483649"), None);
         assert_eq!(to_int_or_null(" 1"), None);
         assert_eq!(to_int_or_null(""), None);
         assert_eq!(to_long_or_null("9223372036854775807"), Some(i64::MAX));
+        assert_eq!(to_long_or_null("-9223372036854775808"), Some(i64::MIN));
+        assert_eq!(to_long_or_null("9223372036854775808"), None);
+    }
+
+    #[test]
+    fn number_parsing_accepts_the_jdk_decimal_digits() {
+        // Expected values from Kotlin 2.4.20 `toIntOrNull` on JDK 25.0.2: across the whole BMP it accepts exactly
+        // 370 single units, the 37 runs of ten in `JDK_DIGIT_ZEROS`.
+        let accepted = (0..=0xFFFFu32)
+            .filter_map(char::from_u32)
+            .filter(|c| to_int_or_null(c.encode_utf8(&mut [0; 4])).is_some())
+            .count();
+        assert_eq!(accepted, 370);
+        assert_eq!(to_int_or_null("\u{0663}\u{0664}"), Some(34));
+        assert_eq!(to_int_or_null("1\u{0663}"), Some(13));
+        assert_eq!(to_int_or_null("\u{FF11}\u{FF12}"), Some(12));
+        for refused in [
+            "+",
+            "-",
+            "+-1",
+            "\u{FF0B}1",
+            "\u{2212}1",
+            "\u{00B2}",
+            "\u{2460}",
+            "\u{19DA}",
+            "\u{1D7CE}",
+        ] {
+            assert_eq!(to_int_or_null(refused), None, "{refused:?}");
+        }
     }
 }
