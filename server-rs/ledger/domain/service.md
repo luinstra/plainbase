@@ -2199,9 +2199,9 @@ enumerated.
 
 Rust-only tests in this unit (no Kotlin counterpart, or the fake half of a deferred row above). The D3 containment sites
 each have one: the provider lookup (DiscussionWriter.kt:472-478), the commit call (:482-491), the typed catch (:494-526),
-the discard (:528-542), the undo (:544-577) and the publish (:579-605). Two were seen red under a mutation: the uncertain test
-when the `Unknown` arm also ran the undo, and the prior-bytes test when `load` did not rebuild the undo entry (the
-assembly's second `take` panicked).
+the discard (:528-542), the undo (:544-577) and the publish (:579-605). Two of those were seen red under a mutation: the
+uncertain test when the `Unknown` arm also ran the undo, and the prior-bytes test when `load` did not rebuild the undo
+entry (the assembly's second `take` panicked).
 
 - `discussion_writer::tests::each_command_names_the_gate_action_that_authorizes_it`: DiscussionWriter.kt:103-111
 - `discussion_writer::tests::a_start_commits_one_change_set_with_the_kotlin_message_identity_and_entry_paths`: the commit
@@ -2225,6 +2225,20 @@ assembly's second `take` panicked).
   rule 4 at :595-597 and rule 8 (the stored text)
 - `discussion_writer::tests::every_store_write_arm_maps_to_its_refusal`
 - `discussion_writer::tests::every_store_read_arm_maps_to_its_refusal`
+- `discussion_writer::tests::a_page_source_failure_leaves_a_start_and_a_reattach_before_any_store_write`: the page reads
+  (:161, :326) outside every catch; an `AbsenceUnverified` leaves `write` as itself, with no store write, commit or
+  publish. Seen red when either `pages.read(..)?` became `.unwrap_or(ContentRead::AbsenceUnknown)` (a 503 refusal
+  instead)
+- `discussion_writer::tests::a_failed_page_count_is_a_discussion_read_failure_before_any_store_call`: the page count
+  (:164) outside every catch; the index's failure leaves `write` as `ServiceError::DiscussionReadFailed` with its root and
+  reason, the variant Kotlin throws. Seen red when `page_discussion_count(..)?` became `.unwrap_or(0)` (the start
+  committed) and when its failure was mapped to `Internal`
+- `discussion_writer::tests::a_failed_replace_leaves_an_edit_and_a_status_change_before_the_commit`: the replace calls
+  (:254, :314) are `persist` arguments; a store `Io` failure leaves `write` as `Internal` with its text, with no commit,
+  undo, publish or publish failure. Seen red when the replace in `rewrite_comment`, and separately the one in
+  `replace_marker`, became `.unwrap_or(StoreWrite::Missing)` (a 409 `stale_discussion` instead)
+- `discussion_writer::tests::a_failed_purge_leaves_the_write_before_the_commit`: the purge call (:380), as the replace
+  test. Seen red when `purge(..)?` became `.unwrap_or(StoreWrite::Missing)`
 - `discussion_writer::tests::the_refusal_codes_follow_the_discussion_state_and_the_relied_identities`
 - `discussion_writer::tests::oversized_records_are_refused_before_storage`
 - `discussion_writer::tests::a_record_that_cannot_be_read_back_is_an_internal_error_before_any_write`
@@ -2302,3 +2316,9 @@ Rust-only tests in this unit (no Kotlin counterpart), one per `Err` path and ord
   of :213-225 and their rooted audit strings; a gate with no write class skips the root
 - `policy_service::tests::deny_records_one_denied_row_and_editable_audits_nothing`: `deny` (:194-195) and `editable` (:206)
 - `policy_service::tests::a_preview_read_fails_with_its_topology_reason_and_discussion_reads_write_no_row`: :166-174
+- `policy_service::tests::off_mode_a_revoked_agent_is_denied_for_policy_before_the_root_topology`: the
+  `principal is Principal.Agent && mode == null` arm of :112, which only decides the reason in off mode on an
+  object-backed or discussions-disabled root (elsewhere the role check or `agentCanDiscuss` also denies POLICY), for every
+  discussion action; a live agent on the same roots gets the topology reason. Kotlin denies POLICY, as the validator
+  confirmed by differential. Seen red when `|| (is_agent && mode.is_none())` was deleted: the reason became `DiscussionsUnsupported`,
+  and no other policy test failed

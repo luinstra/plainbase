@@ -13,6 +13,16 @@ pub struct Stamp {
     pub racy: bool,
 }
 
+impl Stamp {
+    /// The Kotlin constructor with `racy` left out: a stamp is not racy unless the store says so.
+    pub fn new(value: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            racy: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DiscussionRow {
     pub root: RootName,
@@ -438,6 +448,18 @@ mod tests {
         assert_eq!(
             read.source().map(ToString::to_string).as_deref(),
             Some("disk I/O error")
+        );
+    }
+
+    // Not in the Kotlin suite. Kotlin's `Stamp(value)` defaults `racy` to false (DiscussionRows.kt:7).
+    #[test]
+    fn new_leaves_the_stamp_not_racy_as_the_kotlin_default_does() {
+        assert_eq!(
+            Stamp::new("sha256:ab"),
+            Stamp {
+                value: "sha256:ab".to_owned(),
+                racy: false
+            }
         );
     }
 

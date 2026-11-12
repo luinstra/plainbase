@@ -340,10 +340,7 @@ mod tests {
     }
 
     fn stamp() -> Stamp {
-        Stamp {
-            value: "stamp-1".to_owned(),
-            racy: false,
-        }
+        Stamp::new("stamp-1")
     }
 
     fn vanished() -> RootStoreError {

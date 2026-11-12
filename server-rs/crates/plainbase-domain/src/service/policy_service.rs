@@ -2206,4 +2206,39 @@ mod tests {
         assert_eq!(revoked.reason, DenyReason::Policy);
         assert!(world.recent(10).is_empty());
     }
+
+    // Not in the Kotlin suite, which has the same gap. PolicyService.kt:112: off mode skips the `enforced && role == null`
+    // check, so a revoked agent's POLICY deny comes from the `mode == null` arm alone, ahead of an object-backed or
+    // discussions-disabled root. A live agent on the same roots gets the topology reason, so the roots do deny. Kotlin
+    // denies POLICY too.
+    #[test]
+    fn off_mode_a_revoked_agent_is_denied_for_policy_before_the_root_topology() {
+        let world = World::new();
+        let ids = serial_ids();
+        let revoked = world.agent("pb_revoked", AgentMode::Commit, 0);
+        world.revoke(&revoked);
+        let live = world.agent("pb_live", AgentMode::Commit, 1);
+        let resource = discussion("discussion/d");
+        let facts = owner_facts();
+        let roots = [
+            (
+                world.policy(&ids, false).with_object_backend_of(|_| true),
+                DenyReason::DiscussionsUnsupported,
+            ),
+            (
+                world.policy_with(&ids, false, |_| false),
+                DenyReason::DiscussionsDisabled,
+            ),
+        ];
+        for (policy, topology) in roots {
+            for action in DISCUSSION_ACTIONS {
+                let denied =
+                    access_denied(policy.check_discussion(&revoked, action, &facts, &resource));
+                assert_eq!(denied.reason, DenyReason::Policy, "{action:?}");
+                let control =
+                    access_denied(policy.check_discussion(&live, action, &facts, &resource));
+                assert_eq!(control.reason, topology, "{action:?}");
+            }
+        }
+    }
 }

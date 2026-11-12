@@ -13,15 +13,23 @@ use crate::service::RootStoreError;
 /// Filesystem-facing port for the raw files that remain authoritative for a discussion.
 ///
 /// `visit` hands each discussion directory to `visitor`, with `true` when the entry is a symbolic link. Kotlin's
-/// visitor stops the walk by throwing out of it (DiscussionReparser.kt:74-91, DiscussionBoot.kt:105-111); here it
-/// returns `ControlFlow::Break(())`, the store stops at once and returns `Visited` with the count so far, and the
-/// caller reports the failure it kept, not that value.
-// hazard 11: Kotlin throws `RootUnavailable` from every method when the root vanishes (LocalDiscussionStore.kt:962-965),
-// and callers tell it apart by type: DiscussionReparser.kt:37, :80, :108 and :140, DiscussionReads.kt:97, :140, :388,
-// :503 and :539, AnchorMatches.kt:107 and DiscussionWriter.kt:517, :573 and :595 rethrow it or answer Unknown. Here it is
-// `RootStoreError::Unavailable`. Other exceptions, such as the `IOException` of `sweepBootResidue`
-// (LocalDiscussionStore.kt:327-328), reach the callers' catch-alls, for example DiscussionBoot.kt:66-73, which marks the
-// root unsynced.
+/// visitors stop the walk by throwing out of it. Its three callers: DiscussionReparser.kt:74-91 (`reparseRoot`),
+/// DiscussionBoot.kt:105-111 (`reconcilePuts`) and DiscussionReads.kt:536-548 (the private `visit`), which serves
+/// `pageFiles` (:383-417, whose marker read throws) and `rootFiles` (:449-458, whose visitor never throws). Here the
+/// visitor keeps its failure and returns `ControlFlow::Break(())`; the store stops at once and returns `Visited` with the
+/// count so far. The caller then reports the failure it kept, not that value, and skips all the work after the visit,
+/// as Kotlin's throw did: the walk-result check and the row sweep of DiscussionReparser.kt:92-106, the trailing batch and
+/// the walk-result check of DiscussionBoot.kt:112-124 (which can mark the root unsynced), and the walk-result check of
+/// DiscussionReads.kt:549-555 with `pageFiles`' summary pass (:418-437). `DiscussionReads::visit` does this.
+// hazard 11: Kotlin throws `RootUnavailable` from every method when the root vanishes (LocalDiscussionStore.kt:962-965).
+// These callers tell it apart by type and rethrow it, answer Unknown or mark the root unavailable:
+// DiscussionReparser.kt:37, :80, :108 and :140, DiscussionReads.kt:140, :204, :388, :527 and :539, AnchorMatches.kt:107,
+// AnchorPrecompute.kt:150 (around the marker read at :269) and DiscussionWriter.kt:517, :537, :573 and :595.
+// DiscussionFullReads and SyncedDiscussionIndex (`publish`, :23) catch nothing and pass it on. The RootUnavailable catches
+// at DiscussionReads.kt:97, :164 and :503 wrap only rows reads, so nothing from the store reaches them. Here it is
+// `RootStoreError::Unavailable`. DiscussionBoot has no typed catch: its catch-all (DiscussionBoot.kt:66-73) takes it,
+// including the one `reparseRoot` rethrows (:59), and marks the root unsynced, as it does other exceptions such as the
+// `IOException` of `sweepBootResidue` (LocalDiscussionStore.kt:327-328).
 pub trait DiscussionStore: Send + Sync {
     fn visit(
         &self,

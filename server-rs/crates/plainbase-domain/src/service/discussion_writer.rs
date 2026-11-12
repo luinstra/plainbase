@@ -1284,7 +1284,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::io;
     use std::ops::ControlFlow;
-    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Barrier, Mutex};
     use std::thread;
     use std::time::Duration;
@@ -1301,7 +1301,7 @@ mod tests {
     use crate::history::{Commit, FileDiff, HistoryError};
     use crate::page::PageId;
     use crate::principal::discussion_grant_for_tests;
-    use crate::service::GrantMint;
+    use crate::service::{AbsenceUnverified, GrantMint};
 
     // The Rust-only tests below drive the writer over fakes of its ports. Their inputs follow DiscussionWriterTest's
     // fixture (`WriterFixture`), whose own tests need the filesystem store (`ledger/domain/service.md`).
@@ -1666,8 +1666,10 @@ mod tests {
 
     /// Kotlin's `FakeDiscussionIndex`: the page count is the seed plus the publications naming the page, each count
     /// read is timed so overlapping reads show, and `publish` assembles the read before it records or fails.
+    /// `count_fails` makes every count fail as an unsynced root's does.
     #[derive(Default)]
     struct FakeIndex {
+        count_fails: AtomicBool,
         seeds: Mutex<IndexMap<(RootName, PageId), i32>>,
         latest: Mutex<IndexMap<(RootName, DiscussionId), DiscussionRead>>,
         active_counts: AtomicUsize,
@@ -1701,6 +1703,12 @@ mod tests {
             root: &RootName,
             page_id: PageId,
         ) -> Result<i32, crate::service::DiscussionReadFailed> {
+            if self.count_fails.load(Ordering::SeqCst) {
+                return Err(crate::service::DiscussionReadFailed::new(
+                    root.clone(),
+                    "unsynced",
+                ));
+            }
             let active = self.active_counts.fetch_add(1, Ordering::SeqCst) + 1;
             self.max_counts.fetch_max(active, Ordering::SeqCst);
             thread::sleep(Duration::from_millis(5));
@@ -2849,6 +2857,122 @@ mod tests {
             ReliedOn::default(),
         ));
         assert!(fixture.index.published().is_empty());
+    }
+
+    // Not in the Kotlin suite: the page reads of a start and a reattach (DiscussionWriter.kt:161, :326) are outside
+    // every catch, so the page source's failure leaves `write` unchanged, before any store write, commit or publish.
+    #[test]
+    fn a_page_source_failure_leaves_a_start_and_a_reattach_before_any_store_write() {
+        let unverified = |root: &RootName, page: &PageRef| -> Result<ContentRead, ServiceError> {
+            Err(AbsenceUnverified {
+                root: root.clone(),
+                subject: page.page_id.value(),
+            }
+            .into())
+        };
+        let quoted = marker_record(
+            Anchor::Quote(quote_anchor()),
+            DiscussionStatus::Open,
+            author(),
+        );
+        let cases: [(DiscussionCommand, &[&str]); 2] = [
+            (start(page_anchor(), "body"), &[]),
+            (reattach(quote_anchor()), &["read"]),
+        ];
+        for (command, calls) in cases {
+            let mut fixture = Fixture::new();
+            fixture.store.install_discussion(&quoted, &[]);
+            fixture.pages = Arc::new(unverified);
+
+            let outcome = write(&fixture.writer(), command, ReliedOn::default());
+
+            assert!(
+                matches!(&outcome, Err(ServiceError::AbsenceUnverified(absence)) if absence.root == root()),
+                "{outcome:?}"
+            );
+            assert_eq!(fixture.store.calls(), calls);
+            assert_eq!(fixture.requests(), 0);
+            assert!(fixture.index.published().is_empty());
+            assert!(fixture.index.failed().is_empty());
+        }
+    }
+
+    // Not in the Kotlin suite: the page count (DiscussionWriter.kt:164) is outside every catch, so the index's
+    // `DiscussionReadFailed` leaves `write` as itself, after the page read and before any store call.
+    #[test]
+    fn a_failed_page_count_is_a_discussion_read_failure_before_any_store_call() {
+        let fixture = Fixture::new();
+        fixture.index.count_fails.store(true, Ordering::SeqCst);
+
+        let outcome = write(
+            &fixture.writer(),
+            start(page_anchor(), "body"),
+            ReliedOn::default(),
+        );
+
+        match &outcome {
+            Err(ServiceError::DiscussionReadFailed(failed)) => {
+                assert_eq!(
+                    (&failed.root, failed.reason.as_str()),
+                    (&root(), "unsynced")
+                );
+            }
+            other => panic!("expected DiscussionReadFailed, got {other:?}"),
+        }
+        assert!(fixture.store.calls().is_empty());
+        assert_eq!(fixture.requests(), 0);
+        assert!(fixture.index.published().is_empty());
+    }
+
+    // Not in the Kotlin suite: the replace of an edit and of a status change (DiscussionWriter.kt:254, :314) is an
+    // argument to `persist`, so its failure leaves `write` before the commit, any undo and the publish.
+    #[test]
+    fn a_failed_replace_leaves_an_edit_and_a_status_change_before_the_commit() {
+        let marker = marker_record(page_anchor(), DiscussionStatus::Open, author());
+        for command in [
+            edit(comment_id(), "edited"),
+            set_status(DiscussionStatus::Resolved),
+        ] {
+            let fixture = Fixture::new();
+            fixture
+                .store
+                .install_discussion(&marker, &[comment_record(author())]);
+            fixture.store.answer("replace", || {
+                Err(RootStoreError::Io(io::Error::other("replace")))
+            });
+
+            let failure = write(&fixture.writer(), command, ReliedOn::default()).unwrap_err();
+
+            assert!(matches!(&failure, ServiceError::Internal(_)), "{failure:?}");
+            assert_eq!(failure.to_string(), "replace");
+            assert_eq!(fixture.store.calls(), ["read", "replace"]);
+            assert_eq!(fixture.requests(), 0);
+            assert!(fixture.index.published().is_empty());
+            assert!(fixture.index.failed().is_empty());
+        }
+    }
+
+    // Not in the Kotlin suite: the purge call (DiscussionWriter.kt:380) is an argument to `persist`, so its failure leaves
+    // `write` before the commit, the discard and the publish.
+    #[test]
+    fn a_failed_purge_leaves_the_write_before_the_commit() {
+        let fixture = Fixture::new();
+        let marker = marker_record(page_anchor(), DiscussionStatus::Open, author());
+        fixture
+            .store
+            .install_discussion(&marker, &[comment_record(author())]);
+        fixture.store.answer("purge", || {
+            Err(RootStoreError::Io(io::Error::other("purge")))
+        });
+
+        let failure = write(&fixture.writer(), purge(), ReliedOn::default()).unwrap_err();
+
+        assert!(matches!(&failure, ServiceError::Internal(_)), "{failure:?}");
+        assert_eq!(failure.to_string(), "purge");
+        assert_eq!(fixture.store.calls(), ["read", "purge"]);
+        assert_eq!(fixture.requests(), 0);
+        assert!(fixture.index.published().is_empty());
+        assert!(fixture.index.failed().is_empty());
     }
 
     // Not in the Kotlin suite: the refusals that follow the discussion's state and the relied identities
