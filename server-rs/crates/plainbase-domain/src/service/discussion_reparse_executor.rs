@@ -1427,14 +1427,17 @@ mod tests {
         }
     }
 
-    /// Stands in for `JdbcDiscussionRows`: `write` runs its body at once, `apply` records the state each update writes,
+    /// Stands in for `JdbcDiscussionRows`: `write` holds a lock, `apply` records the state each update writes,
     /// no row is stored, and `ids` lists `saved` on its first page. With `fail_write`, every write fails as a SQL failure
-    /// does.
+    /// does. An optional sync observer records a clear inside the write lock.
     #[derive(Default)]
     struct Rows {
         saved: Vec<DiscussionId>,
         fail_write: bool,
         applied: Mutex<Vec<(DiscussionId, String)>>,
+        write_lock: Mutex<()>,
+        observed_sync: Option<Arc<DiscussionSyncState>>,
+        cleared_under_write_lock: AtomicBool,
     }
 
     impl Rows {
@@ -1482,7 +1485,21 @@ mod tests {
                     "database is locked",
                 )));
             }
+            let _held = self
+                .write_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let was_unsynced = self
+                .observed_sync
+                .as_ref()
+                .is_some_and(|sync| sync.is_unsynced(&root()).unwrap());
             body(&mut Writer(self));
+            if let Some(sync) = &self.observed_sync
+                && was_unsynced
+                && !sync.is_unsynced(&root()).unwrap()
+            {
+                self.cleared_under_write_lock.store(true, Ordering::SeqCst);
+            }
             Ok(())
         }
 
@@ -2043,10 +2060,15 @@ mod tests {
     // "after recovery clears then becomes unsynced, the next delay is the base delay"
     #[test]
     fn after_recovery_clears_then_becomes_unsynced_the_next_delay_is_the_base_delay() {
-        let world = World::new(Store::new());
+        let world = World::new(Store::new().visiting(|visit, _| {
+            Ok(if visit < 3 {
+                failed_walk()
+            } else {
+                CollectionVisit::Visited { count: 0 }
+            })
+        }));
         let after_calls = Arc::new(AtomicUsize::new(0));
         let executor = DiscussionReparseExecutor::new(DiscussionReparseExecutorPorts {
-            recovery_base_millis: 50,
             after_clear: {
                 let (sync, calls) = (Arc::clone(&world.sync), Arc::clone(&after_calls));
                 Box::new(move |root| {
@@ -2061,9 +2083,30 @@ mod tests {
         world.enter("test failure");
 
         world.alarm.run_next(None);
+        world.alarm.run_next(None);
+        assert_eq!(world.alarm.delays(), [1_000, 2_000, 4_000]);
+        world.alarm.run_next(None);
 
         assert!(world.unsynced());
-        assert_eq!(world.alarm.delays(), [50, 50]);
+        assert_eq!(after_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(world.alarm.delays(), [1_000, 2_000, 4_000, 1_000]);
+    }
+
+    #[test]
+    fn recovery_clears_sync_state_under_the_rows_write_lock() {
+        let mut world = World::new(Store::new());
+        world.rows = Arc::new(Rows {
+            observed_sync: Some(Arc::clone(&world.sync)),
+            ..Rows::default()
+        });
+        let executor = world.executor();
+        executor.start();
+        world.enter("test failure");
+
+        world.alarm.run_next(None);
+
+        assert!(!world.unsynced());
+        assert!(world.rows.cleared_under_write_lock.load(Ordering::SeqCst));
     }
 
     // "afterClear is skipped when a newer generation prevents clear". `before_clear` calls `enter` from inside the run.
@@ -2097,10 +2140,13 @@ mod tests {
     // "a run that finds the root already synced resets the backoff"
     #[test]
     fn a_run_that_finds_the_root_already_synced_resets_the_backoff() {
-        let world = World::new(Store::new());
+        let world = World::new(Store::new().visiting(|_, _| Ok(failed_walk())));
         let executor = world.executor();
         executor.start();
         world.enter("test failure");
+        world.alarm.run_next(None);
+        world.alarm.run_next(None);
+        assert_eq!(world.alarm.delays(), [1_000, 2_000, 4_000]);
         assert!(world.sync.clear_if(&root(), 1).unwrap());
 
         world.alarm.run_next(None);
@@ -2110,8 +2156,8 @@ mod tests {
         );
         world.enter("new failure");
 
-        assert_eq!(world.alarm.delays(), [1_000, 1_000]);
-        assert_eq!(world.store.visits(), 0);
+        assert_eq!(world.alarm.delays(), [1_000, 2_000, 4_000, 1_000]);
+        assert_eq!(world.store.visits(), 2);
     }
 
     // "an apply during a root rescan resets the backoff"
