@@ -556,6 +556,7 @@ impl IndexBuilder {
             };
 
         // Capture freshness once, before scanning or other evidence reads.
+        // A second capture could pair its stamps with the first pass's witness in resolve_identities.
         let eligible = |path: &RootedPath| self.allows_file(path);
         let pass = Captured::capture(
             &self.sources,
@@ -2601,7 +2602,7 @@ mod tests {
         assert_eq!(snapshot.pages().len(), 2);
         assert!(Arc::ptr_eq(&recording.seen.lock().unwrap()[0].0, &snapshot));
         assert!(!Arc::ptr_eq(&snapshot, &PageIndex::empty()));
-        // The panic was caught, not left poisoning the monitor's next pass.
+        // A second pass still runs.
         builder.rebuild().unwrap();
     }
 

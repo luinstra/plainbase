@@ -6,7 +6,7 @@ use crate::principal::{MintedSession, PasswordHasher};
 use crate::repository::{StoreError, TransactionRunner, UserRepository};
 use crate::service::SessionService;
 
-/// Verifies a username and password against `users.password_hash` and, on success, rotates to a FRESH session.
+/// Verifies a username and password against `users.password_hash` and, on success, creates a FRESH session.
 /// Anti-enumeration: an unknown OR disabled user still runs ONE argon2 `verify` against a fixed `dummy_hash` (the
 /// constant-time-parity discipline the agent-token path uses, transposed to argon2), so "this username exists" is not
 /// observable in the response timing. The route maps both [`LoginOutcome::Disabled`] and

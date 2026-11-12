@@ -9,10 +9,12 @@ use crate::repository::StoreError;
 /// discriminates). Lives in the APP database (`plainbase.db`): security truth is app state, NEVER disposable
 /// `search.db` (ADR-0004). A row is keyed by the raw SHA-256 of the one-time token ([`SetupTokenRow::token_hash`]); the
 /// primary-key lookup IS the match (no plaintext stored).
+/// Timestamps are stored, read and compared at epoch-millisecond precision.
 ///
 /// Joinable: no `Send + Sync` supertrait, see [`UnitOfWork`](crate::repository::UnitOfWork).
 pub trait SetupTokenRepository {
-    /// Persists a freshly minted token row (its token hash already computed).
+    /// Preserves all supplied columns, including purpose, user id and usage metadata; duplicate hashes fail without
+    /// replacing the row.
     fn insert(&self, row: SetupTokenRow) -> Result<(), StoreError>;
 
     /// The by-hash lookup: the row for `token_hash`, or `None` if unknown.
@@ -20,7 +22,8 @@ pub trait SetupTokenRepository {
 
     /// The atomic single-use consume (the `touch_if_active` shape): sets `used_at` to `now` in ONE conditional UPDATE
     /// that fires ONLY while the token is unused AND unexpired at `now`, returning whether a row was updated. The caller
-    /// proceeds iff this is true, so a concurrent double-consume admits exactly one (no count-then-insert TOCTOU).
+    /// proceeds iff exactly one row changed; unknown, used or expired hashes return false. Only `used_at` changes,
+    /// and expiry equality is expired, so a concurrent double-consume admits exactly one.
     fn mark_used(&self, token_hash: &[u8], now: OffsetDateTime) -> Result<bool, StoreError>;
 
     /// Startup-time prune: deletes DEAD token rows (already used, or expired at `now`); a live (unused, unexpired) token

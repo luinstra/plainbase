@@ -36,8 +36,10 @@ pub type TransactionBody<'a> = Box<dyn FnOnce(&dyn UnitOfWork) -> bool + 'a>;
 /// password hashing, file IO, git and network calls outside the body.
 pub trait TransactionRunner: Send + Sync {
     /// Opens a transaction, calls `body` once with repositories bound to it, then commits if `body` returned true and
-    /// rolls back otherwise. `Err` means begin, commit or rollback failed. Callers use `in_transaction` on
-    /// `dyn TransactionRunner`.
+    /// rolls back otherwise. A panicking body rolls back during unwinding and the panic continues. Same-thread nesting
+    /// or reentry through a captured bare repository or self-transacting port returns `Err`, rather than joining.
+    /// The store clears its same-thread guard on every exit, including unwind. `Err` means reentry was refused or
+    /// begin, commit or rollback failed. Callers use `in_transaction` on `dyn TransactionRunner`.
     fn run(&self, body: TransactionBody<'_>) -> Result<(), StoreError>;
 }
 

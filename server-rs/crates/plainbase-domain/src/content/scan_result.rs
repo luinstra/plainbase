@@ -21,9 +21,9 @@ pub struct ScanResult {
     /// additionally requires successful reads of every selected Markdown candidate and its binding and
     /// proof checks.
     ///
-    /// A filesystem walk is complete by construction (a tree it could not read RAISES; a tree that went
-    /// away mid-walk is caught by the root-loss probe), which is why Kotlin's default is true. The object
-    /// backend is the caller that answers false: its reads are served from a local MIRROR, and a boot
+    /// A local walk can be incomplete: LocalContentStore.kt:362 skips a child it cannot stat, including one that
+    /// vanished after listing, and sets this false. An unreadable directory instead raises out of the walk.
+    /// The object backend can also answer false: its reads are served from a local MIRROR, and a boot
     /// hydration that DEFERRED an object (a transient GET or write failure) leaves that mirror missing pages
     /// the bucket still holds, indistinguishable, to a walk, from pages the operator deleted.
     pub complete: bool,

@@ -11,7 +11,9 @@ use crate::root::{AtRisk, BindingStatus, RootBinding, RootName, RootTopology};
 /// poll later) see the binding as "unchanged" and reap the corpus. The fix would have rebuilt the bug two polls later,
 /// which is exactly what an earlier draft of this design did.
 pub trait RootTopologyRepository: Send + Sync {
-    /// `root`'s latch row, or `None` when it has none (never observed) or its at-risk snapshot is undecodable.
+    /// `root`'s latch row, or `None` only when no row exists. A malformed at-risk snapshot becomes
+    /// `AtRisk::Unreadable`, preserving the binding and status. Only stored TRUSTED maps to Trusted; every other status
+    /// is Unresolved.
     fn topology(&self, root: &RootName) -> Result<Option<RootTopology>, StoreError>;
 
     /// Records where `root` now points, and returns the row now in force.
@@ -20,6 +22,9 @@ pub trait RootTopologyRepository: Send + Sync {
     /// root's durable bindings AT THAT MOMENT, and REVOKES the root's observation token (a rebind invalidates every
     /// proof minted against the tree we used to be looking at). An UNCHANGED binding is left exactly as it is, status
     /// included, which is what lets a TRUSTED root stay trusted across restarts.
+    /// The snapshot includes all live bindings, including unmaterialized ones; revocation preserves `binding_epoch`.
+    /// An unchanged row's stored binding, status and snapshot remain untouched; the return decodes status and snapshot
+    /// conservatively as [`topology`](Self::topology) does.
     // The store does all of this in its own transaction (SqlDelightRootTopologyRepository.kt:52). It joins no unit of
     // work: from inside a transaction body it is the store's same-thread `Err`.
     fn observe_binding(
@@ -28,7 +33,8 @@ pub trait RootTopologyRepository: Send + Sync {
         binding: &RootBinding,
     ) -> Result<RootTopology, StoreError>;
 
-    /// Promotes `root` to TRUSTED. Called ONLY by the latch, and only once its at-risk set is witnessed by identity.
+    /// Promotes `root` to TRUSTED, preserving binding and at-risk snapshot; an unknown root is a no-op. Called ONLY by
+    /// the latch, and only once its at-risk set is witnessed by identity.
     fn trust(&self, root: &RootName) -> Result<(), StoreError>;
 }
 

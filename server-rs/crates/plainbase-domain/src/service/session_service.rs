@@ -18,9 +18,9 @@ use crate::repository::{SessionRepository, SessionRow, StoreError};
 /// job, not the service's; this service never sees a socket peer. The cookie is hashed HERE on read, so the plaintext
 /// never reaches the repository or the database.
 ///
-/// The session id ROTATES: every [`create`](Self::create) mints a fresh opaque token; login, change and reset revoke
-/// the old session (or all of the user's) and call `create`. An inbound attacker-supplied cookie value is NEVER
-/// adopted, which kills session fixation.
+/// Every [`create`](Self::create) mints a fresh opaque token. Login creates without revoking existing sessions;
+/// password change and reset revoke all of the user's sessions without creating one. An inbound attacker-supplied
+/// cookie value is NEVER adopted, which kills session fixation.
 ///
 /// The `_in` methods write through the repository a transaction body hands them, so the write joins that transaction.
 /// Their bare forms write through the held repository, each statement on its own.
@@ -145,7 +145,7 @@ impl SessionService {
         }))
     }
 
-    /// Revoke the session a cookie names (logout). Idempotent; hashes the cookie in the SERVICE layer.
+    /// Revoke the session a cookie names (logout), overwriting a prior revocation time; hashes the cookie here.
     // hazard 11: Kotlin lets a repository exception escape. The logout route (AuthRoutes.kt:96) does not catch it;
     // KtorServer.kt:605-614 contains it as a 500 `internal_error`.
     pub fn revoke(&self, raw_cookie: &str) -> Result<(), StoreError> {

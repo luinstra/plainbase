@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn principal_keys_match_persisted_identity_digests() {
-        // Only the `SubjectKey.of` assertion; the `IdentityDigest` one waits for that port.
+        // The `IdentityDigest` assertion is ported in discussion/identity_digest.rs with these same cases.
         let cases = [
             (
                 Principal::Human(Human {

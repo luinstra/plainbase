@@ -196,9 +196,8 @@ impl CommitGlob {
             return Err(CommitGlobError::DotSegment(raw.to_owned()));
         }
         Ok(CommitGlob {
-            // hazard 4: Kotlin normalizes with the JDK's Unicode tables; `Nfc` uses the crate's (provisional until
-            // D7). A combining mark newer than the JDK's Unicode version is reordered and composed here but not in
-            // Kotlin, so glob `caf\u{e9}*` matches path `cafe\u{1AEB}\u{301}.md` only in Rust.
+            // hazard 4: D7 uses Unicode 16.0 on both sides. `docs/caf\u{e9}*` against
+            // `docs/cafe\u{1AEB}\u{301}.md` does not match and degrades to a proposal on both sides.
             segments: parts.into_iter().map(Nfc::normalize).collect(),
             root,
         })

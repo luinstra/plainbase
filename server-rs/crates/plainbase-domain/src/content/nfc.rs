@@ -10,8 +10,8 @@
 //! NFC is idempotent: `Nfc::normalize(&Nfc::normalize(x)) == Nfc::normalize(x)`.
 
 // hazard 4: Kotlin uses `java.text.Normalizer`, whose tables are the JDK's (Unicode 16.0 on JDK 25).
-// `icu_normalizer` 2.0.x carries compiled Unicode 16.0 data, pinned exactly in `server-rs/Cargo.toml`, and
-// matches the JDK on every scalar value and on NormalizationTest 16.0. A newer ICU4X carries newer data
+// `icu_normalizer` 2.0.x carries compiled Unicode 16.0 data and matches the JDK on every scalar value and on
+// NormalizationTest 16.0. API and data crates are pinned exactly in Cargo.toml. A newer ICU4X carries newer data
 // and moves NFC for sequences that hold newly assigned marks, so moving the pin changes stored paths.
 use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 

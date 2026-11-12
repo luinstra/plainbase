@@ -149,10 +149,11 @@ pub type RowWriterBody<'a> = Box<dyn FnOnce(&mut dyn DiscussionRowWriter) + 'a>;
 /// :278-279, :298-299), raised outside the SQL wrappers. Callers route the two apart.
 // hazard 11: Kotlin throws `DiscussionPersistenceFailure` for a SQL failure (DiscussionDb.kt:186-190). Callers contain
 // it: SyncedDiscussionIndex.kt:38-41 as `DiscussionReadFailed` after marking the root unsynced, DiscussionReads.kt:102-104
-// and :512-514 and AnchorMatches.kt:62-65 and :91-95 by marking the root unsynced, AnchorPrecompute.kt:156-157 by marking
-// the root unsynced, and DiscussionReparser.kt:39-40 and :142-143 by rethrowing it out of the re-parse. A decode failure
-// reaches each caller's broad catch instead: AnchorPrecompute.kt:158-159 retries, DiscussionReparser.kt:147-148 makes it
-// an outcome, and DiscussionReads marks the root unsynced.
+// and :512-514 and AnchorMatches.kt:62-65 and :91-95 by marking the root unsynced, and AnchorPrecompute.kt:156-157 by
+// marking the root unsynced. DiscussionReparser.kt:39-40 and :142-143 rethrow persistence failures from one-discussion
+// work, while reparseRoot's catch-all (:113-116) maps both persistence and decode failures to Failed. Decode failures
+// also reach AnchorPrecompute.kt:158-159's retry and DiscussionReads' unsynced catches, including :169-171 (page rows)
+// and :224-226 (detail row).
 pub trait DiscussionRows: Send + Sync {
     /// Waits for the write lock, calls `body` once with the writer, then releases the lock. Kotlin's `writing` is the
     /// lock plus SQL-failure mapping, not a transaction: each writer method opens its own.

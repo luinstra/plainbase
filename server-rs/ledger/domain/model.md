@@ -198,5 +198,4 @@ rows above. Tests in them that touch no issue are outside this type and have no 
 Rust-only tests in this section (no Kotlin counterpart, pinning behavior read from the Kotlin source; the expected names are
 the compiled Kotlin `IdentityIssue.Kind.values()` names in order):
 `identity_issue::tests::kind_names_are_the_kotlin_constants_in_declaration_order`,
-`identity_issue::tests::each_variant_reports_its_own_kind`,
-`identity_issue::tests::a_path_collision_keeps_the_raw_loser_name_verbatim`.
+`identity_issue::tests::each_variant_reports_its_own_kind`.

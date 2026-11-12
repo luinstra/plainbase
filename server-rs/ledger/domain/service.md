@@ -2700,7 +2700,7 @@ in-memory journal, and a real `IndexBuilder` over them), a Rust-only test pins i
 | frameworks/ktor/MultiRootRuntimeTest.kt | a dirty-page journal row under a root that is not serving is SKIPPED, never CLEARED | deferred | calls `reconcileDirtyPages` and asserts the row survives the already-marked status arm (:733, WritePipeline.kt:418-422). Needs `MultiRootRestHarness` (T3). Pinned over fakes by the Rust-only `write_pipeline::tests::the_status_arms_keep_their_rows_without_reading_them` (its `docs` row) |
 | frameworks/ktor/MultiRootRuntimeTest.kt | a dirty row whose FILE is gone with NO proof is KEPT - an unproven absence never destroys a recovery record | deferred | calls `reconcileDirtyPages` and asserts the row survives the `AbsenceUnknown` arm (:927, WritePipeline.kt:443-448, invariant I7). Needs `MultiRootRestHarness` (T3) and an epoch break. Pinned over fakes by the Rust-only `write_pipeline::tests::an_absence_never_clears_a_dirty_page_row` |
 | frameworks/ktor/WriteRouteCreateTest.kt | a post-write hook failure on create is 201 with warning reindex_deferred; the bytes are on disk | deferred | asserts the dirty row is kept (:254), the create containment's retained write-ahead mark (WritePipeline.kt:262-269), and the 201 the route maps from `WrittenButUnindexed`. Needs the REST harness (T3). The containment is pinned over fakes by the Rust-only `write_pipeline::tests::a_failed_post_create_step_is_written_but_unindexed_with_its_message_and_keeps_the_mark` |
-| frameworks/ktor/WriteRouteCreateTest.kt | a create flows through the history hook seam (off-Git no-op AND a recording hook) | deferred | asserts the hook gets the created path and the composed bytes (:237-238), the pipeline's commit call (WritePipeline.kt:239). Needs the REST harness (T3). The root, path and attribution half is pinned over fakes by the Rust-only `write_pipeline::tests::a_create_binds_indexes_threads_its_attribution_and_clears_its_mark`; its hook does not record the bytes |
+| frameworks/ktor/WriteRouteCreateTest.kt | a create flows through the history hook seam (off-Git no-op AND a recording hook) | deferred | asserts the hook gets the created path and the composed bytes (:237-238), the pipeline's commit call (WritePipeline.kt:239). Needs the REST harness (T3). The root, path, attribution and bytes are pinned over fakes by the Rust-only `write_pipeline::tests::a_create_binds_indexes_threads_its_attribution_and_clears_its_mark`; the hook records the intent buffer and the test asserts `hook.bytes() == [bytes]` |
 | frameworks/ktor/WriteRouteCreateTest.kt | the new page is searchable on the first request after the POST (rebuild synced search) | deferred | the hit comes from the create's own rebuild and targeted reindex (WritePipeline.kt:241, :259), whose search sync is what makes the page findable at once (:157). Needs the REST harness (T3) and the search adapter (`Fts5SearchProvider`) |
 | frameworks/ktor/WriteRouteCreateTest.kt | two concurrent POSTs of the same folder+slug yield exactly one 201 and one 409 page_exists | deferred | the second create, serialized behind the first on the pipeline monitor, passes the URL guard (same path) and gets `AlreadyExists` with its path (:189-193). Needs the REST harness (T3) and `LocalContentStore`'s exclusive create |
 | frameworks/ktor/WriteRouteCreateTest.kt | a create whose URL matches a DANGLING alias (target page absent) is 201, not blocked | deferred | the create's live-alias check (WritePipeline.kt:336-342) ignores an alias whose target is not a page of the root (:868). Needs the REST harness (T3). Pinned over fakes by the Rust-only `write_pipeline::tests::only_a_live_alias_blocks_a_create` (its `stale` alias) |
@@ -3286,9 +3286,10 @@ then each hit read for whether an assertion is on the executor's output. The nat
 
 Every executor test runs over `DiscussionWorld` or `withReparseFixture`, both built on `DiscussionDb`,
 `JdbcDiscussionRows` and `LocalDiscussionStore` (T2), so none ports. Where a Rust-only test runs a row's flow over the
-in-crate fakes (`TestAlarm`, after Kotlin's `ManualDiscussionAlarm`: it queues each action, sleeps until it is due before
-running it, and never runs one on the scheduling thread; a scripted `Store`; a recording `Rows`), the row names it; those
-are extra tests with other inputs, not ports. All tests named below are in `discussion_reparse_executor::tests`. Rows
+in-crate fakes (`TestAlarm`, after Kotlin's `ManualDiscussionAlarm`: it shares World's logical monotonic clock, queues
+each action and advances to its due time before running it with the alarm lock released; a scripted `Store`; a
+recording `Rows`), the row names it; those are extra tests with other inputs, not ports. All tests named below are in
+`discussion_reparse_executor::tests`. Rows
 elsewhere in this file that call the executor "not ported" are superseded by these rows (the first table, "DiscussionFullReads
 and SyncedDiscussionIndex", "Round 6 U2 DiscussionReads" and "Round 7 discussion internals"); their other blockers stand.
 
@@ -3309,12 +3310,12 @@ and SyncedDiscussionIndex", "Round 6 U2 DiscussionReads" and "Round 7 discussion
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a symlinked collection enters cause symlink at runtime | deferred | T2. Over fakes: `a_symlinked_collection_enters_cause_symlink_at_runtime` |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | root rescans are single flight with one dirty rerun | deferred | T2. Over fakes, with the same blocked first visit, two changes during it and 2 visits: `root_rescans_are_single_flight_with_one_dirty_rerun` |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | events past the id bound leave a bounded alarm queue while the worker is blocked | deferred | T2. Over fakes, the same 3,072 events and bound of 4: `events_past_the_id_bound_leave_a_bounded_alarm_queue_while_the_worker_is_blocked` |
-| frameworks/discussion/DiscussionReparseInterleavingTest.kt | pending delayed checks past the bound collapse to one root check | deferred | T2. Over fakes: `pending_delayed_checks_past_the_bound_collapse_to_one_root_check`. Kotlin counts delays of exactly 50; the fake counts 40 to 50, because a check's delay is the time left rounded up |
-| frameworks/discussion/DiscussionReparseInterleavingTest.kt | an id added late waits for its own delayed check | deferred | T2. Over fakes, the same delays and sleep: `an_id_added_late_waits_for_its_own_delayed_check` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | pending delayed checks past the bound collapse to one root check | deferred | T2. Over fakes: `pending_delayed_checks_past_the_bound_collapse_to_one_root_check`. Both sides count exactly 50 ms; the fake's shared logical clock makes arming deterministic |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | an id added late waits for its own delayed check | deferred | T2. Over fakes, the same delays with logical clock advancement: `an_id_added_late_waits_for_its_own_delayed_check` |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a repeat event moves that id's delayed check | deferred | T2. Over fakes: `a_repeat_event_moves_that_ids_delayed_check` |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a failed recovery schedule can be armed by a later enter | deferred | `withReparseFixture` (T2), though its reparser is never called. Over fakes: `a_failed_recovery_schedule_can_be_armed_by_a_later_enter` |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a failed immediate schedule can be retried for one id and a root | deferred | T2. Over fakes: `a_failed_immediate_schedule_can_be_retried_for_one_id_and_a_root` |
-| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a recovery timer that fires during scheduling is re-posted | deferred | T2. Over fakes: `a_recovery_timer_that_fires_during_scheduling_is_re_posted`. Kotlin's alarm runs the 50 ms action inline; the fake runs it on another thread and joins it before `after` returns, the interleaving a threaded alarm produces when its thread wins the race. `Alarm` (`rebuild_scheduler.rs:15-21`) forbids only running `action` on the calling thread before `after` returns, so a conforming alarm reaches the `SCHEDULING` / `firedWhileScheduling` path. The fake's join is safe only because the executor never calls `after` while holding its own lock |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a recovery timer that fires during scheduling is re-posted | deferred | T2. Over fakes: `a_recovery_timer_that_fires_during_scheduling_is_re_posted`. Kotlin's test alarm runs the 50 ms action inline; the Rust fake runs it on another thread and joins before `after` returns, matching the threaded-alarm interleaving when its worker finishes first. A real alarm may fire on another thread before returning but must never wait for the action. The fake may join only because the executor calls `after` outside its own lock |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a recorded failed row does not reset recovery backoff | deferred | T2. Over fakes, the same 2 full reads and last delay 200: `a_recorded_failed_row_does_not_reset_recovery_backoff` |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | folder events schedule delayed checks for each discussion id | deferred | T2. Over fakes, the same reads 3 and 2 and no visit: `folder_events_schedule_delayed_checks_for_each_discussion_id` |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a failed recovery retries with backoff then clears | deferred | T2. Over fakes, delays `[50, 100, 200]`: `a_failed_recovery_retries_with_backoff_then_clears` |
@@ -3388,3 +3389,25 @@ one; the ones marked "seen red" failed under the named mutation and passed once 
 The five panic-in-body tests above (root rescan, drained re-parse, delayed check, recovery, after-clear hook) and
 `contained_keeps_a_panic_text_and_falls_back_when_there_is_none` were seen red when `contained` ran its body without
 `catch_unwind`.
+
+### Batch 1 Rust-only executor controls
+
+`DiscussionReparseExecutorPorts::nano_time` is a Rust-only capturing callback seam, defaulting to the existing real
+monotonic clock. Kotlin still has five default constructor parameters. World and TestAlarm share logical nanoseconds;
+inter-event delays advance that clock, and `check_delays` counts exact equality. The threaded Race control covers
+the scheduling window; Race waits only in this executor fake, never as a real Alarm contract.
+
+| Rust test | What it checks over the in-crate fakes |
+| --- | --- |
+| `a_fractional_millisecond_remaining_rounds_up_to_the_exact_check_delay` | Advances 1 ns per executor clock read, pins the exact ceiling delay and actual immediate/delayed reads. |
+| `an_unsynced_drain_replays_restored_ids_immediately_after_recovery` | An unsynced immediate drain restores ids; successful recovery posts immediate work that reads/applies both ids at 50 ms before the queued 3000 ms check. |
+| `enqueue_one_after_close_neither_queues_nor_schedules` | Calls enqueue_one directly after close, observing queue and alarm state. |
+| `start_one_drain_after_close_refuses_a_reserved_token` | Calls start_one_drain directly with a valid pre-close token, observing refusal without consuming it. |
+| `take_one_batch_after_close_keeps_the_pending_batch` | Starts a drain before close, then calls take_one_batch directly, observing refusal and preserved ids. |
+
+Each control above was seen red, then restored green: fractional delay under floor rounding; recovery with either
+the unsynced restore or post-clear replay removed separately; enqueue, start and take with each close guard removed
+alone. The recovery mutants reported no actual reads before the 3000 ms check; the close mutants exposed queued,
+started or consumed work after close.
+
+These tests validate domain decisions with fakes. They establish no future store, lifecycle or filesystem adapter behavior.

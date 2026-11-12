@@ -37,9 +37,11 @@ use crate::root::{
 // (SqlDelightRetirementRepository.kt:51, :185, :203). None joins a unit of work, and no transaction body calls one:
 // from inside a body, each is the store's same-thread `Err`.
 pub trait RetirementRepository: Send + Sync {
-    /// Retires every binding an [`AbsenceProof`] covers, and returns the rooted ids actually retired. Checkpoint and
-    /// other non-search publication sinks consume this pass-local result; the derived search projection reads current
-    /// durable retirement authority so a missed publication can be repaired later.
+    /// Retires every binding an [`AbsenceProof`] covers, and returns the rooted ids actually retired.
+    /// A retirement upsert refreshes path and materialized on conflict but retains the original `retired_at`.
+    /// Newly inserted tombstones share one current epoch-millisecond timestamp read inside each apply transaction.
+    /// Checkpoint and other non-search publication sinks consume this pass-local result; the derived search projection
+    /// reads current durable retirement authority so a missed publication can be repaired later.
     ///
     /// A proof is applied only when ALL of these hold, re-checked INSIDE the transaction:
     ///  - it **SURVIVES `witnessed`** ([`AbsenceProof::survives`]): an INFERRED absence is a conclusion drawn from a gap
@@ -134,7 +136,7 @@ pub trait RetirementRepository: Send + Sync {
     /// `root`'s recorded GIT checkpoint HEAD, or `None` when no baseline has been written for it yet.
     fn git_head(&self, root: &RootName) -> Result<Option<String>, StoreError>;
 
-    /// `root`'s CURRENT freshness token, minting a fresh one on first sight.
+    /// `root`'s CURRENT freshness token, inserting observation id 1 on first sight with binding epoch 0.
     fn observation(&self, root: &RootName) -> Result<ObservationId, StoreError>;
 
     /// `root`'s CURRENT binding epoch (`root_observation.binding_epoch`). Local inferred-proof producers capture it
@@ -155,18 +157,20 @@ pub trait RetirementRepository: Send + Sync {
     /// Mints `root` a NEW token, which invalidates every outstanding proof against it. A restart is itself a revocation
     /// (the token is durable, so it is the only thing that could prove that after a crash); so is a watcher break, a
     /// coverage loss, and an epoch OPEN (which is why the open is hoisted above a pass's evidence rather than happening
-    /// at mint; see `ObservationEpoch::establish`).
+    /// at mint; see `ObservationEpoch::establish`). Missing rows and id 0 advance to id 1; an existing binding epoch
+    /// is preserved.
     ///
     /// Two things deliberately do NOT come through here:
     ///  - a BINDING change, which advances [`binding_epoch`](Self::binding_epoch) instead. A restore's re-bind must
     ///    revoke the proof that would have reaped the page it just re-created WITHOUT collapsing the root's epoch; that
     ///    is the whole point of the second stamp being orthogonal.
     ///  - an AVAILABILITY mark. `RootAvailability::mark_unavailable` publishes the mark and nothing else. For the
-    ///    watcher-driven losses that is covered, because the watcher reports the break FIRST (`WATCHER_DIED` before
-    ///    `onFailure`, `ROOT_LOST`) and the break revokes. **It is NOT covered for a loss discovered by probing**:
-    ///    `RootLossClassifier.markIfGone` holds no `ObservationEpoch`, so a vanish-and-restore between a pass's mint and
-    ///    its apply moves neither token and leaves a stale proof applicable. Known gap, older than per-root identity;
-    ///    do not read this as a claim that every availability transition revokes.
+    ///    watcher-driven losses the watcher reports the break FIRST (`WATCHER_DIED` before `onFailure`, `ROOT_LOST`)
+    ///    and the break revokes. A probe-discovered loss may move neither token, but its sticky unavailable mark is
+    ///    read by `apply_proofs`'s live `unavailable_now` closure (index_builder.rs), even if the filesystem returns.
+    ///    A mark visible at that in-transaction read rejects the inferred proof; an unseen loss or a later mark is not
+    ///    covered by that read. Availability marks do not themselves revoke tokens. Kotlin's KDoc still calls the
+    ///    probe-marked case a known gap, but its adapter rejects inferred proofs when this live read observes the mark.
     fn revoke(&self, root: &RootName) -> Result<ObservationId, StoreError>;
 }
 

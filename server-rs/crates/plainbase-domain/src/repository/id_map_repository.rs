@@ -101,10 +101,14 @@ pub trait IdMapRepository: Send + Sync {
     /// Kotlin defaults `supersession` to `Supersession.NONE`. Rust has no default arguments, so it is an explicit
     /// parameter, and [`Supersession::none`] is that default: a bind that states no authority displaces nobody.
     // The store does all of this in ONE transaction (SqlDelightIdMapRepository.kt:111-138), and consults
-    // `supersession` inside it, so `Supersession::eligible` runs under the write lock. A successful bind advances
-    // `path.root`'s binding epoch in that same transaction (revoke-before-stamp: a proof stamped before it can no longer
-    // reap the binding it re-created), and only the `Bound` path does: a refusal advances nothing, and even an
-    // idempotent same-(root, path, id) re-bind advances (SqlDelightIdMapRepository.kt:102-109). The displacement
+    // `supersession` inside it, so `Supersession::eligible` runs under the write lock. A successful upsert stores the
+    // supplied `materialized`, including false on a same-key rebind. Displacement refreshes the tombstone's path and
+    // materialized on conflict but retains its first `retired_at`, as `apply_proofs` does (IdMap.sq `retire`).
+    // A successful bind advances `path.root`'s binding epoch in that same transaction (revoke-before-stamp: a proof
+    // stamped before it can no longer reap the binding it re-created), except when no observation row exists: the
+    // UPDATE advances nothing, and no proof can exist without that row (RootObservation.sq `incrementBindingEpoch`).
+    // Only the `Bound` path advances: a refusal advances nothing, and even an idempotent same-(root, path, id) re-bind
+    // advances an existing epoch (SqlDelightIdMapRepository.kt:102-109). The displacement
     // tombstone is safe against a same-pass claimant of the displaced id only because both passes bind in one shared
     // deterministic order, so a winner always binds before the page it beat (SqlDelightIdMapRepository.kt:96-101).
     fn bind(
@@ -116,16 +120,20 @@ pub trait IdMapRepository: Send + Sync {
     ) -> Result<BindOutcome, StoreError>;
 
     /// Atomically confirms a complete, materialized single-root binding set and advances its freshness epoch. Returns
-    /// false without changing anything when the implementation is unsupported or the durable set differs; database
-    /// failures are an `Err`. The default keeps alternate and test implementations on the ordinary bind path.
-    // The store compares and advances in ONE transaction (SqlDelightIdMapRepository.kt:146), by one epoch step per
-    // confirmed binding (:157-160, pinned by SqlDelightIdMapRepositoryTest.kt:95-96).
+    /// false without changing anything for empty, non-materialized, multi-root or duplicate-path/id input, a missing
+    /// epoch row, any matching tombstone, an inexact durable set, or an unsupported implementation. A malformed SQLite
+    /// epoch storage class, negative epoch, overflow by the binding count or lost guarded update is an `Err`, as are
+    /// database failures. The default keeps alternate and test implementations on the ordinary bind path.
+    // Invalid input is rejected before opening the transaction. Inside it, epoch validation precedes the durable-set
+    // and tombstone comparisons, so an invalid epoch errors even if the set mismatches. The store compares and advances
+    // in ONE transaction (SqlDelightIdMapRepository.kt:146), by one epoch step per confirmed binding (:157-160, pinned
+    // by SqlDelightIdMapRepositoryTest.kt:95-96).
     fn confirm_unchanged_bindings(&self, expected: &[IdBinding]) -> Result<bool, StoreError> {
         let _ = expected;
         Ok(false)
     }
 
-    /// Marks `path`'s binding materialized: called after the patched file write lands.
+    /// Sets only `path`'s materialized flag to true, without advancing its epoch; missing paths are a no-op.
     fn mark_materialized(&self, path: &RootedPath) -> Result<(), StoreError>;
 
     /// Every binding, for reporting and tests.
@@ -139,10 +147,11 @@ pub trait IdMapRepository: Send + Sync {
     // hazard 2: that row order is IdMap.sq:166 `selectDistinctRoots`, which has no ORDER BY.
     fn roots(&self) -> Result<IndexSet<RootName>, StoreError>;
 
-    /// Records `issue` for the admin issues list. Recording the same issue again is a no-op.
+    /// Upserts by `(kind, root, path, other_root, other_path, page_id)`. A changed message is refreshed; only a
+    /// byte-identical message (including None) is a no-op (`WHERE message IS NOT excluded.message`).
     fn record(&self, issue: &IdentityIssue) -> Result<(), StoreError>;
 
-    /// Every recorded issue.
+    /// Every recorded issue. Malformed kinds or required fields fail the whole read rather than skipping a row.
     // hazard 2: IdMap.sq:205 `selectAllIssues` has no ORDER BY.
     fn issues(&self) -> Result<Vec<IdentityIssue>, StoreError>;
 }

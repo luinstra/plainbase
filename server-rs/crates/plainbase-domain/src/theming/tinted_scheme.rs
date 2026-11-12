@@ -492,7 +492,7 @@ impl TintedSchemes {
         if text == "|" && !Self::SCALAR_ONLY.contains(&key) {
             return ScalarResult::Parsed(Value::Literal { line });
         }
-        // hazard 4: provisional until D7. Kotlin `value.lowercase() !in reserved` on user text; see
+        // hazard 4: Kotlin `value.lowercase() !in reserved` on user text; see
         // `is_reserved` for why ASCII case-insensitive equality gives the same answer.
         match Self::plain_text(text) {
             Some(value)
@@ -562,7 +562,7 @@ impl TintedSchemes {
         TintedFailure { rule, line }
     }
 
-    // hazard 4: provisional until D7. Kotlin compares `lowercase()` with the reserved words. For a
+    // hazard 4: Kotlin compares `lowercase()` with the reserved words. For a
     // plain value that is user text; the JDK 25 root-locale mapping turns a non-ASCII code point into
     // pure ASCII only for U+212A (Kelvin sign, to `k`), and no reserved word holds a `k`, so ASCII
     // case-insensitive equality gives the same answer. A key is ASCII already, by `top_entry`.

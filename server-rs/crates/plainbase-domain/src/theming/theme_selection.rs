@@ -93,7 +93,7 @@ fn is_leaf(raw: &str) -> bool {
         && matches!(extension, "css" | "yaml" | "yml")
 }
 
-// hazard 4: provisional until D7. Kotlin `equals(ignoreCase = true)` is the JDK's `equalsIgnoreCase`,
+// hazard 4: Kotlin `equals(ignoreCase = true)` is the JDK's `equalsIgnoreCase`,
 // which compares equal-length UTF-16 strings unit by unit through `Character.toUpperCase` and
 // `toLowerCase`. Against these all-lowercase ASCII targets the JDK 25 tables match each letter's ASCII
 // case pair and nothing else, except U+017F (long s), which matches `s`. No supplementary character

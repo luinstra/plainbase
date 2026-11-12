@@ -167,16 +167,4 @@ mod tests {
         assert_eq!(refused.kind(), Kind::PatchRefused);
         assert_ne!(refused, collision);
     }
-
-    #[test]
-    fn a_path_collision_keeps_the_raw_loser_name_verbatim() {
-        let raw = "re\u{0301}union.md".to_owned();
-        let issue = PathCollision {
-            root: root(),
-            kept_path: path("r\u{00e9}union.md"),
-            loser_raw_name: raw.clone(),
-        };
-        assert_eq!(issue.loser_raw_name, raw);
-        assert_ne!(issue.loser_raw_name, issue.kept_path.value());
-    }
 }

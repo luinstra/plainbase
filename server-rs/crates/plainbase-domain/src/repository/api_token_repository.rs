@@ -10,8 +10,9 @@ use crate::repository::StoreError;
 /// ([`ApiTokenRow::secret_hash`]). `all` returns metadata only: there is no plaintext column to leak.
 ///
 /// A token is immutable once minted: there is no `secret_hash` update, and rotation is mint-new plus revoke-old.
+/// Timestamps are stored, read and compared at epoch-millisecond precision.
 pub trait ApiTokenRepository: Send + Sync {
-    /// Persists a freshly minted token row (its [`ApiTokenRow::secret_hash`] already computed).
+    /// Preserves all supplied columns, including optional usage, expiry and revocation metadata; duplicate ids fail.
     fn insert(&self, row: ApiTokenRow) -> Result<(), StoreError>;
 
     /// The prefix lookup: the row for `id`, or `None` if unknown. The ONLY path that returns the secret hash.
@@ -27,19 +28,20 @@ pub trait ApiTokenRepository: Send + Sync {
 
     /// The agent token's `agent_label`, or `None` if unknown. Author labeling reads ONLY the label for an
     /// already-authenticated agent principal, never the secret hash (the `mode_of` discipline), so the non-auth propose
-    /// path never loads the at-rest secret.
+    /// path never loads the at-rest secret. Revoked and expired rows still supply their label.
     fn agent_label_by_id(&self, id: &str) -> Result<Option<String>, StoreError>;
 
     /// The atomic authenticate stamp (TOCTOU-safe): sets `id`'s `last_used_at` to `at` in ONE conditional write that
     /// fires ONLY while the token is still active (not revoked, not expired at `at`), and returns whether a row was
     /// updated. A concurrent revoke or expiry committing first makes this a no-op (false), so a stale read can never
-    /// grant access. The caller grants the agent principal only when the secret verified AND this is true.
+    /// grant access. True means exactly one affected row; only `last_used_at` changes. The caller grants the agent
+    /// principal only when the secret verified AND this is true.
     fn touch_if_active(&self, id: &str, at: OffsetDateTime) -> Result<bool, StoreError>;
 
-    /// Revokes `id` by setting its `revoked_at` to `at`.
+    /// Sets `revoked_at = at`, overwriting any prior revocation; an unknown id is a no-op. Other columns are preserved.
     fn revoke(&self, id: &str, at: OffsetDateTime) -> Result<(), StoreError>;
 
-    /// Every token's metadata, with NO secret hash: the list and CLI surface has no secret to leak.
+    /// Every token's metadata, with NO secret hash, ordered by `created_at` ascending with no promised tie-break.
     fn all(&self) -> Result<Vec<ApiTokenMeta>, StoreError>;
 }
 

@@ -10,13 +10,15 @@ use crate::repository::StoreError;
 ///
 /// The table stores only WHICH role a subject has. The role-by-action MATRIX is hardcoded in `PolicyService` and never
 /// read from here (the non-escalation guarantee).
+/// Timestamps are stored and read at epoch-millisecond precision, including ordering comparisons.
 ///
 /// Joinable: no `Send + Sync` supertrait, see [`UnitOfWork`](crate::repository::UnitOfWork).
 pub trait RoleRepository {
     /// The role for an identity, or `None` when the subject has no row (the matrix's default-deny baseline).
     fn role_of(&self, issuer: &str, external_id: &str) -> Result<Option<Role>, StoreError>;
 
-    /// Inserts or replaces a subject's role: the admin UI's grant path and the test-seeding path.
+    /// Inserts a subject's role with `created_at = at`. On identity conflict updates only role, retaining the original
+    /// `created_at` and ignoring the new `at`: the admin UI's grant path and the test-seeding path.
     fn upsert(
         &self,
         issuer: &str,
@@ -25,7 +27,7 @@ pub trait RoleRepository {
         at: OffsetDateTime,
     ) -> Result<(), StoreError>;
 
-    /// Every subject's role row.
+    /// Every subject's role row, ordered by `created_at` ascending with no promised tie-break.
     fn all(&self) -> Result<Vec<SubjectRoleRow>, StoreError>;
 }
 

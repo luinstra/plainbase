@@ -25,8 +25,9 @@ use crate::service::{
 /// A hook a recovery runs just before or just after it clears a root's unsynced state, on the recovery's thread.
 pub type ClearHook = Box<dyn Fn(&RootName) + Send + Sync>;
 
-/// What [`DiscussionReparseExecutor::new`] wires together: Kotlin's constructor parameters. Kotlin has four with
-/// default arguments; [`new`](Self::new) fills them, and a caller overrides one with struct update syntax.
+/// What [`DiscussionReparseExecutor::new`] wires together: Kotlin's constructor parameters and the Rust-only monotonic
+/// clock seam. Kotlin has five with default arguments; [`new`](Self::new) fills them, and a caller overrides one with
+/// struct update syntax.
 pub struct DiscussionReparseExecutorPorts {
     pub reparser: Arc<DiscussionReparser>,
     pub sync: Arc<DiscussionSyncState>,
@@ -37,10 +38,14 @@ pub struct DiscussionReparseExecutorPorts {
     pub recovery_max_millis: i64,
     pub before_clear: ClearHook,
     pub after_clear: ClearHook,
+    /// Rust-only seam for Kotlin System.nanoTime; signed nanoseconds retain wrapping arithmetic.
+    /// Also read under the executor's non-reentrant lock: must not block or re-enter the executor.
+    pub nano_time: Box<dyn Fn() -> i64 + Send + Sync>,
 }
 
 impl DiscussionReparseExecutorPorts {
     /// Kotlin's defaults: a 3 s delayed check, recovery backoff from 1 s to 5 min, and hooks that do nothing.
+    /// The Rust clock seam defaults to the existing real monotonic `nano_time` function.
     pub fn new(
         reparser: Arc<DiscussionReparser>,
         sync: Arc<DiscussionSyncState>,
@@ -57,6 +62,7 @@ impl DiscussionReparseExecutorPorts {
             recovery_max_millis: DiscussionReparseExecutor::DEFAULT_RECOVERY_MAX_MILLIS,
             before_clear: Box::new(|_| {}),
             after_clear: Box::new(|_| {}),
+            nano_time: Box::new(nano_time),
         }
     }
 }
@@ -284,7 +290,7 @@ impl DiscussionReparseExecutor {
 
     fn enqueue_check(&self, root: &RootName, id: &DiscussionId) {
         // hazard 14: `TimeUnit.toNanos` saturates, and the `Long` addition wraps.
-        let due_at = nano_time().wrapping_add(
+        let due_at = (self.ports.nano_time)().wrapping_add(
             self.ports
                 .check_delay_millis
                 .max(0)
@@ -570,7 +576,7 @@ impl DiscussionReparseExecutor {
             }
             let state = &mut *guard;
             state.check_tasks.shift_remove(root);
-            let now = nano_time();
+            let now = (self.ports.nano_time)();
             if let Some(&root_due) = state.pending_root_checks.get(root) {
                 if is_due(root_due, now) {
                     state.pending_root_checks.shift_remove(root);
@@ -621,7 +627,7 @@ impl DiscussionReparseExecutor {
         let token = self.next_token();
         state.check_tasks.insert(root.clone(), token);
         // hazard 14: Kotlin `Long` subtraction wraps.
-        let remaining = due_at.wrapping_sub(nano_time()).max(0);
+        let remaining = due_at.wrapping_sub((self.ports.nano_time)()).max(0);
         let delay_millis = if remaining == 0 {
             0
         } else {
@@ -996,8 +1002,9 @@ impl DiscussionReparseExecutor {
     }
 
     // hazard 12: Kotlin's `synchronized(lock)` monitor is reentrant; this `Mutex` is not, so nothing may take it twice on
-    // one thread. Under it run only map and token work, `availability.current()` (a read lock that clones an `Arc`) and
-    // `sync.current` (a per-root lock that calls out to nothing). `Alarm::after`, every re-parse, `sync.enter`,
+    // one thread. Under it run map and token work, the `nano_time` callback (which must not block or re-enter),
+    // `availability.current()` (a read lock that clones an `Arc`) and `sync.current` (a per-root lock that calls out to
+    // nothing). `Alarm::after`, every re-parse, `sync.enter`,
     // `with_rows_write` and the clear hooks run with it released. `sync.enter` runs the callback `start` attached,
     // `schedule_recovery`, on the calling thread: it takes this lock afresh and only schedules, so `enter` may be called
     // from a re-parse, a hook or another service. A poisoned lock recovers with `into_inner`, as a Kotlin monitor is
@@ -1142,28 +1149,28 @@ mod tests {
         Queue,
         Fail,
         Panic,
-        /// Runs the action on another thread and waits for it before returning, the race a real alarm thread can win
-        /// against the scheduling thread. This breaks `Alarm`'s "never before `after` returns" on purpose, to reach the
-        /// scheduling window Kotlin's test reaches with an inline action; the executor survives it because it never calls
-        /// `after` while holding its own lock.
+        /// Runs the action on another thread and waits for it before returning, the threaded-alarm interleaving where
+        /// the worker finishes first. Real alarms must never wait for actions. This fake can wait only because the
+        /// executor calls `after` outside its own lock.
         Race,
     }
 
     struct Queued {
         delay: i64,
-        due: Instant,
+        due: i64,
         action: AlarmAction,
     }
 
-    /// Kotlin's `ManualDiscussionAlarm`: each action is queued with its delay and due instant, and runs only when the
-    /// test says so, after a sleep until it is due, with this fake's lock released. `script` sees each call's delay and
-    /// index and picks what the call does.
+    /// Rust fake of Kotlin's `ManualDiscussionAlarm`, using shared logical time instead of System.nanoTime and sleep.
+    /// Running a queued action advances to its due time with this fake's lock released.
+    /// `script` sees each call's delay and index and picks what the call does.
     struct TestAlarm {
         script: Box<dyn Fn(i64, usize) -> Plan + Send + Sync>,
         calls: AtomicUsize,
         queued: Mutex<Vec<Queued>>,
         delays: Mutex<Vec<i64>>,
         closes: AtomicUsize,
+        now: Arc<AtomicI64>,
     }
 
     impl TestAlarm {
@@ -1178,6 +1185,7 @@ mod tests {
                 queued: Mutex::new(Vec::new()),
                 delays: Mutex::new(Vec::new()),
                 closes: AtomicUsize::new(0),
+                now: Arc::new(AtomicI64::new(0)),
             }
         }
 
@@ -1218,8 +1226,8 @@ mod tests {
             Some(queued.remove(index))
         }
 
-        fn run(queued: Queued) {
-            thread::sleep(queued.due.saturating_duration_since(Instant::now()));
+        fn run(&self, queued: Queued) {
+            self.now.fetch_max(queued.due, Ordering::SeqCst);
             (queued.action)();
         }
 
@@ -1227,12 +1235,12 @@ mod tests {
             let queued = self
                 .take(delay)
                 .unwrap_or_else(|| panic!("no scheduled task for delay {delay:?}"));
-            Self::run(queued);
+            self.run(queued);
         }
 
         fn run_all(&self, delay: Option<i64>) {
             while let Some(queued) = self.take(delay) {
-                Self::run(queued);
+                self.run(queued);
             }
         }
     }
@@ -1254,11 +1262,11 @@ mod tests {
                     return Ok(());
                 }
             }
-            let wait = Duration::from_millis(u64::try_from(delay_millis.max(0)).unwrap());
+            let wait = delay_millis.max(0).saturating_mul(NANOS_PER_MILLI);
             self.delays.lock().unwrap().push(delay_millis);
             self.queued.lock().unwrap().push(Queued {
                 delay: delay_millis,
-                due: Instant::now() + wait,
+                due: self.now.load(Ordering::SeqCst).wrapping_add(wait),
                 action,
             });
             Ok(())
@@ -1575,6 +1583,7 @@ mod tests {
         alarm: Arc<TestAlarm>,
         store: Arc<Store>,
         rows: Arc<Rows>,
+        now: Arc<AtomicI64>,
     }
 
     impl World {
@@ -1586,6 +1595,7 @@ mod tests {
             Self {
                 sync: Arc::new(DiscussionSyncState::new([root()])),
                 availability: Arc::new(RootAvailability::new(Arc::new(crate::kt::SystemClock))),
+                now: Arc::clone(&alarm.now),
                 alarm: Arc::new(alarm),
                 store: Arc::new(store),
                 rows: Arc::new(rows),
@@ -1601,12 +1611,15 @@ mod tests {
                 Arc::clone(&self.store) as Arc<dyn DiscussionStore>,
                 Arc::new(DiscussionFullReads::new(Arc::new(FakeStore::unused()))),
             );
-            DiscussionReparseExecutorPorts::new(
+            let mut ports = DiscussionReparseExecutorPorts::new(
                 Arc::new(reparser),
                 Arc::clone(&self.sync),
                 Arc::clone(&self.availability),
                 Arc::clone(&self.alarm) as Arc<dyn Alarm>,
-            )
+            );
+            let now = Arc::clone(&self.now);
+            ports.nano_time = Box::new(move || now.load(Ordering::SeqCst));
+            ports
         }
 
         fn executor(&self) -> Arc<DiscussionReparseExecutor> {
@@ -1654,13 +1667,99 @@ mod tests {
         }
     }
 
-    /// How many `delays` are a delayed check armed for `check_delay`: the time left to its due instant, rounded up to a
-    /// millisecond, which is `check_delay` unless the arming thread paused for over a millisecond.
+    /// How many delayed checks were armed with exactly `check_delay` on the shared logical clock.
     fn check_delays(delays: &[i64], check_delay: i64) -> usize {
-        delays
-            .iter()
-            .filter(|&&delay| (check_delay - 10..=check_delay).contains(&delay))
-            .count()
+        delays.iter().filter(|&&delay| delay == check_delay).count()
+    }
+
+    #[test]
+    fn a_fractional_millisecond_remaining_rounds_up_to_the_exact_check_delay() {
+        let world = World::new(Store::new());
+        let now = Arc::clone(&world.now);
+        let executor = DiscussionReparseExecutor::new(DiscussionReparseExecutorPorts {
+            // One nanosecond passes between enqueue's due-time read and arming's remaining-time read.
+            nano_time: Box::new(move || now.fetch_add(1, Ordering::SeqCst)),
+            ..world.ports()
+        });
+        let id = discussion_id(1);
+        executor.discussion_changed(&root(), &id).unwrap();
+
+        assert_eq!(world.now.load(Ordering::SeqCst), 2);
+        assert_eq!(world.alarm.delays(), [0, 3_000]);
+        world.alarm.run_next(Some(0));
+        assert_eq!(world.store.reads_of(&id), 1);
+        world.alarm.run_next(Some(3_000));
+        assert_eq!(world.store.reads_of(&id), 2);
+    }
+
+    #[test]
+    fn an_unsynced_drain_replays_restored_ids_immediately_after_recovery() {
+        let ids = [discussion_id(1), discussion_id(2)];
+        let world = World::new(Store::new().reading(|_, _| Ok(empty_read())));
+        let executor = world.recovering();
+        executor.start();
+        world.enter("temporary failure");
+        for id in &ids {
+            executor.discussion_changed(&root(), id).unwrap();
+        }
+        world.alarm.run_next(Some(0));
+        assert!(world.store.reads().is_empty());
+        assert!(world.rows.applied().is_empty());
+
+        world.alarm.run_next(Some(50));
+        assert!(!world.unsynced());
+        assert_eq!(world.store.visits(), 1);
+        assert!(world.store.reads().is_empty());
+        world.alarm.run_all(Some(0));
+
+        assert_eq!(world.now.load(Ordering::SeqCst), 50 * NANOS_PER_MILLI);
+        assert_eq!(world.store.reads(), ids);
+        assert_eq!(
+            world.rows.applied(),
+            ids.map(|id| (id, "incomplete".to_owned()))
+        );
+        assert_eq!(world.alarm.queued_delays(), [3_000]);
+    }
+
+    #[test]
+    fn enqueue_one_after_close_neither_queues_nor_schedules() {
+        let world = World::new(Store::new());
+        let executor = world.executor();
+        executor.close();
+
+        executor.enqueue_one(&root(), &discussion_id(1));
+
+        assert!(executor.lock().pending_ones.is_empty());
+        assert!(executor.lock().one_drain_tasks.is_empty());
+        assert!(world.alarm.delays().is_empty());
+    }
+
+    #[test]
+    fn start_one_drain_after_close_refuses_a_reserved_token() {
+        let world = World::new(Store::new());
+        let executor = world.executor();
+        executor.enqueue_one(&root(), &discussion_id(1));
+        let token = executor.lock().one_drain_tasks[&root()];
+        executor.close();
+
+        assert!(!executor.start_one_drain(&root(), token));
+        assert_eq!(executor.lock().one_drain_tasks.get(&root()), Some(&token));
+        assert!(executor.lock().draining_ones.is_empty());
+    }
+
+    #[test]
+    fn take_one_batch_after_close_keeps_the_pending_batch() {
+        let world = World::new(Store::new());
+        let executor = world.executor();
+        let id = discussion_id(1);
+        executor.enqueue_one(&root(), &id);
+        let token = executor.lock().one_drain_tasks[&root()];
+        assert!(executor.start_one_drain(&root(), token));
+        let pending = executor.lock().pending_ones[&root()].clone();
+        executor.close();
+
+        assert!(executor.take_one_batch(&root()).is_none());
+        assert_eq!(executor.lock().pending_ones[&root()], pending);
     }
 
     fn fail_first() -> TestAlarm {
@@ -1752,8 +1851,7 @@ mod tests {
             executor.discussion_changed(&root(), &id).unwrap();
         }
 
-        // Kotlin counts delays of exactly 50; a check's delay is the time left to its due instant rounded up, so a pause
-        // of over a millisecond before arming gives 49. Every other schedule here is immediate.
+        // Shared logical time pins the same exact 50 ms delay Kotlin counts. Every other schedule is immediate.
         assert_eq!(check_delays(&world.alarm.delays(), 50), 1);
         world.alarm.run_all(None);
         assert!(world.store.reads().len() < DiscussionReparseExecutor::MAX_PENDING_ONES);
@@ -1768,7 +1866,7 @@ mod tests {
         let executor = world.checking(200);
         executor.discussion_changed(&root(), &first).unwrap();
         world.alarm.run_next(Some(0));
-        thread::sleep(Duration::from_millis(100));
+        world.now.fetch_add(100 * NANOS_PER_MILLI, Ordering::SeqCst);
         executor.discussion_changed(&root(), &late).unwrap();
         world.alarm.run_next(Some(0));
 
@@ -1786,7 +1884,7 @@ mod tests {
         let executor = world.checking(200);
         executor.discussion_changed(&root(), &id).unwrap();
         world.alarm.run_next(Some(0));
-        thread::sleep(Duration::from_millis(100));
+        world.now.fetch_add(100 * NANOS_PER_MILLI, Ordering::SeqCst);
         executor.discussion_changed(&root(), &id).unwrap();
         world.alarm.run_next(Some(0));
 
@@ -1804,10 +1902,10 @@ mod tests {
         let executor = world.checking(50);
         executor.discussion_changed(&root(), &id).unwrap();
         world.alarm.run_next(Some(0));
-        thread::sleep(Duration::from_millis(25));
+        world.now.fetch_add(25 * NANOS_PER_MILLI, Ordering::SeqCst);
         executor.discussion_changed(&root(), &id).unwrap();
         world.alarm.run_next(Some(0));
-        thread::sleep(Duration::from_millis(25));
+        world.now.fetch_add(25 * NANOS_PER_MILLI, Ordering::SeqCst);
         executor.discussion_changed(&root(), &other).unwrap();
         world.alarm.run_next(Some(0));
 

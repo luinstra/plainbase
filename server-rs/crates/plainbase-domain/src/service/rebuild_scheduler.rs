@@ -12,13 +12,16 @@ pub type AlarmAction = Box<dyn FnOnce() + Send>;
 
 /// One-shot timer port: runs `action` about `delay_millis` from now. Faked in tests, real thread in production.
 ///
-/// Both schedulers call `after` while holding their own lock, and every action takes that lock again. A Kotlin monitor
-/// is reentrant and a std `Mutex` is not, so an implementation must never run `action` on the calling thread before
-/// `after` returns, and must run it without holding any lock `after` takes. A threaded alarm may start `action` on its
-/// own thread before `after` returns; the action then waits for the caller's lock, and `DiscussionReparseExecutor`
-/// (which calls `after` outside its lock) handles that case explicitly. An action can panic; the production alarm
-/// keeps running later actions afterwards, as the Kotlin `ExecutorAlarm`'s scheduled executor records a throwing
-/// task's failure in its discarded future and moves on.
+/// `RebuildScheduler` and `AnchorPrecompute` call `after` while holding their own lock, and every action they schedule
+/// takes that lock again. A Kotlin monitor is reentrant and a std `Mutex` is not, so an implementation must never run
+/// `action` on the calling thread before `after` returns, must not wait in `after` for `action`, and must run it
+/// without holding any lock `after` takes. A threaded alarm may start `action` on its own thread before `after`
+/// returns; for those two callers the action then waits for the caller's lock. `DiscussionReparseExecutor` calls
+/// `after` outside its lock: its recovery slot records a fire during scheduling and re-posts it, and its other actions
+/// find their token already reserved.
+///
+/// An action can panic; the production alarm keeps running later actions afterwards, as the Kotlin `ExecutorAlarm`'s
+/// scheduled executor records a throwing task's failure in its discarded future and moves on.
 pub trait Alarm: Send + Sync {
     fn after(
         &self,

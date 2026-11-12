@@ -494,6 +494,23 @@ mod tests {
     }
 
     #[test]
+    fn accumulator_prefers_a_malformed_comment_over_a_marker_identity_mismatch() {
+        let other_id = DiscussionId::require("01900000-0000-7000-8000-000000000009").unwrap();
+        let name = comment_name(comment_id());
+        let mut on_comment =
+            |_: &Stored<CommentRecord>| panic!("a malformed comment must not reach the callback");
+        let mut accumulator = Accumulator::new(other_id, &|_| true, &mut on_comment);
+        accumulator.accept(&mut raw(name.clone(), vec![0xff]));
+        accumulator.accept(&mut marker_entry());
+
+        let result = unreadable_of(accumulator.finish());
+        assert_eq!(result.reason, UnreadableReason::BadValue);
+        assert_eq!(result.entry, name.file_name());
+        assert_eq!(result.page_id, Some(page_id()));
+        assert_eq!(result.detail.as_deref(), Some("frontmatter is absent"));
+    }
+
+    #[test]
     fn the_first_malformed_entry_in_name_order_decides() {
         let first =
             comment_name(CommentId::require("01900000-0000-7000-8000-000000000003").unwrap());

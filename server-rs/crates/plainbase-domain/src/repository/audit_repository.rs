@@ -7,11 +7,13 @@ use crate::repository::StoreError;
 /// The at-rest authorization-audit store. Lives in the APP database (`plainbase.db`): security truth is app state,
 /// NEVER disposable `search.db` (ADR-0004). `PolicyService` records ONE pre-effect decision row per MUTATING check
 /// (allowed AND denied); reads are not audited (volume).
+/// Timestamps are stored and read at epoch-millisecond precision, including ordering comparisons.
 pub trait AuditRepository: Send + Sync {
-    /// Persists ONE pre-effect authorization-decision row (allowed AND denied), MUTATING actions only.
+    /// Inserts every supplied field without filtering or validating action or decision. Duplicate ids fail with a
+    /// store error rather than replacing the row.
     fn record(&self, entry: AuditEntry) -> Result<(), StoreError>;
 
-    /// The most recent `limit` decisions, newest first (the audit-view read surface).
+    /// Decisions ordered by `ts DESC, id DESC`, using SQLite LIMIT semantics: zero returns none, negative is unbounded.
     fn recent(&self, limit: i32) -> Result<Vec<AuditEntry>, StoreError>;
 }
 

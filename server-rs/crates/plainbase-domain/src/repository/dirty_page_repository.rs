@@ -17,7 +17,8 @@ use crate::root::{RootedPageId, RootedPath};
 pub trait DirtyPageRepository: Send + Sync {
     /// Write-ahead: records `page_id` at `path` as in-flight with `expected_hash` (the hash of the about-to-be-written
     /// bytes) and `stage`. Durable and idempotent (upsert): marked BEFORE the disk write, so a crash between the write
-    /// and the post-steps is still recoverable.
+    /// and the post-steps is still recoverable. Replaces the row at `(path.root, page_id)`, including path, hash and
+    /// stage.
     fn mark(
         &self,
         page_id: PageId,
@@ -41,7 +42,7 @@ pub trait DirtyPageRepository: Send + Sync {
     /// overwrites it, so a no-write attempt can restore a prior recovery record rather than clobber it.
     fn get(&self, page_id: &RootedPageId) -> Result<Option<DirtyPage>, StoreError>;
 
-    /// Clears `page_id` once ALL post-steps (the reindex, and the Git-mode commit) have succeeded.
+    /// Deletes only this rooted id's row; a missing row is a no-op. Called once ALL post-steps have succeeded.
     fn clear(&self, page_id: &RootedPageId) -> Result<(), StoreError>;
 }
 

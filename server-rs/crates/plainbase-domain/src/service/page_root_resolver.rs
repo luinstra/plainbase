@@ -335,8 +335,8 @@ mod tests {
     //! PageRootResolverResolveTest.kt: `resolve` selects id_map-FIRST, so an `IdResolution::One` ALWAYS names a durable
     //! claimant (`resolve(One).root in roots_holding_id(id)`), and the claimant COUNT is unconditional (a
     //! snapshot-present id with two durable claimants is still Ambiguous - the resolver never consults a snapshot). The
-    //! FAKE is the only way to pose Ambiguity under `UNIQUE(id)`. None of these hold if `resolve` reverted to
-    //! snapshot-first.
+    //! fake supplies claimants allowed by the real `UNIQUE(id, root)` schema. None of these hold if `resolve`
+    //! reverted to snapshot-first.
 
     use std::path::PathBuf;
 
@@ -387,9 +387,9 @@ mod tests {
     }
 
     /// AmbiguousIdMap.kt (`frameworks/ktor`): an id map that, for ONE `ambiguous_id`, reports a chosen set of live and
-    /// retired roots and delegates EVERYTHING else to `real`. The real adapter cannot bind a second live row for one id,
-    /// so this decorator is the only way to pose the resolver's Ambiguous arm. `real` here is the in-memory id map; the
-    /// Kotlin test wraps an empty in-memory SQLite one.
+    /// retired roots and delegates EVERYTHING else to `real`. The real adapter also permits the same id in different
+    /// roots (`UNIQUE(id, root)` and root-scoped bind). `real` here is the in-memory id map; the Kotlin test wraps an
+    /// empty in-memory SQLite one.
     struct AmbiguousIdMap {
         real: MemIdMap,
         ambiguous_id: PageId,
@@ -583,8 +583,8 @@ mod tests {
     #[test]
     fn count_is_unconditional_two_durable_claimants_ambiguous_ranked_in_d7_order_never_collapsed_by_a_snapshot()
      {
-        // docs and notes both hold it - FAKE-only, since UNIQUE(id) forbids two real live rows. Snapshot presence is
-        // irrelevant: the resolver reads only the durable claimants.
+        // docs and notes both hold it, as UNIQUE(id, root) permits. Snapshot presence is irrelevant: the resolver
+        // reads only the durable claimants.
         let resolution = with_resolver(vec![root_name("notes"), RootName::PRIMARY])
             .resolve(id())
             .unwrap();

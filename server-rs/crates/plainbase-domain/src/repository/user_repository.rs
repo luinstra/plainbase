@@ -10,22 +10,26 @@ use crate::repository::StoreError;
 /// state, like the `api_tokens` and `subject_role` tables, NEVER disposable `search.db` (ADR-0004). [`UserRow::id`] is
 /// the `external_id` that a builtin `Principal::Human` and its `subject_role` grant key on. `all` returns metadata only
 /// ([`UserMeta`]): the `password_hash` is deliberately absent from the list type so it can never ride that path.
+/// Timestamps are stored and read at epoch-millisecond precision, including ordering comparisons.
 ///
 /// Joinable: no `Send + Sync` supertrait, see [`UnitOfWork`](crate::repository::UnitOfWork).
 pub trait UserRepository {
-    /// Persists a freshly created user row (its argon2 [`UserRow::password_hash`] already computed). Fails with
+    /// Preserves all supplied columns, including disabled state and metadata. Fails with
     /// [`UserInsertError::DuplicateUsername`] if `username` is already taken. The `users.username UNIQUE` constraint
-    /// is the authority, so a preflight existence check is only a fast path: two concurrent creates can both pass it,
-    /// and the loser surfaces here as the constraint violation, which callers map to their 409 outcome, never a 500.
+    /// is the authority; other constraint failures remain store errors. A preflight existence check is only a fast
+    /// path: two concurrent creates can both pass it, and the loser surfaces here as the constraint violation, which
+    /// callers map to their 409 outcome, never a 500.
     // hazard 11: Kotlin throws DuplicateUsernameException out of the transaction block, which rolls the block back
     // (the setup token's `markUsed` included); SetupService.kt:88 and GuardedAdminFacade.kt:76 catch it only after
     // `inTransaction` returns, as `UsernameExists`. Return it from the body as `Err` and map it after, never inside.
     fn insert(&self, row: UserRow) -> Result<(), UserInsertError>;
 
     /// The login lookup: the row for `username` (with the password hash for the verify), or `None` if unknown.
+    /// Uses exact SQL equality, with no case folding or disabled filter.
     fn find_by_username(&self, username: &str) -> Result<Option<UserRow>, StoreError>;
 
     /// The by-id lookup (with the password hash): the password change and reset paths resolve the user here.
+    /// Returns `None` only if unknown; disabled rows are returned too.
     fn find_by_id(&self, id: &str) -> Result<Option<UserRow>, StoreError>;
 
     /// The user's `display_name` (a nullable column), or `None` if the user is unknown. Author labeling reads only the
@@ -34,14 +38,15 @@ pub trait UserRepository {
     /// the external id for both, so the ambiguity is harmless.
     fn display_name_by_id(&self, id: &str) -> Result<Option<String>, StoreError>;
 
-    /// Sets a new argon2 `hash` for `id`, stamping `updated_at` to `at` (self-service change and admin reset).
+    /// Sets only the argon2 `hash` and `updated_at = at` for `id`; an unknown id is a no-op.
     fn set_password_hash(&self, id: &str, hash: &str, at: OffsetDateTime)
     -> Result<(), StoreError>;
 
-    /// Soft-locks or unlocks `id`, stamping `updated_at` to `at`. A disabled user maps to the same 401 as a bad login.
+    /// Sets only disabled and `updated_at = at` for `id`; an unknown id is a no-op. A disabled user maps to the same
+    /// 401 as a bad login.
     fn set_disabled(&self, id: &str, disabled: bool, at: OffsetDateTime) -> Result<(), StoreError>;
 
-    /// Every user's metadata, with NO `password_hash`: the admin list surface has no secret to leak.
+    /// Every user's metadata, with NO `password_hash`, ordered by `created_at` ascending with no promised tie-break.
     fn all(&self) -> Result<Vec<UserMeta>, StoreError>;
 
     /// How many ENABLED builtin admins exist: the bootstrap and recovery gate mints without `--force` iff zero.

@@ -15,12 +15,13 @@ use crate::root::RootName;
 /// UNAUTHENTICATED health wire. Free-text detail (paths, exception messages) belongs in the LOG at the
 /// mark site, never here.
 ///
-/// Three causes are HOLDER-recorded ([`UnavailableCause::MissingAtBoot`], [`UnavailableCause::Vanished`],
-/// [`UnavailableCause::WatcherFailed`]); [`UnavailableCause::Detached`] is REGISTRY-derived and is never stored in
-/// [`RootAvailability`], whose invariant is that only REGISTERED roots ever get an entry. A detached root has no
-/// store to probe and no availability status to consult - it is recognized by its absence from the registry
-/// (`PageRootResolver::status_of`) and carried on the wire through this same vocabulary, because the operator
-/// action differs: a vanished root wants its disk back; a detached root wants its name back in `roots {}`.
+/// Four causes are HOLDER-recorded ([`UnavailableCause::MissingAtBoot`], [`UnavailableCause::Vanished`],
+/// [`UnavailableCause::WatcherFailed`], [`UnavailableCause::CorpusMissing`]); [`UnavailableCause::Detached`] is
+/// REGISTRY-derived and is never stored in [`RootAvailability`], whose invariant is that only REGISTERED roots ever get
+/// an entry. A detached root has no store to probe and no availability status to consult - it is recognized by its
+/// absence from the registry (`PageRootResolver::status_of`) and carried on the wire through this same vocabulary,
+/// because the operator action differs: a vanished root wants its disk back; a detached root wants its name back in
+/// `roots {}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnavailableCause {
     /// The root's path was already missing/unreadable when serve() probed it - it was never scanned this process.

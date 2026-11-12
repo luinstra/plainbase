@@ -14,21 +14,25 @@ use crate::root::RootName;
 ///
 /// This is a TRUSTED persistence detail: its mutators take NO grant (like the API token store); the demanded-grant
 /// floor lives at the `ProposalService` boundary.
+/// Status compare-and-set methods return true exactly when one row matches the required source status; a missing id
+/// or any other status returns false without changes. Each update preserves every column it does not name below.
+/// Timestamps are stored and read at epoch-millisecond precision, including ordering comparisons.
 pub trait ProposalRepository: Send + Sync {
-    /// Persists a freshly built proposal row (a fresh PENDING row has no decision, approver or applied columns).
+    /// Persists every supplied column without normalizing status or metadata; duplicate ids fail. Callers build fresh
+    /// PENDING rows with no decision, approver or applied columns.
     fn insert(&self, row: ProposalRow) -> Result<(), StoreError>;
 
     /// The full row for `id` (including `proposed_content` and `diff_artifact`), or `None` if unknown: the
     /// `get_change` path.
     fn find_by_id(&self, id: ProposalId) -> Result<Option<ProposalRow>, StoreError>;
 
-    /// Every proposal as a SUMMARY row (the `list_changes` source), newest first, stable for same-millisecond inserts.
+    /// Every proposal as a SUMMARY row (the `list_changes` source), ordered by `created_at DESC, id DESC`.
     /// Deliberately NOT [`ProposalRow`]: a list must never overfetch every `proposed_content` blob and `diff_artifact`.
     fn all(&self) -> Result<Vec<ProposalSummaryRow>, StoreError>;
 
     /// The reject decision (conditional on PENDING): flips PENDING to REJECTED and stamps approver, comment and
     /// `decided_at`. Returns true iff exactly one row was updated (the row was PENDING); false means it was already
-    /// terminal or gone.
+    /// non-PENDING or gone.
     fn reject(
         &self,
         id: ProposalId,
@@ -43,13 +47,14 @@ pub trait ProposalRepository: Send + Sync {
     fn claim_applying(&self, id: ProposalId) -> Result<bool, StoreError>;
 
     /// The startup-reconcile seam: flips any APPLYING row back to PENDING and returns the count. This is the query
-    /// only; the crash-recovery semantics (inspect, then decide) belong to the apply path.
+    /// only; it changes status alone, preserving decision metadata. The crash-recovery semantics (inspect, then decide)
+    /// belong to the apply path.
     fn reconcile_applying_to_pending(&self) -> Result<i32, StoreError>;
 
     /// Terminal compare-and-set: APPLYING to APPLIED, stamping the commit, the optional `reindex_deferred` or
     /// `recovered` reason, and the approver. `approver_issuer` and `approver_external_id` are `None` on the
     /// crash-recovery path (the original approver is not recorded at claim time), the real approver on the live apply
-    /// path. Returns true iff exactly one row moved.
+    /// path. Also stamps `decided_at = at`. Returns true iff exactly one row moved.
     fn mark_applied(
         &self,
         id: ProposalId,
@@ -60,7 +65,7 @@ pub trait ProposalRepository: Send + Sync {
         at: OffsetDateTime,
     ) -> Result<bool, StoreError>;
 
-    /// Terminal compare-and-set: APPLYING to CONFLICTED (rebasable), stamping the conflict reason and approver.
+    /// Terminal compare-and-set: APPLYING to CONFLICTED (rebasable), stamping reason, approver and `decided_at = at`.
     fn mark_conflicted(
         &self,
         id: ProposalId,
@@ -70,7 +75,7 @@ pub trait ProposalRepository: Send + Sync {
         at: OffsetDateTime,
     ) -> Result<bool, StoreError>;
 
-    /// Terminal compare-and-set: APPLYING to FAILED, stamping the failure reason and approver.
+    /// Terminal compare-and-set: APPLYING to FAILED, stamping reason, approver and `decided_at = at`.
     fn mark_failed(
         &self,
         id: ProposalId,
@@ -81,7 +86,7 @@ pub trait ProposalRepository: Send + Sync {
     ) -> Result<bool, StoreError>;
 
     /// Terminal compare-and-set: CONFLICTED to FAILED (the rebase `Gone` path: the target page was deleted). Stamps a
-    /// durable reason so the row is not a dangling CONFLICTED. No approver: the rebase actor lives in the audit row.
+    /// durable reason and `decided_at = at`, preserving the approver: the rebase actor lives in the audit row.
     fn fail_conflicted(
         &self,
         id: ProposalId,
@@ -91,7 +96,8 @@ pub trait ProposalRepository: Send + Sync {
 
     /// One-step rebase compare-and-set: CONFLICTED to PENDING, re-pinning `base_hash`, `diff_artifact` and
     /// `target_path` (the page may have MOVED since propose; the rebase resolved the CURRENT path by page id), and
-    /// clearing `status_reason`.
+    /// clearing `status_reason`, both approver fields and `decided_at`. `decision_comment` and `applied_commit` are
+    /// preserved along with all other columns.
     fn rebase_to_pending(
         &self,
         id: ProposalId,
@@ -101,7 +107,7 @@ pub trait ProposalRepository: Send + Sync {
     ) -> Result<bool, StoreError>;
 
     /// Per-row reconcile compare-and-set: APPLYING to PENDING (the inspect-then-decide recovery's "write did not land"
-    /// arm).
+    /// arm). Changes status alone, preserving decision metadata.
     fn mark_pending_from_applying(&self, id: ProposalId) -> Result<bool, StoreError>;
 
     /// Every APPLYING row (the inspect-then-decide reconciler reads each one's disk hash to choose the terminal state).

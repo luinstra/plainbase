@@ -62,7 +62,7 @@ pub trait AdminFacade: Send + Sync {
         mode: AgentMode,
     ) -> Result<CreatedApiToken, ServiceError>;
 
-    /// Revokes a token by its public id. Idempotent: a no-op for an unknown or already-revoked id.
+    /// Revokes a token by its public id. Unknown ids are a no-op; repeats overwrite `revoked_at` unconditionally.
     fn revoke_token(&self, principal: &Principal, id: &str) -> Result<(), ServiceError>;
 
     /// The most recent `limit` authorization decisions, newest first (the audit-view read).

@@ -12,9 +12,10 @@ use icu_properties::CodePointMapData;
 use icu_properties::props::GeneralCategory;
 
 // Case mapping and general category come from ICU4X 2.0.x with its compiled Unicode 16.0 data, the version
-// JDK 25 carries. It matches the JDK's per-code-point lowercase, simple case mappings and general category
-// on every scalar value. `str::to_lowercase` and the `char::is_*` predicates follow the Rust toolchain's
-// Unicode version instead and must not reach a server-visible value.
+// JDK 25 carries; the API and data crates are pinned exactly in Cargo.toml. It matches the JDK's per-code-point
+// lowercase, simple case mappings and general category on every scalar value. `str::to_lowercase` and the
+// `char::is_*` predicates follow the Rust toolchain's Unicode version instead and must not reach a server-visible
+// value.
 
 /// Kotlin `Char.isWhitespace()`: the JDK's `isWhitespace` or `isSpaceChar`.
 ///
@@ -477,7 +478,7 @@ fn to_signed_or_null<T: Into<i128>>(s: &str, max: T) -> Option<i128> {
 /// The first code point of each run of ten BMP decimal digits that JDK 25's `Character.digit(c, 10)` accepts,
 /// read from the JDK itself. Kotlin parses UTF-16 units, so a supplementary-plane digit is two surrogates, neither
 /// a digit, and only BMP runs apply.
-// hazard 8: tied to the JDK's Unicode 16 tables, the version of the ICU4X data this file pins; moving
+// hazard 8: tied to the JDK's Unicode 16 tables, the version of the ICU4X data pinned exactly in Cargo.toml; moving
 // either to a newer Unicode adds runs.
 const JDK_DIGIT_ZEROS: [u32; 37] = [
     0x0030, 0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6,
@@ -808,6 +809,37 @@ mod tests {
         ] {
             assert_eq!(to_int_or_null(refused), None, "{refused:?}");
         }
+    }
+
+    #[test]
+    fn every_bmp_decimal_digit_matches_an_independent_icu_oracle() {
+        let categories = CodePointMapData::<GeneralCategory>::new();
+        let mut run_length = 0;
+        let mut runs = 0;
+        for code in 0..=0xFFFF {
+            let Some(c) = char::from_u32(code) else {
+                continue;
+            };
+            let expected = if categories.get(c) == GeneralCategory::DecimalNumber {
+                let digit = run_length;
+                run_length += 1;
+                Some(digit)
+            } else {
+                if run_length != 0 {
+                    assert_eq!(run_length, 10, "incomplete Nd run before U+{code:04X}");
+                    runs += 1;
+                    run_length = 0;
+                }
+                None
+            };
+            assert_eq!(
+                to_int_or_null(c.encode_utf8(&mut [0; 4])),
+                expected,
+                "U+{code:04X}"
+            );
+        }
+        assert_eq!(run_length, 0, "an Nd run must complete before the BMP ends");
+        assert_eq!(runs, 37, "Unicode 16.0 BMP decimal runs");
     }
 
     #[test]

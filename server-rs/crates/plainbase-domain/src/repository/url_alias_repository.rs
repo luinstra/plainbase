@@ -22,18 +22,21 @@ use crate::root::{RootedPageId, RootedPath};
 /// Losing DATA_DIR loses old-URL continuity; canonical URLs and `/p/{root}/{id}` permalinks are unaffected.
 pub trait UrlAliasRepository: Send + Sync {
     /// Registers `path` as an alias of the page `target`, replacing any alias previously at that rooted path.
+    /// Stores both id and target root as supplied without validating that the target exists.
     fn register(&self, path: &RootedPath, target: &RootedPageId) -> Result<(), StoreError>;
 
     /// The rooted page aliased at `path`, or `None` when no alias claims it.
     fn find(&self, path: &RootedPath) -> Result<Option<RootedPageId>, StoreError>;
 
-    /// Every registered alias, for the in-memory registry load and tests.
+    /// Every registered alias, for the in-memory registry load and tests, with no promised order.
     fn aliases(&self) -> Result<Vec<UrlAlias>, StoreError>;
 
     /// Drops the alias shadowed by a live canonical page at `canonical_path` (a live canonical path always wins over an
     /// alias claiming the same path, within its root) and returns it, or `None` when no alias was shadowed. The caller
     /// records the corresponding `redirect_conflict` issue: that pairing is pinned by the repository tests and exercised
     /// by the `IndexBuilder`.
+    /// The caller establishes shadowing; the adapter only reads and deletes the alias at this path atomically, with
+    /// no check for a live canonical page.
     // The store reads and deletes in its own transaction (SqlDelightUrlAliasRepository.kt:32). It joins no unit of
     // work: from inside a transaction body it is the store's same-thread `Err`.
     fn drop_shadowed(&self, canonical_path: &RootedPath) -> Result<Option<UrlAlias>, StoreError>;

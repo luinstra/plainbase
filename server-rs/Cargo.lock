@@ -485,9 +485,12 @@ version = "0.0.0"
 dependencies = [
  "base64",
  "icu_casemap",
+ "icu_casemap_data",
  "icu_locale_core",
  "icu_normalizer",
+ "icu_normalizer_data",
  "icu_properties",
+ "icu_properties_data",
  "indexmap",
  "proptest",
  "sha2",

@@ -1,8 +1,8 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/principal/Grants.kt`.
 //!
 //! Unforgeable typed authorization grants, the compile-time floor. A mutating domain operation (the write pipeline's
-//! `write` and `create`, `ContentStore::write_asset_exclusive`, the gated `IndexBuilder::rebuild`, the proposal status
-//! transitions `ProposalService::propose_edit`, `propose_create` and `reject`) takes one of these as a leading
+//! `write` and `create`, `ContentStore::write_asset_exclusive`, the gated `IndexBuilder::rebuild_managed`, the proposal
+//! status transitions `ProposalService::propose_edit`, `propose_create` and `reject`) takes one of these as a leading
 //! parameter, so a bypassed `PolicyService` check is a compile error even if someone injects the raw mutator. Most grants
 //! carry no payload; [`DiscussionGrant`] carries the rooted action and the relied-on identity facts.
 //!

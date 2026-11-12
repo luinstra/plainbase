@@ -5,11 +5,11 @@
 //! The pass is driven through three stages, each consuming the one before: [`Captured`] (freshness stamps, read before
 //! any evidence), [`Scanned`] (the evidence, read by the pass itself), and [`Applied`] (proofs minted and applied). Only
 //! code holding a [`PassStamps`] can mint an inferred absence proof or widen an observation epoch, and only
-//! [`Captured::capture`] builds one, so the order Kotlin kept by convention is a fact of the types here: no stage can be
-//! handed evidence read before the stamps, a stamp the pass captured cannot be replaced by a late read, and nothing can
-//! bind identities before the proofs are applied. The one stamp outside that rule is OBJECT_LIST's binding epoch, which
-//! comes from the caller's `ObjectManifest` (co-read with the manifest's rows at the LIST boundary by the object store),
-//! so it is a value the pass is handed, not one it captures.
+//! [`Captured::capture`] builds one. For callers outside this module, the types prevent supplying evidence read before
+//! the stamps, replacing a captured stamp with a late read, or binding identities before proofs are applied. Within
+//! this module those ordering rules still require review. The one stamp outside that rule is OBJECT_LIST's binding
+//! epoch, which comes from the caller's `ObjectManifest` (co-read with the manifest's rows at the LIST boundary by the
+//! object store), so it is a value the pass is handed, not one it captures.
 //!
 //! After the capture, the stages hold narrow views of their collaborators (the inner module `views`), as Kotlin's pass
 //! held method references (IndexBuilder.kt:322-330): no stage after the scan can reach an epoch, a repository's token
@@ -678,6 +678,7 @@ mod views {
             self.0.broke(root, cause)
         }
 
+        // This shared borrow permits repeated folds with the same stamps; callers must fold once.
         pub(super) fn scanned(
             &self,
             stamps: &PassStamps,
@@ -777,6 +778,7 @@ mod views {
 
         /// The HEAD bracket (IndexBuilder.kt:412-418): the pre-head captured before the scan, the post-head read now,
         /// and this root's complete scan. Both heads must be known and equal, or there is nothing to resolve.
+        // The caller supplies the pre-head map; its timing is not enforced by this signature.
         pub(super) fn bracket<'s>(
             &self,
             heads_before: &HashMap<RootName, String>,

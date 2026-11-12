@@ -34,9 +34,13 @@ impl RootStores {
     ///
     /// # Panics
     /// When `root` has no store.
-    // hazard 11: Kotlin's `requireNotNull` throws IllegalArgumentException. The write path's two lookups wrap it in
-    // `runCatching` (WritePipeline.kt:477, :492); they use `find` instead, which answers `None`. Every other caller lets
-    // it reach the edge's catch-all 500, as this panic does.
+    // hazard 11: Kotlin's `requireNotNull` throws IllegalArgumentException. The `runCatching` lookups
+    // (WritePipeline.kt:477, :492) use `find` here. Bare request lookups also arrive through `stores::get`
+    // (GuardedApplicationFactory.kt:119, RestModule.kt:84, :160, DiscussionModule.kt:118, :126); a wiring-bug miss
+    // reaches the edge's catch-all 500, as this panic must. Boot wiring and CLI callers instead fail startup or the
+    // command (ReindexCommand.kt:307 logs and exits 1; AdoptCommand.kt:192, :338 lets it escape).
+    // The registry-built map and resolved/available root guards prevent misses in correctly wired request paths;
+    // DiscussionModule.kt:98 reads only after finding a page in that root's snapshot.
     pub fn get(&self, root: &RootName) -> &Arc<dyn ContentStore> {
         self.find(root).unwrap_or_else(|| {
             panic!(

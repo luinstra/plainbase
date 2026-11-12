@@ -10,10 +10,11 @@ use crate::repository::StoreError;
 /// state, NEVER disposable `search.db` (ADR-0004). A row is keyed by the raw SHA-256 of the ONE opaque cookie token
 /// ([`SessionRow::token_hash`]); the indexed primary-key lookup IS the credential match (no public handle, no id and
 /// secret split). The plaintext token is never stored.
+/// Timestamps are stored, read and compared at epoch-millisecond precision.
 ///
 /// Joinable: no `Send + Sync` supertrait, see [`UnitOfWork`](crate::repository::UnitOfWork).
 pub trait SessionRepository {
-    /// Persists a freshly minted session row (its token hash and CSRF token already computed).
+    /// Preserves all supplied columns, including expiry and revocation metadata; duplicate hashes fail.
     fn insert(&self, row: SessionRow) -> Result<(), StoreError>;
 
     /// The by-hash lookup: the row for `token_hash` (with `user_id` and `csrf_token`), or `None` if unknown.
@@ -23,7 +24,9 @@ pub trait SessionRepository {
     /// UPDATE that fires ONLY while the session is, AT THIS instant, still valid (not revoked, within the absolute cap,
     /// not idle-expired), and returns whether a row was updated. A concurrent revoke or expiry committing first makes
     /// this a no-op (false), so a stale read can never grant access. The caller grants the human principal ONLY when
-    /// this returns true: the atomic touch IS the validity decision, with no skip-window.
+    /// this returns true (exactly one affected row): the atomic touch IS the validity decision, with no skip-window.
+    /// Both expiry comparisons are strict; the absolute cap and all other columns are preserved.
+    /// Adds `idle_ttl` to `now` before converting to epoch milliseconds; the new idle expiry is not clamped to the cap.
     fn touch_if_active(
         &self,
         token_hash: &[u8],
@@ -31,16 +34,19 @@ pub trait SessionRepository {
         idle_ttl: Duration,
     ) -> Result<bool, StoreError>;
 
-    /// Revokes a single session by its `token_hash`. Idempotent: a no-op if already revoked or unknown.
+    /// Sets `revoked_at` to `at` unconditionally for this hash, overwriting a prior revocation. Unknown hashes are a
+    /// no-op.
     fn revoke_by_token_hash(&self, token_hash: &[u8], at: OffsetDateTime)
     -> Result<(), StoreError>;
 
-    /// Revokes EVERY still-active session for `user_id` (the password change, reset and admin revoke hook).
+    /// Sets `revoked_at` for EVERY unrevoked session of `user_id`, including expired ones, preserving prior
+    /// revocations.
     fn revoke_all_for_user(&self, user_id: &str, at: OffsetDateTime) -> Result<(), StoreError>;
 
-    /// Startup-time prune: deletes DEAD session rows (revoked, or past the absolute cap at `now`); a live session is
-    /// never touched. The table is insert and update only, so without this dead rows accumulate forever. Called ONCE at
-    /// boot inside the `DataDirLock`, never per write (that would amplify every login write).
+    /// Startup-time prune: deletes DEAD session rows (revoked, idle-expired or absolute-expired at `now`, including
+    /// equality); a live session is never touched. The table is insert and update only, so without this dead rows
+    /// accumulate forever. Called ONCE at boot inside the `DataDirLock`, never per write (that would amplify every
+    /// login write).
     fn prune(&self, now: OffsetDateTime) -> Result<(), StoreError>;
 }
 

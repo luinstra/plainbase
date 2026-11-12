@@ -42,8 +42,8 @@ impl ApiTokenService {
     }
 
     /// Mints and persists a token, returning the plaintext ONCE in [`MintedToken`]. The plaintext is never stored and
-    /// never re-derivable. Agent tokens use `issuer = "agent"` and `external_id = id`, the `(issuer, external_id)` key
-    /// the role table reads.
+    /// never re-derivable. Agent tokens use `issuer = "agent"` and `external_id = id` for their SubjectKey; agent role
+    /// resolution reads only the token's mode through `ApiTokenRepository::mode_of`, not the role table.
     pub fn mint(
         &self,
         label: &str,

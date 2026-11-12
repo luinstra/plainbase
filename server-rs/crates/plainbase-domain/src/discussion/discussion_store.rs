@@ -13,14 +13,21 @@ use crate::service::RootStoreError;
 /// Filesystem-facing port for the raw files that remain authoritative for a discussion.
 ///
 /// `visit` hands each discussion directory to `visitor`, with `true` when the entry is a symbolic link. Kotlin's
-/// visitors stop the walk by throwing out of it. Its three callers: DiscussionReparser.kt:74-91 (`reparseRoot`),
+/// visitors stop the walk by throwing out of it, except that LocalDiscussionStore.kt:209-239 catches IOException
+/// (including one from a visitor) as CollectionVisit.Failed. Store adapters must preserve the walk-IO catch. This
+/// Rust visitor carries only ControlFlow: a future visitor port with IO errors must route them through the caller's
+/// CollectionVisit.Failed handling, not its kept Break failure. No current Kotlin visitor throws IOException:
+/// LocalDiscussionStore.kt:405-413 maps read IO to Failed, and GitCliHistoryProvider.kt:212-270 contains commit IO.
+/// Its three callers: DiscussionReparser.kt:74-91 (`reparseRoot`),
 /// DiscussionBoot.kt:105-111 (`reconcilePuts`) and DiscussionReads.kt:536-548 (the private `visit`), which serves
 /// `pageFiles` (:383-417, whose marker read throws) and `rootFiles` (:449-458, whose visitor never throws). Here the
 /// visitor keeps its failure and returns `ControlFlow::Break(())`; the store stops at once and returns `Visited` with the
 /// count so far. The caller then reports the failure it kept, not that value, and skips all the work after the visit,
-/// as Kotlin's throw did: the walk-result check and the row sweep of DiscussionReparser.kt:92-106, the trailing batch and
-/// the walk-result check of DiscussionBoot.kt:112-124 (which can mark the root unsynced), and the walk-result check of
-/// DiscussionReads.kt:549-555 with `pageFiles`' summary pass (:418-437). `DiscussionReads::visit` does this.
+/// as Kotlin's uncaught visitor throw did: the walk-result check and row sweep of DiscussionReparser.kt:92-106, the
+/// trailing batch and walk-result check of DiscussionBoot.kt:112-124, and DiscussionReads.kt:549-555 with `pageFiles`'
+/// summary pass (:418-437). A returned CollectionVisit.Failed follows each caller's result handling instead:
+/// DiscussionBoot still runs its trailing batch, then marks the root unsynced. `DiscussionReads::visit` preserves
+/// its visitor failure separately.
 // hazard 11: Kotlin throws `RootUnavailable` from every method when the root vanishes (LocalDiscussionStore.kt:962-965).
 // These callers tell it apart by type and rethrow it, answer Unknown or mark the root unavailable:
 // DiscussionReparser.kt:37, :80, :108 and :140, DiscussionReads.kt:140, :204, :388, :527 and :539, AnchorMatches.kt:107,

@@ -27,9 +27,10 @@ impl HistoryProviders {
     // (RootHistorySelection.kt:36-45). Kotlin's callers do not reach this with an unregistered root:
     // GuardedReadFacade.kt:246 and :252 run requireAvailable first, which throws RootUnavailable(DETACHED) for a detached
     // root; the gitEnabled call at GuardedReadFacade.kt:260 is reached only from HistoryRoutes.kt:61 and :87 with a
-    // resolved page's root; HistoryModule.kt:61 gets the root of the write (WritePipeline.kt:239, :462, :501). On a REST
-    // request the StatusPages `exception<Throwable>` arm at KtorServer.kt:605 contains it as the 500 INTERNAL_ERROR
-    // envelope; the only catch naming IllegalArgumentException is AuthRoutes.kt:114, around a content-type parse.
+    // resolved page's root. For history/diff/git-enabled reads, a wiring failure reaches StatusPages at
+    // KtorServer.kt:605 as the 500 INTERNAL_ERROR envelope. HistoryModule.kt:61's live-write hook calls
+    // (WritePipeline.kt:239, :501) become WrittenButUnindexed in their handlers (:262-269, :509) on both sides. During
+    // reconciliation (:462), its caller logs the failure and retains the dirty row (WritePipeline.kt:391-397).
     pub fn get(&self, root: &RootName) -> &Arc<dyn HistoryProvider> {
         self.by_root.get(root).unwrap_or_else(|| {
             panic!(

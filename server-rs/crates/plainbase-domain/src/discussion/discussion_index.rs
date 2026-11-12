@@ -22,9 +22,10 @@ pub trait DiscussionIndex: Send + Sync {
 
     /// Derives the row from `read` and writes it; `marker_changed` drops the cached anchor match.
     // hazard 11: Kotlin throws a persistence failure, `IllegalStateException` for an Unknown read
-    // (SyncedDiscussionIndex.kt:26), or `RootUnavailable` from the store. DiscussionWriter.kt:595-603 contains every one
-    // with `publishFailed`, and rethrows only `RootUnavailable`. So the store's `RootStoreError::Unavailable` stays on
-    // top, and the other two arrive as `RootStoreError::Other`.
+    // (SyncedDiscussionIndex.kt:26), a store stamp IOException (LocalDiscussionStore.kt:955), `RootUnavailable` from
+    // the store, or a scope refusal from sync.current (SyncedDiscussionIndex.kt:21). DiscussionWriter.kt:595-603
+    // contains every one with `publishFailed`, and rethrows only `RootUnavailable`. So the store's
+    // `RootStoreError::Unavailable` stays on top, and the others arrive as `RootStoreError::Other`.
     fn publish(
         &self,
         root: &RootName,
