@@ -1779,6 +1779,118 @@ mod tests {
         assert_eq!(executor.lock().pending_ones[&root()], pending);
     }
 
+    #[test]
+    fn start_after_close_keeps_the_existing_sync_callback() {
+        let world = World::new(Store::new());
+        let executor = world.executor();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&calls);
+        world.sync.attach(move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+        });
+        executor.close();
+
+        executor.start();
+        world.enter("after close");
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(world.alarm.delays().is_empty());
+    }
+
+    #[test]
+    fn enter_after_close_neither_reserves_recovery_nor_schedules() {
+        let world = World::new(Store::new());
+        let executor = world.recovering();
+        executor.start();
+        executor.close();
+
+        world.enter("after close");
+
+        assert!(executor.lock().recovery[&root()].state == RecoveryState::Idle);
+        assert_eq!(world.store.visits(), 0);
+        assert!(world.alarm.delays().is_empty());
+    }
+
+    #[test]
+    fn close_before_queued_recovery_skips_the_store_and_later_scheduling() {
+        let world = World::new(Store::new());
+        let executor = world.recovering();
+        executor.start();
+        world.enter("before close");
+        assert_eq!(world.alarm.queued_delays(), [50]);
+        executor.close();
+
+        world.alarm.run_next(None);
+
+        assert_eq!(world.store.visits(), 0);
+        assert_eq!(world.alarm.delays(), [50]);
+        assert!(world.alarm.queued_delays().is_empty());
+        world.enter("after close");
+        assert_eq!(world.alarm.delays(), [50]);
+    }
+
+    #[test]
+    fn close_during_recovery_scheduling_returns_the_slot_to_idle() {
+        let (entered, release) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let alarm = {
+            let (entered, release) = (Arc::clone(&entered), Arc::clone(&release));
+            TestAlarm::scripted(move |_, _| {
+                entered.open();
+                release.wait();
+                Plan::Queue
+            })
+        };
+        let world = World::with(Store::new(), alarm, Rows::default());
+        let executor = world.recovering();
+        executor.start();
+        let scheduler = {
+            let sync = Arc::clone(&world.sync);
+            thread::spawn(move || sync.enter(&root(), "before close").unwrap())
+        };
+        entered.wait();
+        executor.close();
+        release.open();
+        scheduler.join().unwrap();
+
+        assert!(executor.lock().recovery[&root()].state == RecoveryState::Idle);
+        world.alarm.run_next(None);
+        assert_eq!(world.store.visits(), 0);
+        assert_eq!(world.alarm.delays(), [50]);
+    }
+
+    #[test]
+    fn close_during_recovery_body_does_not_reschedule() {
+        let (entered, release) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let store = {
+            let (entered, release) = (Arc::clone(&entered), Arc::clone(&release));
+            Store::new().visiting(move |_, _| {
+                entered.open();
+                release.wait();
+                Ok(failed_walk())
+            })
+        };
+        let world = World::new(store);
+        let executor = world.recovering();
+        executor.start();
+        world.enter("before close");
+        let runner = {
+            let alarm = Arc::clone(&world.alarm);
+            thread::spawn(move || alarm.run_next(None))
+        };
+        entered.wait();
+        executor.close();
+        release.open();
+        runner.join().unwrap();
+
+        assert_eq!(world.store.visits(), 1);
+        assert!(world.unsynced());
+        assert!(executor.lock().recovery[&root()].state == RecoveryState::Idle);
+        assert_eq!(world.alarm.delays(), [50]);
+        assert!(world.alarm.queued_delays().is_empty());
+        // The scheduling guard would mask a wrong finish decision.
+        assert!(!executor.finish_recovery(&root(), false));
+    }
+
     fn fail_first() -> TestAlarm {
         TestAlarm::scripted(|_, call| if call == 0 { Plan::Fail } else { Plan::Queue })
     }
@@ -2513,7 +2625,8 @@ mod tests {
         assert_eq!(world.alarm.delays(), [50, 100]);
     }
 
-    // :345-387: a panic in the rescan is the catch-all's failure, and `running` is reset, so the next event rescans.
+    // Rust-only: a panic escapes the reparser and the executor contains it, resetting `running` for the next rescan.
+    // Kotlin's reparser contains ordinary failures (D3 section 8 question 2).
     #[test]
     fn a_panic_in_a_root_rescan_unsyncs_the_root_and_releases_running() {
         let store = Store::new().visiting(|visit, _| {
@@ -2555,8 +2668,8 @@ mod tests {
         assert_eq!(world.sync.current(&root()).unwrap().generation(), 2);
     }
 
-    // :218-233: a panic in a drained re-parse is the catch-all's failure: the root is unsynced with its text, the id is
-    // queued again, and the drain flag is cleared (:171).
+    // Rust-only: a read panic escapes the reparser; the executor unsyncs, requeues the id and clears the drain flag.
+    // Kotlin contains the read failure as a failed row and stays synced (D3 section 8 question 2).
     #[test]
     fn a_panic_in_a_drained_re_parse_unsyncs_the_root_keeps_the_id_and_ends_the_drain() {
         let id = discussion_id(1);
@@ -2629,7 +2742,8 @@ mod tests {
         );
     }
 
-    // :331-343: a panic in a delayed check's re-parse is the catch-all's failure.
+    // Rust-only: a read panic escapes the reparser and the executor contains it by unsyncing the root.
+    // Kotlin contains the read failure as a failed row and stays synced (D3 section 8 question 2).
     #[test]
     fn a_panic_in_a_delayed_check_unsyncs_the_root_with_its_text() {
         let id = discussion_id(1);
@@ -2645,8 +2759,8 @@ mod tests {
         );
     }
 
-    // :454-479: a panic in recovery is the catch-all's failure; the slot returns to idle, counts the failure and is
-    // scheduled again.
+    // Rust-only: a visit panic escapes the reparser; the executor contains it and retries with backoff.
+    // Kotlin's reparser contains ordinary failures (D3 section 8 question 2).
     #[test]
     fn a_panic_in_recovery_is_counted_as_a_failure_and_rescheduled() {
         let store = Store::new().visiting(|visit, _| {
