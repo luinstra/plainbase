@@ -22,6 +22,7 @@ use crate::service::{
 
 /// Told about each page a targeted reindex published. The page is the snapshot's own `Arc`, so a listener that queues
 /// it copies nothing.
+/// It runs under the index builder's monitor, so it must not call back into a serialized `IndexBuilder` entry.
 pub trait PageReindexListener: Send + Sync {
     fn reindexed(&self, root: &RootName, page: &Arc<IndexedPage>);
 }

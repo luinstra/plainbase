@@ -8,10 +8,10 @@ use indexmap::IndexMap;
 use crate::model::IdentityIssue;
 use crate::page::PageId;
 use crate::repository::{BindOutcome, IdBinding, IdMapRepository, StoreError, Supersession};
-use crate::root::{RootName, RootedPageId, RootedPath, Witness};
+use crate::root::{RootName, RootedPageId, RootedPath};
 use crate::service::{
-    Assignment, BindingVisibility, Draft, DuplicateIdsInRoot, FrontmatterPatcher, Identity,
-    PageIdentityService, Source, SourceScan, require_distinct_ids,
+    Assignment, BindingVisibility, BindingWitness, Draft, DuplicateIdsInRoot, FrontmatterPatcher,
+    Identity, PageIdentityService, Source, SourceScan, require_distinct_ids,
 };
 
 /// Why [`IndexIdentityAssignments::resolve_identities`] stopped. Binds and issues made before the failure stay durable.
@@ -58,6 +58,9 @@ impl IndexIdentityAssignments {
     ///
     /// `raised` accumulates this pass's issues for the index builder's rebuild; do not decode the legacy
     /// `id_map.issues()` rows here.
+    ///
+    /// `witness` is the absence pass's filtered witness map, which exists only once the pass has applied its proofs:
+    /// binding can neither run before the apply nor be handed the full map the proofs were checked against.
     // hazard 11: Kotlin throws every failure out of here (the id map's, `requireDistinctIds`'s and the bind check's).
     // IndexBuilder.kt:233 does not catch them; RebuildScheduler.kt:84-89 logs a watcher rebuild's failure and keeps
     // serving, WritePipeline.kt:234-269 (create) and GuardedMutatingFacade.kt:561-567 (asset) contain a write's rebuild
@@ -65,7 +68,7 @@ impl IndexIdentityAssignments {
     pub fn resolve_identities(
         &self,
         scans: &[SourceScan],
-        witnessed: &IndexMap<RootedPath, Witness>,
+        witness: &BindingWitness<'_>,
         scanned_roots: &HashSet<RootName>,
         registered_roots: &HashSet<RootName>,
         raised: &mut Vec<IdentityIssue>,
@@ -73,6 +76,7 @@ impl IndexIdentityAssignments {
     ) -> Result<IndexMap<RootedPath, Identity>, IdentityAssignmentError> {
         // Share one [`Supersession`] between resolution and binding. Proofs are applied before this call, so their
         // bindings are gone; that ordering also lets the tombstone arm see this pass's retirements.
+        let witnessed = witness.witnessed();
         let eligible = Arc::clone(&self.eligible);
         let supersession = Supersession::new(
             witnessed.keys().cloned().collect(),
@@ -252,7 +256,7 @@ mod tests {
     use crate::model::{DuplicateId, PathSlugCollision};
     use crate::page::Frontmatter;
     use crate::repository::ClaimantState;
-    use crate::root::RetiredBinding;
+    use crate::root::{RetiredBinding, Witness};
     use crate::service::absence_classifier::tests::MemIdMap;
     use crate::service::{CanonicalUrlResult, IdProvider};
 
@@ -495,7 +499,7 @@ mod tests {
         let scanned = roots(&scans.iter().map(|s| s.root.clone()).collect::<Vec<_>>());
         helper.resolve_identities(
             scans,
-            &witnessed(scans),
+            &BindingWitness::for_tests(witnessed(scans)),
             &scanned,
             &scanned,
             raised,
@@ -548,7 +552,7 @@ mod tests {
         let assignments = assignments(&id_map, counter())
             .resolve_identities(
                 &scans,
-                &witnessed,
+                &BindingWitness::for_tests(witnessed),
                 &roots(&[RootName::PRIMARY]),
                 &roots(&[RootName::PRIMARY]),
                 &mut raised,
@@ -659,7 +663,7 @@ mod tests {
         let failure = assignments(&id_map, counter())
             .resolve_identities(
                 &scans,
-                &witnessed,
+                &BindingWitness::for_tests(witnessed),
                 &roots(&[RootName::PRIMARY]),
                 &roots(&[RootName::PRIMARY]),
                 &mut raised,
@@ -923,7 +927,7 @@ mod tests {
             let identities = assignments(&id_map, counter())
                 .resolve_identities(
                     &scans,
-                    &witnessed,
+                    &BindingWitness::for_tests(witnessed),
                     &roots(&[RootName::PRIMARY]),
                     &roots(&[RootName::PRIMARY]),
                     &mut raised,

@@ -10,6 +10,7 @@ use indexmap::IndexSet;
 use crate::content::TreePath;
 use crate::repository::{RetirementRepository, StoreError};
 use crate::root::{BindingRef, ObservationId, RootConvergence, RootName};
+use crate::service::PassStamps;
 
 /// **The event never carries authority. The unbroken OBSERVATION does, and the scan confirms.** (C2)
 ///
@@ -278,14 +279,16 @@ impl ObservationEpoch {
     /// walk, and it is the exact thing the classifier says must never happen (`AbsenceClassifier`).
     ///
     /// **Witnessed, absent, and UNREAD are three answers, not two.** The third one goes to limbo, and it self-heals.
-    // The absence pass will add its captured-stamps capability (`PassStamps`) as a parameter here, so that only the pass
-    // can widen an epoch's future authority.
+    // `_stamps` is the absence pass's captured-stamps capability, and it is only that: the fold widens this epoch's
+    // future EPOCH authority (ObservationEpoch.kt:221-222), so only the pass, which alone holds a `PassStamps`, may call
+    // it. Kotlin had one caller (IndexBuilder.kt:309) by convention.
     // hazard 3: `durable` is an IndexSet because the confirmation's `gone` is filtered from it in order. `witnessed`
     // is probed for membership and unioned into the witness set, `unread` only probed, so HashSets lose nothing.
     // hazard 11: Kotlin throws from `observation` or, on a coverage loss, `revoke`. The rebuild calls this
     // (IndexBuilder.kt:309) and lets it escape `rebuild`, contained at the sites listed on `establish`.
     pub fn scanned(
         &self,
+        _stamps: &PassStamps,
         root: &RootName,
         witnessed: &HashSet<TreePath>,
         unread: &HashSet<TreePath>,
@@ -478,7 +481,9 @@ mod tests {
     use indexmap::IndexMap;
 
     use super::*;
-    use crate::root::{AbsenceProof, BindingEpoch, GitCheckpointAdvance, RootedPageId};
+    use crate::root::{
+        AbsenceProof, BindingEpoch, GitCheckpointAdvance, ProofSource, RootedPageId,
+    };
     use crate::service::{IdProvider, UuidV7IdProvider};
 
     // The C2 state machine, on its own: **an OPENING scan proves nothing; only a CONFIRMATION scan can.**
@@ -573,6 +578,11 @@ mod tests {
         confirmation.gone().iter().collect()
     }
 
+    /// The pass capability `scanned` demands; the fold reads nothing from it.
+    fn stamps() -> PassStamps {
+        PassStamps::for_tests(HashMap::new(), HashMap::new())
+    }
+
     /// One PASS over `root`, in production's own order: [`ObservationEpoch::establish`] settles the epoch this pass will
     /// reason from - which is where an OPEN now happens, above any evidence, so its revoke can never be mistaken for a
     /// mid-pass break (C5, revoke-before-stamp) - and only then does the scan speak. Every ported row below is a
@@ -594,7 +604,7 @@ mod tests {
     ) -> Option<EpochConfirmation> {
         epochs.establish(root).unwrap();
         epochs
-            .scanned(root, &paths(witnessed), &HashSet::new(), durable)
+            .scanned(&stamps(), root, &paths(witnessed), &HashSet::new(), durable)
             .unwrap()
     }
 
@@ -765,6 +775,7 @@ mod tests {
         epochs.broke(&handbook, BreakCause::Overflow).unwrap();
         let confirmation = epochs
             .scanned(
+                &stamps(),
                 &handbook,
                 &paths(&[&deploy.path]),
                 &HashSet::new(),
@@ -814,6 +825,7 @@ mod tests {
         epochs.establish(&handbook).unwrap();
         let confirmation = epochs
             .scanned(
+                &stamps(),
                 &handbook,
                 &HashSet::new(),
                 &paths(&[&rollback.path]),
@@ -839,6 +851,7 @@ mod tests {
             .expect("an epoch opens");
         epochs
             .scanned(
+                &stamps(),
                 &handbook,
                 &paths(&[&rows[0].path, &rows[1].path, &rows[2].path]),
                 &HashSet::new(),
@@ -848,7 +861,13 @@ mod tests {
 
         assert_eq!(epochs.establish(&handbook).unwrap(), Some(opened));
         let confirmation = epochs
-            .scanned(&handbook, &HashSet::new(), &HashSet::new(), &durable)
+            .scanned(
+                &stamps(),
+                &handbook,
+                &HashSet::new(),
+                &HashSet::new(),
+                &durable,
+            )
             .unwrap()
             .expect("all three are gone");
 
@@ -877,7 +896,7 @@ mod tests {
                 scope.spawn(|| {
                     start.wait();
                     epochs
-                        .scanned(&handbook, &witnessed, &HashSet::new(), &durable)
+                        .scanned(&stamps(), &handbook, &witnessed, &HashSet::new(), &durable)
                         .unwrap();
                 });
             });
@@ -906,6 +925,40 @@ mod tests {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<ObservationEpoch>();
         assert_send_sync::<EpochConfirmation>();
+    }
+
+    // Not in the Kotlin suite. The EPOCH mint (IndexBuilder.kt:348-354) stamps a proof with the token the epoch was
+    // opened under, which the confirmation carries, and the binding epoch the pass captured; its covers are the
+    // confirmation's `gone`, in order.
+    #[test]
+    fn the_epoch_mint_takes_the_confirmations_token_and_the_passs_binding_epoch() {
+        let handbook = handbook();
+        let rows = [binding("zeta.md"), binding("alpha.md")];
+        let confirmation =
+            EpochConfirmation::new(ObservationId::new(5), durable(&[&rows[1], &rows[0]]));
+        let stamps = PassStamps::for_tests(
+            HashMap::from([(handbook.clone(), ObservationId::new(99))]),
+            HashMap::from([(handbook.clone(), BindingEpoch::new(9))]),
+        );
+        let proof = AbsenceProof::epoch(&stamps, handbook.clone(), confirmation);
+        assert_eq!(
+            (
+                proof.root(),
+                proof.source(),
+                proof.observation_id(),
+                proof.binding_epoch()
+            ),
+            (
+                &handbook,
+                ProofSource::Epoch,
+                ObservationId::new(5),
+                BindingEpoch::new(9)
+            )
+        );
+        assert_eq!(
+            proof.covers().iter().collect::<Vec<_>>(),
+            [&rows[1], &rows[0]]
+        );
     }
 
     #[test]

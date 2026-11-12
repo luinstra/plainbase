@@ -1,0 +1,18 @@
+error[E0423]: cannot initialize a tuple struct which contains private fields
+ --> tests/compile_fail/with_test_mint/binding_witness_literal.rs:8:20
+  |
+8 |     let _witness = BindingWitness(IndexMap::new(), PhantomData);
+  |                    ^^^^^^^^^^^^^^
+  |
+note: constructor is not visible here due to private fields
+ --> src/service/index_builder/absence_pass.rs
+  |
+  | pub struct BindingWitness<'a>(IndexMap<RootedPath, Witness>, PhantomData<&'a ()>);
+  |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^ private field
+  |                               |
+  |                               private field
+help: you might have meant to use the `for_tests` associated function
+  |
+8 -     let _witness = BindingWitness(IndexMap::new(), PhantomData);
+8 +     let _witness = BindingWitness::for_tests(_);
+  |

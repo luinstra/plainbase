@@ -6,7 +6,8 @@ use indexmap::IndexSet;
 
 use crate::content::TreePath;
 use crate::page::PageId;
-use crate::root::{RootName, RootedPageId, RootedPath};
+use crate::root::{EpochConfirmation, ObjectManifest, RootName, RootedPageId, RootedPath};
+use crate::service::PassStamps;
 
 /// The absence-authority machinery: the ONE licence to assert that a binding is gone.
 ///
@@ -178,8 +179,10 @@ pub struct BindingRef {
 
 // Kotlin's `@InferredProofMint` (a `@RequiresOptIn` marker at error level on the `inferred` factory) has no Rust
 // counterpart. Its message was the reason: "Constructing an INFERRED absence proof outside the pass boundary
-// re-opens the revoke-before-stamp bug class. Production code opts in exactly once: AbsencePass." Module privacy
-// and the mint signatures carry that rule instead; see `.crew/plans/rust-port/designs/D10-absence-proof-minting.md`.
+// re-opens the revoke-before-stamp bug class. Production code opts in exactly once: AbsencePass." The mint
+// signatures carry that rule instead: `epoch`, `object_list` and `git` each require the absence pass's `PassStamps`,
+// which only the pass can construct (crates/plainbase-domain/tests/compile_fail holds the probes that watch the
+// compiler refuse a forgery).
 
 /// Why an [`AbsenceProof`] was not minted. The message is the Kotlin `require` message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -201,8 +204,12 @@ pub enum AbsenceProofError {
 /// deletes are ONE transaction. The two tokens are orthogonal: `observation_id` dies on an epoch break,
 /// `binding_epoch` advances on a bind or unchanged confirmation, and either mismatch discards the proof.
 // Kotlin keeps the constructor and `copy` private (`@ConsistentCopyVisibility`). Here the fields are private and the
-// only constructor is module-private, so no code outside this module can build a proof or change one's stamps.
-// `Clone` copies the same stamps, so it forges nothing.
+// general constructor is module-private. The public mints are `accepted`, which takes only an accepted source, and the
+// three inferred mints, which take their stamps from the absence pass's `PassStamps`; so no code outside this module
+// can choose an inferred proof's source or stamps, or change any proof's stamps. One stamp is the exception:
+// OBJECT_LIST's binding epoch comes from the caller's `ObjectManifest`, a value the object store builds when it reads
+// the manifest's rows at the LIST boundary, so that one is passed in, not captured by the pass. `Clone` copies the same
+// stamps, so it forges nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AbsenceProof {
     root: RootName,
@@ -326,10 +333,71 @@ impl AbsenceProof {
         AbsenceProof::new(root, source.into(), observation_id, binding_epoch, covers)
     }
 
-    // The inferred mints (`epoch`, `object_list`, `git`) go here. They take the absence pass's captured stamps
-    // instead of stamp parameters, and Kotlin's `inferred` checks (AbsenceProof.kt:197-198: the source is inferred,
-    // the covers are not empty) move into their signatures and `new`. See
-    // `.crew/plans/rust-port/designs/D10-absence-proof-minting.md`.
+    // Kotlin's one `inferred` factory took any `ProofSource` and both stamps, and refused an accepted source at run time
+    // (AbsenceProof.kt:197). Here each inferred source has its own mint, which fixes the source by its name and takes
+    // the absence pass's captured `PassStamps` in place of the stamps it captured, so neither an accepted source nor a
+    // stamp read late can be passed. Only the absence pass holds a `PassStamps`. The exception is OBJECT_LIST's binding
+    // epoch, which `object_list` takes from the caller's `ObjectManifest` (co-read with the manifest's rows at the LIST
+    // boundary), so a manifest built with a later epoch would carry it.
+
+    /// An EPOCH proof: the absence an unbroken observation epoch confirmed. The observation token is the one the epoch
+    /// was opened under (the confirmation carries it); the binding epoch is the pass's capture.
+    // A confirmation is never empty (`EpochConfirmation`'s constructor), so this mint has no `EmptyCovers` case.
+    pub fn epoch(
+        stamps: &PassStamps,
+        root: RootName,
+        confirmation: EpochConfirmation,
+    ) -> AbsenceProof {
+        let binding_epoch = stamps.binding_epoch(&root);
+        AbsenceProof {
+            root,
+            source: ProofSource::Epoch,
+            observation_id: confirmation.observation_id(),
+            binding_epoch,
+            covers: confirmation.gone().clone(),
+        }
+    }
+
+    /// An OBJECT_LIST proof: the absence a complete bucket LIST under a trusted binding proved. The observation token is
+    /// the pass's capture; the binding epoch is the manifest's, co-read with its rows at the LIST boundary (a later live
+    /// read would absorb a rebind landing between the poll and the mint).
+    // hazard 11: Kotlin's `require(covers.isNotEmpty())` throws IllegalArgumentException; here it is `Err(EmptyCovers)`.
+    // The pass reads that as "mint nothing", which is Kotlin's `if (gone.isEmpty()) null` before the mint
+    // (IndexBuilder.kt:369), so nothing above the pass sees it.
+    pub fn object_list(
+        stamps: &PassStamps,
+        root: RootName,
+        manifest: &ObjectManifest,
+        covers: IndexSet<BindingRef>,
+    ) -> Result<AbsenceProof, AbsenceProofError> {
+        let observation_id = stamps.observation(&root);
+        AbsenceProof::new(
+            root,
+            ProofSource::ObjectList,
+            observation_id,
+            manifest.binding_epoch,
+            covers,
+        )
+    }
+
+    /// A GIT proof: the absence a commit range on a head-stable pass proved. Both stamps are the pass's capture.
+    // hazard 11: as `object_list`; the pass treats `EmptyCovers` as "mint nothing", Kotlin's `takeIf { it.isNotEmpty() }`
+    // (IndexBuilder.kt:452).
+    pub fn git(
+        stamps: &PassStamps,
+        root: RootName,
+        covers: IndexSet<BindingRef>,
+    ) -> Result<AbsenceProof, AbsenceProofError> {
+        let observation_id = stamps.observation(&root);
+        let binding_epoch = stamps.binding_epoch(&root);
+        AbsenceProof::new(
+            root,
+            ProofSource::Git,
+            observation_id,
+            binding_epoch,
+            covers,
+        )
+    }
 }
 
 /// A GIT-checkpoint advance (C4): move `root`'s recorded HEAD to `head` - but ONLY if `observation_id` AND
@@ -403,7 +471,10 @@ pub struct RetiredBinding {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
+    use crate::root::RootBinding;
 
     const X: &str = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
     const Y: &str = "0197b555-1111-7222-8333-444455556666";
@@ -447,8 +518,9 @@ mod tests {
                 epoch,
                 covers,
             ),
-            // Kotlin's `AbsenceProof.inferred` has no counterpart in this file yet, so the module-private
-            // constructor builds the inferred proofs.
+            // Kotlin's tests mint these with `AbsenceProof.inferred` and any source. The EPOCH mint needs an
+            // `EpochConfirmation`, which only `ObservationEpoch` builds, so the module-private constructor builds the
+            // inferred proofs here; the mints themselves are tested below.
             ProofSource::Epoch | ProofSource::Git | ProofSource::ObjectList => {
                 AbsenceProof::new(root.clone(), source, observation, epoch, covers)
             }
@@ -585,6 +657,98 @@ mod tests {
             ProofSource::from(AcceptedSource::Operator),
             ProofSource::Operator
         );
+    }
+
+    /// The pass's capture for the primary root: observation 1, binding epoch 0, as the Kotlin tests stamp.
+    fn stamps() -> PassStamps {
+        PassStamps::for_tests(
+            HashMap::from([(RootName::PRIMARY, ObservationId::new(1))]),
+            HashMap::from([(RootName::PRIMARY, BindingEpoch::new(0))]),
+        )
+    }
+
+    fn manifest(epoch: i64) -> ObjectManifest {
+        ObjectManifest {
+            binding: RootBinding::new("s3://bucket/prefix"),
+            listed: HashSet::new(),
+            rows_at_start: IndexSet::new(),
+            binding_epoch: BindingEpoch::new(epoch),
+        }
+    }
+
+    fn gone(ids: &[PageId]) -> IndexSet<BindingRef> {
+        ids.iter()
+            .map(|&id| BindingRef {
+                path: TreePath::require(&format!("{}.md", id.value())).unwrap(),
+                id,
+            })
+            .collect()
+    }
+
+    // Kotlin passes EPOCH; the EPOCH mint takes an `EpochConfirmation`, which is never empty, so the empty-covers
+    // refusal is asked of the two mints that take covers.
+    #[test]
+    fn inferred_rejects_empty_covers() {
+        assert_eq!(
+            AbsenceProof::object_list(&stamps(), RootName::PRIMARY, &manifest(0), IndexSet::new()),
+            Err(AbsenceProofError::EmptyCovers)
+        );
+        assert_eq!(
+            AbsenceProof::git(&stamps(), RootName::PRIMARY, IndexSet::new()),
+            Err(AbsenceProofError::EmptyCovers)
+        );
+    }
+
+    // Not in the Kotlin suite. Each inferred mint fixes its own source, and takes its stamps where the absence pass
+    // takes them (IndexBuilder.kt:374-379, :453-459): OBJECT_LIST the pass's observation token and the manifest's
+    // binding epoch, GIT both of the pass's stamps. The covers keep their order.
+    #[test]
+    fn each_inferred_mint_fixes_its_source_and_takes_its_stamps_from_the_pass() {
+        let stamps = PassStamps::for_tests(
+            HashMap::from([(RootName::PRIMARY, ObservationId::new(7))]),
+            HashMap::from([(RootName::PRIMARY, BindingEpoch::new(3))]),
+        );
+        let covers = gone(&[id(Y), id(X)]);
+        let listed =
+            AbsenceProof::object_list(&stamps, RootName::PRIMARY, &manifest(11), covers.clone())
+                .unwrap();
+        assert_eq!(
+            (
+                listed.source(),
+                listed.observation_id(),
+                listed.binding_epoch()
+            ),
+            (
+                ProofSource::ObjectList,
+                ObservationId::new(7),
+                BindingEpoch::new(11)
+            )
+        );
+        let git = AbsenceProof::git(&stamps, RootName::PRIMARY, covers.clone()).unwrap();
+        assert_eq!(
+            (git.source(), git.observation_id(), git.binding_epoch()),
+            (
+                ProofSource::Git,
+                ObservationId::new(7),
+                BindingEpoch::new(3)
+            )
+        );
+        for proof in [&listed, &git] {
+            assert!(proof.source().inferred());
+            assert_eq!(proof.root(), &RootName::PRIMARY);
+            assert_eq!(
+                proof.covers().iter().collect::<Vec<_>>(),
+                covers.iter().collect::<Vec<_>>()
+            );
+        }
+    }
+
+    // Not in the Kotlin suite. Kotlin's `getValue` on a root the pass did not stamp throws NoSuchElementException with
+    // this message; the pass never asks for one.
+    #[test]
+    #[should_panic(expected = "Key extra is missing in the map.")]
+    fn a_mint_for_a_root_the_pass_did_not_stamp_is_a_broken_pass() {
+        let _ = AbsenceProof::git(&stamps(), extra(), gone(&[id(X)]));
     }
 
     #[test]
