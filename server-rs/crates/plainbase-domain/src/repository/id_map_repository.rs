@@ -416,8 +416,8 @@ mod tests {
         assert!(!Supersession::none().may_displace(&binding(gone(), page(), true)));
     }
 
-    // Rust-only: the `may_displace` half of BindingVisibilityTest's "an ineligible incumbent remains an identity owner
-    // but is not supersedable", whose `isLive` half waits for `BindingVisibility`. The control shows the eligibility arm
+    // Rust-only: a control for BindingVisibilityTest's "an ineligible incumbent remains an identity owner but is not
+    // supersedable", which is ported whole in `service/binding_visibility.rs`. The control shows the eligibility arm
     // is what refuses a witnessed incumbent.
     #[test]
     fn an_ineligible_witnessed_incumbent_is_not_supersedable() {

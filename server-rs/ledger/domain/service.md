@@ -583,3 +583,20 @@ failure switch and a call counter):
 | IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | Lists the Kotlin source files of the service package by reading their text. `PageIdentityService.kt` appears only as a name in the expected set |
 | IndexCollaboratorAuthorityTest.kt | service non-class declaration inventory | not applicable | Reads the Kotlin source text for top-level declarations. The expected `requireDistinctIds` entry is a source inventory, not behavior; the Rust tests above cover the function |
 | IndexCollaboratorAuthorityTest.kt | dependency public authority exposure | not applicable | JVM reflection over the class's public surface. Checks Kotlin class shape, not behavior |
+
+## BindingVisibility
+
+The `BindingVisibilityTest.kt` rows are in `repository.md` (`### Supersession gate`) and point at `binding_visibility::tests`.
+The pass-level tests below are not in the earlier sections. Each one's outcome is decided by one arm of `BindingVisibility`
+(named in its reason), so it is deferred with the pass that owns it. Matched by test name and by the arm the test
+names, not by tracing the pass; the pass rows above already cover the other tests that route through this file.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| AdoptionPassTest.kt | two files swapping ids: adopt reassigns the claimant and does not resolve an id its own bind will refuse | deferred | Needs `AdoptionPass`, not ported. The gate answer it depends on is `is_owner`'s different-id row (`binding_visibility::tests::is_owner_a_witnessed_file_carrying_a_different_id_is_re_identification_the_incumbent_still_owns_the_old_id`, ported) |
+| AdoptionPassTest.kt | a visible duplicate cannot displace a hidden materialized incumbent and reinclude restores it | deferred | Needs `AdoptionPass`, not ported. The gate answer it depends on is the ineligible arm of `is_live` (`binding_visibility::tests::an_ineligible_incumbent_remains_an_identity_owner_but_is_not_supersedable`, ported) |
+| AdoptionPassTest.kt | a configured root this pass has no source for is untouched - the claimant keeps its own id, no contest | deferred | Needs `AdoptionPass`, not ported. The gate answer it depends on is the unscanned-root arm of `is_live` (`binding_visibility::tests::unscanned_but_registered_root_always_an_untouchable_live_owner`, ported) |
+| AdoptionPassTest.kt | PREVIEW over a same-id page in a sourceless root persists NOTHING - no bind, no row, no issue | deferred | Needs `AdoptionPass`, not ported. The gate answer it depends on is the unscanned-root arm of `is_live` (`binding_visibility::tests::unscanned_but_registered_root_always_an_untouchable_live_owner`, ported) |
+| AdoptionPassTest.kt | a binding under an UNREGISTERED root coexists with the live main claim - no supersede, no issue (detached, D2) | deferred | Needs `AdoptionPass`, not ported. The gate answer it depends on is the detached arm of `is_live` (`binding_visibility::tests::unregistered_root_detached_not_an_owner_at_all_d2_the_boot_warn_is_its_visibility`, ported) |
+| IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | `EXPECTED_SERVICE_PATHS` also names `BindingVisibility.kt` (:4412). Checks the Kotlin source tree, not behavior |
+| IndexCollaboratorAuthorityTest.kt | service-declaration inventory | not applicable | `EXPECTED_SERVICE_DECLARATIONS` also names the `BindingVisibility` object (:4508). Checks the Kotlin source tree, not behavior |

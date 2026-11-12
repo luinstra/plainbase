@@ -251,9 +251,9 @@ Kotlin tests for the types declared in `IdMapRepository.kt` (`IdMapRepository`, 
 `confirmUnchangedBindings`, `rootsHoldingId`, `retiredRootsHoldingId`, `retiredAt`, `bindingInRoot`,
 `retiredUnboundIds`, `isRetiredUnbound`, `retiredBindings`, `markMaterialized`).
 
-Only `BindingVisibilityTest` exercises this file without the store: its `Supersession.mayDisplace` rows are ported. Its
-`isLive` and `isOwner` rows need `BindingVisibility` (`service/binding_visibility.rs`, not ported), including two rows
-that also assert `mayDisplace`; those are deferred whole rather than ported in half. Every other test below asserts a
+Only `BindingVisibilityTest` exercises this file without the store: its `Supersession.mayDisplace` rows are ported here,
+and its `isLive` and `isOwner` rows are ported in `service/binding_visibility.rs` (see the Supersession gate section
+below), including the two rows that also assert `mayDisplace`, which are ported whole. Every other test below asserts a
 port contract through `SqlDelightIdMapRepository`, so it is deferred to the store crate.
 
 Already recorded elsewhere, not repeated here: the `SqlDelightIdMapRepositoryTest` row "a real accepted proof retires the
@@ -268,9 +268,9 @@ NULL-distinct-in-UNIQUE trap)", "other_root is the sentinel for EVERY surviving 
 before stale proof apply, with a positive reap control" (earlier in this file).
 
 The Rust file also carries two Rust-only tests with no Kotlin counterpart:
-`id_map_repository::tests::an_ineligible_witnessed_incumbent_is_not_supersedable` (the `mayDisplace` half of the deferred
+`id_map_repository::tests::an_ineligible_witnessed_incumbent_is_not_supersedable` (the `mayDisplace` control for
 "an ineligible incumbent remains an identity owner but is not supersedable", with a control showing the eligibility arm
-is what refuses) and `id_map_repository::tests::the_port_is_object_safe`.
+is what refuses; the row is ported whole in `binding_visibility`) and `id_map_repository::tests::the_port_is_object_safe`.
 
 ### Supersession gate (BindingVisibilityTest)
 
@@ -283,17 +283,17 @@ is what refuses) and `id_map_repository::tests::the_port_is_object_safe`.
 | domain/service/BindingVisibilityTest.kt | ...unless a PROOF covers it: an absence proof is authority, and it is the only other thing that is | `id_map_repository::tests::unless_a_proof_covers_it_an_absence_proof_is_authority_and_it_is_the_only_other_thing_that_is` | ported |
 | domain/service/BindingVisibilityTest.kt | a DETACHED root's binding is sweepable - the operator already made the claim by removing the root (D2) | `id_map_repository::tests::a_detached_roots_binding_is_sweepable_the_operator_already_made_the_claim_by_removing_the_root_d2` | ported |
 | domain/service/BindingVisibilityTest.kt | Supersession.NONE displaces nothing at all - an unstated authority is no authority | `id_map_repository::tests::supersession_none_displaces_nothing_at_all_an_unstated_authority_is_no_authority` | ported; `Supersession.NONE` is `Supersession::none()` |
-| domain/service/BindingVisibilityTest.kt | witnessed page: a live owner | deferred | Needs `BindingVisibility::is_live` (service/binding_visibility.rs, not ported); returns at the witnessed arm before the gate |
-| domain/service/BindingVisibilityTest.kt | scanned root, MATERIALIZED page not found: the accepted move residue - not an owner, the id travels | deferred | Needs `BindingVisibility::is_live`; its answer is `!may_displace` |
-| domain/service/BindingVisibilityTest.kt | scanned root, UNMATERIALIZED page not found: an untouchable owner - that row is the ONLY record of its id | deferred | Needs `BindingVisibility::is_live`; its answer is `!may_displace` |
-| domain/service/BindingVisibilityTest.kt | unscanned-but-registered root: always an untouchable live owner | deferred | Needs `BindingVisibility::is_live` |
-| domain/service/BindingVisibilityTest.kt | unregistered root: detached, not an owner at all (D2 - the boot WARN is its visibility) | deferred | Needs `BindingVisibility::is_live` |
-| domain/service/BindingVisibilityTest.kt | an EMPTY registry detaches nothing: 'I do not know' is never a licence, on either side | deferred | Needs `BindingVisibility::is_live`. Its `mayDisplace` assertion uses the same input as the ported `Supersession.NONE` row's second assertion |
-| domain/service/BindingVisibilityTest.kt | an ineligible incumbent remains an identity owner but is not supersedable | deferred | Needs `BindingVisibility::is_live`. Its `mayDisplace` half is the Rust-only `an_ineligible_witnessed_incumbent_is_not_supersedable` |
-| domain/service/BindingVisibilityTest.kt | isOwner: a witnessed file carrying the SAME id is the page witnessing itself - still the owner | deferred | Needs `BindingVisibility::is_owner` |
-| domain/service/BindingVisibilityTest.kt | isOwner: a witnessed file carrying a DIFFERENT id is re-identification - the incumbent still owns the old id | deferred | Needs `BindingVisibility::is_owner` |
-| domain/service/BindingVisibilityTest.kt | isOwner: a witnessed file carrying NO id is reuse only when the binding was MATERIALIZED | deferred | Needs `BindingVisibility::is_owner` |
-| domain/service/BindingVisibilityTest.kt | isOwner: an UNWITNESSED owner short-circuits to the D16 rule, unchanged by the gate | deferred | Needs `BindingVisibility::is_owner`; its answer is `!may_displace` |
+| domain/service/BindingVisibilityTest.kt | witnessed page: a live owner | `binding_visibility::tests::witnessed_page_a_live_owner` | ported |
+| domain/service/BindingVisibilityTest.kt | scanned root, MATERIALIZED page not found: the accepted move residue - not an owner, the id travels | `binding_visibility::tests::scanned_root_materialized_page_not_found_the_accepted_move_residue_not_an_owner_the_id_travels` | ported |
+| domain/service/BindingVisibilityTest.kt | scanned root, UNMATERIALIZED page not found: an untouchable owner - that row is the ONLY record of its id | `binding_visibility::tests::scanned_root_unmaterialized_page_not_found_an_untouchable_owner_that_row_is_the_only_record_of_its_id` | ported |
+| domain/service/BindingVisibilityTest.kt | unscanned-but-registered root: always an untouchable live owner | `binding_visibility::tests::unscanned_but_registered_root_always_an_untouchable_live_owner` | ported |
+| domain/service/BindingVisibilityTest.kt | unregistered root: detached, not an owner at all (D2 - the boot WARN is its visibility) | `binding_visibility::tests::unregistered_root_detached_not_an_owner_at_all_d2_the_boot_warn_is_its_visibility` | ported |
+| domain/service/BindingVisibilityTest.kt | an EMPTY registry detaches nothing: 'I do not know' is never a licence, on either side | `binding_visibility::tests::an_empty_registry_detaches_nothing_i_do_not_know_is_never_a_licence_on_either_side` | ported, both halves: `is_live` and the `may_displace` assertion on the same input |
+| domain/service/BindingVisibilityTest.kt | an ineligible incumbent remains an identity owner but is not supersedable | `binding_visibility::tests::an_ineligible_incumbent_remains_an_identity_owner_but_is_not_supersedable` | ported, both halves: `is_live` and `may_displace`. `id_map_repository::tests::an_ineligible_witnessed_incumbent_is_not_supersedable` is a Rust-only control |
+| domain/service/BindingVisibilityTest.kt | isOwner: a witnessed file carrying the SAME id is the page witnessing itself - still the owner | `binding_visibility::tests::is_owner_a_witnessed_file_carrying_the_same_id_is_the_page_witnessing_itself_still_the_owner` | ported |
+| domain/service/BindingVisibilityTest.kt | isOwner: a witnessed file carrying a DIFFERENT id is re-identification - the incumbent still owns the old id | `binding_visibility::tests::is_owner_a_witnessed_file_carrying_a_different_id_is_re_identification_the_incumbent_still_owns_the_old_id` | ported |
+| domain/service/BindingVisibilityTest.kt | isOwner: a witnessed file carrying NO id is reuse only when the binding was MATERIALIZED | `binding_visibility::tests::is_owner_a_witnessed_file_carrying_no_id_is_reuse_only_when_the_binding_was_materialized` | ported |
+| domain/service/BindingVisibilityTest.kt | isOwner: an UNWITNESSED owner short-circuits to the D16 rule, unchanged by the gate | `binding_visibility::tests::is_owner_an_unwitnessed_owner_short_circuits_to_the_d16_rule_unchanged_by_the_gate` | ported |
 
 ### Adapter tests (the store crate's real-SQLite suite)
 
