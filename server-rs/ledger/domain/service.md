@@ -214,15 +214,15 @@ Test names are verbatim, except that an em dash in a Kotlin name is written as a
 | IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | `EXPECTED_SERVICE_PATHS` also names `AgentDirectCommitDecision.kt` (:4410) and `DiscussionSyncState.kt` (:4416). Checks the Kotlin source tree, not behavior |
 | IndexCollaboratorAuthorityTest.kt | service-declaration inventory | not applicable | `EXPECTED_SERVICE_DECLARATIONS` also names `AgentWriteDecision`, its two subtypes, `CommitGlob` and its companion (:4499-4501), and `RootSync`, its two subtypes and `DiscussionSyncState` (:4536-4537). Checks the Kotlin source tree, not behavior |
 | IndexCollaboratorAuthorityTest.kt | service non-class declaration inventory | not applicable | `EXPECTED_SERVICE_NON_CLASS_DECLARATIONS` also names `fun agentWriteDecision` (:4463). Checks the Kotlin source tree, not behavior |
-| domain/service/DiscussionUnsyncedTest.kt | an unsynced page discussion count is refused before reading marker files | deferred | asserts `isUnsynced` stays true after `SyncedDiscussionIndex.pageDiscussionCount` refuses. Needs `SyncedDiscussionIndex`, `JdbcDiscussionRows` and `LocalDiscussionStore`, not ported |
-| domain/service/DiscussionUnsyncedTest.kt | a direct publish of a failed read throws without publish failed | deferred | asserts `isUnsynced` is false after a failed `publish`. Needs `SyncedDiscussionIndex` and the discussion DB |
-| domain/service/DiscussionUnsyncedTest.kt | a page count database failure enters unsynced and surfaces as a discussion read failure | deferred | asserts `isUnsynced` turns true. Needs `SyncedDiscussionIndex`, the discussion DB and `DbFaults` |
-| domain/service/DiscussionUnsyncedTest.kt | a non scope root is refused by the discussion index | deferred | asserts the message `not a discussion root: archive`, which is `DiscussionSyncState`'s, raised through `SyncedDiscussionIndex.publish`, and that no row was written. Needs `SyncedDiscussionIndex` and the discussion DB. The message half is `discussion_sync_state::tests::a_root_outside_the_scope_is_refused_by_every_call` |
+| domain/service/DiscussionUnsyncedTest.kt | an unsynced page discussion count is refused before reading marker files | deferred | asserts `isUnsynced` stays true after `SyncedDiscussionIndex.pageDiscussionCount` refuses. `SyncedDiscussionIndex` is ported; the fixture needs `JdbcDiscussionRows` (`plainbase-store`) and `LocalDiscussionStore` (`plainbase-fs`), T2. See the `DiscussionFullReads and SyncedDiscussionIndex` section |
+| domain/service/DiscussionUnsyncedTest.kt | a direct publish of a failed read throws without publish failed | deferred | asserts `isUnsynced` is false after a failed `publish`. `SyncedDiscussionIndex` is ported; the fixture needs `DiscussionDb`, `JdbcDiscussionRows` (`plainbase-store`) and `LocalDiscussionStore` (`plainbase-fs`), T2 |
+| domain/service/DiscussionUnsyncedTest.kt | a page count database failure enters unsynced and surfaces as a discussion read failure | deferred | asserts `isUnsynced` turns true. `SyncedDiscussionIndex` is ported; needs `JdbcDiscussionRows` (`plainbase-store`), `LocalDiscussionStore` (`plainbase-fs`) and the test harness `DbFaults` (T2) |
+| domain/service/DiscussionUnsyncedTest.kt | a non scope root is refused by the discussion index | deferred | asserts the message `not a discussion root: archive`, which is `DiscussionSyncState`'s, raised through `SyncedDiscussionIndex.publish`, and that no row was written. `SyncedDiscussionIndex` is ported; the fixture needs `JdbcDiscussionRows` (`plainbase-store`) and `LocalDiscussionStore` (`plainbase-fs`), T2. The message half is `discussion_sync_state::tests::a_root_outside_the_scope_is_refused_by_every_call` |
 | domain/service/DiscussionUnsyncedTest.kt | an unreadable database serves facts and lists from the files | deferred | asserts `isUnsynced` turns true. Needs `DiscussionReads`, the discussion DB and `DbFaults` |
 | domain/service/DiscussionUnsyncedTest.kt | a comment write failure during running recovery keeps the root unsynced | deferred | asserts `isUnsynced` across a recovery. Needs `DiscussionReparseExecutor` and `DiscussionWorld` |
 | domain/service/DiscussionUnsyncedTest.kt | enters during a pending timer start one recovery | deferred | two `enter` calls run the attached callback twice and the executor schedules once; asserts `isUnsynced` is false after recovery. Needs `DiscussionReparseExecutor` and `DiscussionWorld`. The callback-on-every-enter half is `discussion_sync_state::tests::enter_runs_the_callback_after_publishing_and_outside_every_lock` |
 | domain/service/DiscussionUnsyncedTest.kt | a successful apply resets the recovery backoff | deferred | asserts `isUnsynced` stays true. Needs `DiscussionReparseExecutor` and `DiscussionWorld` |
-| domain/service/DiscussionWriterTest.kt | a post-write publish failure turns the root unsynced once | deferred | asserts `current` is `Unsynced` at generation 1. Needs `DiscussionWriter`, `SyncedDiscussionIndex` and `DbFaults` |
+| domain/service/DiscussionWriterTest.kt | a post-write publish failure turns the root unsynced once | deferred | asserts `current` is `Unsynced` at generation 1. `SyncedDiscussionIndex` is ported; needs `DiscussionWriter` and the test harness `DbFaults` (T2) |
 | domain/service/DiscussionWriterTest.kt | an interrupted post-write publish keeps the committed result and interrupt flag | deferred | asserts `current` is `Unsynced` at generation 1. Needs `DiscussionWriter` and thread interruption, which Rust does not have |
 | domain/service/AnchorPrecomputeTest.kt | cancelled marker permit clears running work without scheduling a retry | deferred | asserts `isUnsynced` is false. Needs `AnchorPrecompute` |
 | domain/service/AnchorPrecomputeTest.kt | a discussions db match cache write unsyncs its root | deferred | asserts `isUnsynced` turns true. Needs `AnchorPrecompute` and `DbFaults` |
@@ -443,8 +443,8 @@ carries no default for `hasRetiredCandidate` in Rust; every constructor passes i
 | frameworks/ktor/MarkdownRouteTest.kt | a permalink loser maps a second-read ambiguity to permalink 300 links | deferred | Needs the permalink route, not ported. Stubs a thrown `AmbiguousPageId` and asserts the 300 answer |
 | nativeTest/frameworks/cli/ForceRetireCommandNativeTest.kt | force-retire un-wedges the id - a fresh resolver over the same file reads it as gone | deferred | Needs `ForceRetire` and the id map in the native image, not ported. Asserts `IdResolution.None` from the resolver |
 | nativeTest/frameworks/sqldelight/DualRootIdentitySurvivalTest.kt | a cross-root duplicate id survives displacement and reclaim in-image | deferred | Needs `PageRootResolver` and the id map in the native image, not ported. Asserts `IdResolution.Ambiguous` |
-| domain/service/DiscussionUnsyncedTest.kt | an unsynced page discussion count is refused before reading marker files | deferred | Needs `SyncedDiscussionIndex` and the discussion store, not ported. Asserts a thrown `DiscussionReadFailed` |
-| domain/service/DiscussionUnsyncedTest.kt | a page count database failure enters unsynced and surfaces as a discussion read failure | deferred | Needs `SyncedDiscussionIndex` and the discussion store, not ported. Asserts a thrown `DiscussionReadFailed` |
+| domain/service/DiscussionUnsyncedTest.kt | an unsynced page discussion count is refused before reading marker files | deferred | `SyncedDiscussionIndex` is ported; needs `JdbcDiscussionRows` (`plainbase-store`) and `LocalDiscussionStore` (`plainbase-fs`), T2. Asserts a thrown `DiscussionReadFailed` |
+| domain/service/DiscussionUnsyncedTest.kt | a page count database failure enters unsynced and surfaces as a discussion read failure | deferred | `SyncedDiscussionIndex` is ported; needs `JdbcDiscussionRows` (`plainbase-store`), `LocalDiscussionStore` (`plainbase-fs`) and the test harness `DbFaults` (T2). Asserts a thrown `DiscussionReadFailed` |
 | domain/service/DiscussionUnsyncedTest.kt | a failed detail read throws | deferred | Needs `DiscussionReads`, not ported. Asserts a thrown `DiscussionReadFailed` |
 | domain/service/DiscussionUnsyncedTest.kt | a failed or partial visit is never served | deferred | Needs `DiscussionReads`, not ported. Asserts a thrown `DiscussionReadFailed` |
 | domain/service/DiscussionUnsyncedTest.kt | a symlinked marker is rejected during a page listing | deferred | Needs `DiscussionReads`, not ported. Asserts a thrown `DiscussionReadFailed` |
@@ -1371,3 +1371,77 @@ Left out (fixture use; not rows):
 - Literal identities that are not `synthetic_email` output: `GitForegroundSettingsTest.kt:262`, `:265` (`test@plainbase.local`
   environment), `WritePipelineTest.kt:411-412` (`CommitIdentity` arguments), `GitAbsenceOracleNativeTest.kt:206` (a
   `CommitIdentity` constant).
+
+## DiscussionFullReads and SyncedDiscussionIndex
+
+`discussion_full_reads.rs` and `synced_discussion_index.rs`. Found by `rg` over both test trees for
+`DiscussionFullReads`, `SyncedDiscussionIndex`, `withFullRead`, `withNarrowed`, `withPermit` and `fullReads`, then each
+use read. Homes: `DiscussionDb`, `JdbcDiscussionRows` and `DiscussionBoot` are main code in `frameworks/discussion`
+(`plainbase-store`); `LocalDiscussionStore` is `frameworks/filesystem` (`plainbase-fs`); `DbFaults` and `DiscussionWorld`
+are test harnesses under `server/src/test/kotlin/com/plainbase/frameworks/discussion/`, whose Rust home is the T2
+testkit (round6-plan section 5); the Koin module becomes the composition root in `plainbase-cli`. Thread interruption is
+D5.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| domain/service/DiscussionFullReadsTest.kt | full reads never overlap | `discussion_full_reads::tests::full_reads_never_overlap` | ported: root `docs`, the same id, 2 threads, 5 s waits, peak 1 |
+| domain/service/DiscussionFullReadsTest.kt | narrowed reads never exceed eight | `discussion_full_reads::tests::narrowed_reads_never_exceed_eight` | ported: 10 threads, 5 s waits, the 200 ms negative wait, peak 8 read before release |
+| domain/service/DiscussionUnsyncedTest.kt | an unsynced page discussion count is refused before reading marker files | deferred | `withDiscussionIndexFixture` needs `LocalDiscussionStore` (`plainbase-fs`) and `DiscussionDb` and `JdbcDiscussionRows` (`plainbase-store`), T2. Its assertions over port fakes (reason `unsynced`, no store read, no `pageCount`, still unsynced) are `synced_discussion_index::tests::an_unsynced_count_is_refused_before_any_row_or_store_call`; the `.plainbase/discussions` check needs the real store |
+| domain/service/DiscussionUnsyncedTest.kt | a direct publish of a failed read throws without publish failed | deferred | same fixture, T2. The fake half (an error, no `apply`, still synced) is `synced_discussion_index::tests::a_failed_read_is_an_error_with_its_cause_and_publishes_nothing`; the empty `row` read needs `JdbcDiscussionRows` |
+| domain/service/DiscussionUnsyncedTest.kt | a page count database failure enters unsynced and surfaces as a discussion read failure | deferred | needs `JdbcDiscussionRows` (`plainbase-store`), `LocalDiscussionStore` (`plainbase-fs`) and the test harness `DbFaults` (T2). The fake half (root, unsynced) is `synced_discussion_index::tests::a_page_count_failure_enters_unsynced_with_its_text_and_keeps_the_cause` |
+| domain/service/DiscussionUnsyncedTest.kt | a non scope root is refused by the discussion index | deferred | same fixture, T2. Kotlin asserts an `IllegalArgumentException`; the fake half asserts `RootStoreError::Other` holding `DiscussionSyncStateError` with the same message, and no write: `synced_discussion_index::tests::a_root_outside_the_scope_is_refused_by_publish_before_the_write` |
+| domain/service/DiscussionUnsyncedTest.kt | publishing reads under the writer lock | deferred | asserts `DiscussionDb.writeLock.isHeldByCurrentThread` (`plainbase-store`), T2. The fake half is `synced_discussion_index::tests::publish_reads_after_the_stamp_under_the_write_lock_and_the_full_read_permit` |
+| domain/service/DiscussionUnsyncedTest.kt | publishing reads the files once | deferred | `writeReadableDiscussion` writes through `LocalDiscussionStore` (`plainbase-fs`), T2. The fake half, over an absent read instead of a readable discussion, is `synced_discussion_index::tests::publish_calls_the_read_once_and_drops_the_match_when_the_marker_changed` |
+| domain/service/DiscussionWriterTest.kt | a post-write publish failure turns the root unsynced once | deferred | needs `DiscussionWriter` (not ported), its fixture's `LocalDiscussionStore` (`plainbase-fs`) and `DiscussionDb` (`plainbase-store`), and the test harness `DbFaults` (T2). The `publishFailed` half is `synced_discussion_index::tests::publish_failed_stores_the_text_of_the_publish_failure` |
+| domain/service/DiscussionWriterTest.kt | an interrupted post-write publish keeps the committed result and interrupt flag | deferred | thread interruption (D5), plus `DiscussionWriter` and the fixture above |
+| frameworks/discussion/DiscussionReadPermitLifetimeTest.kt | a detail read waits while the reparser holds raw entries through its final stamp | deferred | needs `DiscussionReparser` and `DiscussionReads` (not ported) and `DiscussionWorld` (T2). The full-permit exclusion half is `discussion_full_reads::tests::full_reads_never_overlap` |
+| frameworks/discussion/DiscussionReadPermitLifetimeTest.kt | a ninth narrowed facts read waits until a raw marker is consumed | deferred | needs `DiscussionReads` (not ported) and `DiscussionWorld` (T2). The eight-permit half is `discussion_full_reads::tests::narrowed_reads_never_exceed_eight` |
+| frameworks/discussion/DiscussionCancellationTest.kt | interrupted full reads stop detail and nested root listing without a failed summary | deferred | interrupts a thread blocked in the full permit's `acquire` (DiscussionFullReads.kt:21), D5; also needs `DiscussionReads` and `DiscussionWorld` (T2) |
+| frameworks/discussion/DiscussionCancellationTest.kt | interrupted narrowed reads stop facts and the marker inside a page visit | deferred | interrupts the narrowed `acquire`, D5; also needs `DiscussionReads` and `DiscussionWorld` (T2) |
+| frameworks/discussion/DiscussionCancellationTest.kt | interrupted JDBC reader acquisition stops indexed queries before file fallback | deferred | drives the `pageDiscussionCount` interruption arm (SyncedDiscussionIndex.kt:35-37), D5; also needs `DiscussionDb`'s reader pool (`plainbase-store`), `DiscussionReads` and `DiscussionWorld` (T2) |
+| frameworks/discussion/DiscussionCancellationTest.kt | interrupted anchor marker permit stops before cache work | deferred | interrupts the narrowed `acquire`, D5; also needs `AnchorMatches` (not ported) and `DiscussionWorld` (T2) |
+| domain/service/AnchorPrecomputeTest.kt | cancelled marker permit clears running work without scheduling a retry | deferred | interrupts `AnchorPrecompute` blocked in the narrowed `acquire`, D5; also needs `AnchorPrecompute` (not ported) and its world (IndexHarness, T1, and the discussion adapters, T2) |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a re-parse racing a comment write never outlives the write | deferred | its 100 ms negative wait asserts that the writer's `publish` blocks while the reparser holds the row write lock and the full permit (SyncedDiscussionIndex.kt:22-24), and the final row count of 2 is that `publish` running after the reparse. Needs `DiscussionWriter`, `DiscussionReparser`, `DiscussionReparseExecutor` (not ported) and `DiscussionWorld` (T2). The lock half is `synced_discussion_index::tests::publish_reads_after_the_stamp_under_the_write_lock_and_the_full_read_permit` |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | a re-parse during a refused commit is corrected by the concurrent write | deferred | the applied counts `[2, 1]` and the final row count of 1 are the writer's `publish` applying the undone discussion after the reparse, with the match dropped because the commit was refused. Needs `DiscussionWriter`, `DiscussionReparseExecutor` (not ported) and `DiscussionWorld` (T2) |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | closing a blocked reparse cancels it without changing the healthy row | deferred | `close` interrupts a reparse blocked in the full permit's `acquire`, D5; also needs `DiscussionReparser`, `DiscussionReparseExecutor` (not ported), `ExecutorAlarm` (`plainbase-lifecycle`) and `DiscussionWorld` (T2) |
+| frameworks/koin/DiscussionModuleTest.kt | the discussion index single is the synced index | deferred | asserts the Koin binding of `DiscussionIndex` to `SyncedDiscussionIndex`. Needs the composition root (`plainbase-cli`) |
+| frameworks/koin/DiscussionModuleTest.kt | the boot and index share the full read limiter | deferred | asserts `DiscussionBoot.fullReads`, `SyncedDiscussionIndex.fullReads` and the `DiscussionFullReads` single are one instance; in Rust `Arc::ptr_eq` over `SyncedDiscussionIndex::full_reads()`. Needs the composition root (`plainbase-cli`) and `DiscussionBoot` (`plainbase-store`) |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | `EXPECTED_SERVICE_PATHS` also names `DiscussionFullReads.kt` and `SyncedDiscussionIndex.kt` (:4413, :4425). Checks the Kotlin source tree, not behavior |
+| domain/service/IndexCollaboratorAuthorityTest.kt | service-declaration inventory | not applicable | `EXPECTED_SERVICE_DECLARATIONS` also names `DiscussionFullReads` and `SyncedDiscussionIndex` (:4515, :4538). Checks the Kotlin source tree, not behavior |
+
+Left out, read and judged to use these types only as fixtures for another subject: `publish` as setup in
+`DiscussionAnchorMatchesTest.kt`, `IndexBuilderReindexTargetedTest.kt`, `DiscussionUnsyncedTest.kt` ("facts return the
+same digests synced and unsynced", "a synced symlink row retains known presence while file fallback cannot establish
+it") and `DiscussionBootTest.kt`; a `DiscussionFullReads` handed to `DiscussionReads`, `AnchorMatches`,
+`AnchorPrecompute` or `DiscussionReparser` in `DiscussionUnsyncedTest.kt`, `DiscussionReadsTest.kt`,
+`DiscussionWireGoldenTest.kt`, `DiscussionHeapProbeTest.kt`, `DiscussionPageSupplierCacheTest.kt`,
+`GuardedDiscussionFacadeTest.kt`, `DiscussionRoutesTest.kt`, `AnchorPrecomputeTest.kt` and the rest of
+`DiscussionReparseInterleavingTest.kt`; the harnesses `DiscussionWorld.kt`, `McpDiscussionFixture.kt` and the native
+`DiscussionConfigRestartNativeTest.kt`, whose row is in the DiscussionSyncState rows above. `fullReads` in
+`DiscussionUnsyncedTest.kt:609`, `DiscussionReadsTest.kt:164` and `DiscussionReparseInterleavingTest.kt:288`, `:798`,
+`:951`, `:1076` and `:1118` is a local counter of store reads, not this type.
+
+Rust-only tests in this section (no Kotlin counterpart, or the fake-port half of a deferred row above). Each, and both
+ported tests, was seen to fail at least once under a mutation of the line it guards (the two ported tests when the permit
+was dropped at once):
+
+- `discussion_full_reads::tests::waiting_readers_take_the_permit_in_arrival_order`: the fairness of `Semaphore(1, true)`.
+  Red in two runs of an unfair mutation (any waiter takes a free permit); an unfair wake-up order is up to the OS, so
+  that red is probable, not certain
+- `discussion_full_reads::tests::a_permit_comes_back_after_an_err_and_after_a_panic`: Kotlin's `finally` release
+- `discussion_full_reads::tests::a_failed_full_read_returns_the_store_failure_without_running_the_block`
+- `synced_discussion_index::tests::an_unsynced_count_is_refused_before_any_row_or_store_call`
+- `synced_discussion_index::tests::a_synced_count_answers_from_the_rows`
+- `synced_discussion_index::tests::a_page_count_failure_enters_unsynced_with_its_text_and_keeps_the_cause`
+- `synced_discussion_index::tests::a_root_outside_the_scope_panics_the_page_count`: the `is_unsynced` refusal panics with
+  Kotlin's message
+- `synced_discussion_index::tests::a_failed_read_is_an_error_with_its_cause_and_publishes_nothing`
+- `synced_discussion_index::tests::a_root_outside_the_scope_is_refused_by_publish_before_the_write`
+- `synced_discussion_index::tests::publish_reads_after_the_stamp_under_the_write_lock_and_the_full_read_permit`
+- `synced_discussion_index::tests::publish_calls_the_read_once_and_drops_the_match_when_the_marker_changed`
+- `synced_discussion_index::tests::a_store_failure_in_publish_keeps_its_variant_and_releases_the_permit`: a stamp
+  `Unavailable`, a read `Io` and a read `Unavailable` keep their variant
+- `synced_discussion_index::tests::a_rows_failure_in_publish_is_other_with_the_persistence_text_and_its_source`: an
+  `apply` failure and a failed lock call
+- `synced_discussion_index::tests::publish_failed_stores_the_text_of_the_publish_failure`: D3 rule 8
+- `synced_discussion_index::tests::publish_failed_swallows_a_scope_refusal_and_a_panicking_callback`
