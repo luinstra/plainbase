@@ -1,0 +1,6 @@
+text	'2'	true
+integer	2	true
+blob	X'32'	true
+real	2.0	false
+different	'02'	false
+missing	NULL	false
