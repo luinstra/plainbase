@@ -1,10 +1,12 @@
 //! Kotlin-compatible JSON tree reading and compact writing.
 
+use std::fmt;
+
 use indexmap::IndexMap;
 use plainbase_domain::kt;
 
 /// A JVM string, including unpaired surrogate units that request validation must refuse later.
-// hazard 1: Kotlin strings contain UTF-16 units; neither decoding nor writing replaces lone surrogates.
+// Neither decoding nor writing replaces lone UTF-16 surrogates.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct JsonText(pub Vec<u16>);
 
@@ -25,14 +27,191 @@ impl JsonText {
 }
 
 /// `Literal` preserves non-string source text, even when compact encoding normalizes it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Eq)]
 pub enum JsonTree {
     Null,
     String(JsonText),
     Literal(JsonText),
     Array(Vec<JsonTree>),
-    // hazard 3: replacing a duplicate key retains its original insertion position, like LinkedHashMap.
+    // Replacing a duplicate key retains its original insertion position.
     Object(IndexMap<JsonText, JsonTree>),
+}
+
+impl Clone for JsonTree {
+    fn clone(&self) -> Self {
+        let mut result = Self::Null;
+        let mut pending = vec![(self, &mut result)];
+        while let Some((source, target)) = pending.pop() {
+            *target = match source {
+                Self::Null => Self::Null,
+                Self::String(text) => Self::String(text.clone()),
+                Self::Literal(text) => Self::Literal(text.clone()),
+                Self::Array(values) => Self::Array(values.iter().map(|_| Self::Null).collect()),
+                Self::Object(values) => {
+                    Self::Object(values.keys().map(|key| (key.clone(), Self::Null)).collect())
+                }
+            };
+            match (source, target) {
+                (Self::Array(source), Self::Array(target)) => {
+                    pending.extend(source.iter().zip(target.iter_mut()));
+                }
+                (Self::Object(source), Self::Object(target)) => {
+                    pending.extend(source.values().zip(target.values_mut()));
+                }
+                _ => {}
+            }
+        }
+        result
+    }
+}
+
+impl PartialEq for JsonTree {
+    fn eq(&self, other: &Self) -> bool {
+        let mut pending = vec![(self, other)];
+        while let Some((left, right)) = pending.pop() {
+            match (left, right) {
+                (Self::Null, Self::Null) => {}
+                (Self::String(left), Self::String(right))
+                | (Self::Literal(left), Self::Literal(right))
+                    if left == right => {}
+                (Self::Array(left), Self::Array(right)) if left.len() == right.len() => {
+                    pending.extend(left.iter().zip(right));
+                }
+                (Self::Object(left), Self::Object(right)) if left.len() == right.len() => {
+                    // IndexMap equality ignores insertion order, unlike its debug output.
+                    for (key, left) in left {
+                        let Some(right) = right.get(key) else {
+                            return false;
+                        };
+                        pending.push((left, right));
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+}
+
+impl fmt::Debug for JsonTree {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        enum Part<'a> {
+            Tree(&'a JsonTree),
+            Text(&'a JsonText),
+            Units(&'a [u16]),
+            Unit(&'a u16),
+            Array(&'a [JsonTree]),
+            Object(&'a IndexMap<JsonText, JsonTree>),
+            Write(&'static str),
+            Indent,
+            Dedent,
+            Line,
+        }
+        let pretty = f.alternate();
+        let mut indent = 0_usize;
+        let mut pending = vec![Part::Tree(self)];
+        while let Some(part) = pending.pop() {
+            let (name, field) = match part {
+                Part::Tree(Self::Null) => {
+                    f.write_str("Null")?;
+                    continue;
+                }
+                Part::Tree(Self::String(text)) => ("String", Part::Text(text)),
+                Part::Tree(Self::Literal(text)) => ("Literal", Part::Text(text)),
+                Part::Tree(Self::Array(values)) => ("Array", Part::Array(values)),
+                Part::Tree(Self::Object(values)) => ("Object", Part::Object(values)),
+                Part::Text(text) => ("JsonText", Part::Units(&text.0)),
+                Part::Unit(unit) => {
+                    fmt::Debug::fmt(unit, f)?;
+                    continue;
+                }
+                Part::Write(text) => {
+                    f.write_str(text)?;
+                    continue;
+                }
+                Part::Indent | Part::Dedent | Part::Line => {
+                    if pretty {
+                        match part {
+                            Part::Indent => indent += 4,
+                            Part::Dedent => indent -= 4,
+                            _ => {}
+                        }
+                        f.write_str("\n")?;
+                        for _ in 0..indent {
+                            f.write_str(" ")?;
+                        }
+                    }
+                    continue;
+                }
+                Part::Array(values) => {
+                    f.write_str("[")?;
+                    pending.push(Part::Write("]"));
+                    if !values.is_empty() {
+                        pending.push(Part::Dedent);
+                        for (index, value) in values.iter().enumerate().rev() {
+                            if pretty || index + 1 < values.len() {
+                                pending.push(Part::Write(","));
+                            }
+                            pending.push(Part::Tree(value));
+                            if index != 0 {
+                                pending.push(if pretty { Part::Line } else { Part::Write(" ") });
+                            }
+                        }
+                        pending.push(Part::Indent);
+                    }
+                    continue;
+                }
+                Part::Units(values) => {
+                    f.write_str("[")?;
+                    pending.push(Part::Write("]"));
+                    if !values.is_empty() {
+                        pending.push(Part::Dedent);
+                        for (index, value) in values.iter().enumerate().rev() {
+                            if pretty || index + 1 < values.len() {
+                                pending.push(Part::Write(","));
+                            }
+                            pending.push(Part::Unit(value));
+                            if index != 0 {
+                                pending.push(if pretty { Part::Line } else { Part::Write(" ") });
+                            }
+                        }
+                        pending.push(Part::Indent);
+                    }
+                    continue;
+                }
+                Part::Object(values) => {
+                    f.write_str("{")?;
+                    pending.push(Part::Write("}"));
+                    if !values.is_empty() {
+                        pending.push(Part::Dedent);
+                        for (index, (key, value)) in values.iter().enumerate().rev() {
+                            if pretty || index + 1 < values.len() {
+                                pending.push(Part::Write(","));
+                            }
+                            pending.push(Part::Tree(value));
+                            pending.push(Part::Write(": "));
+                            pending.push(Part::Text(key));
+                            if index != 0 {
+                                pending.push(if pretty { Part::Line } else { Part::Write(" ") });
+                            }
+                        }
+                        pending.push(Part::Indent);
+                    }
+                    continue;
+                }
+            };
+            f.write_str(name)?;
+            f.write_str("(")?;
+            pending.extend([
+                Part::Write(")"),
+                Part::Dedent,
+                Part::Write(if pretty { "," } else { "" }),
+                field,
+                Part::Indent,
+            ]);
+        }
+        Ok(())
+    }
 }
 
 // The derived drop recurses once per nesting level, and the reader builds trees of any depth.
@@ -67,8 +246,7 @@ pub enum JsonTreeError {
 }
 
 impl JsonTree {
-    // hazard 11: Kotlin throws; DiscussionRoutes.kt:193 contains SerializationException as invalid_request_body.
-    // Keep a parser error here, rather than converting it to a service Internal or panicking.
+    // A syntax error stays a typed error so the route can answer invalid_request_body rather than an internal error.
     pub fn parse(raw: &str) -> Result<Self, JsonTreeError> {
         Self::parse_utf16(&raw.encode_utf16().collect::<Vec<_>>())
     }
@@ -78,10 +256,9 @@ impl JsonTree {
     }
 
     /// Exact JVM string output, including unpaired surrogates, for `encodeToString(JsonElement)`.
-    // hazard 11: Kotlin throws JsonEncodingException for a non-finite double (DiscussionRequestParser.kt:120);
-    // catchingDiscussionErrors (PlainbaseMcpServer.kt:220) contains it as mcpFailureResult's "internal" error.
+    // Non-finite doubles return an encoding error for the caller to handle.
     pub fn compact_utf16(&self) -> Result<Vec<u16>, JsonTreeError> {
-        self.write(true)
+        self.write(encode_literal)
     }
 
     /// Strict UTF-8 output. Validate request Unicode before measuring this output at the byte cap.
@@ -91,11 +268,19 @@ impl JsonTree {
 
     /// `JsonElement.toString()`, which preserves literal text and differs from serialized output.
     pub fn source_text_utf16(&self) -> Vec<u16> {
-        self.write(false)
-            .expect("source text never encodes numbers")
+        match self.write(|text, out| {
+            out.extend(&text.0);
+            Ok::<(), std::convert::Infallible>(())
+        }) {
+            Ok(out) => out,
+            Err(never) => match never {},
+        }
     }
 
-    fn write(&self, encode: bool) -> Result<Vec<u16>, JsonTreeError> {
+    fn write<E>(
+        &self,
+        literal: impl Fn(&JsonText, &mut Vec<u16>) -> Result<(), E>,
+    ) -> Result<Vec<u16>, E> {
         enum Part<'a> {
             Value(&'a JsonTree),
             Key(&'a JsonText),
@@ -109,11 +294,7 @@ impl JsonTree {
                 Part::Key(text) | Part::Value(Self::String(text)) => quote(text, &mut out),
                 Part::Value(Self::Null) => out.extend("null".encode_utf16()),
                 Part::Value(Self::Literal(text)) => {
-                    if encode {
-                        encode_literal(text, &mut out)?;
-                    } else {
-                        out.extend(&text.0);
-                    }
+                    literal(text, &mut out)?;
                 }
                 Part::Value(Self::Array(values)) => {
                     out.push(u16::from(b'['));
@@ -156,8 +337,7 @@ enum Container {
 }
 
 impl Reader<'_> {
-    // hazard 9: JsonTreeReader accepts unquoted literals and raw controls in strings even with isLenient=false.
-    // serde_json would refuse these and lone-surrogate escapes; follow the pinned lexer instead.
+    // The JVM reader accepts unquoted literals, raw controls and lone-surrogate escapes.
     fn read(&mut self) -> Result<JsonTree, JsonTreeError> {
         let mut stack = Vec::new();
         loop {
@@ -227,8 +407,7 @@ impl Reader<'_> {
                     }
                     Some(unit) if unit == close => {
                         self.at += 1;
-                        // hazard 9: JsonTreeReader.readArray loops after ']' when another value can start.
-                        // For example [1]2] is accepted as [1,2]; preserving this is required parser parity.
+                        // The JVM reader accepts [1]2] as [1,2] when another value can start after ']'.
                         if close == 0x5d
                             && self
                                 .peek()
@@ -236,7 +415,7 @@ impl Reader<'_> {
                         {
                             break;
                         }
-                        value = match stack.pop().expect("container just inspected") {
+                        value = match stack.pop().ok_or(JsonTreeError::Syntax(self.at))? {
                             Container::Array(values) => JsonTree::Array(values),
                             Container::Object(values, _) => JsonTree::Object(values),
                         };
@@ -248,7 +427,7 @@ impl Reader<'_> {
     }
 
     pub(crate) fn peek(&mut self) -> Option<u16> {
-        // hazard 5: JSON whitespace is exactly SP, TAB, CR and LF, not Kotlin trim or Rust whitespace.
+        // JSON whitespace is exactly SP, TAB, CR and LF, not Kotlin's trim set or Rust's whitespace.
         while self.raw.get(self.at).is_some_and(|c| is_json_space(*c)) {
             self.at += 1;
         }
@@ -279,7 +458,7 @@ impl Reader<'_> {
                     let escaped = self.raw.get(self.at).copied();
                     self.at += 1;
                     text.push(match escaped {
-                        Some(0x22 | 0x2f | 0x5c) => escaped.expect("matched escape"),
+                        Some(unit @ (0x22 | 0x2f | 0x5c)) => unit,
                         Some(0x62) => 8,
                         Some(0x66) => 12,
                         Some(0x6e) => 10,
@@ -346,7 +525,7 @@ fn encode_literal(text: &JsonText, out: &mut Vec<u16>) -> Result<(), JsonTreeErr
         quote(text, out);
         return Ok(());
     };
-    // hazard 8: toLongOrNull accepts a sign and BMP decimal digits. Reuse the verified domain helper.
+    // toLongOrNull accepts a sign and BMP decimal digits.
     // JsonLiteralSerializer 1.11.0 bytecode: Long, ULong, Double, strict boolean, then string fallback.
     let encoded = if let Some(number) = kt::to_long_or_null(&content) {
         number.to_string()
@@ -356,7 +535,7 @@ fn encode_literal(text: &JsonText, out: &mut Vec<u16>) -> Result<(), JsonTreeErr
         if !number.is_finite() {
             return Err(JsonTreeError::NonFiniteNumber);
         }
-        double_text(number)
+        crate::kotlin_text::kotlin_double_text(number)
     } else if content == "true" || content == "false" {
         content
     } else {
@@ -423,20 +602,20 @@ fn hex_double(text: &str, negative: bool) -> Option<f64> {
     let mut bits = Vec::new();
     let mut fraction_digits = 0_i64;
     let mut point = false;
-    let mut digits = 0;
+    let mut has_digits = false;
     for c in mantissa.chars() {
         if c == '.' && !point {
             point = true;
             continue;
         }
         let digit = c.to_digit(16)?;
-        digits += 1;
+        has_digits = true;
         fraction_digits += i64::from(point);
         for shift in (0..4).rev() {
             bits.push((digit >> shift) & 1 != 0);
         }
     }
-    if digits == 0 {
+    if !has_digits {
         return None;
     }
     let sign = u64::from(negative) << 63;
@@ -472,63 +651,109 @@ fn hex_double(text: &str, negative: bool) -> Option<f64> {
     Some(f64::from_bits(sign | magnitude))
 }
 
-// hazard 14: std supplies shortest round-trip digits; lay them out with Double.toString's decimal thresholds.
-// Kotlin's integer arms run first, so source -0 becomes 0, whereas -0.0 stays -0.0.
-fn double_text(value: f64) -> String {
-    if value == 0.0 {
-        return if value.is_sign_negative() {
-            "-0.0"
-        } else {
-            "0.0"
-        }
-        .to_owned();
-    }
-    let shortest = format!("{:e}", value.abs());
-    // Java chooses at least two significant digits: MIN_VALUE is 4.9E-324, not padded 5.0E-324.
-    let scientific = if shortest
-        .split_once('e')
-        .expect("std exponent format")
-        .0
-        .len()
-        == 1
-        && !(1e-3..1e7).contains(&value.abs())
-    {
-        format!("{:.1e}", value.abs())
-    } else {
-        shortest
-    };
-    let (mantissa, exponent) = scientific.split_once('e').expect("std exponent format");
-    let exponent: i32 = exponent.parse().expect("std exponent");
-    let digits = mantissa.replace('.', "");
-    let mut out = if value.is_sign_negative() { "-" } else { "" }.to_owned();
-    if (-3..7).contains(&exponent) {
-        let point = exponent + 1;
-        if point <= 0 {
-            out.push_str("0.");
-            out.extend(std::iter::repeat_n('0', (-point) as usize));
-            out.push_str(&digits);
-        } else if point as usize >= digits.len() {
-            out.push_str(&digits);
-            out.extend(std::iter::repeat_n('0', point as usize - digits.len()));
-            out.push_str(".0");
-        } else {
-            out.push_str(&digits[..point as usize]);
-            out.push('.');
-            out.push_str(&digits[point as usize..]);
-        }
-    } else {
-        out.push_str(&digits[..1]);
-        out.push('.');
-        out.push_str(if digits.len() == 1 { "0" } else { &digits[1..] });
-        out.push('E');
-        out.push_str(&exponent.to_string());
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_doubles_match_the_jdk_on_tie_rounding_cases() {
+        for expected in [
+            "-1.9920933001155662E14",
+            "2.1953520313732322E15",
+            "2.0082665898967532E15",
+        ] {
+            assert_eq!(
+                JsonTree::parse(expected).unwrap().compact().unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn deep_trees_clone_compare_and_format_without_recursion() {
+        let depth = 100_000;
+        for (source, expected_debug) in [
+            (
+                format!("{}null{}", "[".repeat(depth), "]".repeat(depth)),
+                format!("{}Null{}", "Array([".repeat(depth), "])".repeat(depth)),
+            ),
+            (
+                format!("{}null{}", r#"{"a":"#.repeat(depth), "}".repeat(depth)),
+                format!(
+                    "{}Null{}",
+                    "Object({JsonText([97]): ".repeat(depth),
+                    "})".repeat(depth)
+                ),
+            ),
+        ] {
+            let tree = JsonTree::parse(&source).unwrap();
+            let cloned = tree.clone();
+            assert!(tree == cloned);
+            assert_eq!(
+                cloned.source_text_utf16(),
+                source.encode_utf16().collect::<Vec<_>>()
+            );
+            assert_eq!(format!("{cloned:?}"), expected_debug);
+            let different = JsonTree::parse(&source.replace("null", "false")).unwrap();
+            assert!(tree != different);
+        }
+    }
+
+    #[test]
+    fn iterative_traits_preserve_derived_behavior() {
+        #[derive(Debug, PartialEq, Eq)]
+        enum Reference {
+            Null,
+            String(JsonText),
+            Literal(JsonText),
+            Array(Vec<Reference>),
+            Object(IndexMap<JsonText, Reference>),
+        }
+        impl From<&JsonTree> for Reference {
+            fn from(tree: &JsonTree) -> Self {
+                match tree {
+                    JsonTree::Null => Self::Null,
+                    JsonTree::String(text) => Self::String(text.clone()),
+                    JsonTree::Literal(text) => Self::Literal(text.clone()),
+                    JsonTree::Array(values) => Self::Array(values.iter().map(Self::from).collect()),
+                    JsonTree::Object(values) => Self::Object(
+                        values
+                            .iter()
+                            .map(|(key, value)| (key.clone(), Self::from(value)))
+                            .collect(),
+                    ),
+                }
+            }
+        }
+        let trees: Vec<_> = [
+            "null",
+            "false",
+            "0",
+            r#""\uD800""#,
+            r#""""#,
+            "[]",
+            "{}",
+            "[null,false]",
+            r#"{"a":[null,"ab"],"b":{},"c":1.0}"#,
+            r#"{"a":1,"b":2}"#,
+            r#"{"b":2,"a":1}"#,
+            r#"{"b":1,"a":2}"#,
+        ]
+        .into_iter()
+        .map(|source| JsonTree::parse(source).unwrap())
+        .collect();
+        for tree in &trees {
+            let reference = Reference::from(tree);
+            assert_eq!(format!("{tree:?}"), format!("{reference:?}"));
+            assert_eq!(format!("{tree:#?}"), format!("{reference:#?}"));
+            assert_eq!(format!("{tree:x?}"), format!("{reference:x?}"));
+            assert_eq!(format!("{tree:#X?}"), format!("{reference:#X?}"));
+            assert_eq!(format!("{tree:?}"), format!("{:?}", tree.clone()));
+            for other in &trees {
+                assert_eq!(tree == other, reference == Reference::from(other));
+            }
+        }
+    }
 
     fn unhex(hex: &str) -> Vec<u16> {
         (0..hex.len())
