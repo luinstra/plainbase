@@ -1,0 +1,30 @@
+{
+  "soak": [
+    {"raw": null, "count": 100},
+    {"raw": "0", "count": 0},
+    {"raw": "+1", "count": 1},
+    {"raw": "١٢", "count": 12},
+    {"raw": "2147483647", "count": 2147483647},
+    {"raw": "2147483648", "count": null},
+    {"raw": " 1", "count": null},
+    {"raw": "", "count": null},
+    {"raw": "-0", "count": 0},
+    {"raw": "𝟙", "count": null}
+  ],
+  "override": [
+    {"raw": null, "accepted": false},
+    {"raw": "1", "accepted": true},
+    {"raw": "\u001cTrUe\u001f", "accepted": true},
+    {"raw": "\u0085true", "accepted": false},
+    {"raw": "yes", "accepted": false}
+  ],
+  "endpoint": [
+    {"raw": "https://host/path?x=1", "accepted": true},
+    {"raw": "HTTPS://host", "accepted": false},
+    {"raw": "https:///path", "accepted": false},
+    {"raw": "ftp://host", "accepted": false},
+    {"raw": "https://host/%zz", "accepted": false},
+    {"raw": "http://host", "accepted": false}
+  ],
+  "args": ["--bogus", "--", "--help", "value"]
+}

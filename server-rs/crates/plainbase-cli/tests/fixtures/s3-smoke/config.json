@@ -1,0 +1,7 @@
+{
+  "PLAINBASE_SMOKE_ENDPOINT": "https://acct.r2.cloudflarestorage.com",
+  "PLAINBASE_SMOKE_REGION": "auto",
+  "PLAINBASE_SMOKE_BUCKET": "scratch",
+  "PLAINBASE_SMOKE_ACCESS_KEY_ID": "AKIA",
+  "PLAINBASE_SMOKE_SECRET_ACCESS_KEY": "shh"
+}

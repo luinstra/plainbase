@@ -29,6 +29,7 @@ plainbase-protocol.workspace = true
 plainbase-guard.workspace = true
 plainbase-http.workspace = true
 clap.workspace = true
+libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -107,6 +107,7 @@ as ported by the transport tests below.
 | none (Rust-only) | same-authority redirect | `object_io::tests::same_authority_relative_redirect_keeps_the_original_signature_and_encoded_target` | exact encoded target, original Authorization/date/payload hash, one Host header; re-signing mutation made this test fail, then was removed by editing |
 | none (Rust-only) | cross-authority redirect | `object_io::tests::cross_authority_redirect_removes_authorization_without_resigning_other_headers` | a second localhost port receives no Authorization, retains date and payload hash, and gets its own Host |
 | none (Rust-only) | redirect authorization and downgrade oracle | `object_io::tests::redirect_authorization_matches_the_ktor_authority_oracle`; `object_io::tests::redirect_downgrades_match_the_ktor_authority_oracle` | 22 real Ktor 3.5.2 authority/decision rows in `authority.tsv`, with the extended Java oracle beside them; case-sensitive host/userinfo, each scheme's own default port, HTTP-to-HTTPS, and HTTPS-to-FTP; before the fix, the host-case and FTP rows failed; the authorization test reads Ktor's resolved next URL, not Rust's own Location resolution (see the userinfo note below) |
+| none (Rust-only) | redirect port bounds and zero | `object_io::tests::redirect_ports_reject_out_of_range_values_before_authority_comparison`; `object_io::tests::redirect_zero_ports_use_the_scheme_default_and_omit_it_from_host_and_authority` | same-host 99999, IPv6 65536 and negative ports refuse before authority comparison; HTTP/HTTPS zero uses 80/443 with no Host or authority port; invalid Host and authority reads also refuse |
 | none (Rust-only) | redirect methods, statuses and missing Location | `object_io::tests::only_get_and_head_follow_the_five_redirect_statuses_with_a_location` | 11 frozen wire cases, including HEAD 303, PUT, DELETE, 304, and absent Location |
 | none (Rust-only) | redirect send limit | `object_io::tests::nineteen_redirect_hops_succeed_but_twenty_redirect_hops_refuse_after_twenty_sends` | 19 hops succeed after 20 sends; a 20th redirect refuses after exactly 20 sends |
 | none (Rust-only) | HTTPS downgrade | `object_io::tests::https_to_http_redirect_is_returned_without_contacting_the_http_destination` | real trusted test-certificate HTTPS source, HTTP destination never contacted |
@@ -146,7 +147,7 @@ Exact JDK/CIO/rustls cause wording is not reproduced. `ClientError::Status` carr
 phrase only when the extension is absent. Display preserves the space after the code even for a blank phrase, as CIO
 and Kotlin's unexpected-status message do. URLs must parse as HTTP URIs,
 so malformed Location values with unescaped spaces or raw Unicode refuse rather than reproducing Ktor's broader
-URLBuilder acceptance.
+URLBuilder acceptance; a malformed port refuses with Ktor's own parser failure (see the port rule below).
 GET and HEAD are bodyless in the object-store SPI; followed redirects replay the empty body. File streaming, body
 caps, ETags and operation-level status mapping remain with the S3 client, which consumes the response inside `send`.
 
@@ -247,8 +248,12 @@ All 30 S3ObjectClientTest rows above are ported, including B1-B4. The extra test
 | none (Rust-only) | declared numeric metadata | `s3_object_client::tests::declared_lengths_keep_the_jvm_number_grammar` | 10 Long.parseLong oracle cases, including missing, leading plus, BMP and supplementary decimal digits, signs, overflow and surrounding whitespace; LengthOracle.java beside lengths.tsv documents regeneration |
 | none (Rust-only) | accumulator and exact read boundaries | `s3_object_client::tests::buffered_reads_preserve_over_declared_bytes_and_refuse_negative_or_exceeded_caps` | oversend retains all bytes below the cap, oversend at the cap refuses, negative caps refuse even empty content, and zero-length exact bodies succeed |
 | none (Rust-only) | chunked body and LIST encoding | `s3_object_client::tests::chunked_content_is_bounded_and_lists_ignore_the_charset_header` | lengthless content retains bytes and enforces the cap; list_raw ignores an advertised UTF-16 charset |
-| none (Rust-only) | streamed download truncation and missing target | `s3_object_client::tests::streamed_download_refuses_a_short_body_and_leaves_an_absent_target_untouched` | short wire body refuses, and GET 404 does not create a target file |
+| none (Rust-only) | streamed download truncation and missing target | `s3_object_client::tests::streamed_download_refuses_a_short_body_and_leaves_an_absent_target_untouched` | short wire body refuses as Transport before the explicit streamed-download truncation guard, and GET 404 does not create a target file |
 | none (Rust-only) | endpoint URL construction | `s3_object_client::tests::signed_urls_strip_userinfo_endpoint_path_and_query_and_omit_default_host_ports` | exact URI, escaped key, default Host port omission, no endpoint userinfo/path/query, signature recomputation and redacted Debug |
+| none (Rust-only) | out-of-range endpoint port | `s3_object_client::tests::an_out_of_range_endpoint_port_is_a_typed_construction_error` | HTTPS 99999, HTTP 65536 and IPv6 99999 refuse before signing or transport, as ClientError::Protocol with the Kotlin port message |
+| none (Rust-only) | accepted endpoint ports | `s3_object_client::tests::endpoint_ports_accept_bounds_userinfo_and_ipv6_without_a_port` | HTTP/HTTPS zero selects 80/443 in the signed and generated connection URI and omits the port from signed/wire Host; 65535, leading zeros, signed zero, leading plus, empty ports, userinfo and bracketed IPv6 retain their expected port and Host |
+| none (Rust-only) | invalid endpoint port grammar | `s3_object_client::tests::non_numeric_endpoint_ports_are_refused_before_transport` | abc, 8a, h:1:2 and overflowing digit strings refuse in both runtimes with different text; the smoke endpoint check refuses them first with exit 2 |
+| none (Rust-only) | invalid redirect port through GET | `s3_object_client::tests::out_of_range_redirect_ports_fail_once_without_backoff` | 302 Location to same-host 99999 returns UrlParser with the Kotlin range cause, exactly one request and no retry sleep |
 | none (Rust-only) | close and timeout overrides | `s3_object_client::tests::close_refuses_new_requests_and_bundle_overrides_keep_the_socket_gap_bound` | close is idempotent, stops admission without sending, and a bundle override raises only the whole-call timeout |
 | none (Rust-only) | GET timeout classification and retry refusal | `s3_object_client::tests::a_get_timeout_is_ambiguous_closes_the_connection_and_never_retries` | peer accepts a signed GET but never answers; ClientError::Timeout(Exchange), not definitive, one request, no backoff, peer observes connection closure. The peer accepts one connection and stops listening once it closes, so the one-request count cannot see a retry; a retry is caught because its connect is refused (or reset), which changes the error kind |
 | none (Rust-only) | PUT timeout after a complete body | `s3_object_client::tests::a_put_timeout_after_the_body_is_ambiguous_and_never_retries` | peer receives the complete signed PUT but never answers; ClientError::Timeout(Exchange), not definitive, one request, peer observes connection closure |
@@ -276,19 +281,51 @@ All 30 S3ObjectClientTest rows above are ported, including B1-B4. The extra test
 | nativeTest/../ServerPreLockEffectsNativeTest.kt | OBJECT prior schema stays untouched under a held lock | deferred | requires server startup and the old-schema database harness |
 | nativeTest/../ServerPreLockEffectsNativeTest.kt | LOCAL retained key swap refuses without opening the app | deferred | requires server startup and the retained-directory gate |
 
-Errors retain ClientError classifications. Status includes the original reason phrase and bounded detail; missing
-metadata, caps, truncation and signing validation return Protocol. Network and disk failures remain capability errors,
+Errors retain ClientError classifications. Status includes the original reason phrase and bounded detail. Missing
+metadata, caps and explicit truncation return ClientError::ObjectStore(ObjectStoreException) with unchanged JVM text;
+request construction, signing validation and the transport redirect limit remain Protocol. Redirect port validation
+uses ClientError::UrlParser, with the Kotlin URLParserException message and IllegalArgumentException range cause
+preserved by the smoke transcript. These variants remain
+non-definitive in is_definitive_pre_send; no other workspace consumer matches Protocol for these response failures.
+Network and disk failures remain capability errors,
 never RootUnavailable or Internal. The Kotlin caller boundaries are ObjectContentStore.compareForCas's runCatching
 (failed initial GET becomes Unreadable(false)), compareAndPut's typed Exception branch (definitive versus ambiguous
 read-back), the create/write/poll/hydrate boundaries, ObjectContentStore.bootRefusal (TLS/unreachable/self-check),
 and S3SmokeCommand.run's probe/cleanup runCatching (FAIL output and nonzero exit). The downstream adapters must retain
 these distinctions. No Kotlin InterruptedException arm exists in S3ObjectClient to translate.
 
+The eight explicit ObjectStoreException throws in S3ObjectClient.kt are HEAD missing Content-Length (89), streamed
+GET truncation (158), missing ETag (385), unexpected status (389), exact-read truncation (433), exact-read probe over
+the cap (444), accumulator chunk over the cap (471), and final accumulated size over the cap (479). The three cap
+sites share body_cap in Rust; unexpected status retains ClientError::Status and the CLI's ObjectStoreException name.
+The metadata, buffered truncation and GET/LIST cap tests assert the ObjectStore variant, exact messages and unchanged
+non-definitive classification. Every URI port goes through object_io's Ktor port rule (`ktor_port`: the text after
+the host, a bracketed IPv6 literal or everything up to the first colon, parsed as a JVM `Int` in 0..=65535, zero or
+empty meaning unset): endpoint construction and signed_request, transport exchange, host_header and authority_string
+through uri_port, and resolve_location directly. resolve_location decides absoluteness from RFC 3986 scheme syntax,
+not from whether http::Uri parses the reference, so an absolute Location http::Uri rejects (`http://h:1:2/x`,
+`http://h:80:/x`, `http://h:%39/x`) refuses as URLParserException before anything is followed; it is never resolved
+as a path under the current authority carrying credentials. The refusal names the Location as sent, fragment
+included, with NumberFormatException `For input string: "<port text>"` for a non-numeric or overflowing port and
+IllegalArgumentException `Port must be between 0 and 65535, or 0 if not set. Provided: N` for an out-of-range one,
+pinned by `malformed_location_ports_refuse_with_the_ktor_parser_failure_never_a_relative_follow` against 19 Ktor
+3.5.2 rows (`tests/fixtures/object-io/malformed-locations.tsv`, regenerated by `LocationOracle.java` beside it).
+Recorded deviation: three exotic absolute forms Ktor follows refuse in Rust because http::Uri rejects them after the
+port rule passes: `http://[::1]8080/x` (Ktor: host `[::1]8080`, port 80), `http://user@h@127.0.0.1:9000/x` and
+`http://:80/x` (Ktor: localhost). Refusing an unfollowable redirect is the conservative outcome. The remaining
+authority read in resolve_location carries the current authority into relative references; it does not select a
+port. Other .port() calls in these crates read SocketAddr values in test peers, not URI ports.
+
+Non-numeric endpoint ports (abc, 8a, h:1:2 and overflowing digit strings) are refused in both runtimes with
+different parser text. S3SmokeCommand's endpoint check refuses them before client construction with exit 2.
+
 Compatibility notes: UTF-16 governs the 500-unit diagnostic limit. A lone surrogate at that boundary becomes '?' to
 match actual JVM UTF-8 log output; Rust strings cannot retain that surrogate as an internal value. Protocol and
-transport error types replace JVM exceptions, preserving operator text for explicit refusals. Hyper can report an
+transport error types replace other JVM exceptions, preserving operator text for explicit refusals. Hyper can report an
 under-send as a transport error before the explicit length guard, as Ktor also can; a direct clean-EOF body seam pins
-the explicit refusal separately. Hyper's HTTP parser can reject malformed Content-Length before metadata parsing;
+the buffered exact-read refusal separately. The streamed-download guard corresponding to Kotlin line 158 is
+unreachable through hyper: an incomplete declared body is refused as ClientError::Transport before that guard.
+Hyper's HTTP parser can reject malformed Content-Length before metadata parsing;
 the metadata helper itself preserves JVM signed/BMP-decimal parsing. Retry jitter uses OS bytes rather than Kotlin's
 PRNG; its delay windows and retry count remain the same. Ktor's exact-case signing-seam refusal is retained for
 compatibility, while Hyper inserts case-insensitive headers exactly once and preserves raw Content-Type values.

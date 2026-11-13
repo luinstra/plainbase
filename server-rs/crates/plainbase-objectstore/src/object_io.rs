@@ -73,8 +73,34 @@ pub enum ClientError {
     ObjectStore(#[from] crate::ObjectStoreException),
     #[error("{0}")]
     Protocol(String),
+    #[error("Fail to parse url: {url}")]
+    UrlParser {
+        url: String,
+        #[source]
+        cause: UrlPortError,
+    },
     #[error("object operation cancelled")]
     Cancelled,
+}
+
+/// Why Ktor's URL parser refused a port; the texts are the JVM exception messages operators saw.
+#[derive(Debug, thiserror::Error)]
+pub enum UrlPortError {
+    #[error("For input string: \"{0}\"")]
+    NotANumber(String),
+    #[error("Port must be between 0 and 65535, or 0 if not set. Provided: {0}")]
+    OutOfRange(i32),
+}
+
+impl UrlPortError {
+    /// The JVM exception class Kotlin printed for this refusal.
+    #[must_use]
+    pub fn jvm_class(&self) -> &'static str {
+        match self {
+            Self::NotANumber(_) => "NumberFormatException",
+            Self::OutOfRange(_) => "IllegalArgumentException",
+        }
+    }
 }
 
 impl ClientError {
@@ -294,7 +320,7 @@ impl ObjectIo {
                 Hop::Redirect(next) => {
                     // A redirect is never re-signed. Credentials must not cross authorities;
                     // date and payload-hash headers retain their original signed values.
-                    if !same_authority(&uri, &next) {
+                    if !same_authority(&uri, &next)? {
                         headers.remove(AUTHORIZATION);
                     }
                     headers.insert(HOST, host_header(&next)?);
@@ -330,9 +356,7 @@ impl ObjectIo {
                 "object URL must use http or https".into(),
             ));
         }
-        let port = uri
-            .port_u16()
-            .unwrap_or(if scheme == "https" { 443 } else { 80 });
+        let port = uri_port(&uri)?;
         let host = host
             .strip_prefix('[')
             .and_then(|host| host.strip_suffix(']'))
@@ -511,48 +535,81 @@ fn exchange_failure(error: hyper::Error, phase: Phase) -> ClientError {
     ClientError::Transport(io::Error::other(error))
 }
 
+fn default_port(uri: &Uri) -> u16 {
+    match uri.scheme_str() {
+        Some("http" | "ws") => 80,
+        Some("https" | "wss") => 443,
+        Some("socks") => 1080,
+        _ => 0,
+    }
+}
+
+pub(crate) fn uri_port(uri: &Uri) -> Result<u16, ClientError> {
+    // http::Uri silently treats an out-of-range port as absent; Ktor refuses it and treats zero as unset.
+    let authority = uri
+        .authority()
+        .ok_or_else(|| ClientError::Protocol("object URL has no authority".into()))?;
+    let port =
+        ktor_port(authority.as_str()).map_err(|error| ClientError::Protocol(error.to_string()))?;
+    Ok(port.unwrap_or_else(|| default_port(uri)))
+}
+
+/// Ktor's port rule: the text after the host (a bracketed IPv6 literal, else everything up to the first colon) is
+/// parsed as a JVM `Int` and must lie in 0..=65535; zero, like an empty port, means unset.
+fn ktor_port(authority: &str) -> Result<Option<u16>, UrlPortError> {
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    let after_host = if host_port.starts_with('[') {
+        host_port.find(']').map_or("", |end| &host_port[end + 1..])
+    } else {
+        host_port.find(':').map_or("", |at| &host_port[at..])
+    };
+    let port = after_host.strip_prefix(':').unwrap_or_default();
+    if port.is_empty() {
+        return Ok(None);
+    }
+    let value = port
+        .parse::<i32>()
+        .map_err(|_| UrlPortError::NotANumber(port.to_owned()))?;
+    let value = u16::try_from(value).map_err(|_| UrlPortError::OutOfRange(value))?;
+    Ok((value != 0).then_some(value))
+}
+
 fn host_header(uri: &Uri) -> Result<HeaderValue, ClientError> {
     let host = uri
         .host()
         .ok_or_else(|| ClientError::Protocol("object URL has no host".into()))?;
-    let default_port = if uri.scheme_str() == Some("https") {
-        443
+    let port = uri_port(uri)?;
+    let value = if port == default_port(uri) {
+        host.to_owned()
     } else {
-        80
-    };
-    let value = match uri.port_u16().filter(|port| *port != default_port) {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_owned(),
+        format!("{host}:{port}")
     };
     HeaderValue::from_str(&value).map_err(|error| ClientError::Protocol(error.to_string()))
 }
 
-#[must_use]
-fn same_authority(left: &Uri, right: &Uri) -> bool {
-    authority_string(left)
-        .zip(authority_string(right))
-        .is_some_and(|(a, b)| a == b)
+fn same_authority(left: &Uri, right: &Uri) -> Result<bool, ClientError> {
+    Ok(authority_string(left)? == authority_string(right)?)
 }
 
-fn authority_string(uri: &Uri) -> Option<String> {
-    let authority = uri.authority()?;
+fn authority_string(uri: &Uri) -> Result<String, ClientError> {
+    let port = uri_port(uri)?;
+    let authority = uri
+        .authority()
+        .ok_or_else(|| ClientError::Protocol("object URL has no authority".into()))?;
     let mut value = String::new();
     if let Some((userinfo, _)) = authority.as_str().rsplit_once('@') {
         value.push_str(userinfo);
         value.push('@');
     }
-    value.push_str(uri.host()?);
-    let default_port = match uri.scheme_str() {
-        Some("http" | "ws") => 80,
-        Some("https" | "wss") => 443,
-        Some("socks") => 1080,
-        _ => 0,
-    };
-    if let Some(port) = uri.port_u16().filter(|port| *port != default_port) {
+    value.push_str(
+        uri.host()
+            .ok_or_else(|| ClientError::Protocol("object URL has no host".into()))?,
+    );
+    if port != default_port(uri) {
         value.push(':');
         value.push_str(&port.to_string());
     }
-    Some(value)
+    Ok(value)
 }
 
 fn redirect_target(
@@ -580,17 +637,16 @@ fn redirect_target(
 }
 
 fn resolve_location(current: &Uri, location: &str) -> Result<Uri, ClientError> {
-    let location = kt::trim(location);
-    let reference_is_empty = location.is_empty();
-    let location = location.split('#').next().unwrap_or("");
+    let original = kt::trim(location);
+    let reference_is_empty = original.is_empty();
+    let location = original.split('#').next().unwrap_or("");
     let scheme = current.scheme_str().unwrap_or("http");
     let authority = current
         .authority()
         .ok_or_else(|| ClientError::Protocol("object URL has no authority".into()))?;
-    let absolute = if location
-        .parse::<Uri>()
-        .is_ok_and(|uri| uri.scheme().is_some())
-    {
+    // Absoluteness is syntactic: a reference with a scheme that http::Uri cannot parse is still absolute and must
+    // refuse, never resolve as a path under the current authority while carrying its credentials.
+    let absolute = if has_scheme(location) {
         location.to_owned()
     } else if location.starts_with("//") {
         format!("{scheme}:{location}")
@@ -607,9 +663,28 @@ fn resolve_location(current: &Uri, location: &str) -> Result<Uri, ClientError> {
         };
         format!("{scheme}://{authority}{path}")
     };
+    // Ktor parses the port before following, including ports http::Uri rejects outright (`h:1:2`, `h:80:`).
+    if let Some((_, rest)) = absolute.split_once("://") {
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        ktor_port(&rest[..end]).map_err(|cause| ClientError::UrlParser {
+            url: original.to_owned(),
+            cause,
+        })?;
+    }
     absolute
         .parse::<Uri>()
         .map_err(|error| ClientError::Protocol(error.to_string()))
+}
+
+/// RFC 3986 scheme syntax: `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"`.
+fn has_scheme(reference: &str) -> bool {
+    reference.split_once(':').is_some_and(|(scheme, _)| {
+        let mut chars = scheme.chars();
+        chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
 }
 
 struct GapIo<S> {
@@ -939,8 +1014,84 @@ mod tests {
     }
 
     #[test]
+    fn redirect_ports_reject_out_of_range_values_before_authority_comparison() {
+        let current: Uri = "http://127.0.0.1/start".parse().unwrap();
+        for location in [
+            "http://127.0.0.1:99999/x",
+            "http://[::1]:65536/x",
+            "http://127.0.0.1:-1/x",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(LOCATION, location.parse().unwrap());
+            let error = redirect_target(&Method::GET, &current, 302, &headers).unwrap_err();
+            assert_eq!(error.to_string(), format!("Fail to parse url: {location}"));
+            assert!(
+                error
+                    .source()
+                    .unwrap()
+                    .to_string()
+                    .starts_with("Port must be between 0 and 65535, or 0 if not set. Provided: ")
+            );
+            assert!(host_header(&location.parse().unwrap()).is_err());
+            assert!(same_authority(&current, &location.parse().unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn redirect_zero_ports_use_the_scheme_default_and_omit_it_from_host_and_authority() {
+        for scheme in ["http", "https"] {
+            let current: Uri = format!("{scheme}://127.0.0.1/start").parse().unwrap();
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                LOCATION,
+                format!("{scheme}://127.0.0.1:0/x").parse().unwrap(),
+            );
+            let next = redirect_target(&Method::GET, &current, 302, &headers)
+                .unwrap()
+                .unwrap();
+            assert_eq!(host_header(&next).unwrap(), "127.0.0.1");
+            assert_eq!(authority_string(&next).unwrap(), "127.0.0.1");
+            assert_eq!(
+                authority_string(&current).unwrap(),
+                authority_string(&next).unwrap()
+            );
+            assert_eq!(
+                uri_port(&next).unwrap(),
+                if scheme == "https" { 443 } else { 80 }
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_location_ports_refuse_with_the_ktor_parser_failure_never_a_relative_follow() {
+        // Regenerate with `java -cp "<install>/lib/*" LocationOracle.java malformed-locations-input.tsv`.
+        let rows = include_str!("../tests/fixtures/object-io/malformed-locations.tsv");
+        assert_eq!(rows.lines().count(), 19);
+        for row in rows.lines() {
+            let fields: Vec<_> = row.split('\t').collect();
+            let current: Uri = fields[0].parse().unwrap();
+            let mut headers = HeaderMap::new();
+            headers.insert(LOCATION, HeaderValue::from_str(fields[1]).unwrap());
+            let error = redirect_target(&Method::GET, &current, 302, &headers).unwrap_err();
+            let ClientError::UrlParser { cause, .. } = &error else {
+                panic!("{row}: {error:?}");
+            };
+            assert_eq!(
+                format!(
+                    "ERR URLParserException: {error} <- {}: {cause}",
+                    cause.jvm_class()
+                ),
+                fields[2],
+                "{row}"
+            );
+        }
+    }
+
+    #[test]
     fn redirect_authorization_matches_the_ktor_authority_oracle() {
-        for row in include_str!("../tests/fixtures/object-io/authority.tsv").lines() {
+        let rows = include_str!("../tests/fixtures/object-io/authority.tsv");
+        assert_eq!(rows.lines().count(), 22);
+        for row in rows.lines() {
             let fields: Vec<_> = row.split('\t').collect();
             let current: Uri = fields[0].parse().unwrap();
             let next: Uri = fields[2].parse().unwrap();
@@ -951,7 +1102,7 @@ mod tests {
             );
             assert_eq!(authority_string(&next).unwrap(), &fields[4][5..], "{row}");
             assert_eq!(
-                !same_authority(&current, &next),
+                !same_authority(&current, &next).unwrap(),
                 fields[5] == "removeAuth=true",
                 "{row}"
             );
@@ -960,7 +1111,9 @@ mod tests {
 
     #[test]
     fn redirect_downgrades_match_the_ktor_authority_oracle() {
-        for row in include_str!("../tests/fixtures/object-io/authority.tsv").lines() {
+        let rows = include_str!("../tests/fixtures/object-io/authority.tsv");
+        assert_eq!(rows.lines().count(), 22);
+        for row in rows.lines() {
             let fields: Vec<_> = row.split('\t').collect();
             let current: Uri = fields[0].parse().unwrap();
             let mut headers = HeaderMap::new();

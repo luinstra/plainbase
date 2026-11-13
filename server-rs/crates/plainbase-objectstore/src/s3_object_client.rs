@@ -23,7 +23,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     ClientError, FetchedObject, ListResponseParser, Listing, ObjectFuture, ObjectIo, ObjectStat,
-    ObjectStoreClient, ObjectTimeouts, PutCondition, PutOutcome, SigV4Signer, Stored,
+    ObjectStoreClient, ObjectStoreException, ObjectTimeouts, PutCondition, PutOutcome, SigV4Signer,
+    Stored,
 };
 
 const READ_CHUNK: usize = 64 * 1024;
@@ -240,6 +241,7 @@ impl S3ObjectClient {
                 "object URL must use http or https and have a host".into(),
             ));
         }
+        crate::object_io::uri_port(&endpoint)?;
         let signer = SigV4Signer::new(
             config.access_key_id.to_string(),
             config.secret_access_key.to_string(),
@@ -282,7 +284,7 @@ impl S3ObjectClient {
             .scheme_str()
             .ok_or_else(|| ClientError::Protocol("object URL has no scheme".into()))?;
         let default_port = if protocol == "https" { 443 } else { 80 };
-        let port = self.endpoint.port_u16().unwrap_or(default_port);
+        let port = crate::object_io::uri_port(&self.endpoint)?;
         let mut path = String::new();
         if self.config.addressing == S3Addressing::PathStyle {
             path.push('/');
@@ -517,7 +519,9 @@ impl ObjectStoreClient for S3ObjectClient {
                     // Size is load-bearing, so a response without Content-Length refuses rather than
                     // reporting a zero-size object.
                     let size = declared_length(&response).ok_or_else(|| {
-                        ClientError::Protocol(format!("HEAD '{key}' returned no Content-Length"))
+                        ClientError::ObjectStore(ObjectStoreException::new(format!(
+                            "HEAD '{key}' returned no Content-Length"
+                        )))
                     })?;
                     Ok(Some(ObjectStat { etag, size }))
                 } else if response.status() == 404 {
@@ -638,8 +642,10 @@ impl ObjectStoreClient for S3ObjectClient {
                 if let Some(declared) = declared
                     && i128::from(written) != i128::from(declared)
                 {
-                    return Err(ClientError::Protocol(format!(
-                        "GET '{key}' truncated: wrote {written} bytes of a declared {declared}"
+                    return Err(ClientError::ObjectStore(ObjectStoreException::new(
+                        format!(
+                            "GET '{key}' truncated: wrote {written} bytes of a declared {declared}"
+                        ),
                     )));
                 }
                 Ok(true)
@@ -809,7 +815,11 @@ fn etag_of<B>(response: &Response<B>, method: &str) -> Result<String, ClientErro
         .headers()
         .get(http::header::ETAG)
         .map(|h| kt::decode_to_string(h.as_bytes()))
-        .ok_or_else(|| ClientError::Protocol(format!("{method} returned no ETag")))
+        .ok_or_else(|| {
+            ClientError::ObjectStore(ObjectStoreException::new(format!(
+                "{method} returned no ETag"
+            )))
+        })
 }
 
 fn declared_length<B>(response: &Response<B>) -> Option<i64> {
@@ -877,9 +887,11 @@ where
     if let Some(declared) = declared
         && out.len() < declared
     {
-        return Err(ClientError::Protocol(format!(
-            "{op} '{target}' truncated: read {} bytes of a declared {declared}",
-            out.len()
+        return Err(ClientError::ObjectStore(ObjectStoreException::new(
+            format!(
+                "{op} '{target}' truncated: read {} bytes of a declared {declared}",
+                out.len()
+            ),
         )));
     }
     if out.len() as i128 > i128::from(cap) {
@@ -891,9 +903,9 @@ where
 fn body_cap(op: &str, target: &str, cap: i64) -> ClientError {
     // Name the key and the operator knob: the cap only guarantees that an asset Plainbase can PUT is
     // GET-able, and the bucket can legally hold larger objects.
-    ClientError::Protocol(format!(
+    ClientError::ObjectStore(ObjectStoreException::new(format!(
         "{op} '{target}' response body exceeds the {cap}-byte cap - raise PLAINBASE_MAX_ASSET_BYTES if this is a legitimate large object, else check for a hostile or misconfigured endpoint"
-    ))
+    )))
 }
 
 async fn unexpected(
@@ -1001,6 +1013,117 @@ mod tests {
 
     fn transport() -> Arc<ObjectIo> {
         Arc::new(ObjectIo::new().unwrap())
+    }
+
+    #[test]
+    fn an_out_of_range_endpoint_port_is_a_typed_construction_error() {
+        let io = transport();
+        for endpoint in [
+            "https://127.0.0.1:99999",
+            "http://127.0.0.1:65536",
+            "https://[::1]:99999",
+            "http://127.0.0.1:-1",
+        ] {
+            let config = S3ClientConfig::new(
+                endpoint.into(),
+                "auto".into(),
+                "scratch".into(),
+                "AKID".into(),
+                "SECRET".into(),
+            );
+            let error = S3ObjectClient::new(config, io.clone())
+                .map(|_| ())
+                .unwrap_err();
+            assert!(matches!(error, ClientError::Protocol(_)));
+            let port = endpoint.rsplit(':').next().unwrap();
+            assert_eq!(
+                error.to_string(),
+                format!("Port must be between 0 and 65535, or 0 if not set. Provided: {port}")
+            );
+        }
+    }
+
+    #[test]
+    fn out_of_range_redirect_ports_fail_once_without_backoff() {
+        let peer = WireServer::start(|_| {
+            b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:99999/x\r\nContent-Length: 0\r\n\r\n"
+                .to_vec()
+        });
+        let io = transport();
+        let sleeps = Arc::new(Mutex::new(Vec::new()));
+        let client = throttle_client(config(&peer), &io, &sleeps);
+        let error = io.run(client.get("key", None)).unwrap_err();
+        assert!(matches!(error, ClientError::UrlParser { .. }), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            "Fail to parse url: http://127.0.0.1:99999/x"
+        );
+        assert_eq!(
+            std::error::Error::source(&error).unwrap().to_string(),
+            "Port must be between 0 and 65535, or 0 if not set. Provided: 99999"
+        );
+        assert_eq!(peer.requests.lock().unwrap().len(), 1);
+        assert!(sleeps.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn non_numeric_endpoint_ports_are_refused_before_transport() {
+        let io = transport();
+        for endpoint in [
+            "http://h:abc",
+            "http://h:8a",
+            "http://h:1:2",
+            "http://h:999999999999999999999999",
+        ] {
+            let config = S3ClientConfig::new(
+                endpoint.into(),
+                "auto".into(),
+                "scratch".into(),
+                "AKID".into(),
+                "SECRET".into(),
+            );
+            assert!(
+                matches!(
+                    S3ObjectClient::new(config, io.clone()),
+                    Err(ClientError::Protocol(_))
+                ),
+                "{endpoint}"
+            );
+        }
+    }
+
+    #[test]
+    fn endpoint_ports_accept_bounds_userinfo_and_ipv6_without_a_port() {
+        let io = transport();
+        for (endpoint, port, host) in [
+            ("http://127.0.0.1:0", 80, "127.0.0.1"),
+            ("https://127.0.0.1:0", 443, "127.0.0.1"),
+            ("https://127.0.0.1:65535", 65535, "127.0.0.1:65535"),
+            ("https://user:password@example.com", 443, "example.com"),
+            ("https://[::1]", 443, "[::1]"),
+            ("http://[::1]:65535", 65535, "[::1]:65535"),
+            ("http://127.0.0.1:00000080", 80, "127.0.0.1"),
+            ("http://127.0.0.1:+80", 80, "127.0.0.1"),
+            ("https://127.0.0.1:-0", 443, "127.0.0.1"),
+            ("https://127.0.0.1:", 443, "127.0.0.1"),
+        ] {
+            let config = S3ClientConfig::new(
+                endpoint.into(),
+                "auto".into(),
+                "scratch".into(),
+                "AKID".into(),
+                "SECRET".into(),
+            );
+            let client = S3ObjectClient::new(config, io.clone()).unwrap();
+            let signed = client
+                .signed_request(Method::GET, None, SigningOptions::default())
+                .unwrap();
+            assert_eq!(signed.port, port, "{endpoint}");
+            assert_eq!(signed.signed_headers["Host"], host, "{endpoint}");
+            let request = signed.request(Full::new(Bytes::new())).unwrap();
+            assert_eq!(request.uri().port_u16(), Some(port), "{endpoint}");
+            assert_eq!(request.headers()[http::header::HOST], host, "{endpoint}");
+        }
     }
 
     fn throttle_client(
@@ -1371,24 +1494,22 @@ mod tests {
         });
         let io = transport();
         let client = client(config(&peer), &io);
-        assert!(
-            io.run(client.get("missing-get-etag.md", None))
-                .unwrap_err()
-                .to_string()
-                .contains("no ETag")
-        );
-        assert!(
-            io.run(client.put(
+        let error = io.run(client.get("missing-get-etag.md", None)).unwrap_err();
+        assert!(matches!(error, ClientError::ObjectStore(_)));
+        assert_eq!(error.to_string(), "GET returned no ETag");
+        assert!(!error.is_definitive_pre_send());
+        let error = io
+            .run(client.put(
                 "missing-put-etag.md",
                 b"content",
                 PutCondition::None,
                 None,
-                None
+                None,
             ))
-            .unwrap_err()
-            .to_string()
-            .contains("no ETag")
-        );
+            .unwrap_err();
+        assert!(matches!(error, ClientError::ObjectStore(_)));
+        assert_eq!(error.to_string(), "PUT returned no ETag");
+        assert!(!error.is_definitive_pre_send());
     }
 
     #[test]
@@ -2098,7 +2219,12 @@ mod tests {
                 1024,
             ))
             .unwrap_err();
-        assert!(error.to_string().contains("truncated"));
+        assert!(matches!(error, ClientError::ObjectStore(_)));
+        assert_eq!(
+            error.to_string(),
+            "GET 'truncated.md' truncated: read 5 bytes of a declared 10"
+        );
+        assert!(!error.is_definitive_pre_send());
         let peer = WireServer::start(|_| {
             response(
                 200,
@@ -2201,12 +2327,10 @@ mod tests {
         });
         let io = transport();
         let client = client(config(&peer), &io);
-        assert!(
-            io.run(client.head("a.md"))
-                .unwrap_err()
-                .to_string()
-                .contains("Content-Length")
-        );
+        let error = io.run(client.head("a.md")).unwrap_err();
+        assert!(matches!(error, ClientError::ObjectStore(_)));
+        assert_eq!(error.to_string(), "HEAD 'a.md' returned no Content-Length");
+        assert!(!error.is_definitive_pre_send());
     }
 
     #[test]
@@ -2222,18 +2346,27 @@ mod tests {
         let mut config = config(&peer);
         config.max_response_bytes = 8;
         let client = client(config, &io);
-        assert!(
-            io.run(client.get("big.md", None))
-                .unwrap_err()
-                .to_string()
-                .contains("exceeds")
-        );
-        assert!(
-            io.run(client.list("p/", None, None))
-                .unwrap_err()
-                .to_string()
-                .contains("exceeds")
-        );
+        for (error, op, target) in [
+            (
+                io.run(client.get("big.md", None)).unwrap_err(),
+                "GET",
+                "big.md",
+            ),
+            (
+                io.run(client.list("p/", None, None)).unwrap_err(),
+                "LIST",
+                "p/",
+            ),
+        ] {
+            assert!(matches!(error, ClientError::ObjectStore(_)));
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "{op} '{target}' response body exceeds the 8-byte cap - raise PLAINBASE_MAX_ASSET_BYTES if this is a legitimate large object, else check for a hostile or misconfigured endpoint"
+                )
+            );
+            assert!(!error.is_definitive_pre_send());
+        }
     }
 
     #[test]
@@ -2622,7 +2755,10 @@ mod tests {
                 .unwrap()
         );
         assert!(!target.exists());
-        assert!(io.run(client.get_to_file("short", &target, None)).is_err());
+        let error = io
+            .run(client.get_to_file("short", &target, None))
+            .unwrap_err();
+        assert!(matches!(error, ClientError::Transport(_)), "{error:?}");
     }
 
     #[test]

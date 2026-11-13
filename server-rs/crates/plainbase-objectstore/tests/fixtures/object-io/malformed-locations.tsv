@@ -1,0 +1,19 @@
+http://127.0.0.1:9000/a	http://127.0.0.1:80:/x	ERR URLParserException: Fail to parse url: http://127.0.0.1:80:/x <- NumberFormatException: For input string: "80:"
+http://127.0.0.1:9000/a	http://127.0.0.1::80/x	ERR URLParserException: Fail to parse url: http://127.0.0.1::80/x <- NumberFormatException: For input string: ":80"
+http://127.0.0.1:9000/a	http://[::1]:8080:1/x	ERR URLParserException: Fail to parse url: http://[::1]:8080:1/x <- NumberFormatException: For input string: "8080:1"
+http://127.0.0.1:9000/a	http://h:1:2/x	ERR URLParserException: Fail to parse url: http://h:1:2/x <- NumberFormatException: For input string: "1:2"
+http://127.0.0.1:9000/a	https://h:1:2/x	ERR URLParserException: Fail to parse url: https://h:1:2/x <- NumberFormatException: For input string: "1:2"
+http://127.0.0.1:9000/a	//h:1:2/x	ERR URLParserException: Fail to parse url: //h:1:2/x <- NumberFormatException: For input string: "1:2"
+http://127.0.0.1:9000/a	http://127.0.0.1:9000%/x	ERR URLParserException: Fail to parse url: http://127.0.0.1:9000%/x <- NumberFormatException: For input string: "9000%"
+http://127.0.0.1:9000/a	http://127.0.0.1:%39/x	ERR URLParserException: Fail to parse url: http://127.0.0.1:%39/x <- NumberFormatException: For input string: "%39"
+http://127.0.0.1:9000/a	http://127.0.0.1:9 0/x	ERR URLParserException: Fail to parse url: http://127.0.0.1:9 0/x <- NumberFormatException: For input string: "9 0"
+http://127.0.0.1:9000/a	http://127.0.0.1:abc/x	ERR URLParserException: Fail to parse url: http://127.0.0.1:abc/x <- NumberFormatException: For input string: "abc"
+http://127.0.0.1:9000/a	http://[::1]:abc/x	ERR URLParserException: Fail to parse url: http://[::1]:abc/x <- NumberFormatException: For input string: "abc"
+http://127.0.0.1:9000/a	http://127.0.0.1:99999999999/x	ERR URLParserException: Fail to parse url: http://127.0.0.1:99999999999/x <- NumberFormatException: For input string: "99999999999"
+http://127.0.0.1:9000/a	http://127.0.0.1:2147483648/x	ERR URLParserException: Fail to parse url: http://127.0.0.1:2147483648/x <- NumberFormatException: For input string: "2147483648"
+http://127.0.0.1:9000/a	HTTP://127.0.0.1:99999/x	ERR URLParserException: Fail to parse url: HTTP://127.0.0.1:99999/x <- IllegalArgumentException: Port must be between 0 and 65535, or 0 if not set. Provided: 99999
+http://127.0.0.1:9000/a	http://127.0.0.1:99999	ERR URLParserException: Fail to parse url: http://127.0.0.1:99999 <- IllegalArgumentException: Port must be between 0 and 65535, or 0 if not set. Provided: 99999
+http://127.0.0.1:9000/a	http://127.0.0.1:99999?q=1	ERR URLParserException: Fail to parse url: http://127.0.0.1:99999?q=1 <- IllegalArgumentException: Port must be between 0 and 65535, or 0 if not set. Provided: 99999
+http://127.0.0.1:9000/a	http://127.0.0.1:99999/x#f	ERR URLParserException: Fail to parse url: http://127.0.0.1:99999/x#f <- IllegalArgumentException: Port must be between 0 and 65535, or 0 if not set. Provided: 99999
+http://127.0.0.1:9000/a	http://user:pw@127.0.0.1:99999/x	ERR URLParserException: Fail to parse url: http://user:pw@127.0.0.1:99999/x <- IllegalArgumentException: Port must be between 0 and 65535, or 0 if not set. Provided: 99999
+http://127.0.0.1:9000/a	http://127.0.0.1:-1/x	ERR URLParserException: Fail to parse url: http://127.0.0.1:-1/x <- IllegalArgumentException: Port must be between 0 and 65535, or 0 if not set. Provided: -1

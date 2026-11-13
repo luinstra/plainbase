@@ -986,6 +986,7 @@ name = "plainbase-cli"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "libc",
  "plainbase-config",
  "plainbase-domain",
  "plainbase-fs",

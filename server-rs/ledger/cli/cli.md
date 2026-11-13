@@ -36,6 +36,12 @@
 | frameworks/cli/PathsCommandNativeTest.kt | unexpected ordinary failure emits only a fixed diagnostic | deferred | Needs PathsCommand and throwing environment-map fixture. |
 | PathsCliTest.kt | forced ASCII process streams preserve Unicode bytes with UTF8 invocation input | deferred | A child-process test of main with `-Dstdout.encoding=US-ASCII` and `-Dstderr.encoding=US-ASCII`: the `paths --json` result and refusal bytes through `systemPathsByteOutput` equal the default-encoding run, and `-Dplainbase.commandEvents=invalid` is never read on the paths dispatch. Needs Application's main dispatch, PathsCommand and the child-process harness. |
 | PathsCliTest.kt | paths CLI argument and contributing input failures keep streams separate | deferred | A child-process test of main: usage and refusal diagnostics reach only stderr and help only stdout through `systemPathsByteOutput`. Needs Application's main dispatch, PathsCommand and the child-process harness. |
+| frameworks/cli/S3SmokeCommandTest.kt | an http endpoint is refused as a usage error (never SigV4 creds over cleartext) unless the insecure override is set | `cli::s3_smoke_command::tests::an_http_endpoint_is_refused_as_a_usage_error_never_sigv4_creds_over_cleartext_unless_the_insecure_override_is_set` | ported, same endpoint and refusal assertions |
+| frameworks/cli/S3SmokeCommandTest.kt | a non-URL endpoint is refused as a usage error | `cli::s3_smoke_command::tests::a_non_url_endpoint_is_refused_as_a_usage_error` | ported, same input and refusal assertion |
+| frameworks/cli/S3SmokeCommandTest.kt | a negative PLAINBASE_SMOKE_SOAK_GETS is a usage error (never a silent skip) | `cli::s3_smoke_command::tests::a_negative_plainbase_smoke_soak_gets_is_a_usage_error_never_a_silent_skip` | ported, same input and refusal assertion |
+| frameworks/cli/S3SmokeCommandTest.kt | a non-integer PLAINBASE_SMOKE_SOAK_GETS is a usage error (never a silent coerce to 100) | `cli::s3_smoke_command::tests::a_non_integer_plainbase_smoke_soak_gets_is_a_usage_error_never_a_silent_coerce_to_100` | ported, same input and refusal assertion |
+| frameworks/cli/S3SmokeCommandTest.kt | missing required env is a usage error naming the gaps | `cli::s3_smoke_command::tests::missing_required_env_is_a_usage_error_naming_the_gaps` | ported, same empty environment; strengthened to assert exact ordered gaps |
+| frameworks/cli/S3SmokeCommandTest.kt | any argument is a usage error (config comes from env, never argv) | `cli::s3_smoke_command::tests::any_argument_is_a_usage_error_config_comes_from_env_never_argv` | ported, same --bogus argument and usage assertion |
 
 Additional Rust tests cover both qualified/unqualified plain events, ordered and escaped JSON fields,
 result/error/JSON-event failures, explicit mode validation, mode routing of events (plain to stdout, JSON to
@@ -65,3 +71,54 @@ explicit flush followed by checkError's own flush. Dropping the explicit flush m
 Rust writers expose no text charset or JVM unchecked Exception class. Ordinary adapter failures use
 io::Error and are suppressed into the checked boolean; panics correspond to fatal Kotlin Errors and
 escape. No thread-interruption counterpart exists. Stream errors stay latched across cloned handles.
+
+Additional Rust tests cover the full local-peer transcript (22-character probe-name column, UUIDv4 prefix, raw
+paginated captures, conditional writes and idempotent deletion), capture-before-parse refusal, stale-CAS mutation,
+wrong space encoding and the independent raw survivor check, non-blocking soak failure, exact soak count, strict
+configuration acceptance and output-independent condition errors. No assigned Kotlin tests are deferred or inapplicable.
+The duration fixture contains 26 values generated with the adjacent Java oracle against kotlin-stdlib 2.4.20.
+
+The local peer explicitly restores blocking mode on accepted sockets, including macOS's inherited O_NONBLOCK.
+Its request reads share a five-second deadline; writes have five-second socket timeouts and the accept loop polls
+the stop flag. `a_put_without_an_etag_prints_the_exact_kotlin_failure_class` pins the exact missing-ETag FAIL line
+and cleanup. `capture_paths_match_the_jvm_path_of_oracle` pins Path.of separator normalization, retaining interior
+dot segments and the root slash; the full transcript also exercises repeated/trailing separators and a dot segment.
+`an_out_of_range_endpoint_port_fails_construction_after_the_headers` pins the constructor error and both header
+lines. `transport_chains_skip_duplicate_messages_and_keep_distinct_causes` pins adjacent cause deduplication.
+`capture_directory_and_file_failures_keep_the_path_and_still_cleanup` covers both capture I/O sites and cleanup.
+The capture Path.of value is shared by printing, creation and page writes. Directory creation follows the JDK's
+initial mkdir/check, absolute ancestor search and normalized relativize fallback, while writes retain dot segments.
+`capture_missing_and_existing_dot_paths_match_jdk_creation_and_writes` covers missing repeated-separator/trailing-dot
+paths, interior dots, missing and existing parent-segment paths, existing trailing-dot paths and both raw pages.
+`capture_missing_parent_segment_creates_only_the_normalized_destination_then_refuses_the_write` confirms that
+newpar/../after creates after without newpar, then fails writing the first page and still cleans the bucket.
+
+Errors: probe checks, client calls, capture I/O and probe-output publication are caught by S3SmokeCommand's probe
+runCatching. Soak and cleanup have their own runCatching boundaries. Configuration/output publication outside those
+bodies and client/runtime construction propagate as S3SmokeError, whose variants preserve ClientError,
+CommandOutputError and std::io::Error. No conversion to ServiceError or Internal is made.
+Kotlin catch site for these: none. `Application.kt:122` calls `S3SmokeCommand.runAsMain` with no catch, so the
+exception escapes main, the JVM prints its stack trace on stderr and the process exits 1. Observed with
+`PLAINBASE_SMOKE_ENDPOINT=https://127.0.0.1:99999` (accepted by the endpoint check): both `s3-smoke:` header lines
+on stdout, then `URLParserException` from the S3ObjectClient constructor, exit 1. The main-dispatch port prints the
+error on stderr and exits 1 for every S3SmokeError.
+The constructor now refuses an out-of-range endpoint port as ClientError::Protocol with the Kotlin cause text:
+`Port must be between 0 and 65535, or 0 if not set. Provided: 99999`.
+ObjectIo::new eagerly loads platform TLS trust roots and fails if none load, even for an http endpoint; Kotlin
+loads TLS lazily. This construction-time difference is retained.
+
+Recorded output change: runtime=rust. Check failures retain IllegalStateException. Status and response-validation
+failures (missing ETag/Content-Length, explicit truncation and body caps) retain ObjectStoreException in the CLI chain.
+Rust transport/TLS/OS/output errors cannot reproduce JVM concrete class names or platform-dependent messages;
+native causes retain distinct messages, skipping adjacent duplicates. Capture I/O retains IOException rather than
+JVM subclasses such as AccessDeniedException or FileAlreadyExistsException, while preserving their message rule.
+AccessDenied, NoSuchFile and FileAlreadyExists use a bare path; other filesystem errors include the OS reason
+without Rust's os-error suffix, for example `<path>: Is a directory` or `<path>: Not a directory`.
+`capture_io_messages_follow_jdk_bare_path_and_reason_rules` pins that mapping, including EPERM's reason, and the
+capture failure peer test checks existing files, page directories and non-directory parents using system tempdirs.
+Invalid redirect ports retain URLParserException and the IllegalArgumentException range cause rather than the
+generic native ClientError class; they fail without retrying.
+LIST parse-refusal texts inherit the
+already recorded XML-library deviation in plainbase-objectstore. Elapsed wall-clock measurements are inherently
+variable; their spelling is checked against the JVM duration oracle. Real-provider TLS, credentials and AWS/R2
+space-encoding qualification remain operator-run gates.
