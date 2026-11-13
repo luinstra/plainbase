@@ -1015,6 +1015,7 @@ dependencies = [
  "plainbase-domain",
  "plainbase-fs",
  "proptest",
+ "rustix",
  "tempfile",
  "thiserror",
  "tracing",
