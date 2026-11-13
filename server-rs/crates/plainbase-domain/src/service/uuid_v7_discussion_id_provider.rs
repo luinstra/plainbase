@@ -11,10 +11,9 @@ pub struct UuidV7DiscussionIdProvider;
 // hazard 9: Kotlin calls the `of(uuid: Uuid)` overloads, which check the version and variant of the value's text
 // and parse nothing, as `from_uuid` does.
 // hazard 11: those overloads throw IllegalArgumentException for a value that is not v7 with the RFC variant, and
-// here that is a panic with the same message. The generator mints such a value only while the wall clock reads
-// before 1970 in a fresh process, and then for at most its first 28,671 ids (raw states 1 to 0x6fff). Kotlin's
-// callers do not catch it: DiscussionWriter.kt:157, :158 and :214 run under `write` (DiscussionWriter.kt:133-144),
-// which has no catch; not traced further.
+// here that is a panic with the same message. The library generator always supplies a valid v7 with the RFC
+// variant, so this failure is unreachable. Kotlin's callers do not catch it: DiscussionWriter.kt:157, :158
+// and :214 run under `write` (DiscussionWriter.kt:133-144), which has no catch; not traced further.
 impl DiscussionIdProvider for UuidV7DiscussionIdProvider {
     fn next_discussion(&self) -> DiscussionId {
         DiscussionId::from_uuid(uuid_generate_v7()).unwrap_or_else(|failure| panic!("{failure}"))

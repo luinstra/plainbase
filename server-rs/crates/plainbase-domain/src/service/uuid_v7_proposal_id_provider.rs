@@ -4,8 +4,8 @@ use super::uuid_v7_id_provider::uuid_generate_v7;
 use crate::page::ProposalId;
 use crate::service::ProposalIdProvider;
 
-/// The production [`ProposalIdProvider`]: monotonic, time-ordered UUIDv7 ids (RFC 9562) from the Kotlin stdlib's
-/// UUIDv7 algorithm, the [`UuidV7IdProvider`](super::UuidV7IdProvider) shape, minting a [`ProposalId`] rather
+/// The production [`ProposalIdProvider`]: monotonic, time-ordered UUIDv7 ids (RFC 9562) from the uuid crate,
+/// sharing [`UuidV7IdProvider`](super::UuidV7IdProvider)'s generator and recorded deviations, minting a [`ProposalId`] rather
 /// than a `PageId`. Time-ordered ids sort by creation instant, the right-edge-insert property the BLOB primary
 /// key wants.
 ///

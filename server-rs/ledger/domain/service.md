@@ -272,20 +272,31 @@ No Kotlin counterpart. Added in the validator fix round for the decode fix and t
 - `unified_diff::tests::seven_unchanged_lines_between_changes_start_two_hunks`
 - `unified_diff::tests::six_unchanged_lines_between_changes_merge_into_one_hunk`
 
-Added with the id providers. The first three, and the two added in the MINOR sweep after them, pin exact ids that
-kotlin-stdlib 2.4.20's `Uuid.generateV7` minted for the same clock and random bytes (a JVM oracle run, each scenario in a
-fresh generator state):
+The id-provider exact-byte tests were Rust-only tests backed by a kotlin-stdlib 2.4.20 `Uuid.generateV7` JVM oracle,
+not Kotlin suite tests. Each scenario used a fresh generator state and fixed clock/random bytes. Their dispositions
+after the library replacement are:
 
-- `uuid_v7_id_provider::tests::the_generator_mints_what_kotlin_mints_for_the_same_clock_and_bytes`
-- `uuid_v7_id_provider::tests::a_clock_before_1970_mints_what_kotlin_mints`
-- `uuid_v7_id_provider::tests::a_clock_past_48_bits_keeps_its_low_bits_as_kotlin_does`
-- `uuid_v7_id_provider::tests::a_lost_compare_and_set_re_reads_the_state_and_the_clock_as_kotlin_does`: the clock's first
-  reading stores another mint's state, so the first compare-and-set fails; Kotlin's minted id, its final state and its two
-  clock readings are pinned. Red when a failed compare-and-set is ignored, and when the clock is read once outside the loop
-- `uuid_v7_id_provider::tests::a_timestamp_in_the_sign_bit_still_counts_up_as_kotlin_does`: a millisecond in
-  [2^47, 2^48) sets bit 63 of the state; red when the unsigned `ushr` becomes a signed shift
+| Former Rust test in `uuid_v7_id_provider::tests` | disposition |
+| --- | --- |
+| `the_generator_mints_what_kotlin_mints_for_the_same_clock_and_bytes` | not applicable: owner ruling 2026-11-12, library UUIDv7 |
+| `a_clock_before_1970_mints_what_kotlin_mints` | not applicable: owner ruling 2026-11-12, library UUIDv7 |
+| `a_clock_past_48_bits_keeps_its_low_bits_as_kotlin_does` | not applicable: owner ruling 2026-11-12, library UUIDv7 |
+| `a_lost_compare_and_set_re_reads_the_state_and_the_clock_as_kotlin_does` | not applicable: owner ruling 2026-11-12, library UUIDv7 |
+| `a_timestamp_in_the_sign_bit_still_counts_up_as_kotlin_does` | not applicable: owner ruling 2026-11-12, library UUIDv7 |
+
+The library uses a 42-bit counter spanning rand_a and part of rand_b instead of Kotlin's 12-bit rand_a counter,
+changing the within-millisecond bit layout and advancing the timestamp on 42-bit rather than 12-bit overflow.
+Pre-epoch clock values are clamped to zero for the library's unsigned Unix timestamp, yielding valid v7 ids instead
+of Kotlin's fresh-state version-0 ids. The hand-written compare-and-set loop and entropy adapter were deleted;
+`every_random_bit_the_generator_reads_varies` tested that deleted adapter and is removed. The Kotlin wrapper tests
+in the main table remain unchanged. Replacement and retained generator tests:
+
+- `uuid_v7_id_provider::tests::injected_clock_mints_ordered_v7_ids_with_matching_timestamp_prefix`: 10,000 ids at each
+  of epoch zero, a fixed millisecond, and the next millisecond; every id is version 7 with the RFC variant, strictly
+  increasing, and stamped with the injected clock. Red when `Timestamp::from_unix` receives seconds shifted by one
+- `uuid_v7_id_provider::tests::a_clock_step_back_keeps_ids_strictly_increasing`
+- `uuid_v7_id_provider::tests::a_clock_before_1970_still_mints_valid_ordered_v7_ids`
 - `uuid_v7_id_provider::tests::concurrent_mints_from_one_state_never_repeat`
-- `uuid_v7_id_provider::tests::every_random_bit_the_generator_reads_varies`
 - `uuid_v7_id_provider::tests::the_production_generator_stamps_the_wall_clock`
 
 Added with the `FrontmatterPatcher` port. Their expected values come from running the compiled Kotlin `FrontmatterPatcher`
