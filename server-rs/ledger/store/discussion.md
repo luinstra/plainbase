@@ -2,27 +2,27 @@
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
-| DiscussionDbTest.kt | a schema version mismatch drops and recreates | deferred | Assigned to st-discussion-rows; constructs unported JdbcDiscussionRows. Raw schema recreation covered additionally by metadata_storage_classes_use_jdbc_text_coercion. |
-| DiscussionDbTest.kt | the page cap counts ok unreadable and failed rows with that page id | deferred | Requires JdbcDiscussionRows; st-discussion-rows. |
-| DiscussionDbTest.kt | a moved page never hides the new page's discussions | deferred | Requires JdbcDiscussionRows; st-discussion-rows. |
-| DiscussionDbTest.kt | a page lists in keyset pages of 200 | deferred | Requires JdbcDiscussionRows; st-discussion-rows. |
-| DiscussionDbTest.kt | apply replaces entries and drops a stale match | deferred | Requires JdbcDiscussionRows; st-discussion-rows. |
-| DiscussionDbTest.kt | a failed apply keeps the last known page | deferred | Requires JdbcDiscussionRows; st-discussion-rows. |
-| DiscussionDbTest.kt | a match that does not decode is a miss | deferred | Requires JdbcDiscussionRows; st-discussion-rows. |
-| DiscussionDbTest.kt | a reversed exact cache range is a miss | deferred | Requires JdbcDiscussionRows; st-discussion-rows. |
-| DiscussionDbTest.kt | a reversed moved cache range is a miss | deferred | Requires JdbcDiscussionRows; st-discussion-rows. |
-| DiscussionDbTest.kt | a reversed ambiguous cache range is a miss | deferred | Requires JdbcDiscussionRows; st-discussion-rows. |
-| DiscussionDbTest.kt | a late match write cannot recreate a deleted discussion cache row | deferred | Requires JdbcDiscussionRows; st-discussion-rows. |
-| DiscussionDbTest.kt | try writing returns null while the lock is held | deferred | Assigned to st-discussion-rows because the Kotlin test calls JdbcDiscussionRows. Raw lock contention has Rust-only coverage in try_writing_refuses_contention_without_calling_the_block. |
+| DiscussionDbTest.kt | a schema version mismatch drops and recreates | discussion/jdbc_discussion_rows.rs `a_schema_version_mismatch_drops_and_recreates` | Ported with the same inputs and assertions against real file-backed SQLite. |
+| DiscussionDbTest.kt | the page cap counts ok unreadable and failed rows with that page id | discussion/jdbc_discussion_rows.rs `the_page_cap_counts_ok_unreadable_and_failed_rows_with_that_page_id` | Ported with the same inputs and assertions against real file-backed SQLite. |
+| DiscussionDbTest.kt | a moved page never hides the new page's discussions | discussion/jdbc_discussion_rows.rs `a_moved_page_never_hides_the_new_pages_discussions_on_sqlite` | Ported with the same inputs and assertions against real file-backed SQLite. |
+| DiscussionDbTest.kt | a page lists in keyset pages of 200 | discussion/jdbc_discussion_rows.rs `a_page_lists_in_keyset_pages_of_200_on_sqlite` | Ported with the same inputs and assertions against real file-backed SQLite. |
+| DiscussionDbTest.kt | apply replaces entries and drops a stale match | discussion/jdbc_discussion_rows.rs `apply_replaces_entries_and_drops_a_stale_match` | Ported with the same inputs and assertions against real file-backed SQLite. |
+| DiscussionDbTest.kt | a failed apply keeps the last known page | discussion/jdbc_discussion_rows.rs `a_failed_apply_keeps_the_last_known_page` | Ported with the same inputs and assertions against real file-backed SQLite. |
+| DiscussionDbTest.kt | a match that does not decode is a miss | discussion/jdbc_discussion_rows.rs `a_match_that_does_not_decode_is_a_miss` | Ported with the same inputs and assertions against real file-backed SQLite. |
+| DiscussionDbTest.kt | a reversed exact cache range is a miss | discussion/jdbc_discussion_rows.rs `a_reversed_exact_cache_range_is_a_miss` | Ported with the same inputs and assertions against real file-backed SQLite, including the literal Exact range (4, 8) before corrupting the cache. |
+| DiscussionDbTest.kt | a reversed moved cache range is a miss | discussion/jdbc_discussion_rows.rs `a_reversed_moved_cache_range_is_a_miss` | Ported with the same inputs and assertions against real file-backed SQLite, including the literal Moved range (8, 8) before corrupting the cache. |
+| DiscussionDbTest.kt | a reversed ambiguous cache range is a miss | discussion/jdbc_discussion_rows.rs `a_reversed_ambiguous_cache_range_is_a_miss` | Ported with the same inputs and assertions against real file-backed SQLite, including literal Ambiguous count 2, candidates (4, 8) and (8, 8), and truncated false before corrupting the cache. |
+| DiscussionDbTest.kt | a late match write cannot recreate a deleted discussion cache row | discussion/jdbc_discussion_rows.rs `a_late_match_write_cannot_recreate_a_deleted_discussion_cache_row` | Ported with the same inputs and assertions against real file-backed SQLite. |
+| DiscussionDbTest.kt | try writing returns null while the lock is held | discussion/jdbc_discussion_rows.rs `try_writing_returns_null_while_the_lock_is_held` | Ported with the same inputs and assertions against real file-backed SQLite. |
 | DiscussionDbTest.kt | an interrupted reader returns its connection before close | not applicable | Nothing in the Rust server interrupts threads. Loan return on error and unwind is covered independently. |
-| DiscussionDbNativeTest.kt | schemaVersionMismatchDropsAndRecreatesTables | deferred | Requires JdbcDiscussionRows; st-discussion-rows. |
-| DiscussionDbNativeTest.kt | upsertThenPageCountRoundTripsUnderWal | deferred | Requires JdbcDiscussionRows; st-discussion-rows. |
-| DiscussionDbNativeTest.kt | injectedTriggerFailureSurfacesAsPersistenceFailure | deferred | Requires JdbcDiscussionRows; st-discussion-rows, including the matching domain ledger deferral. |
-| DiscussionDbNativeTest.kt | deletedDiscussionRejectsLateMatchWrite | deferred | Requires JdbcDiscussionRows; st-discussion-rows. |
-| DiscussionDbNativeTest.kt | reversedCachedRangesAreMisses | deferred | Requires JdbcDiscussionRows; st-discussion-rows. |
+| DiscussionDbNativeTest.kt | schemaVersionMismatchDropsAndRecreatesTables | discussion/jdbc_discussion_rows.rs `schema_version_mismatch_drops_and_recreates_tables` | Ported with the same inputs and assertions against real file-backed SQLite. |
+| DiscussionDbNativeTest.kt | upsertThenPageCountRoundTripsUnderWal | discussion/jdbc_discussion_rows.rs `upsert_then_page_count_round_trips_under_wal` | Ported with the same inputs and assertions against real file-backed SQLite. |
+| DiscussionDbNativeTest.kt | injectedTriggerFailureSurfacesAsPersistenceFailure | discussion/jdbc_discussion_rows.rs `injected_trigger_failure_surfaces_as_persistence_failure` | Ported with the same inputs and assertions against real file-backed SQLite. |
+| DiscussionDbNativeTest.kt | deletedDiscussionRejectsLateMatchWrite | discussion/jdbc_discussion_rows.rs `deleted_discussion_rejects_late_match_write` | Ported with the same inputs and assertions against real file-backed SQLite. |
+| DiscussionDbNativeTest.kt | reversedCachedRangesAreMisses | discussion/jdbc_discussion_rows.rs `reversed_cached_ranges_are_misses` | Ported with the same inputs and assertions against real file-backed SQLite. Exact, Moved and Ambiguous expectations are literal values as in Kotlin; the fixture supplies reversed cache inputs only. |
 | DiscussionBootTest.kt | a database that cannot open refuses to serve | deferred | Full test also requires unported DiscussionBoot and its service fixture. The constructor-only arm is additionally covered in acquisition_failure_closes_every_earlier_connection_in_order, including its IO cause. |
-| DiscussionUnsyncedTest.kt | publishing reads under the writer lock | deferred | Requires JdbcDiscussionRows and LocalDiscussionStore. The raw ownership predicate is covered by writer_reentry_and_close_inside_access_return_errors_without_deadlocking. |
-| DiscussionReparseInterleavingTest.kt | a re-parse reads under the row lock | deferred | Requires JdbcDiscussionRows and LocalDiscussionStore; raw writer ownership has independent Rust coverage. |
+| DiscussionUnsyncedTest.kt | publishing reads under the writer lock | deferred | Still requires LocalDiscussionStore and its integration fixture. The raw ownership predicate is covered by writer_reentry_and_close_inside_access_return_errors_without_deadlocking. |
+| DiscussionReparseInterleavingTest.kt | a re-parse reads under the row lock | deferred | Still requires LocalDiscussionStore and its integration fixture; raw writer ownership has independent Rust coverage. |
 | DiscussionCancellationTest.kt | interrupted JDBC reader acquisition stops indexed queries before file fallback | not applicable | Thread interruption has no Rust counterpart. |
 
 Rust-only tests live in `discussion_db::tests`: creates_the_schema_and_configures_every_connection;
@@ -74,3 +74,56 @@ Applied hazards: retain SQLite discovery/cleanup order, native filesystem paths 
 rebuild and cleanup/source ordering, non-reentrant mutex ownership and poison recovery, shared failure identity
 for self-suppression. Metadata uses the shared JDBC coercion readers, including INTEGER/BLOB text conversion.
 The other string, regex, normalization, numeric and parser hazards do not occur in this file.
+
+## Row adapter
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| domain/discussion/RowDerivationTest.kt | identity is stored as a digest and an overlong page path as null | discussion/jdbc_discussion_rows.rs `identity_is_stored_as_a_digest_and_an_overlong_page_path_as_null_on_sqlite` | Completes the domain ledger's adapter deferral: the same records are derived, written and read back through SQLite. |
+| frameworks/discussion/DiscussionProjectionNativeTest.kt | clippedUnicodeColumnsSurviveJdbcReopen | discussion/jdbc_discussion_rows.rs `clipped_unicode_columns_survive_jdbc_reopen` | Ported with the same encoded record, derivation and SQLite apply/reopen path. The reopened row has starterLabel `é` repeated 128 times, quotePreview U+1F600 repeated 64 times, starterKind `human`, and a label of at most 256 bytes. No LocalDiscussionStore is needed. |
+| frameworks/discussion/DiscussionProjectionNativeTest.kt | metadataScanEnforcesGlobalSymlinkAndTooManyPrecedence | deferred | Requires LocalDiscussionStore and filesystem metadata scans. |
+| frameworks/discussion/DiscussionProjectionNativeTest.kt | knownEntryReadKeepsNoFollowGuards | deferred | Requires LocalDiscussionStore and its no-follow filesystem reads. |
+
+The existing domain ledger remains unchanged. Its two PageAttachment fake-backed rows now have
+`_on_sqlite` twins above. The digest/path derivation row is completed above. Other service tests
+remain deferred on LocalDiscussionStore, the filesystem world or unported integration harnesses.
+The interrupted-reader row is not applicable: nothing in the Rust server interrupts threads.
+
+`JdbcDiscussionRows::new(Arc<DiscussionDb>) -> Self` implements the public `DiscussionRows` API:
+`write`, `try_write`, `page_count`, `row`, `entry`, `on_page_raw`, `ids`, `rows_after`, `cached`.
+The writer handed to each body implements `truncate`, `apply(ApplicableUpdate, ...)`, `store_match`.
+Private helpers handle deletes, failed rows, upserts, entry inserts, row decoding and cache codecs.
+`ApplicableUpdate` rules out unknown observations before adapter entry; no input-triggered panic
+or unknown-update refusal path is needed in the adapter.
+
+SQL body failures retain the original rusqlite error directly as the source of
+`DiscussionPersistenceFailure`. The shared transaction helper's BEGIN/COMMIT/ROLLBACK failures
+retain their full rusqlite source chain through StoreError. No adapter error is converted into a
+service error. The caller boundaries remain DiscussionReparser's persistence rethrow and
+AnchorPrecompute's persistence-unsynced versus decode-retry split; DiscussionReads,
+AnchorMatches and SyncedDiscussionIndex mark failed row/cache reads unsynced. Invalid stored
+root/discussion identities return RowReadError::Decode, while invalid stored page IDs, paths
+and entry names return RowReadError::Persistence with the original refusal text.
+
+Additional Rust tests cover racy-stamp omission, explicit same-anchor invalidation, first failed
+rows, atomic rollback of entry replacement/delete/truncate, the ambiguous-candidate encoding
+cap, ids/rows_after cursor and root isolation, JDBC storage-class coercion and typed corrupt-row
+failures. Cache decoding is checked against 50 JVM-generated cases in
+`tests/fixtures/discussion-rows/matches.tsv`, including plus/Unicode line numbers, ASCII-only
+range/count patterns, signed overflow, whole-string matches, line terminators, empty and
+reversed ranges, 20/21 candidates and corrupt cache misses. MatchOracle.java beside the corpus
+states how to regenerate it. The three native reversed-range cases and coercion SQL are external
+fixtures too; both table corpora assert their case counts.
+
+Applied translation concerns: byte ranges stay byte ranges; SQLite owns order and keyset
+comparisons; regex acceptance is whole-string ASCII for ranges/counts but signed-long parsing
+uses the shared Kotlin-compatible helper for line placements; cached candidates retain input
+order and cap at 20; signed narrowing for JDBC getInt retains the low 32 bits; stored bytes and
+numeric conversions use the shared row helpers. No case mapping, whitespace trimming, line
+splitting, filesystem move, reflection or thread interruption occurs in this adapter. The
+existing database owns connection lifetime, lock semantics and poison recovery.
+
+Validation mutation: temporarily replaced `DiscussionPersistenceFailure::new(error)` in
+`persistence` with `DiscussionPersistenceFailure::new(error.to_string())`.
+`injected_trigger_failure_surfaces_as_persistence_failure` went red at its rusqlite-cause
+assertion (0 passed, 1 failed). Restored by editing the constructor argument back to `error`.
