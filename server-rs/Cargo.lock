@@ -668,6 +668,10 @@ dependencies = [
  "plainbase-domain",
  "plainbase-markdown",
  "plainbase-protocol",
+ "plainbase-security",
+ "plainbase-store",
+ "time",
+ "tracing",
 ]
 
 [[package]]

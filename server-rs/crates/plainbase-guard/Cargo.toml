@@ -12,3 +12,10 @@ workspace = true
 plainbase-domain.workspace = true
 plainbase-markdown.workspace = true
 plainbase-protocol.workspace = true
+time.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+plainbase-domain = { workspace = true, features = ["test-mint"] }
+plainbase-store.workspace = true
+plainbase-security.workspace = true
