@@ -227,7 +227,6 @@ struct Mutation {
 
 enum UndoPlan {
     Create(Vec<EntryName>),
-    // hazard 3: Kotlin's `mapOf(name to priorBytes)` (:252, :280, :309, :341) always holds exactly one entry.
     Replace {
         name: EntryName,
         bytes: Vec<u8>,
@@ -244,8 +243,7 @@ struct Target<'a> {
 }
 
 /// A narrowed read, assembled: the files and what the write needs from the raw read, or the refusal.
-// hazard 11: Kotlin's `checkNotNull(loaded.refusal)` (:210, :236, :261, :288, :321) cannot fail, because a read that
-// is not `Ready` carries its refusal; the enum makes that structural.
+// A read that is not `Ready` always carries its refusal; the enum makes that structural.
 enum LoadedRead {
     Ready {
         files: Box<DiscussionFiles>,
@@ -275,19 +273,15 @@ impl DiscussionWriter {
     /// count (the rows reader), the history commit (git's own repository lock), then the publish (the rows write lock,
     /// then the full-read permit) or `publish_failed` (the sync state, whose callback only schedules a recovery). None
     /// of these takes the monitor again, and the rows lock and permit are always taken after it, never before.
-    // hazard 11: Kotlin throws `RootUnavailable` (a downed page root, a vanished store root), `AbsenceUnverified` (the
-    // page source), `DiscussionReadFailed` (the page count) and anything else the store or the codec throws. The facade
-    // calls this outside any catch (GuardedDiscussionFacade.kt:192, :257, :285); REST's `guarded` (RouteSupport.kt:401,
-    // :411, :453) answers the first three, the StatusPages catch-all (KtorServer.kt:605) the rest as 500, and MCP's
-    // `catchingDiscussionErrors` (PlainbaseMcpServer.kt:219-226) maps them the same way. Here they are `ServiceError`
-    // variants, every other failure `Internal`.
+    // Root loss, unverified page absence and failed page counts propagate through the facade as
+    // `RootUnavailable`, `AbsenceUnverified` and `DiscussionReadFailed`. HTTP and MCP map those variants
+    // to their matching outcomes; other store and codec failures are `Internal` and reach the HTTP 500.
     pub fn write(
         &self,
         grant: &DiscussionGrant,
         command: DiscussionCommand,
     ) -> Result<DiscussionWriteOutcome, ServiceError> {
-        // hazard 11: Kotlin's `require` throws IllegalArgumentException, which no caller catches (the catch-all 500
-        // above). A grant for another command is a caller bug, so this panics with the same message.
+        // A grant for another command is a caller bug; its failure reaches the HTTP catch-all 500.
         assert!(
             grant.root() == Some(command.root()) && grant.action() == command.action(),
             "discussion grant does not match command"
@@ -512,8 +506,7 @@ impl DiscussionWriter {
         if comment.value.retraction.is_some() {
             return Ok(refused(409, "comment_retracted"));
         }
-        // hazard 11: Kotlin's `error()` marks a bug: `load` retains the target's bytes whenever the read had it. It
-        // stays a panic with the same message.
+        // `load` retains target bytes whenever the read had them; missing bytes indicate a caller bug.
         let prior_bytes =
             prior_bytes.expect("the narrowed read did not retain the target comment's bytes");
         let bytes = encode_comment_record(&rewrite(&comment.value, self.now()?))?;
@@ -566,7 +559,7 @@ impl DiscussionWriter {
         if command.target == DiscussionStatus::Open && status == DiscussionStatus::Open {
             return Ok(refused(409, "already_open"));
         }
-        // hazard 11: as in `rewrite_comment`.
+        // `load` retains target bytes whenever the read had them.
         let prior_bytes =
             prior_bytes.expect("the narrowed read did not retain the target marker's bytes");
         let next = record(DiscussionRecordFields {
@@ -620,7 +613,7 @@ impl DiscussionWriter {
         if (self.hasher)(&page_bytes) != command.anchor.content_hash {
             return Ok(refused(409, "page_changed"));
         }
-        // hazard 11: as in `rewrite_comment`.
+        // `load` retains target bytes whenever the read had them.
         let prior_bytes =
             prior_bytes.expect("the narrowed read did not retain the target marker's bytes");
         let next = record(DiscussionRecordFields {
@@ -679,7 +672,7 @@ impl DiscussionWriter {
     ) -> Result<DiscussionWriteOutcome, ServiceError> {
         let id = &command.id;
         let name = comment_entry(&command.comment_id);
-        // hazard 3: Kotlin's `setOf` keeps insertion order; the store only tests membership.
+        // The store tests membership only, so insertion order is not observable.
         let only = IndexSet::from([EntryName::Marker, name.clone()]);
         let mut entries = match self.ports.store.read(&command.root, id, Some(&only))? {
             EntriesRead::Absent => return Ok(refused(404, "discussion_not_found")),
@@ -697,7 +690,7 @@ impl DiscussionWriter {
             EntriesRead::Present { entries, .. } => entries,
         };
         // A purge needs the marker file to exist but never decodes it, so an unreadable marker cannot block it.
-        // hazard 1: the `take` calls (:368, :370, :392) hand over an entry's bytes; no string is indexed.
+        // Entry content is taken as bytes; no string offsets are involved.
         let Some(marker) = entries
             .iter_mut()
             .find(|entry| entry.name == EntryName::Marker)
@@ -731,7 +724,7 @@ impl DiscussionWriter {
         self.persist(&command.root, mutation, write)
     }
 
-    // hazard 3: `only` is Kotlin's `setOf(..)`, whose insertion order the store never observes (it tests membership).
+    // The store tests membership in `only`; it never observes insertion order.
     fn load(
         &self,
         root: &RootName,
@@ -748,8 +741,8 @@ impl DiscussionWriter {
             return Ok(loaded_read(root, id, assemble(id, &mut read), 0, None));
         };
         let comment_count = *comment_count;
-        // hazard 13: Kotlin rebuilds only the entry that is `===` the one `firstOrNull` found (:398), never a later
-        // entry with the same name. The position of that first match is that identity.
+        // Rebuild only the first matching entry, even if a later entry has the same name. Its position
+        // identifies that exact entry.
         let prior_bytes = undo_name
             .and_then(|name| entries.iter().position(|entry| &entry.name == name))
             .map(|at| {
@@ -823,10 +816,9 @@ impl DiscussionWriter {
             email: synthetic_email(actor.subject.issuer(), actor.subject.id()),
         };
         let message = format!("discussion: {} {}", mutation.action, mutation.id.value());
-        // hazard 11: Kotlin's two `catch (failure: Exception)` (:475, :489) turn any failure into an outcome: a failed
-        // provider lookup was never committed, a failed commit call may have landed. A panic stands for the Kotlin
-        // RuntimeException, so each call runs under `catch_unwind`; the commit call's `Err` is Unknown too. Kotlin's
-        // `checkNotNull(historyProvider)` (:483) cannot fail and has no counterpart.
+        // A failed provider lookup was never committed; a failed commit call may have landed. Contain both
+        // errors and panics with `catch_unwind`, mapping a commit call's failure to Unknown. The provider
+        // is present whenever the commit path is reached.
         let commit_outcome = match contained(|| (self.ports.histories)(root)) {
             Err(failure) => CommitOutcome::NotCommitted { cause: failure },
             Ok(history) => match contained(|| {
@@ -839,9 +831,8 @@ impl DiscussionWriter {
                 Err(failure) => CommitOutcome::Unknown { cause: failure },
             },
         };
-        // hazard 11: Kotlin's typed `catch (failure: RootUnavailable)` (:517-520) reports it to the index and rethrows
-        // it; only the discard and the undo can raise it, and each contains every other failure, a panic included,
-        // itself. Kotlin catches nothing else here, so there is no unwind catch around this block.
+        // Report root loss from discard or undo to the index and propagate it. Those operations contain
+        // other errors and panics themselves, so this block needs no unwind catch.
         let outcome = match self.settle(root, &mutation, &stored, &commit_outcome) {
             Ok(outcome) => outcome,
             Err(unavailable) => {
@@ -901,9 +892,8 @@ impl DiscussionWriter {
         })
     }
 
-    // hazard 11: Kotlin rethrows `RootUnavailable` (:537-538) and contains every other exception as a warning (:539-540),
-    // so a failed discard never changes the committed result. Here the store's `Unavailable` is returned, its other
-    // errors and a panic (under `catch_unwind`) are logged.
+    // A failed discard must not change the committed result. Propagate store `Unavailable`;
+    // log other errors and panics contained by `catch_unwind`.
     fn discard_after_commit(
         &self,
         root: &RootName,
@@ -934,9 +924,8 @@ impl DiscussionWriter {
     }
 
     /// Reverts the store write of a commit that was refused. `Ok(Some(..))` is the failure that left files uncommitted.
-    // hazard 11: Kotlin rethrows `RootUnavailable` (:573-574) and returns every other exception as the failure
-    // (:575-576). Here the store's `Unavailable` is the `Err`, and its other errors and a panic (under `catch_unwind`)
-    // are the failure.
+    // Propagate store `Unavailable`; return other errors and panics contained by `catch_unwind`
+    // as the failure that left files uncommitted.
     fn undo(
         &self,
         root: &RootName,
@@ -1024,9 +1013,8 @@ impl DiscussionWriter {
     }
 
     /// Republishes what the files now hold, whatever the write did, and returns `result` unchanged.
-    // hazard 11: Kotlin reports every publish failure to the index (:595-603) and rethrows only `RootUnavailable`
-    // (:595-597); the rest never changes the result. Here the store's `Unavailable` is the one `Err`; the publish's
-    // other errors and a panic (under `catch_unwind`) are reported and contained.
+    // Report every publish failure to the index. Propagate only store `Unavailable`; other errors
+    // and panics contained by `catch_unwind` never change the write's result.
     fn publish_current(
         &self,
         root: &RootName,
@@ -1135,14 +1123,13 @@ fn page_failure(
     match read {
         ContentRead::ConfirmedAbsent => Ok(refused(404, "page_not_found")),
         ContentRead::AbsenceUnknown => Ok(refused(503, "absence_unverified")),
-        // hazard 11: Kotlin throws `RootUnavailable` before any write, outside every catch; it leaves `write` as the
-        // trait's note says (503 `root_unavailable`).
+        // Root loss propagates before any write, yielding 503 `root_unavailable` as the trait documents.
         ContentRead::RootDown => Err(RootUnavailable {
             root: root.clone(),
             reason: UnavailableCause::Vanished,
         }
         .into()),
-        // hazard 11: Kotlin's `error()` marks a bug: the callers pass every arm but `Bytes`.
+        // Callers pass every arm except `Bytes`; reaching it indicates a caller bug.
         ContentRead::Bytes(_) => panic!("page bytes were read twice"),
     }
 }
@@ -1153,9 +1140,8 @@ fn record(fields: DiscussionRecordFields) -> Result<DiscussionRecord, ServiceErr
     DiscussionRecord::new(fields).map_err(|failure| ServiceError::Internal(Box::new(failure)))
 }
 
-// hazard 11: Kotlin throws IllegalArgumentException from the codec's `require`s and from the read-back `require`
-// (:613); no caller catches either (the catch-all 500 on `write`). They depend on the request's text (extras, an
-// anchor commit, an offset), so they are `Internal`, not a panic.
+// Codec validation and read-back failures depend on request text, such as extras, an anchor commit
+// or an offset. Return `Internal` rather than panic; the HTTP layer answers its catch-all 500.
 fn encode_discussion_record(record: &DiscussionRecord) -> Result<Vec<u8>, ServiceError> {
     let bytes = DiscussionCodec::encode_discussion(record)
         .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
@@ -1169,7 +1155,7 @@ fn encode_discussion_record(record: &DiscussionRecord) -> Result<Vec<u8>, Servic
     Ok(bytes)
 }
 
-// hazard 11: as `encode_discussion_record`, the read-back `require` at :624.
+// Read-back validation uses `Internal`, as in `encode_discussion_record`.
 fn encode_comment_record(record: &CommentRecord) -> Result<Vec<u8>, ServiceError> {
     let bytes = DiscussionCodec::encode_comment(record)
         .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
@@ -1195,8 +1181,7 @@ fn put(id: &DiscussionId, name: &EntryName, bytes: &[u8]) -> HistoryChange {
 }
 
 fn entry_path(id: &DiscussionId, name: &EntryName) -> TreePath {
-    // hazard 11: Kotlin's `TreePath.require` throws only for an invalid path. A canonical id and an entry file name
-    // always make a valid one.
+    // A canonical id and an entry file name always form a valid path.
     TreePath::require(&format!(
         ".plainbase/discussions/{}/{}",
         id.value(),
@@ -1222,8 +1207,7 @@ fn contained<T>(body: impl FnOnce() -> T) -> Result<T, BoxError> {
     })
 }
 
-/// Kotlin's data-class `toString` of a store answer (`null` for none), which the discard and undo messages interpolate.
-// hazard 13: the text is the compiler-generated `toString` of Kotlin's data classes and data objects, written out here.
+/// The JVM server's generated store-answer text (`null` for none), interpolated in discard and undo messages.
 fn kotlin_text(write: Option<&StoreWrite>) -> String {
     let version = |version: &EntryVersion| format!("EntryVersion(token={})", version.token);
     let name = |name: &EntryName| match name {
@@ -1245,7 +1229,7 @@ fn kotlin_text(write: Option<&StoreWrite>) -> String {
                 failed.cause, failed.residual
             )
         }
-        // hazard 3: Kotlin's map renders in the store's insertion order, which `IndexMap` keeps.
+        // Preserve the store's insertion order when formatting the map, matching the JVM server.
         Some(StoreWrite::Written(written)) => {
             let versions: Vec<String> = written
                 .versions
@@ -1295,8 +1279,8 @@ mod tests {
     use crate::principal::discussion_grant_for_tests;
     use crate::service::{AbsenceUnverified, GrantMint};
 
-    // The Rust-only tests below drive the writer over fakes of its ports. Their inputs follow DiscussionWriterTest's
-    // fixture (`WriterFixture`), whose own tests need the filesystem store (`ledger/domain/service.md`).
+    // These tests drive the writer through fake ports using the same inputs as the JVM writer fixture,
+    // whose tests use the filesystem store.
 
     const PAGE_BYTES: &[u8] = b"# Setup\n\nRun make.\n";
 
@@ -2124,7 +2108,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite: DiscussionWriter.kt:103-111, the gate action that authorizes each command.
+    // Each command must request the gate action that authorizes it.
     #[test]
     fn each_command_names_the_gate_action_that_authorizes_it() {
         let cases = [
@@ -2210,8 +2194,8 @@ mod tests {
         assert!(fixture.store.calls().is_empty());
     }
 
-    // Not in the Kotlin suite: the commit message, the identity, the entry paths and the change order are the git
-    // surface (DiscussionWriter.kt:466-469, :485, :632), and the records keep whole milliseconds (:607).
+    // Commit message, identity, entry paths and change order are observable through Git; record times
+    // use whole milliseconds.
     #[test]
     fn a_start_commits_one_change_set_with_the_kotlin_message_identity_and_entry_paths() {
         let mut fixture = Fixture::new();
@@ -2269,8 +2253,7 @@ mod tests {
         assert_eq!(files.marker.value.fields().created, writer_now_millis());
     }
 
-    // Not in the Kotlin suite: the retraction body names the retracting actor's label (DiscussionWriter.kt:270), and
-    // its time is the clock's in whole milliseconds.
+    // The retraction body names the retracting actor's label and uses the clock's whole milliseconds.
     #[test]
     fn a_retraction_rewrites_the_body_with_the_actor_label_at_a_whole_millisecond() {
         let fixture = Fixture::new();
@@ -2330,9 +2313,8 @@ mod tests {
         assert_eq!(comment.created, expected);
     }
 
-    // Not in the Kotlin suite: the provider lookup site (DiscussionWriter.kt:472-478). A lookup that panics, as the
-    // per-root providers' lookup does on an unregistered root, was never committed, so the created files are undone
-    // (purged, then their tombstones discarded) and the marker-changing result republishes.
+    // A provider lookup that panics, as an unregistered-root lookup does, was never committed. Undo
+    // created files by purging and discarding tombstones, then republish the marker-changing result.
     #[test]
     fn a_history_lookup_that_panics_is_not_committed_and_undoes_the_created_files() {
         let mut fixture = Fixture::new();
@@ -2365,9 +2347,8 @@ mod tests {
         ));
     }
 
-    // Not in the Kotlin suite: the commit call site (DiscussionWriter.kt:482-491) and the `discussion_commit_uncertain`
-    // 503 (:503). A commit call that fails or panics, like an Unknown outcome, may have landed: the files are kept
-    // (no purge, discard, replace or restore) and republished.
+    // A commit call that fails or panics may have landed, like an Unknown outcome. Keep and republish
+    // files without purge, discard, replace or restore, and answer `discussion_commit_uncertain` 503.
     #[test]
     fn a_failed_or_panicking_commit_call_is_uncertain_and_keeps_the_files() {
         for script in [
@@ -2392,10 +2373,9 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite: the undo of a refused commit (DiscussionWriter.kt:505-514) writes back the exact prior
-    // bytes, CRLF and an unknown key included, as DiscussionWriterTest's "a refused edit restores raw CRLF bytes with an
-    // unknown key before format" does over the filesystem store. Those bytes come from the entry `load` rebuilt
-    // (:396-405): without the rebuild, the assembly's second take of that entry would panic.
+    // Undoing a refused commit restores exact prior bytes, including CRLF and unknown keys, matching
+    // the JVM filesystem-store test. These bytes come from the rebuilt entry in `load`; without that
+    // rebuild, assembly would take the same entry's bytes a second time and panic.
     #[test]
     fn a_refused_commit_writes_back_the_exact_prior_comment_bytes() {
         let fixture = Fixture::committing(CommitScript::NotCommitted);
@@ -2434,8 +2414,8 @@ mod tests {
         ));
     }
 
-    // Not in the Kotlin suite: the undo site (DiscussionWriter.kt:544-577). A failed undo step, a store error and a
-    // panic are all the failure that left files uncommitted; the write still answers commit failed and republishes.
+    // A failed undo step, store error or panic is the failure that left files uncommitted; the write
+    // still answers commit failed and republishes.
     #[test]
     fn an_undo_that_fails_errs_or_panics_still_answers_commit_failed_and_republishes() {
         type UndoAnswer = fn() -> Result<StoreWrite, RootStoreError>;
@@ -2472,8 +2452,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite: what `undo` returns at each exit of DiscussionWriter.kt:544-577, with the Kotlin text of
-    // the store answer that stopped it (the strings DiscussionWriterTest asserts in its logs).
+    // Each undo exit retains the JVM server's store-answer text, including the text asserted in its logs.
     #[test]
     fn undo_returns_the_failure_that_stopped_it_and_only_a_lost_root_as_err() {
         let fixture = Fixture::new();
@@ -2557,8 +2536,7 @@ mod tests {
         assert!(writer.undo(&root(), &replace(), &stored).is_err());
     }
 
-    // Not in the Kotlin suite: the typed catch of DiscussionWriter.kt:517-520 over the undo's rethrow (:573-574). The
-    // lost root is reported to the index and propagates, and nothing is republished.
+    // Root loss from undo is reported to the index and propagates; nothing is republished.
     #[test]
     fn a_root_lost_during_the_undo_is_reported_and_propagates_without_a_publish() {
         let fixture = Fixture::committing(CommitScript::NotCommitted);
@@ -2584,9 +2562,8 @@ mod tests {
         assert!(fixture.index.published().is_empty());
     }
 
-    // Not in the Kotlin suite: the discard site (DiscussionWriter.kt:528-542). After a committed purge, a refused or
-    // failed discard, a store error and a panic all leave the tombstone and keep the committed result; a lost root is
-    // reported and propagates (:517-520).
+    // After a committed purge, a refused or failed discard, store error or panic leaves the tombstone
+    // and keeps the committed result. Root loss is reported and propagates.
     #[test]
     fn a_committed_purge_keeps_its_result_whatever_the_discard_does_but_a_lost_root() {
         type DiscardAnswer = fn() -> Result<StoreWrite, RootStoreError>;
@@ -2628,9 +2605,8 @@ mod tests {
         assert!(fixture.index.published().is_empty());
     }
 
-    // Not in the Kotlin suite: the publish site (DiscussionWriter.kt:579-605). A failed or panicking publish is
-    // reported with its text and the write's result stands; a lost root, from the publish or from its read, is
-    // reported and propagates (:595-597).
+    // A failed or panicking publish is reported with its text and the write's result stands. Root loss
+    // from publish or its read is reported and propagates.
     #[test]
     fn a_publish_failure_never_changes_the_result_and_only_a_lost_root_propagates() {
         for (fault, text) in [
@@ -2672,8 +2648,7 @@ mod tests {
         assert!(fixture.index.published().is_empty());
     }
 
-    // Not in the Kotlin suite: every store write arm of `persist` (DiscussionWriter.kt:445-462) and a thrown store
-    // call, after DiscussionWriterTest's "the writer maps every store and page arm".
+    // Exercise every store write outcome in `persist`, including a failing store call.
     #[test]
     fn every_store_write_arm_maps_to_its_refusal() {
         type WriteArm = fn() -> StoreWrite;
@@ -2748,8 +2723,7 @@ mod tests {
         assert_eq!(failure.to_string(), "create");
     }
 
-    // Not in the Kotlin suite: every read arm of `load` (DiscussionWriter.kt:410-419) and of the purge read
-    // (:354-369), after DiscussionWriterTest's "the writer maps every store and page arm".
+    // Exercise every read outcome in `load` and the purge read.
     #[test]
     fn every_store_read_arm_maps_to_its_refusal() {
         type ReadArm = fn() -> EntriesRead;
@@ -2881,8 +2855,8 @@ mod tests {
         assert!(fixture.index.published().is_empty());
     }
 
-    // Not in the Kotlin suite: the page reads of a start and a reattach (DiscussionWriter.kt:161, :326) are outside
-    // every catch, so the page source's failure leaves `write` unchanged, before any store write, commit or publish.
+    // Start and reattach read the page outside recovery, so a page-source failure propagates unchanged
+    // before any store write, commit or publish.
     #[test]
     fn a_page_source_failure_leaves_a_start_and_a_reattach_before_any_store_write() {
         let unverified = |root: &RootName, page: &PageRef| -> Result<ContentRead, ServiceError> {
@@ -2919,8 +2893,8 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite: the page count (DiscussionWriter.kt:164) is outside every catch, so the index's
-    // `DiscussionReadFailed` leaves `write` as itself, after the page read and before any store call.
+    // The page count runs outside recovery: `DiscussionReadFailed` propagates unchanged after the
+    // page read and before any store call.
     #[test]
     fn a_failed_page_count_is_a_discussion_read_failure_before_any_store_call() {
         let fixture = Fixture::new();
@@ -2946,8 +2920,8 @@ mod tests {
         assert!(fixture.index.published().is_empty());
     }
 
-    // Not in the Kotlin suite: the replace of an edit and of a status change (DiscussionWriter.kt:254, :314) is an
-    // argument to `persist`, so its failure leaves `write` before the commit, any undo and the publish.
+    // Edit and status-change replacement precede `persist`; their failures propagate before commit,
+    // undo or publish.
     #[test]
     fn a_failed_replace_leaves_an_edit_and_a_status_change_before_the_commit() {
         let marker = marker_record(page_anchor(), DiscussionStatus::Open, author());
@@ -2974,8 +2948,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite: the purge call (DiscussionWriter.kt:380) is an argument to `persist`, so its failure leaves
-    // `write` before the commit, the discard and the publish.
+    // The purge call precedes `persist`; its failure propagates before commit, discard or publish.
     #[test]
     fn a_failed_purge_leaves_the_write_before_the_commit() {
         let fixture = Fixture::new();
@@ -2997,9 +2970,7 @@ mod tests {
         assert!(fixture.index.failed().is_empty());
     }
 
-    // Not in the Kotlin suite: the refusals that follow the discussion's state and the relied identities
-    // (DiscussionWriter.kt:135-142, :212-213, :238-240, :291-296, :324-328, :429-434), after the DiscussionWriterTest
-    // tests named in each block.
+    // Refusals depend on discussion state and the identities each operation relies on.
     #[test]
     fn the_refusal_codes_follow_the_discussion_state_and_the_relied_identities() {
         let starter = person("u-starter", "Discussion starter");
@@ -3214,9 +3185,8 @@ mod tests {
         assert_eq!(fixture.requests(), 0);
     }
 
-    // Not in the Kotlin suite: the read-back check (DiscussionWriter.kt:613) refuses a record the codec cannot read
-    // back as an internal error before any write, after DiscussionWriterTest's "writer refuses an invalid anchor
-    // commit before storing it".
+    // Read-back validation refuses an unreadable record as an internal error before any write,
+    // matching the JVM server's invalid-anchor-commit behavior.
     #[test]
     fn a_record_that_cannot_be_read_back_is_an_internal_error_before_any_write() {
         let fixture = Fixture::new();
@@ -3238,8 +3208,7 @@ mod tests {
         assert_eq!(fixture.requests(), 0);
     }
 
-    // Not in the Kotlin suite: Kotlin's `require` (DiscussionWriter.kt:134), after DiscussionWriterTest's "a discussion
-    // grant cannot be reused for another action".
+    // A discussion grant cannot be reused for another action, matching the JVM server.
     #[test]
     #[should_panic(expected = "discussion grant does not match command")]
     fn a_grant_for_another_action_panics() {

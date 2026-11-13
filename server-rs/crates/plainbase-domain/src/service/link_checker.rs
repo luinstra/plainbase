@@ -34,9 +34,8 @@ impl LinkChecker {
 /// One sweep over one snapshot; memoizes each target page's emitted anchor set across links.
 struct Sweep<'a> {
     index: &'a PageIndex,
-    // hazard 3: Kotlin's HashMap (LinkChecker.kt:32) is a private memo that is only looked up, so its order is never
-    // observed. Keyed by the page's rooted identity: two roots may hold the same page id, and a bare-id key would let
-    // one root's headings validate the other's anchors.
+    // The private memo's order is never observed. Key by rooted page identity: roots may share a page id,
+    // and a bare-id key would let one root's headings validate another root's anchors.
     anchors_by_page: HashMap<RootedPageId, HashSet<String>>,
 }
 
@@ -94,8 +93,8 @@ impl<'a> Sweep<'a> {
         url: &str,
         target: &IndexedPage,
     ) -> Option<BrokenLinkReason> {
-        // hazard 1: Kotlin `substringAfter('#', "")`: everything after the FIRST `#`. `#` is ASCII, so the byte split
-        // is the UTF-16 split, and the index never leaves this function.
+        // Split after the first `#`. Its ASCII byte boundary matches the JVM server's UTF-16 boundary;
+        // the offset never leaves this function.
         let fragment = url.split_once('#').map_or("", |(_, fragment)| fragment);
         // No fragment to validate, including the conventional bare `#` (page top).
         if fragment.is_empty() {
@@ -111,7 +110,6 @@ impl<'a> Sweep<'a> {
     /// The page's anchor set in the resolver's EMITTED form: a resolved URL carries its fragment strict-decoded and
     /// re-encoded by the single percent-coder, so heading ids are compared after the same
     /// [`PercentCoding::encode_segment`], with no decode round-trip here.
-    // hazard 3: Kotlin's `toSet()` (LinkChecker.kt:63) is only probed with `in`, so a HashSet loses nothing.
     fn anchors_of(&mut self, page: &IndexedPage) -> &HashSet<String> {
         self.anchors_by_page
             .entry(page.rooted())
@@ -322,7 +320,7 @@ mod tests {
         assert!(LinkChecker.check(&index).unwrap().broken.is_empty());
     }
 
-    // ---- Behavior read from LinkChecker.kt ----
+    // Rooted links and fragment validation.
 
     /// The `LinkChecker` half of IndexBuilderMultiRootTest "link reports are rooted: identical relative paths in two
     /// roots never merge their failures": the snapshot that test's two `guides/g.md` pages render to.

@@ -1,6 +1,4 @@
-//! Part of the port of `server/src/main/kotlin/com/plainbase/domain/service/IndexBuilder.kt`: the absence pass
-//! (Kotlin's private nested `AbsencePass`, :320-517, with the steps of `rebuildInternal` it brackets, :174-223, and
-//! `confirmEpochs` and `suspectDrafts`, :296-317 and :527-535).
+//! The absence pass captures freshness before evidence, then applies proofs before binding identities.
 //!
 //! The pass is driven through three stages, each consuming the one before: [`Captured`] (freshness stamps, read before
 //! any evidence), [`Scanned`] (the evidence, read by the pass itself), and [`Applied`] (proofs minted and applied). Only
@@ -11,9 +9,8 @@
 //! epoch, which comes from the caller's `ObjectManifest` (co-read with the manifest's rows at the LIST boundary by the
 //! object store), so it is a value the pass is handed, not one it captures.
 //!
-//! After the capture, the stages hold narrow views of their collaborators (the inner module `views`), as Kotlin's pass
-//! held method references (IndexBuilder.kt:322-330): no stage after the scan can reach an epoch, a repository's token
-//! reads or revoke, a bind, or a content store.
+//! After capture, stages hold narrow collaborator views in the inner `views` module. After the scan,
+//! no stage can reach an epoch, repository token reads or revocation, identity binding, or a content store.
 
 use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
@@ -41,13 +38,10 @@ use crate::service::{FrontmatterPatcher, IndexSourceReader, ServiceError, Source
 /// Reading it is public; building it is not. The fields are private, there is no `Clone` and no `Default`, and the only
 /// constructor runs inside [`Captured::capture`], so a stamp can never be taken late: re-reading a token after the
 /// epoch open could absorb a concurrent break, and a late binding stamp could absorb a rebind that should invalidate the
-/// proof. Kotlin kept this by convention, and a stamp taken too late shipped as a wrong reap six times
-/// (AbsenceInterleavingHarnessTest.kt:45-48).
-// hazard 13: Kotlin's `@OptIn(InferredProofMint::class)` on `AbsencePass` (IndexBuilder.kt:320) names a class as a
-// compile-time opt-in, not for reflection; this type takes the opt-in's place.
+/// proof. Late capture previously caused six incorrect retirements in the JVM server's interleaving tests.
+/// Private construction replaces the JVM server's compile-time opt-in; no runtime reflection is involved.
 pub struct PassStamps {
-    // hazard 3: Kotlin's `associate` (IndexBuilder.kt:490, :493) builds LinkedHashMaps, which are only looked up
-    // (`getValue`, :352, :377, :420-421), so HashMaps lose nothing observable.
+    // These stamp maps are only looked up, so iteration order is not observable.
     observation: HashMap<RootName, ObservationId>,
     binding: HashMap<RootName, BindingEpoch>,
 }
@@ -133,12 +127,11 @@ pub(super) struct Captured<'a> {
     durable: Durable<'a>,
     latch: Latch<'a>,
     retirements: Retirements<'a>,
-    /// Roots eligible for the Git HEAD bracket and oracle, decided once at capture as Kotlin passes `gitOracleRoots`.
-    // hazard 3: Kotlin's `histories` (`associate`, IndexBuilder.kt:497) is a LinkedHashMap in source order, iterated
-    // by `mintGit` (:396); the sources keep that order, which is the order GIT proofs and advances are applied in.
+    /// Roots eligible for the Git HEAD bracket and oracle, decided once at capture. Preserve source order:
+    /// `mintGit` iterates histories in that order, determining GIT proof and checkpoint-advance application order.
     git: Vec<GitReads<'a>>,
     stamps: PassStamps,
-    // hazard 3: Kotlin's `toMap()` (IndexBuilder.kt:496) is only looked up (:412).
+    // The pre-head map is only looked up, so its iteration order is not observable.
     heads_before: HashMap<RootName, String>,
 }
 
@@ -155,11 +148,10 @@ pub(super) struct Scanned<'a> {
     object_roots: Vec<&'a RootName>,
     observed: Vec<SourceScan>,
     /// Every rooted path read, including pages later excluded as suspect.
-    // hazard 3: Kotlin's `toMap()` (IndexBuilder.kt:192) is a LinkedHashMap in read order; a later draft at the same key
-    // keeps the first position and takes the last value, as IndexMap collection does. The latch is handed it as is.
+    // A repeated rooted path keeps its first position and last draft in read order, matching the JVM
+    // server. The latch receives that order unchanged.
     seen: IndexMap<RootedPath, Witness>,
-    // hazard 3: Kotlin's `toMap()` (IndexBuilder.kt:316) and (:199) keep source order, which is the order EPOCH and
-    // OBJECT_LIST proofs are minted and applied in.
+    // Preserve source order, which determines EPOCH and OBJECT_LIST proof minting and application order.
     confirmations: IndexMap<RootName, EpochConfirmation>,
     manifests: IndexMap<RootName, ObjectManifest>,
 }
@@ -198,10 +190,9 @@ impl<'a> Captured<'a> {
     // The whole repository and the whole epoch are in hand only here, for the four capture steps; the stages after it
     // get narrow views. A fold or a second capture written inside this function would still compile: a review-only
     // residue inside the module.
-    // hazard 11: Kotlin throws the store failures of `establish`, `observation` and `bindingEpoch` out of `rebuild`;
-    // RebuildScheduler.kt:84-89 logs a watcher rebuild's, WritePipeline.kt:262-269 (create) and
-    // GuardedMutatingFacade.kt:561-567 (asset) contain a write's as WrittenButUnindexed, and the admin rescan
-    // (GuardedMutatingFacade.kt:621) lets it out to the edge.
+    // Failures establishing epochs or reading observation and binding stamps propagate from `rebuild`.
+    // Watcher rebuilds log them; page creates and asset writes yield `WrittenButUnindexed`;
+    // admin rescans pass them to the HTTP layer.
     pub(super) fn capture(
         sources: &'a [IndexBuilderSource],
         epochs: &'a ObservationEpoch,
@@ -215,8 +206,7 @@ impl<'a> Captured<'a> {
             .filter(|source| is_local(source) && source.history.enabled())
             .map(|source| GitReads::new(&source.root.name, &*source.history))
             .collect();
-        // Four separate steps in Kotlin's order; the order between them is the rule, so they are not fused.
-        // hazard 3: Kotlin's `associate` (IndexBuilder.kt:489) is only looked up (:491).
+        // Keep capture's four ordered steps separate. The established-token map is only looked up.
         let mut established: HashMap<&RootName, Option<ObservationId>> = HashMap::new();
         for source in sources.iter().filter(|source| is_local(source)) {
             established.insert(&source.root.name, epochs.establish(&source.root.name)?);
@@ -261,8 +251,8 @@ impl<'a> Captured<'a> {
     /// Reads every source through the concrete reader, witnesses what was read, folds the local scans into their
     /// observation epochs, and selects the object manifests. The pass reads its evidence itself, so no caller can hand
     /// it scans read before its stamps.
-    // hazard 11: Kotlin throws a reader failure the reader does not contain (IndexSourceReader.kt:62) and the store
-    // failures of `confirmEpochs`, contained above `rebuild` as listed on `capture`.
+    // Uncontained reader failures and epoch-confirmation store failures propagate from `rebuild`;
+    // callers handle them as described on `capture`.
     pub(super) fn scan(
         self,
         reader: &IndexSourceReader,
@@ -353,8 +343,7 @@ fn confirm_epochs(
     sources: &[IndexBuilderSource],
     scans: &[SourceScan],
 ) -> Result<IndexMap<RootName, EpochConfirmation>, ServiceError> {
-    // hazard 3: Kotlin's `groupBy` (IndexBuilder.kt:299) is looked up per root, and `toSet()` (:314) keeps each root's
-    // row order, which becomes the confirmation's `gone` order; the IndexSets keep it.
+    // Group by root without changing row order: each root's order becomes its confirmation's `gone` order.
     let mut rows: HashMap<RootName, IndexSet<BindingRef>> = HashMap::new();
     for binding in durable.bindings()? {
         if eligible(&binding.path) {
@@ -379,7 +368,7 @@ fn confirm_epochs(
             epochs.broke(root, BreakCause::ScanFailed)?;
             continue;
         };
-        // hazard 3: Kotlin's `mapTo(mutableSetOf())` (IndexBuilder.kt:311) is only probed and unioned by the epoch.
+        // The epoch only tests membership and unions these ids, so iteration order is not observable.
         let witnessed: HashSet<TreePath> = scan
             .drafts
             .iter()
@@ -403,10 +392,9 @@ impl<'a> Scanned<'a> {
     /// captured early value, while root-loss checks must observe the latest mark inside the transaction.
     /// `unavailable_now` is that live read. Apply before identity binding, which advances freshness and must see this
     /// pass's tombstones.
-    // hazard 2: Kotlin's `mintEpoch(..) + mintObjectList(..)` then `+ gitMint.proofs` (IndexBuilder.kt:200-202)
-    // concatenates in that order, and the apply transaction retires in proof order; `extend` keeps it.
-    // hazard 11: Kotlin throws the latch's, the id map's and the apply transaction's store failures out of `rebuild`,
-    // contained above it as listed on `Captured::capture`.
+    // Apply EPOCH, OBJECT_LIST and GIT proofs in that order; retirement follows proof order.
+    // Latch, id map and proof-apply store failures propagate from `rebuild` to the callers described
+    // on `Captured::capture`.
     pub(super) fn mint_and_apply(
         mut self,
         unavailable_now: &dyn Fn() -> HashSet<RootName>,
@@ -416,7 +404,7 @@ impl<'a> Scanned<'a> {
         proofs.extend(self.mint_object_list()?);
         let git = self.mint_git(on_hidden_git_stall)?;
         proofs.extend(git.proofs);
-        // hazard 3: Kotlin's `mapNotNullTo(mutableSetOf())` (IndexBuilder.kt:208) is only probed by the apply.
+        // The apply transaction only tests membership, so this set's iteration order is not observable.
         let witnessed: HashSet<RootedPageId> = self
             .seen
             .iter()
@@ -482,8 +470,8 @@ impl<'a> Scanned<'a> {
         &self,
         on_hidden_git_stall: &mut dyn FnMut(&RootName, &IndexSet<RootedPath>),
     ) -> Result<GitMint, ServiceError> {
-        // hazard 3: Kotlin's two `groupBy`s (IndexBuilder.kt:393, :395) are looked up per root; each root's list keeps
-        // row order, which becomes the GIT covers' order and the stalled paths' order.
+        // Group by root while preserving row order within each list; that order determines GIT cover
+        // and stalled-path order.
         let mut durable: HashMap<RootName, Vec<BindingRef>> = HashMap::new();
         let mut hidden: HashMap<RootName, Vec<RootedPath>> = HashMap::new();
         for binding in self.durable.bindings()? {
@@ -552,11 +540,10 @@ impl<'a> Scanned<'a> {
         let Some(deleted) = git.deleted_in(&old_head, stable.head()) else {
             return Ok(None);
         };
-        // hazard 3: Kotlin's `mapTo(mutableSetOf())` (IndexBuilder.kt:448) is only probed.
+        // Only membership is tested, so iteration order is not observable.
         let enumerated: HashSet<&TreePath> =
             scan.drafts.iter().map(|draft| &draft.file.path).collect();
-        // hazard 3: Kotlin's `filterTo(mutableSetOf())` (IndexBuilder.kt:449) fills a LinkedHashSet in `durable` order,
-        // which becomes the GIT proof's covers; the IndexSet keeps it.
+        // Keep durable binding order, which becomes the GIT proof's cover order.
         let covers: IndexSet<BindingRef> = durable
             .iter()
             .filter(|binding| {
@@ -568,8 +555,7 @@ impl<'a> Scanned<'a> {
             .collect();
         // Empty covers mint nothing: the mint refuses them, which is Kotlin's `takeIf { it.isNotEmpty() }`.
         let proof = AbsenceProof::git(stamps, root.clone(), covers).ok();
-        // hazard 3: Kotlin's `filterTo(mutableSetOf())` (IndexBuilder.kt:461) keeps `hidden` order; the warning reads
-        // only its size.
+        // Keep hidden-entry order, matching the JVM server; the warning uses only the count.
         let hidden_deleted: IndexSet<RootedPath> = hidden
             .iter()
             .filter(|path| deleted.contains(&path.path))
@@ -594,8 +580,7 @@ impl<'a> Applied<'a> {
     ///
     /// The latch is asked what it protects only now, after `proven` had its chance to earn the binding's trust: asked
     /// first, it would protect more and bind less.
-    // hazard 11: Kotlin throws the latch's store failure out of `rebuild`, contained above it as listed on
-    // `Captured::capture`.
+    // Latch store failures propagate from `rebuild` to the callers described on `Captured::capture`.
     pub(super) fn for_binding(self) -> Result<ForBinding<'a>, ServiceError> {
         let suspect = self.suspect_drafts()?;
         if suspect.is_empty() {
@@ -619,7 +604,7 @@ impl<'a> Applied<'a> {
                 scan
             })
             .collect();
-        // hazard 3: Kotlin's `seen - suspect` keeps the remaining entries' order; `retain` does too.
+        // Keep the remaining witnessed paths in their original order.
         let mut witnessed = self.seen;
         witnessed.retain(|path, _| !suspect.contains(path));
         Ok(ForBinding {
@@ -630,7 +615,7 @@ impl<'a> Applied<'a> {
     }
 
     /// Drafts that would displace an untrusted object binding with a different id.
-    // hazard 3: Kotlin's `flatMapTo(mutableSetOf())` (IndexBuilder.kt:530) is only probed.
+    // Only membership is tested, so iteration order is not observable.
     fn suspect_drafts(&self) -> Result<HashSet<RootedPath>, ServiceError> {
         let mut suspect = HashSet::new();
         for root in &self.object_roots {
@@ -653,12 +638,10 @@ impl<'a> Applied<'a> {
     }
 }
 
-/// Narrow views of the pass's collaborators. Each exposes only the calls the pass makes through it, as Kotlin's pass
-/// held method references rather than its collaborators (`latch::proven`, `retirements::gitHead`, `idMap::bindings` and
-/// the three Git reads, IndexBuilder.kt:322-330, :497-503). The wrapped references are private to this module, so the
-/// stages cannot reach an epoch's `establish`, a repository's token reads or `revoke`, a bind, the latch's `observe`, or
-/// a history commit. What a view does expose (a second `proven`, an early `protects`, a second apply) stays a review
-/// item inside the absence pass.
+/// Narrow collaborator views expose only the calls each stage needs. Wrapped references are private,
+/// so stages cannot establish epochs, read or revoke repository tokens, bind identities, observe the latch,
+/// or commit history. Repeated `proven`, early `protects` and repeated apply calls remain possible and
+/// require review inside the absence pass.
 mod views {
     use std::collections::{HashMap, HashSet};
 
@@ -785,8 +768,8 @@ mod views {
             self.history.deleted_in(from, to)
         }
 
-        /// The HEAD bracket (IndexBuilder.kt:412-418): the pre-head captured before the scan, the post-head read now,
-        /// and this root's complete scan. Both heads must be known and equal, or there is nothing to resolve.
+        /// The HEAD bracket combines the pre-head captured before the scan, the post-head read now, and
+        /// this root's complete scan. Both heads must be known and equal, or there is nothing to resolve.
         // The caller supplies the pre-head map; its timing is not enforced by this signature.
         pub(super) fn bracket<'s>(
             &self,

@@ -3,7 +3,7 @@
 use crate::root::RootName;
 use crate::service::Action;
 
-/// WHICH kind of write a gate is being asked to authorize (ADR-0011 D6). The [`Action`] mapping is not one-to-one -
+/// The kind of write a gate authorizes. The [`Action`] mapping is not one-to-one -
 /// [`WriteClass::PageEdit`] and [`WriteClass::AssetWrite`] are both EDIT-action writes - so the CLASS is what a per-root
 /// policy can discriminate on, and the facade passes the class it means. The discussion gate selects
 /// [`WriteClass::Discussion`] or [`WriteClass::DiscussionPurge`] and uses [`WriteClass::gated_by_editable`] before
@@ -70,7 +70,6 @@ impl RootedResource {
 mod tests {
     use super::*;
 
-    // Not in the Kotlin suite. Expected values from WriteClass.kt:18-45.
     #[test]
     fn each_write_class_names_its_action_and_every_one_is_gated_by_editable() {
         let classes = [
@@ -86,8 +85,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. Expected strings from the WriteClass.kt:59 template; RootPolicyAuthzMatrixTest's "10/15"
-    // pins both arms end to end through the REST harness.
+    // The root-policy authorization matrix pins both message variants end to end through REST.
     #[test]
     fn a_rooted_resource_audits_as_root_colon_resource_and_an_unrooted_one_as_the_bare_resource() {
         let rooted = RootedResource {

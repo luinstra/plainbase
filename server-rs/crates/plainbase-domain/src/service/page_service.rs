@@ -73,7 +73,6 @@ impl PageService {
             path: path.clone(),
         };
         let page = snapshot.by_url_path().get(&rooted).or_else(|| {
-            // hazard 7: not a regex match; `find` is the alias registry lookup (PageService.kt:56 is `aliasRegistry.find`).
             self.alias_registry
                 .find(&rooted)
                 .and_then(|target| snapshot.page_at(&target))

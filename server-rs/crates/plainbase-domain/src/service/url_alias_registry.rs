@@ -1,6 +1,5 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/service/UrlAliasRegistry.kt`.
 
-// hazard 13: Kotlin's `ExperimentalAtomicApi::class` is a compile-time opt-in, not runtime reflection.
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
@@ -24,16 +23,12 @@ use crate::root::{RootedPageId, RootedPath};
 /// [`drop_shadowed`](Self::drop_shadowed).
 pub struct UrlAliasRegistry {
     repository: Arc<dyn UrlAliasRepository>,
-    // hazard 12: Kotlin `AtomicReference<Map>` with a plain `load` and a plain `store`: a reader sees a whole map and
-    // every store that completed before its load. `ArcSwap` preserves this visibility. A write is a separate load and
-    // store, never a compare-and-set, as in Kotlin, so two concurrent writers can lose one's update in memory (the
-    // repository keeps both). The only production writer is IndexBuilder's alias pass (IndexBuilder.kt:722, :757,
-    // :786), which runs inside the `@Synchronized` `rebuild` and `rebuildAfterCreate` (IndexBuilder.kt:156-161), so
-    // writes are serialized there, not here.
-    // hazard 13: nothing compares these snapshots by identity, in Kotlin or here. `all` hands out the published `Arc`,
-    // so two calls with no write between them share one allocation, as Kotlin returns one map object.
-    // hazard 3: Kotlin's `associate`, `Map + pair` and `Map - key` each build a `LinkedHashMap`, and `all` hands the
-    // map to callers, so this is an `IndexMap`. Its equality ignores order, as Kotlin's `Map` equality does.
+    // Readers see a whole map and every store that completed before their load. Writes use separate loads
+    // and stores, so concurrent writers can lose an in-memory update even though the repository keeps both.
+    // The index builder's alias pass is the only production writer; its rebuild monitor serializes writes.
+    // Snapshots are never compared by identity. `all` returns the published `Arc`, so calls without an
+    // intervening write share an allocation. The exposed map preserves insertion order, while equality
+    // ignores order, matching the JVM server.
     aliases: ArcSwap<IndexMap<RootedPath, RootedPageId>>,
 }
 
@@ -45,12 +40,8 @@ impl std::fmt::Debug for UrlAliasRegistry {
 
 impl UrlAliasRegistry {
     pub fn new(repository: Arc<dyn UrlAliasRepository>) -> Result<Self, StoreError> {
-        // hazard 11: Kotlin's constructor throws when the load fails, and so does this `?`. ReindexCommand.kt:181
-        // builds the registry inside the `runCatching` at ReindexCommand.kt:109, which exits 1. The server builds it
-        // through the Koin `single` at IndexModule.kt:36 inside `runOwnedServer`, whose catch at Application.kt:527
-        // records a construction failure and fails startup.
-        // hazard 3: `associate` puts each row into a `LinkedHashMap` in list order, so a repeated path keeps its first
-        // position and its last target. Collecting into an `IndexMap` does the same.
+        // A load failure aborts construction: offline reindex exits 1, and server startup records the failure
+        // and stops. A repeated path keeps its first position and last target in repository list order.
         let aliases = repository
             .aliases()?
             .into_iter()
@@ -74,13 +65,10 @@ impl UrlAliasRegistry {
 
     /// Registers `path` as an alias of the page `target`, replacing any alias previously at that rooted path.
     pub fn register(&self, path: &RootedPath, target: &RootedPageId) -> Result<(), StoreError> {
-        // hazard 11: Kotlin throws here before the view changes, and so does this `?`. IndexBuilder's alias pass
-        // (IndexBuilder.kt:757, :786) does not catch it; it leaves `rebuildInternal` at IndexBuilder.kt:248, before the
-        // snapshot is published at :249. RebuildScheduler.kt:84 contains a scheduled rebuild's failure as a logged
-        // error, WritePipeline.kt:234 a create's as `WrittenButUnindexed`, and ReindexCommand.kt:109 as exit status 1.
+        // A repository failure leaves the view unchanged and aborts the alias pass before snapshot publication.
+        // Scheduled rebuilds log it, creates answer `WrittenButUnindexed`, and offline reindex exits 1.
         self.repository.register(path, target)?;
-        // hazard 3: `Map + pair` copies into a `LinkedHashMap` and `put`s: an existing path keeps its position with
-        // the new target and a new path goes last. `IndexMap::insert` does the same.
+        // An existing path keeps its position with the new target; a new path goes last.
         let mut next = IndexMap::clone(&self.load());
         next.insert(path.clone(), target.clone());
         self.store(next);
@@ -97,14 +85,12 @@ impl UrlAliasRegistry {
         if !self.load().contains_key(canonical_path) {
             return Ok(None);
         }
-        // hazard 11: Kotlin throws here before the view changes, and so does this `?`. Its only production caller is
-        // the same alias pass (IndexBuilder.kt:722), contained as for `register`.
-        // A `None` from the store leaves the view as it is, as Kotlin's `?: return null` does.
+        // A repository failure leaves the view unchanged and propagates from the alias pass as for `register`.
+        // A `None` from the store also leaves the view unchanged.
         let Some(dropped) = self.repository.drop_shadowed(canonical_path)? else {
             return Ok(None);
         };
-        // Loaded again rather than reusing the probe's snapshot: Kotlin calls `load` a second time here.
-        // hazard 3: Kotlin's `Map - key` keeps the order of the remaining entries. `shift_remove` keeps it;
+        // Load again to match the JVM server's second snapshot read. Preserve the remaining entries' order;
         // `swap_remove` would move the last entry into the gap.
         let mut next = IndexMap::clone(&self.load());
         next.shift_remove(canonical_path);

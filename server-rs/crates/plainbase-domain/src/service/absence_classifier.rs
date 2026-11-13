@@ -53,7 +53,7 @@ impl AbsenceClassifier {
     }
 
     /// The ONE rule, over a store read that has already happened.
-    // hazard 11: Kotlin throws the id map's failure from the `NoBytes` arm; its only main-code caller is `read`.
+    // An id map failure in the `NoBytes` arm propagates through `read`.
     pub fn classify(
         &self,
         target: &RootedPath,
@@ -74,13 +74,10 @@ impl AbsenceClassifier {
     /// The store is read first, even for a target the policy hides, as Kotlin evaluates the read before it classifies.
     /// A store failure passes through unchanged, so an `Io` stays a root-loss candidate; an id map failure becomes
     /// `Other`.
-    // hazard 11: Kotlin throws both. IndexSourceReader.kt:113 is contained by its scan catch (:43-65, the root-loss
-    // classifier); AnchorPrecompute.kt:246 by the precompute catch-all (:147-164, a retry); WritePipeline.kt:424 by the
-    // boot reconcile's per-page catch (:391-397); AdoptionPass.kt:423 runs under `RootLossClassifier.guarding`
-    // (:405-433); IndexBuilder.kt:615 escapes `reindex` into WritePipeline's containment (:262-269);
-    // GuardedMutatingFacade.kt:531 catches it as `Unreadable`. GuardedReadFacade.kt:276, GuardedDiscussionFacade.kt:343,
-    // DiscussionReadProjection.kt:257, IndexProposalBaseReader.kt:48 and DiscussionModule.kt:98 let it reach the edge's
-    // catch-all 500.
+    // Reader failures reach the scan's root-loss classifier, the precompute retry, the boot reconcile's
+    // per-page recovery, or the adoption root-loss guard. Reindex failures reach write recovery; the
+    // mutating facade maps them to `Unreadable`. Read and discussion facades, discussion projection,
+    // proposal base reads and discussion wiring pass them to the HTTP catch-all 500.
     pub fn read(
         &self,
         store: &dyn ContentStore,
@@ -95,13 +92,11 @@ impl AbsenceClassifier {
     /// [`ContentStore::read_classified`]: a `CasResult::Deleted` (the CAS resolved no file to swap), a page missing from
     /// a published snapshot. Those are the same NO-BYTES fact arriving by a different road, and they get the same answer
     /// - which is the whole reason this is one classifier and not a rule copied into each caller.
-    // hazard 11: Kotlin throws the id map's failure. WritePipeline.kt:129 sits in the CAS arm outside any catch (the edge's
-    // catch-all 500), and DiscussionPageResolver.kt:39 is called from DiscussionReadProjection.kt:200, also uncaught.
+    // Id map failures propagate from the CAS absence check and discussion page resolution to the HTTP catch-all 500.
     pub fn absence_at(&self, target: &RootedPath) -> Result<ContentRead, StoreError> {
         if !self.allows_file(target) {
             return Ok(ContentRead::ConfirmedAbsent);
         }
-        // hazard 7: not a regex match; `find` is the id map lookup.
         Ok(if self.id_map.find(target)?.is_some() {
             ContentRead::AbsenceUnknown
         } else {
@@ -109,8 +104,7 @@ impl AbsenceClassifier {
         })
     }
 
-    // hazard 11: Kotlin throws the id map's failure; DiscussionPageResolver.kt:38 lets it reach the edge's catch-all
-    // through DiscussionReadProjection.kt:200.
+    // Id map failures propagate through discussion page resolution and projection to the HTTP catch-all 500.
     pub fn absence_of_id(&self, root: &RootName, id: PageId) -> Result<ContentRead, StoreError> {
         let Some(binding) = self.id_map.binding_in_root(root, id)? else {
             return Ok(ContentRead::ConfirmedAbsent);
@@ -157,10 +151,9 @@ impl AbsenceClassifier {
             return Ok(());
         };
         if self.allows_file(&binding.path) {
-            // hazard 11: Kotlin throws `AbsenceUnverified` (and the id map's failure, `Internal` here). No caller catches
-            // either: GuardedReadFacade.kt:162, :179, :204, :307, :339, GuardedMutatingFacade.kt:187, :263, :521,
-            // GuardedProposalFacade.kt:134, GuardedDiscussionFacade.kt:339 and DiscussionModule.kt:96 pass it to the edge,
-            // where RouteSupport.kt:411 answers 503 `absence_unverified` and PlainbaseMcpServer.kt:350 `unverifiedResult`.
+            // Read, mutating, proposal and discussion facades pass `AbsenceUnverified` and id map failures to the
+            // transport. HTTP answers the former with 503 `absence_unverified`; MCP uses `unverifiedResult`.
+            // Id map failures are `Internal`.
             return Err(AbsenceUnverified {
                 root: root.clone(),
                 subject: id.value(),
@@ -188,10 +181,8 @@ impl AbsenceClassifier {
 /// limbo, and no code runs. Hence the SHORT retry window.
 ///
 /// `subject` is the page id or the rooted path the caller was asking about - a message, never a decision.
-// hazard 11: Kotlin throws this from AbsenceClassifier.kt:100, WritePipeline.kt:129, ProposalService.kt:104 and :306,
-// AdoptionPass.kt:426, GuardedDiscussionFacade.kt:147, :185 and :250, and GuardedMutatingFacade.kt:538.
-// RouteSupport.kt:411 answers 503 `absence_unverified`, PlainbaseMcpServer.kt:350 maps it to `unverifiedResult`, and
-// DiscussionReads.kt:507 rethrows it.
+// Absence checks, writes, proposal application, adoption and discussion facades propagate this error.
+// HTTP answers 503 `absence_unverified`; MCP uses `unverifiedResult`. Discussion reads propagate it too.
 #[derive(Debug, Clone)]
 pub struct AbsenceUnverified {
     pub root: RootName,
@@ -524,7 +515,7 @@ pub(crate) mod tests {
         rooted(RootName::PRIMARY, doc())
     }
 
-    /// IndexHarness.kt:226 `allowAllPolicies`: the primary root under the shared allow-all policy.
+    /// The primary root under the shared allow-all policy.
     fn allow_all() -> IndexMap<RootName, Arc<ContentPathPolicy>> {
         IndexMap::from([(RootName::PRIMARY, ContentPathPolicy::all())])
     }
@@ -536,7 +527,7 @@ pub(crate) mod tests {
         )])
     }
 
-    /// ContentPolicyTestConstructors.kt:9-10: a classifier over `allowAllPolicies()`.
+    /// A classifier over the shared allow-all policy.
     fn classifier(id_map: &Arc<MemIdMap>) -> AbsenceClassifier {
         AbsenceClassifier::new(id_map.clone(), allow_all())
     }
@@ -640,7 +631,7 @@ pub(crate) mod tests {
 
     // ---- Rust-only: every Err path and the read order ----
 
-    // Not in the Kotlin suite. AbsenceClassifier.kt:43-55 over every scripted read the fake's scan lists.
+    // Every scripted read listed by the fake's scan is classified.
     #[test]
     fn read_classifies_each_scanned_file_and_passes_a_store_io_failure_through_as_io() {
         let id_map = Arc::new(MemIdMap::default());
@@ -690,8 +681,8 @@ pub(crate) mod tests {
         assert!(FakeContentStore::new().available().unwrap());
     }
 
-    // Not in the Kotlin suite. AbsenceClassifier.kt:55: an id map failure under `read` is `Other` with its text kept,
-    // not `Io`, so the root-loss classifier never re-probes a database failure.
+    // An id map failure under `read` is `Other` with its text kept, not `Io`, so the root-loss classifier
+    // never re-probes a database failure.
     #[test]
     fn read_turns_an_id_map_failure_into_other() {
         let absence = AbsenceClassifier::new(
@@ -708,8 +699,8 @@ pub(crate) mod tests {
         assert_eq!(store.reads(), 1);
     }
 
-    // Not in the Kotlin suite. AbsenceClassifier.kt:55 reads before it classifies, so a hidden target still costs one
-    // store read (and its root-loss probe), and its IO failure still escapes; the id map is never asked.
+    // A hidden target still costs one store read (and its root-loss probe), and its IO failure still
+    // escapes; the id map is never asked.
     #[test]
     fn read_asks_the_store_first_even_for_a_hidden_target() {
         let absence = AbsenceClassifier::new(Arc::new(MemIdMap::failing("unreachable")), hidden());
@@ -728,8 +719,7 @@ pub(crate) mod tests {
         assert_eq!(store.reads(), 2);
     }
 
-    // Not in the Kotlin suite. AbsenceClassifier.kt:63-70: a hidden target never consults the id map, and a visible one
-    // carries the id map's failure out.
+    // A hidden target never consults the id map, and a visible one carries the id map's failure out.
     #[test]
     fn absence_at_skips_the_id_map_for_a_hidden_target_and_otherwise_returns_its_failure() {
         let failing = Arc::new(MemIdMap::failing("database is locked"));
@@ -747,7 +737,6 @@ pub(crate) mod tests {
         );
     }
 
-    // Not in the Kotlin suite. AbsenceClassifier.kt:72-75.
     #[test]
     fn absence_of_id_is_limbo_only_for_a_visible_binding_in_that_root() {
         let id_map = Arc::new(MemIdMap::default());
@@ -780,8 +769,8 @@ pub(crate) mod tests {
         );
     }
 
-    // Not in the Kotlin suite. AbsenceClassifier.kt:97-101: a bound, visible id missing from the snapshot is
-    // `AbsenceUnverified` naming the root and the bare id; a page the snapshot holds passes before the id map is asked.
+    // A bound, visible id missing from the snapshot is `AbsenceUnverified` naming the root and bare id;
+    // a page the snapshot holds passes before the id map is asked.
     #[test]
     fn require_verified_absence_refuses_a_bound_page_the_snapshot_lacks() {
         let id_map = Arc::new(MemIdMap::default());
@@ -819,8 +808,8 @@ pub(crate) mod tests {
         );
     }
 
-    // Not in the Kotlin suite. AbsenceClassifier.kt:92-100: both checks key on the gated root. A page present under
-    // another root does not satisfy this root, and a binding under another root is not this root's limbo.
+    // Both checks key on the gated root. A page present under another root does not satisfy this root,
+    // and a binding under another root is not this root's limbo.
     #[test]
     fn require_verified_absence_is_rooted() {
         let id_map = Arc::new(MemIdMap::default());
@@ -842,7 +831,7 @@ pub(crate) mod tests {
         );
     }
 
-    // Not in the Kotlin suite. AbsenceClassifier.kt:99: the id map's failure is `Internal`, with its text kept.
+    // An id map failure is `Internal`, with its text kept.
     #[test]
     fn require_verified_absence_carries_an_id_map_failure_as_internal() {
         let absence = AbsenceClassifier::new(
@@ -857,7 +846,6 @@ pub(crate) mod tests {
         }
     }
 
-    // Not in the Kotlin suite. Expected text from the AbsenceClassifier.kt:121-122 template.
     #[test]
     fn the_message_names_the_subject_and_the_root() {
         let by_id = AbsenceUnverified {

@@ -113,13 +113,10 @@ impl RebuildScheduler {
     }
 
     /// Records one watch event: re-arms the trailing debounce, bounded by the 5 s cap. Cheap, any thread.
-    // hazard 11: Kotlin throws a failed `alarm.after` out of `schedule`, and leaves `armed` set, so no later event arms
-    // the alarm again; both are kept. Its one caller is the content watcher's `onChange` (Application.kt:395). A file
-    // event's call is contained per event (FileWatcher.kt:393-398: logged, and the worker goes on); the full-pass calls
-    // at FileWatcher.kt:334 and :422 escape to the worker's catch (:349-356), which marks the root WATCHER_FAILED
-    // (Application.kt:396-398). The caller of this port must contain the `Err` likewise, not `expect` it.
+    // A failed `alarm.after` propagates with `armed` still set, so later events do not arm it again.
+    // The content watcher's event handler must contain the error: individual file events log it and keep
+    // working; full-pass failures reach the worker's catch and mark the root WATCHER_FAILED.
     pub fn schedule(&self) -> Result<(), Box<dyn Error + Send + Sync>> {
-        // hazard 12: Kotlin `synchronized(lock)` (RebuildScheduler.kt:47); see `lock`.
         let mut state = self.lock();
         if state.closed {
             return Ok(());
@@ -135,13 +132,11 @@ impl RebuildScheduler {
         Ok(())
     }
 
-    // hazard 11: Kotlin's `close` throws whatever the alarm's `close` throws, after marking the scheduler closed.
+    // An alarm close failure propagates after the scheduler has been marked closed.
     pub fn close(&self) -> Result<(), Box<dyn Error + Send + Sync>> {
-        // hazard 12: Kotlin `synchronized(lock)` (RebuildScheduler.kt:57).
         self.lock().closed = true;
-        // hazard 13: Kotlin's `(alarm as? AutoCloseable)?.close()` is a type test; `Alarm::close` defaults to doing
-        // nothing. It runs after the lock is released, as in Kotlin: an owned alarm thread's close waits for a running
-        // action, which may be waiting for the lock.
+        // The default `Alarm::close` does nothing. Close after releasing the lock: an owned alarm thread
+        // waits for a running action, which may itself be waiting for this lock.
         self.alarm.close()
     }
 
@@ -156,15 +151,14 @@ impl RebuildScheduler {
             return Ok(());
         }
         state.armed = true;
-        // hazard 14: Kotlin `Long` subtraction wraps.
+        // Elapsed-time subtraction wraps, as the JVM server's signed 64-bit arithmetic does.
         let delay = Self::deadline(state).wrapping_sub(now).max(0);
         let this = Weak::clone(&self.this);
         self.alarm.after(
             delay,
             Box::new(move || {
                 if let Some(this) = this.upgrade() {
-                    // hazard 11: Kotlin throws a failed re-arm out of `onAlarm` into the alarm, whose scheduled
-                    // executor keeps it in a future nothing reads; it is dropped here the same way.
+                    // A failed re-arm is discarded, matching the JVM alarm's unread scheduled future.
                     let _ = this.on_alarm();
                 }
             }),
@@ -172,11 +166,10 @@ impl RebuildScheduler {
     }
 
     /// The fire time of the pending rebuild: debounce-quiet, but never later than the cap after the first event.
-    // hazard 11: Kotlin's `checkNotNull` throws IllegalStateException (RebuildScheduler.kt:69). Every `arm` runs with an
-    // event pending (`schedule` records one first, `on_alarm` checks), so the panic marks a bug.
+    // An event must be pending: `schedule` records one before arming, and `on_alarm` checks for one.
     fn deadline(state: &SchedulerState) -> i64 {
         let first = state.first_event_at.expect("Required value was null.");
-        // hazard 14: Kotlin `Long` addition wraps.
+        // Deadline addition wraps, as the JVM server's signed 64-bit arithmetic does.
         state
             .last_event_at
             .wrapping_add(Self::DEBOUNCE_MILLIS)
@@ -185,7 +178,6 @@ impl RebuildScheduler {
 
     fn on_alarm(&self) -> Result<(), Box<dyn Error + Send + Sync>> {
         {
-            // hazard 12: Kotlin `synchronized(lock)` (RebuildScheduler.kt:72).
             let mut state = self.lock();
             state.armed = false;
             if state.closed || state.running || state.first_event_at.is_none() {
@@ -199,11 +191,9 @@ impl RebuildScheduler {
             state.first_event_at = None;
             state.running = true;
         }
-        // hazard 11: Kotlin's `runCatching` (RebuildScheduler.kt:84) contains any exception from `rebuild`, logs it (:89)
-        // and resets `running` (:91-95). The rebuild runs under `catch_unwind` because `running` is a liveness flag: a
-        // panic stands for a Kotlin RuntimeException, so it is contained the same way, and the reset below is straight
-        // line. This is parity, not a fix for the production rebuild wedge. Kotlin's rethrow of a JVM `Error` (:87),
-        // which skips the reset, has no Rust counterpart: an out-of-memory or stack overflow aborts the process.
+        // Contain and log rebuild errors and panics, then reset `running` so an unwind cannot leave the
+        // liveness flag set. This matches the JVM server and does not fix a rebuild that never returns.
+        // Out-of-memory and stack-overflow failures abort the process, so they cannot reach the reset.
         match panic::catch_unwind(AssertUnwindSafe(|| (self.rebuild)())) {
             Ok(Ok(())) => {}
             Ok(Err(failure)) => tracing::error!(
@@ -215,7 +205,6 @@ impl RebuildScheduler {
                 "scheduled rebuild failed; the next change schedules another full pass"
             ),
         }
-        // hazard 12: Kotlin `synchronized(lock)` (RebuildScheduler.kt:91).
         let mut state = self.lock();
         state.running = false;
         // Events that arrived during the run (the dirty flag): exactly one follow-up.
@@ -503,8 +492,8 @@ mod tests {
         assert_eq!(alarm.afters.load(Ordering::SeqCst), 0);
     }
 
-    // Not in the Kotlin suite: a failed `alarm.after` leaves `schedule`, and `armed` stays set, so a later event does not
-    // call the alarm again. Kotlin does the same (RebuildScheduler.kt:62-66).
+    // A failed `alarm.after` leaves `schedule` with `armed` still set, so a later event does not call
+    // the alarm again.
     #[test]
     fn a_failed_alarm_is_returned_from_schedule_and_leaves_the_scheduler_armed() {
         let alarm = Arc::new(ScriptedAlarm {

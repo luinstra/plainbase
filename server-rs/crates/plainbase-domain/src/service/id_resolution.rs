@@ -36,9 +36,7 @@ pub enum IdResolution {
 /// list) and the MCP catch funnel (an `ambiguousResult`); the permalink surfaces answer 300. `candidates` is the ranked
 /// registered-root list, so every consumer emits the SAME order. `has_retired_candidate` is the same domain flag as
 /// [`IdResolution::Ambiguous`] (no serialized key), so the mixed message can note a retired candidate.
-// hazard 11: Kotlin throws this from GuardedReadFacade.kt:172, GuardedMutatingFacade.kt:167, :247 and :515, and
-// GuardedProposalFacade.kt:123. The REST 409 funnel RouteSupport.kt:421 and the permalink 300 PermalinkRoute.kt:135
-// contain it, and PlainbaseMcpServer.kt:351 maps it to the MCP result.
+// Read, mutating and proposal facades propagate this error to the transport mappings above.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AmbiguousPageId {
     pub id: PageId,

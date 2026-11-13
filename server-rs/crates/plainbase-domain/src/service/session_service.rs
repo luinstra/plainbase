@@ -90,17 +90,15 @@ impl SessionService {
 
     /// Mints and persists a fresh session for `user_id`, returning the one-time cookie plaintext and the CSRF token in
     /// [`MintedSession`]. `created_at = now`, `idle_expires_at = now + idle`, `absolute_expires_at = now + absolute`.
-    // hazard 11: Kotlin lets a repository exception escape. SetupRoutes.kt:52 (the login after a bootstrap) does not
-    // catch it; KtorServer.kt:605-614 contains it as a 500 `internal_error`.
+    // Repository failures propagate through the post-bootstrap login to the HTTP 500 `internal_error`.
     pub fn create(&self, user_id: &str) -> Result<MintedSession, StoreError> {
         self.create_in(&*self.sessions, user_id)
     }
 
     /// [`create`](Self::create), inserting through `sessions`: the repository a transaction body hands out, so the insert
     /// joins that transaction.
-    // hazard 11: Kotlin throws inside the login transaction (LoginService.kt:61), which rolls it back and rethrows;
-    // AuthRoutes.kt:74-78 only zeroes the password in a `finally`, and KtorServer.kt:605-614 contains it as a 500
-    // `internal_error`. The `Err` here takes the same path through `in_transaction`.
+    // An insert failure rolls back the login transaction through `in_transaction`. The login route still
+    // zeroes the password, then the HTTP layer answers 500 `internal_error`.
     pub fn create_in(
         &self,
         sessions: &dyn SessionRepository,
@@ -113,10 +111,9 @@ impl SessionService {
             user_id: user_id.to_owned(),
             csrf_token: minted.csrf_token.to_vec(),
             created_at: now,
-            // hazard 14: Kotlin `Instant + Duration` does not throw: past year 9999 the sum is still an `Instant`
-            // (9999-12-31T23:59:59Z plus 30 days is +10000-01-30T23:59:59Z, kotlin-stdlib 2.4.20 on the JVM). These
-            // sums panic there, so they do not match. Production passes only the default TTLs and the system clock
-            // (RestModule.kt:117, AdminCommand.kt:378), so only a clock within 30 days of year 10000 reaches them.
+            // Unlike the JVM server, these sums panic past year 9999. There, 9999-12-31T23:59:59Z plus 30 days
+            // is +10000-01-30T23:59:59Z (JVM standard library 2.4.20). Production uses the default TTLs and
+            // system clock, so this mismatch is reachable only within 30 days of year 10000.
             idle_expires_at: now + self.idle_ttl,
             absolute_expires_at: now + self.absolute_ttl,
             revoked_at: None,
@@ -131,9 +128,8 @@ impl SessionService {
     /// never decides validity: it cannot resurrect a row the conditional UPDATE just failed, and a revoke committing
     /// AFTER a successful touch is the next request's concern (this in-flight request was correctly granted). NO
     /// skip-window.
-    // hazard 11: Kotlin lets a repository exception escape. The cookie seam does not catch it (PrincipalExtraction.kt:105
-    // and :116, called at :202); KtorServer.kt:605-614 contains it as a 500 `internal_error`, so the seam's port must
-    // not turn this `Err` into `Anonymous`.
+    // Repository failures propagate through cookie extraction to the HTTP 500 `internal_error`.
+    // The cookie port must not turn this `Err` into `Anonymous`.
     pub fn authenticate(&self, raw_cookie: &str) -> Result<Option<Authenticated>, StoreError> {
         let token_hash = self.hasher.hash_cookie(raw_cookie);
         if !self
@@ -155,26 +151,23 @@ impl SessionService {
     }
 
     /// Revoke the session a cookie names (logout), overwriting a prior revocation time; hashes the cookie here.
-    // hazard 11: Kotlin lets a repository exception escape. The logout route (AuthRoutes.kt:96) does not catch it;
-    // KtorServer.kt:605-614 contains it as a 500 `internal_error`.
+    // Repository failures propagate through logout to the HTTP 500 `internal_error`.
     pub fn revoke(&self, raw_cookie: &str) -> Result<(), StoreError> {
         self.sessions
             .revoke_by_token_hash(&self.hasher.hash_cookie(raw_cookie), self.clock.now())
     }
 
     /// Revoke EVERY active session for `user_id`: the password change, reset and admin revoke hook.
-    // hazard 11: Kotlin lets a repository exception escape. SetupService.kt:127 (reset issue) and
-    // GuardedAdminFacade.kt:112 (revoke sessions) do not catch it; KtorServer.kt:605-614 contains it as a 500
-    // `internal_error` on the admin routes.
+    // Repository failures propagate through reset issuance and admin session revocation to the HTTP
+    // 500 `internal_error` on admin routes.
     pub fn revoke_all_for_user(&self, user_id: &str) -> Result<(), StoreError> {
         self.revoke_all_for_user_in(&*self.sessions, user_id)
     }
 
     /// [`revoke_all_for_user`](Self::revoke_all_for_user), writing through `sessions`: the repository a transaction
     /// body hands out, so the revoke joins that transaction.
-    // hazard 11: Kotlin throws inside a transaction (SetupService.kt:115 and :156, GuardedAdminFacade.kt:100), which
-    // rolls it back and rethrows to KtorServer.kt:605-614, a 500 `internal_error`. The `Err` here takes the same path
-    // through `in_transaction`.
+    // A revoke failure rolls back the setup or admin transaction through `in_transaction`, then the HTTP
+    // layer answers 500 `internal_error`.
     pub fn revoke_all_for_user_in(
         &self,
         sessions: &dyn SessionRepository,

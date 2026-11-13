@@ -9,9 +9,8 @@ use crate::service::RootStoreError;
 /// The permits that bound discussion reads holding raw entries: one full read at a time, eight narrowed reads.
 pub struct DiscussionFullReads {
     store: Arc<dyn DiscussionStore>,
-    // hazard 12: Kotlin's `java.util.concurrent.Semaphore(1, true)` and `Semaphore(8, true)` (DiscussionFullReads.kt:7,
-    // :10, :11) are fair: permits go to waiting threads in the order their acquires arrived, and a newcomer never takes
-    // a free permit ahead of a waiter. std has no semaphore; `FairSemaphore` keeps that order with tickets.
+    // Both permit pools are fair, matching the JVM server: waiters acquire in arrival order, and a
+    // newcomer cannot take a free permit ahead of a waiter. `FairSemaphore` enforces this with tickets.
     full: FairSemaphore,
     narrowed: FairSemaphore,
 }
@@ -33,9 +32,9 @@ impl DiscussionFullReads {
     }
 
     /// Reads every entry of `id` and hands the read to `block`, both under the full-read permit.
-    // hazard 11: Kotlin throws the store's failure out of the permit, after releasing it, and `block` never runs. Here
-    // it is `Err` through `From`. DiscussionReads.kt:527-533 contains it (rethrows `RootUnavailable`, answers a failed
-    // summary for the rest) and DiscussionBoot.kt:66-73 marks the root unsynced with its message.
+    // A store failure releases the permit without calling `block` and propagates through `From`.
+    // Discussion reads propagate `RootUnavailable` and return a failed summary for other errors;
+    // boot synchronization marks the root unsynced with the failure's message.
     pub fn with_full_read<T, E: From<RootStoreError>>(
         &self,
         root: &RootName,
@@ -80,8 +79,7 @@ impl FairSemaphore {
         }
     }
 
-    // hazard 12: Kotlin's private inline `Semaphore.withPermit` (DiscussionFullReads.kt:20) acquires outside its `try`
-    // and releases in `finally`. Here the `Permit` exists only once `acquire` returns, and its `Drop` is the release.
+    // Create the `Permit` only after acquisition succeeds; its `Drop` releases it on every exit.
     fn with_permit<T>(&self, block: impl FnOnce() -> T) -> T {
         let _permit = self.acquire();
         block()
@@ -112,10 +110,8 @@ impl FairSemaphore {
     }
 }
 
-/// One held permit. Its `Drop` is the port of Kotlin's `finally { release() }`, not teardown: the permit comes back on
-/// return, on `Err` and while a panic unwinds.
-// hazard 11: Kotlin releases in `finally` (DiscussionFullReads.kt:24), which runs on any Throwable and cannot replace the
-// block's result because `release` does not throw. This release cannot fail either.
+/// One held permit, released on return, on `Err` and while a panic unwinds. Release cannot fail
+/// or replace the block's result.
 struct Permit<'a>(&'a FairSemaphore);
 
 impl Drop for Permit<'_> {

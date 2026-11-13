@@ -38,7 +38,6 @@ pub enum LinkContext {
 const DIRECTORY_INDEX_NAMES: [&str; 2] = ["index.md", "README.md"];
 
 /// The frozen, append-only scheme allowlist. Compared case-insensitively.
-// hazard 3: Kotlin's `setOf` is used for membership only, so its order is never observed.
 const ALLOWED_SCHEMES: [&str; 3] = ["http", "https", "mailto"];
 
 impl<'a> LinkResolver<'a> {
@@ -217,8 +216,7 @@ impl<'a> LinkResolver<'a> {
 fn classify(raw_link: &str) -> Option<LinkOutcome> {
     // Scheme'd or protocol-relative: the allowlist decides external pass-through versus blocked_scheme.
     if let Some(scheme) = scheme_prefix(raw_link) {
-        // hazard 4: Kotlin `lowercase()`, through `kt::lowercase`; the scheme is ASCII by construction, so no
-        // Unicode or final-sigma rule can apply.
+        // The scheme is ASCII by construction, so lowercasing cannot invoke Unicode or final-sigma rules.
         return Some(
             if ALLOWED_SCHEMES.contains(&kt::lowercase(scheme).as_str()) {
                 LinkOutcome::External {
@@ -234,8 +232,7 @@ fn classify(raw_link: &str) -> Option<LinkOutcome> {
             url: raw_link.to_owned(),
         });
     }
-    // hazard 1: Kotlin's `substring(1)` drops one UTF-16 unit; `#` is one unit and one byte, so dropping its byte
-    // cuts at the same character.
+    // The leading `#` is one byte and one UTF-16 unit, so dropping its byte matches the JVM server.
     raw_link
         .strip_prefix('#')
         .map(|fragment| match decoded_or_none(fragment) {
@@ -275,12 +272,10 @@ fn broken(reason: BrokenReason) -> LinkOutcome {
 
 /// The scheme of `link` if it begins with an RFC 3986 scheme prefix, `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
 /// ":"`, else `None`.
-// hazard 7: replaces Kotlin `Regex("^([A-Za-z][A-Za-z0-9+.\\-]*):").find(link)?.groupValues?.get(1)`. `find`
-// searches, but `^` without MULTILINE matches only at the start of the input, so only index 0 can match. Both
-// classes are literal ASCII ranges (no CASE_INSENSITIVE flag, so neither the Kelvin sign nor a dotted I counts)
-// and neither holds `:`, so giving characters back from the greedy run never exposes a `:`: there is a match iff
-// the longest run after a leading letter is followed by `:`, and group 1 is that run. The pattern has no wildcard
-// `.` (the one in the class is literal), `\d`, `\w` or `\s`.
+// The scheme prefix is anchored at the input start and uses literal ASCII ranges: neither the Kelvin
+// sign nor a dotted I counts. The longest allowed run after the leading letter must be followed by `:`;
+// no character in the run can hide an earlier colon. The dot is literal; Unicode character classes
+// and case-insensitive matching do not apply.
 #[must_use = "the scheme determines whether a link is allowed"]
 fn scheme_prefix(link: &str) -> Option<&str> {
     let bytes = link.as_bytes();
@@ -298,8 +293,8 @@ fn scheme_prefix(link: &str) -> Option<&str> {
 /// Splits `s` at the FIRST occurrence of `delim`, returning (before, after), where `after` is `None` when the
 /// delimiter is absent (so an empty trailing component is distinguishable from an absent one). The delimiter
 /// itself is dropped.
-// hazard 1: Kotlin's `indexOf` and `substring` count UTF-16 units. `delim` is ASCII, one unit and one byte, so
-// splitting at its byte offset cuts at the same character, and the offset never leaves this function.
+// The delimiter is ASCII, one byte and one UTF-16 unit, so splitting at its byte offset matches the
+// JVM server's character boundary. The offset never leaves this function.
 fn split_once(s: &str, delim: char) -> (&str, Option<&str>) {
     match s.split_once(delim) {
         Some((before, after)) => (before, Some(after)),
@@ -391,7 +386,7 @@ mod tests {
             }
         }
 
-        // hazard 4: the Kotlin stub compares `lowercase()`, the JDK's full root-locale mapping.
+        // The stub uses the JVM server's full root-locale lowercase mapping.
         fn case_insensitive_matches(&self, path: &TreePath) -> Vec<TreePath> {
             let value = path.value();
             let target = kt::lowercase(&value);
@@ -604,8 +599,7 @@ mod tests {
                 .filter(|d| (1..=6).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_hexdigit()))
             {
                 Some(digits) => {
-                    // hazard 8: the pattern admits only 1 to 6 hex digits, so `from_str_radix` never meets the
-                    // sign it would accept.
+                    // The pattern admits only 1 to 6 hex digits, excluding signs accepted by `from_str_radix`.
                     let cp = u32::from_str_radix(digits, 16).expect("validated hex digits");
                     out.push(char::from_u32(cp).expect("golden escapes name scalar values"));
                     rest = &tail[digits.len() + 1..];

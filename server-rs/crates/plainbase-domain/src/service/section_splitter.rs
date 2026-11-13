@@ -28,15 +28,14 @@ impl SectionSplitter {
     pub fn split(&self, page: &IndexedPage) -> Result<PageDocuments, SplitError> {
         #[cfg(test)]
         call_log::record_split(page.id);
-        // hazard 3: only looked up, never iterated, so a HashMap. A repeated id keeps the last heading, as Kotlin's
-        // `associateBy` does.
+        // Only looked up, never iterated. A repeated id keeps the last heading, matching the JVM server.
         let heading_by_id: HashMap<&str, &Heading> = page
             .headings
             .iter()
             .map(|heading| (heading.id.as_str(), heading))
             .collect();
-        // hazard 3: only looked up, never iterated. Keyed by the whole `Heading`, as Kotlin keys it, so two equal
-        // headings share one entry and the later breadcrumb wins.
+        // Only looked up, never iterated. Key by the whole heading so equal headings share one entry
+        // and the later breadcrumb wins, matching the JVM server.
         let breadcrumbs = breadcrumbs_of(&page.headings);
         let title = indexable(&page.title);
         let tags: Vec<String> = page
@@ -114,14 +113,11 @@ impl SectionSplitter {
 }
 
 /// A page whose sections name a heading the page does not have.
-// hazard 11: Kotlin throws `NoSuchElementException` from `headingById::getValue` (SectionSplitter.kt:37), with the
-// message below (checked by calling `getValue` on a missing key through kotlin-stdlib 2.4.20). From `sync`
-// (SearchIndexer.kt:60) IndexBuilder.kt:665-671 contains it as a logged publication-listener failure; from the
-// `rebuild` stream (SearchIndexer.kt:75) GuardedMutatingFacade.kt:629-633 releases the reindex flag in a finally and
-// KtorServer.kt:605-614 answers 500, and ReindexCommand.kt:109-121 exits 1; from `syncPage` (SearchIndexer.kt:94)
-// WritePipeline.kt:262-269 and :509-516 answer WrittenButUnindexed and :391-397 leaves the page dirty. No rendered
-// page reaches it: FlexmarkRenderer.kt:257-272 records every heading it gives an id, and the section walk takes its
-// ids from that same map (FlexmarkRenderer.kt:450-452).
+// A missing heading uses the JVM map lookup's error text (standard library 2.4.20). Full search sync
+// logs it as a publication-listener failure. Streamed rebuilds release the reindex flag before HTTP
+// answers 500 or offline reindex exits 1. Single-page sync yields `WrittenButUnindexed`; startup
+// reconciliation leaves the page dirty. Rendered pages cannot reach this error: the renderer records
+// every heading it gives an id, and the section walk takes its ids from that same map.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SplitError {
     #[error("Key {key} is missing in the map.")]
@@ -152,8 +148,8 @@ fn breadcrumbs_of(headings: &[Heading]) -> HashMap<&Heading, Vec<String>> {
 }
 
 /// Indexed text never carries a C0 control character other than `\t` and `\n`.
-// hazard 1: the filter works per `char`, not per UTF-16 unit. Every character it removes is ASCII and one unit long,
-// so no surrogate pair is split and the result equals Kotlin's unit-wise filter.
+// Every removed character is ASCII and one UTF-16 unit long, so filtering Rust characters cannot
+// split a surrogate pair and matches the JVM server's unit-wise filter.
 fn indexable(text: &str) -> String {
     text.chars()
         .filter(|&c| c >= ' ' || c == '\t' || c == '\n')
