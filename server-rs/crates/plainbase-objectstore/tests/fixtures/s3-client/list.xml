@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult>
+    <IsTruncated>true</IsTruncated>
+    <NextContinuationToken>1/tok+X=</NextContinuationToken>
+    <Contents><Key>smoke-1/a.md</Key><ETag>&quot;e1&quot;</ETag></Contents>
+</ListBucketResult>

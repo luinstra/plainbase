@@ -27,36 +27,36 @@ others are under `server/src/test/kotlin/com/plainbase/frameworks/objectstore/`.
 | SigV4SignerNativeTest.kt | header names lowercase and sort - values trim and collapse inner whitespace | `sig_v4_signer::tests::header_names_lowercase_and_sort_values_trim_and_collapse_inner_whitespace` | ported, same input and canonical lines |
 | SigV4SignerNativeTest.kt | key encoding - unreserved kept, everything else UTF-8 percent-encoded uppercase, slashes preserved | `sig_v4_signer::tests::key_encoding_unreserved_kept_everything_else_utf_8_percent_encoded_uppercase_slashes_preserved` | ported, all five exact input/output pairs |
 | SigV4SignerNativeTest.kt | query value encoding covers the continuation-token alphabet | `sig_v4_signer::tests::query_value_encoding_covers_the_continuation_token_alphabet` | ported, same input and canonical query |
-| S3ObjectClientTest.kt | GET: path-style URL with an encoded key, signed wire bytes, bytes + etag through | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | GET and HEAD map 404 to null | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | HEAD returns the etag and the Content-Length the engine reports | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | successful object responses without an ETag fail closed | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | PUT If-None-Match:* sends the exclusive-create header and signs the payload | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | PUT signs the RAW content-type and sends it byte-for-byte (a normalizing ContentType would 403) | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | PUT If-Match sends the CAS etag; 412 and 409 both surface as PreconditionFailed with the raw code | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | unconditional byte-array and streamed PUTs throw on 409 or 412 instead of reporting a refused condition | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | DELETE succeeds on 204 and on 404 (idempotent), throws on anything else | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | LIST: v2 + encoding-type=url always, prefix and pagination params encoded and signed | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | a truncated GET (declared Content-Length, short body) REFUSES - never a silent short body | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | the exact-size path round-trips a declared-length body byte-for-byte (the common GET shape) | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | B1: a throttled GET (503, 503, 200) succeeds after two bounded backoffs | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | B2: a persistently throttled GET exhausts the bound and throws, every delay AND the total bounded | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | B3: a non-throttle 5xx does not retry - a misconfiguration must surface at once, not at triple the latency | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | B4: a 429 retries exactly like a 503 | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | C1: a body past the clamp grows to the declared size and round-trips byte-for-byte | deferred | D8 S3ObjectClient and channel harness unported |
-| S3ObjectClientTest.kt | C2: a body of exactly the clamp round-trips with no growth at all | deferred | D8 S3ObjectClient and channel harness unported |
-| S3ObjectClientTest.kt | C3: a short body past the clamp still REFUSES - the clamp must not reopen the silent-truncation hole | deferred | D8 S3ObjectClient and channel harness unported |
-| S3ObjectClientTest.kt | C4: the initial capacity is clamped, and a small declared length is left alone | deferred | D8 S3ObjectClient unported |
-| S3ObjectClientTest.kt | HEAD on a 2xx with no Content-Length fails closed, never a silent zero-size (M5) | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | GET and LIST refuse a response body over the configured cap (M2) | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | get with an unbounded maxBytes override bypasses the response cap (the override exists for completeness/tests) | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | getToFile STREAMS the body to a file uncapped (B-C3): a body over the response cap still lands; a 404 returns false | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | putFromFile STREAMS the file body over the wire and stream-hashes it for SigV4 (signed == wire, B-C3) | deferred | D8 S3ObjectClient and HTTP harness unported; Rust-only file-hash test covers multiple chunks, not signed wire bytes |
-| S3ObjectClientTest.kt | deriveMaxResponseBytes: default floor wins for small assets, a raised asset cap lifts it, overflow saturates (R2-4/R3-1) | deferred | D8 S3ObjectClient unported |
-| S3ObjectClientTest.kt | an unexpected status surfaces as ObjectStoreException with the status and body | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | an oversized hostile error body stays bounded while preserving the status and useful prefix | deferred | D8 S3ObjectClient and HTTP harness unported |
-| S3ObjectClientTest.kt | a case-variant of an engine-managed header name refuses at the signing seam | deferred | D8 S3ObjectClient signedRequest seam unported |
-| S3ObjectClientTest.kt | virtual-host addressing: bucket prefixes the host, drops out of the path, and is the signed host | deferred | D8 S3ObjectClient signedRequest seam unported |
+| S3ObjectClientTest.kt | GET: path-style URL with an encoded key, signed wire bytes, bytes + etag through | `s3_object_client::tests::get_path_style_url_with_an_encoded_key_signed_wire_bytes_bytes_etag_through` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | GET and HEAD map 404 to null | `s3_object_client::tests::get_and_head_map_404_to_null` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | HEAD returns the etag and the Content-Length the engine reports | `s3_object_client::tests::head_returns_the_etag_and_the_content_length_the_engine_reports` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | successful object responses without an ETag fail closed | `s3_object_client::tests::successful_object_responses_without_an_etag_fail_closed` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | PUT If-None-Match:* sends the exclusive-create header and signs the payload | `s3_object_client::tests::put_if_none_match_sends_the_exclusive_create_header_and_signs_the_payload` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | PUT signs the RAW content-type and sends it byte-for-byte (a normalizing ContentType would 403) | `s3_object_client::tests::put_signs_the_raw_content_type_and_sends_it_byte_for_byte_a_normalizing_content_type_would_403` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | PUT If-Match sends the CAS etag; 412 and 409 both surface as PreconditionFailed with the raw code | `s3_object_client::tests::put_if_match_sends_the_cas_etag_412_and_409_both_surface_as_precondition_failed_with_the_raw_code` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | unconditional byte-array and streamed PUTs throw on 409 or 412 instead of reporting a refused condition | `s3_object_client::tests::unconditional_byte_array_and_streamed_puts_throw_on_409_or_412_instead_of_reporting_a_refused_condition` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | DELETE succeeds on 204 and on 404 (idempotent), throws on anything else | `s3_object_client::tests::delete_succeeds_on_204_and_on_404_idempotent_throws_on_anything_else` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | LIST: v2 + encoding-type=url always, prefix and pagination params encoded and signed | `s3_object_client::tests::list_v2_encoding_type_url_always_prefix_and_pagination_params_encoded_and_signed` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | a truncated GET (declared Content-Length, short body) REFUSES - never a silent short body | `s3_object_client::tests::a_truncated_get_declared_content_length_short_body_refuses_never_a_silent_short_body` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | the exact-size path round-trips a declared-length body byte-for-byte (the common GET shape) | `s3_object_client::tests::the_exact_size_path_round_trips_a_declared_length_body_byte_for_byte_the_common_get_shape` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | B1: a throttled GET (503, 503, 200) succeeds after two bounded backoffs | deferred | assigned to os-s3-tests for throttle and fault verification |
+| S3ObjectClientTest.kt | B2: a persistently throttled GET exhausts the bound and throws, every delay AND the total bounded | deferred | assigned to os-s3-tests for throttle and fault verification |
+| S3ObjectClientTest.kt | B3: a non-throttle 5xx does not retry - a misconfiguration must surface at once, not at triple the latency | deferred | assigned to os-s3-tests for throttle and fault verification |
+| S3ObjectClientTest.kt | B4: a 429 retries exactly like a 503 | deferred | assigned to os-s3-tests for throttle and fault verification |
+| S3ObjectClientTest.kt | C1: a body past the clamp grows to the declared size and round-trips byte-for-byte | `s3_object_client::tests::c1_a_body_past_the_clamp_grows_to_the_declared_size_and_round_trips_byte_for_byte` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | C2: a body of exactly the clamp round-trips with no growth at all | `s3_object_client::tests::c2_a_body_of_exactly_the_clamp_round_trips_with_no_growth_at_all` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | C3: a short body past the clamp still REFUSES - the clamp must not reopen the silent-truncation hole | `s3_object_client::tests::c3_a_short_body_past_the_clamp_still_refuses_the_clamp_must_not_reopen_the_silent_truncation_hole` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | C4: the initial capacity is clamped, and a small declared length is left alone | `s3_object_client::tests::c4_the_initial_capacity_is_clamped_and_a_small_declared_length_is_left_alone` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | HEAD on a 2xx with no Content-Length fails closed, never a silent zero-size (M5) | `s3_object_client::tests::head_on_a_2xx_with_no_content_length_fails_closed_never_a_silent_zero_size_m5` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | GET and LIST refuse a response body over the configured cap (M2) | `s3_object_client::tests::get_and_list_refuse_a_response_body_over_the_configured_cap_m2` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | get with an unbounded maxBytes override bypasses the response cap (the override exists for completeness/tests) | `s3_object_client::tests::get_with_an_unbounded_max_bytes_override_bypasses_the_response_cap_the_override_exists_for_completeness_tests` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | getToFile STREAMS the body to a file uncapped (B-C3): a body over the response cap still lands; a 404 returns false | `s3_object_client::tests::get_to_file_streams_the_body_to_a_file_uncapped_b_c3_a_body_over_the_response_cap_still_lands_a_404_returns_false` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | putFromFile STREAMS the file body over the wire and stream-hashes it for SigV4 (signed == wire, B-C3) | `s3_object_client::tests::put_from_file_streams_the_file_body_over_the_wire_and_stream_hashes_it_for_sig_v4_signed_wire_b_c3` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | deriveMaxResponseBytes: default floor wins for small assets, a raised asset cap lifts it, overflow saturates (R2-4/R3-1) | `s3_object_client::tests::derive_max_response_bytes_default_floor_wins_for_small_assets_a_raised_asset_cap_lifts_it_overflow_saturates_r2_4_r3_1` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | an unexpected status surfaces as ObjectStoreException with the status and body | `s3_object_client::tests::an_unexpected_status_surfaces_as_object_store_exception_with_the_status_and_body` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | an oversized hostile error body stays bounded while preserving the status and useful prefix | `s3_object_client::tests::an_oversized_hostile_error_body_stays_bounded_while_preserving_the_status_and_useful_prefix` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | a case-variant of an engine-managed header name refuses at the signing seam | `s3_object_client::tests::a_case_variant_of_an_engine_managed_header_name_refuses_at_the_signing_seam` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
+| S3ObjectClientTest.kt | virtual-host addressing: bucket prefixes the host, drops out of the path, and is the signed host | `s3_object_client::tests::virtual_host_addressing_bucket_prefixes_the_host_drops_out_of_the_path_and_is_the_signed_host` | ported, original inputs and assertions using the loopback transport or direct body seam; ClientError preserves capability class |
 | ListResponseParserTest.kt | golden: a one-page listing in the documented S3 shape | `list_response_parser::tests::golden_a_one_page_listing_in_the_documented_s3_shape` | ported, same XML and complete listing |
 | ListResponseParserTest.kt | golden: a truncated page carries its continuation token | `list_response_parser::tests::golden_a_truncated_page_carries_its_continuation_token` | ported, same XML, key and token; also checks complete ETag and absent Size |
 | ListResponseParserTest.kt | an empty listing has no contents and no token | `list_response_parser::tests::an_empty_listing_has_no_contents_and_no_token` | ported, same XML and listing |
@@ -98,8 +98,8 @@ so a boundary that Kotlin would split inside a surrogate pair ends one unit earl
 `ObjectStoreClient.kt`'s interface and `forEachListedObject` have no direct Kotlin tests: a search of both Kotlin test
 trees found no call of the pagination helper. Two `ObjectBindingLatchTest` rows reach it indirectly, through the poll's
 paginated bucket listing (`ObjectBucketLister.listBucket`), and are deferred below. The S3 implementation tests above
-still require `S3ObjectClient` and remain deferred to its implementation. No existing Kotlin test row is claimed as
-ported by the transport tests below.
+are recorded individually, with their completed implementation described below. No existing Kotlin test row is claimed
+as ported by the transport tests below.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
@@ -229,3 +229,62 @@ catch in these two Kotlin files to translate.
 Validation mutation: collecting the persisted entries through `HashMap` made
 `mirror_state::tests::several_keys_preserve_insertion_order_through_persist_and_reload` fail on exact serialized key
 order (exit 101). Restored insertion-order iteration by editing; the same focused test passed.
+
+## S3 client
+
+`S3ObjectClient.kt` is implemented in `s3_object_client.rs`: S3ObjectClient (ObjectStoreClient's seven operations,
+close, constructors sharing Arc<ObjectIo>, list_raw, signed_request and the three read/cap helpers), S3Addressing,
+S3ClientConfig, SignedRequest, SigningOptions and ThrottleSleep. Credentials and Authorization use Zeroizing;
+Debug omits credentials, signed headers, bodies and endpoints. Config constructor defaults match the JVM server.
+The construction counter remains process-wide. The transport owner closes the shared runtime after client users stop;
+the client's close revokes admission and cancels its in-flight connection futures.
+
+All 26 assigned non-throttle S3ObjectClientTest rows above are ported. B1-B4 and fault/cancellation classification
+belong to os-s3-tests. The extra tests are:
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | bounded diagnostic text | `s3_object_client::tests::bounded_error_details_match_the_jvm_utf8_and_utf16_oracle` | 24 JVM oracle cases: empty, ASCII, each incomplete UTF-8 width, complete multibyte sequences, stray continuation bytes, invalid lead, UTF-8 surrogates, 500 UTF-16 units including split and whole surrogate pairs, and the 8192-byte boundary. DetailOracle.java beside error-detail.tsv documents regeneration; expected bytes are actual JVM UTF-8 output |
+| none (Rust-only) | declared numeric metadata | `s3_object_client::tests::declared_lengths_keep_the_jvm_number_grammar` | 10 Long.parseLong oracle cases, including missing, leading plus, BMP and supplementary decimal digits, signs, overflow and surrounding whitespace; LengthOracle.java beside lengths.tsv documents regeneration |
+| none (Rust-only) | accumulator and exact read boundaries | `s3_object_client::tests::buffered_reads_preserve_over_declared_bytes_and_refuse_negative_or_exceeded_caps` | oversend retains all bytes below the cap, oversend at the cap refuses, negative caps refuse even empty content, and zero-length exact bodies succeed |
+| none (Rust-only) | chunked body and LIST encoding | `s3_object_client::tests::chunked_content_is_bounded_and_lists_ignore_the_charset_header` | lengthless content retains bytes and enforces the cap; list_raw ignores an advertised UTF-16 charset |
+| none (Rust-only) | streamed download truncation and missing target | `s3_object_client::tests::streamed_download_refuses_a_short_body_and_leaves_an_absent_target_untouched` | short wire body refuses, and GET 404 does not create a target file |
+| none (Rust-only) | endpoint URL construction | `s3_object_client::tests::signed_urls_strip_userinfo_endpoint_path_and_query_and_omit_default_host_ports` | exact URI, escaped key, default Host port omission, no endpoint userinfo/path/query, signature recomputation and redacted Debug |
+| none (Rust-only) | close and timeout overrides | `s3_object_client::tests::close_refuses_new_requests_and_bundle_overrides_keep_the_socket_gap_bound` | close is idempotent, stops admission without sending, and a bundle override raises only the whole-call timeout |
+| ObjectContentStoreFactoryTest.kt | the successful real mirror/store recipe transfers and closes its client once | deferred | ObjectContentStoreFactory and ObjectContentStore are unported; direct client-close behavior is covered separately |
+| ObjectContentStoreFactoryTest.kt | a named failure after the real mirror/store recipe closes the acquired client | deferred | requires unported real store assembly and the factory cleanup boundary |
+| ../BootGateNoObjectConstructionTest.kt | bootGateFor constructs ZERO ObjectContentStores and ZERO S3ObjectClients over a LOCAL config | deferred | requires bootGateFor and the application dependency graph |
+| ../koin/LocalBootNoObjectConstructionTest.kt | LOCAL boot resolves ContentStore + HistoryProvider without constructing ObjectContentStore or S3ObjectClient | deferred | requires the application dependency graph and ObjectContentStore |
+| ../koin/ObjectBootNoTransportBeforeLockTest.kt | object + git.enabled=true: resolving HistoryProvider and calling gateCheck() constructs zero ObjectContentStore/S3ObjectClient | deferred | requires the application graph and gateCheck |
+| ../../ServerPreLockEffectsTest.kt | OBJECT held-lock refusal leaves an absent app database and all resource constructors untouched | deferred | requires the server startup harness, ObjectContentStore and app database openers |
+| ../../ServerPreLockEffectsTest.kt | OBJECT held-lock refusal preserves a real v17 app database and search database byte-for-byte | deferred | requires the server startup and old-schema database harness |
+| ../../ServerPreLockEffectsTest.kt | objectConstructorFailureOccursOnlyAfterLock refuses before the object opener | deferred | requires runServer and its lock-owned opener wiring |
+| ../../ServerPreLockEffectsTest.kt | objectConstructorFailureOccursOnlyAfterLock invokes the object opener after acquisition | deferred | requires runServer and its lock-owned opener wiring |
+| ../../ServerPreLockEffectsTest.kt | ordinary LOCAL held-lock refusal preserves an absent app database | deferred | requires runServer and its local app openers |
+| ../../ServerPreLockEffectsTest.kt | ordinary LOCAL held-lock refusal preserves a real v17 app database | deferred | requires runServer and its old-schema app database harness |
+| ../../ServerPreLockEffectsTest.kt | a retained populated LOCAL directory swap reaches the real gate and refuses without app effects | deferred | requires the real boot gate and server startup harness |
+| ../../ServerPreLockEffectsTest.kt | a retained populated LOCAL directory swap preserves prior app and search files under refusal | deferred | requires the real boot gate and server startup harness |
+| nativeTest/../ServerPreLockEffectsNativeTest.kt | OBJECT absent database stays untouched under a held lock | deferred | requires server startup and lock-owned app opener wiring |
+| nativeTest/../ServerPreLockEffectsNativeTest.kt | OBJECT prior schema stays untouched under a held lock | deferred | requires server startup and the old-schema database harness |
+| nativeTest/../ServerPreLockEffectsNativeTest.kt | LOCAL retained key swap refuses without opening the app | deferred | requires server startup and the retained-directory gate |
+
+Errors retain ClientError classifications. Status includes the original reason phrase and bounded detail; missing
+metadata, caps, truncation and signing validation return Protocol. Network and disk failures remain capability errors,
+never RootUnavailable or Internal. The Kotlin caller boundaries are ObjectContentStore.compareForCas's runCatching
+(failed initial GET becomes Unreadable(false)), compareAndPut's typed Exception branch (definitive versus ambiguous
+read-back), the create/write/poll/hydrate boundaries, ObjectContentStore.bootRefusal (TLS/unreachable/self-check),
+and S3SmokeCommand.run's probe/cleanup runCatching (FAIL output and nonzero exit). The downstream adapters must retain
+these distinctions. No Kotlin InterruptedException arm exists in S3ObjectClient to translate.
+
+Compatibility notes: UTF-16 governs the 500-unit diagnostic limit. A lone surrogate at that boundary becomes '?' to
+match actual JVM UTF-8 log output; Rust strings cannot retain that surrogate as an internal value. Protocol and
+transport error types replace JVM exceptions, preserving operator text for explicit refusals. Hyper can report an
+under-send as a transport error before the explicit length guard, as Ktor also can; a direct clean-EOF body seam pins
+the explicit refusal separately. Hyper's HTTP parser can reject malformed Content-Length before metadata parsing;
+the metadata helper itself preserves JVM signed/BMP-decimal parsing. Retry jitter uses OS bytes rather than Kotlin's
+PRNG; its delay windows and retry count remain the same. Ktor's exact-case signing-seam refusal is retained for
+compatibility, while Hyper inserts case-insensitive headers exactly once and preserves raw Content-Type values.
+
+Validation mutation: accepting a clean EOF shorter than Content-Length made
+`s3_object_client::tests::a_truncated_get_declared_content_length_short_body_refuses_never_a_silent_short_body` fail
+with unwrap_err receiving Ok([104, 101, 108, 108, 111]) (exit 101). Restored the guard by editing; the same test passed.
