@@ -27,7 +27,7 @@ use crate::search::{Highlight, SearchHit, SearchProvider, SearchQuery, SearchRes
 pub struct SearchService {
     provider: Arc<dyn SearchProvider>,
     index_builder: Arc<IndexBuilder>,
-    /// The liveness filter's source (ADR-0011 D5). It lands HERE, at assembly, not in SQL: assembly already joins
+    /// The liveness filter's source (ADR-0011). It lands HERE, at assembly, not in SQL: assembly already joins
     /// every display field against the published snapshot and has `page.root` in hand, so the filter is one predicate,
     /// it respects the never-read-display-fields-from-engine-copies rule, and it needs no search.db query change.
     ///
@@ -78,14 +78,14 @@ pub struct SearchHitPayload {
     pub heading_path: Vec<String>,
     pub snippet: String,
     pub highlights: Vec<Highlight>,
-    // hazard 14: `score` reaches the wire as a JSON number, and Kotlin's double text differs from serde_json's, so the
-    // protocol unit owns the text. The value is copied unchanged (SearchService.kt:137).
+    // The protocol layer owns the score's JSON text: the JVM server and serde_json format doubles
+    // differently. Copy the numeric value unchanged.
     pub score: f64,
     pub citation: Citation,
 }
 
-// hazard 14: Kotlin's data-class `equals` compares `score` with `Double.compare`, so every NaN equals every NaN and
-// `0.0` differs from `-0.0`. IEEE `==` does neither, so the score is compared with those rules here.
+// Match the JVM server's score equality: all NaNs compare equal and `0.0` differs from `-0.0`.
+// IEEE `==` does neither.
 impl PartialEq for SearchHitPayload {
     fn eq(&self, other: &Self) -> bool {
         self.page_id == other.page_id
@@ -159,9 +159,8 @@ impl SearchService {
     }
 
     /// Runs the frozen parameter grammar over the raw parameters, then queries the engine and assembles the hits.
-    // hazard 11: Kotlin throws the provider's StoreError through here. GuardedReadFacade.kt:224 passes it on. The REST
-    // catch-all (KtorServer.kt:605-614) answers 500, and the MCP search tool's catchingErrors (PlainbaseMcpServer.kt:87,
-    // :341-356) answers the `internal` tool error.
+    // Provider store failures propagate through the read facade. HTTP answers 500; the MCP search tool
+    // answers its `internal` tool error.
     pub fn search(
         &self,
         q: Option<&str>,
@@ -240,7 +239,7 @@ fn grammar(
     limit: Option<&str>,
     offset: Option<&str>,
 ) -> Result<Request, GrammarError> {
-    // hazard 5: Kotlin `trim()` strips U+001C to U+001F and keeps U+0085, the reverse of `str::trim`.
+    // Trim U+001C to U+001F and retain U+0085, as the JVM server does; `str::trim` does the reverse.
     let query = kt::trim(q.unwrap_or_default());
     let limit_value = bounded_int(
         limit,
@@ -257,8 +256,7 @@ fn grammar(
     if query.is_empty() {
         return Err(GrammarError::QueryRequired);
     }
-    // hazard 1: Kotlin `length` counts UTF-16 code units. `kt::utf16_len` counts them the same way, so a supplementary
-    // character costs two toward the 512.
+    // The 512-unit limit counts UTF-16 units, as the JVM server does: a supplementary character costs two.
     if kt::utf16_len(query) > SearchService::MAX_QUERY_UTF16_UNITS {
         return Err(GrammarError::QueryTooLong);
     }
@@ -276,9 +274,8 @@ fn grammar(
 }
 
 /// The integer rule: an absent parameter takes `default`. Otherwise it must be a strict integer within `min..=max`, else `None`.
-// hazard 8: Kotlin `toIntOrNull()` accepts one leading `+` or `-` and non-ASCII decimal digits. `kt::to_int_or_null`
-// accepts the same set, which `str::parse` does not.
-// hazard 14: an out-of-range value is refused, not wrapped, and the range check cannot overflow.
+// Accept one leading `+` or `-` and non-ASCII decimal digits, matching the JVM server.
+// Refuse out-of-range values rather than wrapping; the range check cannot overflow.
 #[must_use = "an invalid integer must refuse the query"]
 fn bounded_int(text: Option<&str>, min: i32, max: i32, default: i32) -> Option<i32> {
     match text {
@@ -775,7 +772,7 @@ mod tests {
         assert_eq!(payload_hit(1.5), payload_hit(1.5));
     }
 
-    /// SearchServiceTest.kt:165 runs over a real IndexBuilder, so this module builds one from the crate's fakes.
+    /// Build a real IndexBuilder from the crate's fakes to exercise search against its published snapshot.
     mod over_a_real_index_builder {
         use std::sync::atomic::{AtomicUsize, Ordering};
 

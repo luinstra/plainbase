@@ -15,8 +15,7 @@ use crate::root::RootName;
 ///
 /// Fail-safe direction: every ambiguity resolves to [`AgentWriteDecision::DegradeToProposal`]. A wrong degrade is an
 /// unnecessary human review (safe); a wrong direct-commit is an unreviewed privileged write (escalation).
-// hazard 13: Kotlin pins `decision.targetPath === targetPath`, reference identity. Both arms borrow the caller's path
-// instead of owning a copy, so the identity holds by construction and `std::ptr::eq` is the Rust `===`.
+// Both arms borrow the caller's path so the decision preserves reference identity, as the JVM server does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AgentWriteDecision<'a> {
     /// The write to `target_path` lands directly (a COMMIT agent, `target_path` inside an `agentDirectCommit` glob).
@@ -31,7 +30,7 @@ pub enum AgentWriteDecision<'a> {
 /// identity against the WriteIntent's path on either branch.
 ///
 /// The root filter is what makes the per-root glob block an AUTHORIZATION boundary rather than a naming
-/// convention: a pattern declared for main authorizes nothing in an extra root, and vice versa (ADR-0011 D6).
+/// convention: a pattern declared for main authorizes nothing in an extra root, and vice versa (ADR-0011).
 pub fn agent_write_decision<'a>(
     mode: AgentMode,
     globs: &[CommitGlob],
@@ -79,7 +78,7 @@ pub enum CommitGlobError {
 ///
 /// A "char" above is a Kotlin `Char`, one UTF-16 unit (see `segment_matches`).
 ///
-/// **`root` comes from WHICH CONFIG KEY declared the pattern, never from the pattern text** (ADR-0011 D6, and this
+/// **`root` comes from WHICH CONFIG KEY declared the pattern, never from the pattern text** (ADR-0011, and this
 /// is a security property, not a style choice). A colon is a legal `TreePath` segment character AND a legal glob
 /// character - a directory literally named `archive:2024` indexes, serves, and is glob-matchable today - so a
 /// `<root>:<pattern>` in-string grammar would silently RETARGET such an operator's existing pattern the day they add
@@ -135,10 +134,9 @@ impl CommitGlob {
     }
 
     /// Within-ONE-segment wildcard match (`*` = zero+ chars, `?` = one char, else literal); no `/` ever appears here.
-    // hazard 1: Kotlin indexes `String` chars, which are UTF-16 units, so `?` takes ONE unit and an astral character
-    // (a surrogate pair) needs `??`; a lone `?` never matches it, and `*` may stop between the two halves. Both sides
-    // are encoded to UTF-16 and matched unit by unit to keep that: a code-point `?` would widen what this privilege
-    // gate lets an agent commit without review.
+    // Match UTF-16 units to preserve the JVM server's privilege boundary: an astral character needs
+    // `??`, a lone `?` cannot match it, and `*` may stop between surrogate halves. Code-point matching
+    // would let an agent commit more paths without review.
     #[must_use]
     fn segment_matches(pattern: &str, text: &str) -> bool {
         let pattern: Vec<u16> = pattern.encode_utf16().collect();
@@ -177,13 +175,11 @@ impl CommitGlob {
     /// `root` is the root the DECLARING config key names. Kotlin defaults it to [`RootName::PRIMARY`] so the grammar,
     /// the matcher and every call site written before per-root globs existed stay byte-identical, and an existing
     /// `globs` list keeps meaning exactly what it means today. Rust has no default arguments, so callers pass it.
-    // hazard 11: Kotlin throws IllegalArgumentException. ConfigDecoder.kt:252 (`requireParseableGlobs`, reached from
-    // :170 and :295) lets it out of config decoding to ConfigLoader.loadForCommand (ConfigLoader.kt:437), which
-    // prints `<command>: <message>` and returns null, so the command refuses to run (`serve` at Application.kt:135).
-    // ConfigValuePolicy.kt:33-36 re-parses at wiring (RestModule.kt:209) only lists that decoding already accepted.
-    // DesktopServeCommand.kt:202 loads config outside `loadForCommand`; what contains it there was not traced.
+    // Invalid patterns fail configuration decoding. The command loader prints `<command>: <message>`
+    // and refuses to run. Wiring reparses only lists already accepted during decoding. The desktop
+    // serve command loads configuration outside that command loader.
     pub fn parse(raw: &str, root: RootName) -> Result<CommitGlob, CommitGlobError> {
-        // hazard 5: Kotlin `isNotBlank`, whose whitespace set counts U+001C..U+001F and not U+0085.
+        // Use the JVM server's blank check: U+001C to U+001F count as whitespace, U+0085 does not.
         if kt::is_blank(raw) {
             return Err(CommitGlobError::Blank(raw.to_owned()));
         }
@@ -200,8 +196,8 @@ impl CommitGlob {
             return Err(CommitGlobError::DotSegment(raw.to_owned()));
         }
         Ok(CommitGlob {
-            // hazard 4: D7 uses Unicode 16.0 on both sides. `docs/caf\u{e9}*` against
-            // `docs/cafe\u{1AEB}\u{301}.md` does not match and degrades to a proposal on both sides.
+            // Both servers use Unicode 16.0: `docs/caf\u{e9}*` does not match
+            // `docs/cafe\u{1AEB}\u{301}.md`, so the write degrades to a proposal.
             segments: parts.into_iter().map(Nfc::normalize).collect(),
             root,
         })
@@ -386,7 +382,6 @@ mod tests {
         };
         // The facade builds the WriteIntent from decision.targetPath, so identity here means matched path is written
         // path.
-        // hazard 13: `std::ptr::eq` is Kotlin's `===`.
         assert!(std::ptr::eq(target_path, &target));
     }
 
@@ -510,9 +505,8 @@ mod tests {
         assert!(CommitGlob::parse("\u{0085}", RootName::PRIMARY).is_ok());
     }
 
-    /// Rust-only. NFC must be the JDK's Unicode 16: under Unicode 18 data, U+1AEB reorders before U+0301 and `e` plus
-    /// U+0301 composes to the glob's precomposed U+00E9, which would grant a direct commit that Kotlin sends to review
-    /// (found by the round 3 validator's differential against the compiled Kotlin, which degrades).
+    /// NFC must use Unicode 16, as the JVM server does. Unicode 18 reorders U+1AEB before U+0301, letting `e` plus
+    /// U+0301 compose to the glob's precomposed U+00E9 and grant a direct commit that should require review.
     #[test]
     fn a_mark_unassigned_in_unicode_16_does_not_widen_a_direct_commit_glob() {
         let globs = [CommitGlob::parse("docs/caf\u{e9}*", RootName::PRIMARY).unwrap()];

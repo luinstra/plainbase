@@ -4,16 +4,12 @@ use super::uuid_v7_id_provider::uuid_generate_v7;
 use crate::discussion::{CommentId, DiscussionId};
 use crate::service::DiscussionIdProvider;
 
-// hazard 13: Kotlin's `@file:OptIn(ExperimentalUuidApi::class)` has no counterpart; `uuid::Uuid` is stable API.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UuidV7DiscussionIdProvider;
 
-// hazard 9: Kotlin calls the `of(uuid: Uuid)` overloads, which check the version and variant of the value's text
-// and parse nothing, as `from_uuid` does.
-// hazard 11: those overloads throw IllegalArgumentException for a value that is not v7 with the RFC variant, and
-// here that is a panic with the same message. The library generator always supplies a valid v7 with the RFC
-// variant, so this failure is unreachable. Kotlin's callers do not catch it: DiscussionWriter.kt:157, :158
-// and :214 run under `write` (DiscussionWriter.kt:133-144), which has no catch; not traced further.
+// The generator supplies valid UUIDv7 values with the RFC variant; conversion checks the version
+// and variant without parsing text, so rejection is unreachable. Keep the JVM server's diagnostic
+// if the invariant breaks. The discussion writer does not catch this failure.
 impl DiscussionIdProvider for UuidV7DiscussionIdProvider {
     fn next_discussion(&self) -> DiscussionId {
         DiscussionId::from_uuid(uuid_generate_v7()).unwrap_or_else(|failure| panic!("{failure}"))

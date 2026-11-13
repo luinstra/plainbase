@@ -66,8 +66,7 @@ impl SetupService {
     }
 
     /// Mints a BOOTSTRAP setup token (no user yet), hashed at rest; returns the plaintext ONCE (the CLI surfaces it).
-    // hazard 11: Kotlin lets a repository exception escape. AdminCommand.kt:350 (`setup-token`, through
-    // `mintBootstrapAlreadyLocked` at :372) does not catch it; AdminCommand.kt:86-97 contains it as
+    // Repository failures propagate through token minting to the admin command, which reports
     // `admin: unexpected failure`.
     pub fn mint_bootstrap_token(&self) -> Result<MintedSetupToken, StoreError> {
         self.mint_token(SetupTokenPurpose::Bootstrap, None)
@@ -86,8 +85,7 @@ impl SetupService {
     /// must not force an argon2 per request. The pre-check is only an optimization: the ATOMIC `mark_used` inside the
     /// transaction remains the authority (single-use and purpose-bound), so a token racing valid between the pre-check
     /// and the transaction is still admitted exactly once.
-    // hazard 11: Kotlin lets a repository exception escape. SetupRoutes.kt:44-48 only zeroes the password in a
-    // `finally`; KtorServer.kt:605-614 contains it as a 500 `internal_error`.
+    // Repository failures propagate after the setup route zeroes the password; HTTP answers 500 `internal_error`.
     pub fn consume_bootstrap(
         &self,
         raw_token: &str,
@@ -103,8 +101,8 @@ impl SetupService {
         // A duplicate username comes back from `insert` as `Err(DuplicateUsername)`. It stays an `Err` OUT of the
         // transaction so `mark_used` rolls back too (the token is NOT burned; the admin retries with a free name), and
         // only then maps to the 409 outcome here (the class: every `insert` path maps the unique violation).
-        // hazard 12: Kotlin's `setupTokens`, `users` and `roles` join this transaction through the driver's ThreadLocal
-        // connection; here only `uow`'s repositories join; a held repository called inside does not.
+        // Only the repositories supplied by `uow` join this transaction; held repositories do not.
+        // The JVM server instead joins its token, user and role repositories through a thread-local connection.
         let consumed = self.ports.transactions.in_transaction(|uow| {
             let row = uow.setup_tokens().find_by_token_hash(&token_hash)?;
             if row.is_none_or(|row| row.purpose != SetupTokenPurpose::Bootstrap) {
@@ -127,8 +125,8 @@ impl SetupService {
                 .upsert(SessionService::BUILTIN_ISSUER, &user_id, Role::Admin, now)?;
             Ok(BootstrapOutcome::Created { user_id })
         });
-        // hazard 11: Kotlin catches DuplicateUsernameException around the whole `inTransaction` call (:88), after the
-        // rollback. Any other failure, a failed rollback included, escapes as the store error.
+        // Map duplicate usernames only after the transaction rolls back. Any other failure, including a failed
+        // rollback, propagates as a store error.
         match consumed {
             Ok(outcome) => Ok(outcome),
             Err(UserInsertError::DuplicateUsername { .. }) => Ok(BootstrapOutcome::UsernameExists),
@@ -141,8 +139,7 @@ impl SetupService {
     /// concurrent change or reset that lands during the verify window is detected by an in-transaction hash-drift
     /// re-read and reported as [`ChangeOutcome::WrongCurrentPassword`] (the stale proof loses, the newer hash is never
     /// clobbered). The caller owns and zeroes both arrays.
-    // hazard 11: Kotlin lets a repository exception escape. SetupRoutes.kt:103-108 only zeroes the passwords in a
-    // `finally`; KtorServer.kt:605-614 contains it as a 500 `internal_error`.
+    // Repository failures propagate after the setup route zeroes both passwords; HTTP answers 500 `internal_error`.
     pub fn change_password(
         &self,
         user_id: &str,
@@ -164,8 +161,8 @@ impl SetupService {
         // The hash update and the revoke-all are ONE transaction: a crash between them would leave the new password
         // active but the old sessions un-revoked (a stolen session surviving a password change). Re-read inside the
         // transaction so a concurrent delete is reported, not silently mis-reported as Changed.
-        // hazard 12: Kotlin's `users` and `sessions` join this transaction through the driver's ThreadLocal connection;
-        // here only `uow`'s repositories join; a held repository called inside does not.
+        // Only `uow`'s user and session repositories join this transaction; held repositories do not.
+        // The JVM server joins them through a thread-local connection.
         self.ports.transactions.in_transaction(|uow| {
             let Some(fresh) = uow.users().find_by_id(user_id)? else {
                 return Ok(ChangeOutcome::UserNotFound);
@@ -188,9 +185,9 @@ impl SetupService {
 
     /// Admin-issued reset: mint a RESET token for `user_id` AND revoke the user's sessions on issue (an admin reset is a
     /// suspected compromise). Returns `None` when the user is unknown.
-    // hazard 11: Kotlin lets a repository exception escape, after the token insert if the revoke fails (the two are not
-    // one transaction). GuardedAdminFacade.kt:81 (create user) and :107 (reset user) do not catch it;
-    // KtorServer.kt:605-614 contains it as a 500 `internal_error` on the admin routes.
+    // Token insertion and session revocation are separate operations, so a failed revocation leaves the token
+    // inserted. The admin facade propagates either failure from create-user and reset-user calls;
+    // HTTP answers 500 `internal_error`.
     pub fn mint_reset_token(&self, user_id: &str) -> Result<Option<MintedSetupToken>, StoreError> {
         if self.ports.users.find_by_id(user_id)?.is_none() {
             return Ok(None);
@@ -212,8 +209,7 @@ impl SetupService {
     /// consumers. An admin reset is a suspected-compromise override and is meant to WIN over a racing self-service
     /// change, so writing the reset hash over a hash that drifted under it is the intended outcome, not a race to
     /// defend against.
-    // hazard 11: Kotlin lets a repository exception escape. SetupRoutes.kt:82-86 only zeroes the password in a
-    // `finally`; KtorServer.kt:605-614 contains it as a 500 `internal_error`.
+    // Repository failures propagate after the setup route zeroes the password; HTTP answers 500 `internal_error`.
     pub fn consume_reset(
         &self,
         raw_token: &str,
@@ -225,8 +221,8 @@ impl SetupService {
             return Ok(ResetOutcome::TokenInvalid);
         }
         let new_hash = self.ports.password_hasher.hash(new_password);
-        // hazard 12: Kotlin's `setupTokens`, `users` and `sessions` join this transaction through the driver's
-        // ThreadLocal connection; here only `uow`'s repositories join; a held repository called inside does not.
+        // Only `uow`'s token, user and session repositories join this transaction; held repositories do not.
+        // The JVM server joins them through a thread-local connection.
         self.ports.transactions.in_transaction(|uow| {
             let row = uow.setup_tokens().find_by_token_hash(&token_hash)?;
             // A RESET row without a user is refused before `mark_used`, so the token is not burned.
@@ -275,10 +271,9 @@ impl SetupService {
             purpose,
             user_id: user_id.map(str::to_owned),
             created_at: now,
-            // hazard 14: Kotlin `Instant + Duration` does not throw: past year 9999 the sum is still an `Instant`
-            // (9999-12-31T23:59:59Z plus one day is +10000-01-01T23:59:59Z, kotlin-stdlib 2.4.20 on the JVM). This sum
-            // panics there, so it does not match. Production passes only the 24h default and the system clock
-            // (RestModule.kt:123, AdminCommand.kt:384), so only a clock within a day of year 10000 reaches it.
+            // The JVM server can represent 9999-12-31T23:59:59Z plus one day as +10000-01-01T23:59:59Z
+            // (kotlin-stdlib 2.4.20), while this addition panics beyond year 9999. Production HTTP and admin
+            // callers use the system clock and 24h default, so only a clock within a day of year 10000 reaches it.
             expires_at: now + self.token_ttl,
             used_at: None,
         })?;

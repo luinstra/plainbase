@@ -44,10 +44,9 @@ pub trait ProposalBaseReader: Send + Sync {
     /// the root would give), and `propose_edit` would tell an agent its base moved when the truth is that the disk is
     /// unmounted. A downed root and a deleted page are byte-identical as a `None`; they are not the same answer, and
     /// here the difference is durable.
-    // hazard 11: Kotlin's implementation throws whatever `AbsenceClassifier.read` throws (IndexProposalBaseReader.kt:48).
-    // No ProposalService caller catches it: ProposalService.kt:96 (proposeEdit), :296 (rebase) and :538 (baseDrifted,
-    // under list/get) let it reach the guarded facade's catch-all 500, and :421 runs inside `recoverApplyingRow`, whose
-    // throw replaces the apply failure at :260-261 or aborts the boot reconcile (Application.kt:508, :527).
+    // Absence-classifier failures propagate through propose-edit, rebase and base-drift reads to the HTTP
+    // catch-all 500. During APPLYING recovery, a read failure replaces the original apply failure or aborts
+    // boot reconciliation, which records a startup failure.
     fn current_bytes(&self, target: &RootedPath) -> Result<ContentRead, RootStoreError>;
 
     /// True iff a content FILE (page OR asset) currently occupies `target` in the published snapshot - the

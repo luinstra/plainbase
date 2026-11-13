@@ -3,7 +3,6 @@
 //! The absence pass (Kotlin's nested `AbsencePass`) lives in the child module `absence_pass`, so its capability type
 //! can keep a constructor no other module reaches.
 
-// hazard 13: Kotlin's `ExperimentalAtomicApi::class` (:1) is a compile-time opt-in, not runtime reflection.
 use std::collections::HashSet;
 use std::error::Error;
 use std::panic::{self, AssertUnwindSafe};
@@ -84,7 +83,7 @@ impl IndexBuilderSource {
 /// [`IndexBuilder::reindex`]: Kotlin's monitor is reentrant and this one is not. Reading [`IndexBuilder::current`] is
 /// fine, and sees the snapshot it was handed.
 pub trait PublicationListener: Send + Sync {
-    // hazard 11: Kotlin's listener throws to fail; here it returns the failure, so the builder can log its source chain.
+    // The listener returns its failure so the builder can log the source chain.
     fn published(
         &self,
         snapshot: &Arc<PageIndex>,
@@ -93,9 +92,7 @@ pub trait PublicationListener: Send + Sync {
 }
 
 /// Why [`IndexBuilder::new`] refused its sources. The messages are the Kotlin `require` messages.
-// hazard 11: Kotlin's `init` throws IllegalArgumentException. Its construction site (IndexRuntimeFactory.kt:169) runs
-// while the server is wired, and Application.kt:527-532 contains the failure as a construction failure: the server
-// does not start.
+// Invalid sources fail during server construction and prevent startup.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IndexBuilderError {
     /// The duplicated names, in first-occurrence order, joined by ", ".
@@ -121,7 +118,6 @@ pub struct IndexBuilderPorts {
     pub alias_registry: Arc<UrlAliasRegistry>,
     pub checkpoint: Arc<dyn PageCheckpointRepository>,
     pub citations: CitationFactory,
-    // hazard 3: Kotlin's `Set` is only probed, compared with a one-element set, and handed to binding as a set.
     pub registered_roots: HashSet<RootName>,
     pub listeners: Vec<Arc<dyn PublicationListener>>,
     pub page_listeners: Vec<Arc<dyn PageReindexListener>>,
@@ -197,16 +193,13 @@ pub struct IndexBuilder {
     identity_assignments: IndexIdentityAssignments,
     /// Snapshot assembly; source reads, authority, and publication remain in this coordinator.
     snapshot_assembler: IndexSnapshotAssembler,
-    // hazard 12: Kotlin's `@Synchronized` monitor (IndexBuilder.kt:156, :160, :587, :606) is reentrant; this `Mutex` is
-    // not. Under it run the full pass (and its listeners), the search generation swap and the targeted reindex; none of
-    // them calls one of the other three, and no production listener calls back in: the discussion signal only
-    // schedules work (AnchorPrecompute.kt:57-78, DiscussionPublicationSignal.kt:21-27), and the search sync
-    // (SearchModule.kt:56-58) and the checkpoint replace (CheckpointModule.kt:17-19) write only their own stores, so
-    // nothing takes it twice on one thread. A poisoned lock (a panic inside a pass) recovers with `into_inner`, as a
-    // Kotlin monitor is released by a throw; the two sets it guards stay as the pass left them, as Kotlin's do.
+    // This mutex is not reentrant. It serializes the full pass (including listeners), the search generation swap,
+    // and targeted reindexing. None calls another while holding it. Production discussion listeners only schedule
+    // work; search sync and checkpoint replacement write their own stores, so no listener takes the lock twice.
+    // After a panic, `into_inner` recovers the poisoned lock; the guarded sets retain the state the pass left,
+    // as they do after an exception in the JVM server.
     monitor: Mutex<PassState>,
     /// The atomically published snapshot; authority evidence remains pass-local.
-    // hazard 12: Kotlin's `AtomicReference<PageIndex>` (IndexBuilder.kt:150) with plain `load` and `store`.
     // `ArcSwap` keeps reads independent of the pass monitor; publication completes before listeners run.
     holder: ArcSwap<PageIndex>,
 }
@@ -220,9 +213,7 @@ impl std::fmt::Debug for IndexBuilder {
 /// The mutable sets Kotlin keeps as fields and touches only inside its `@Synchronized` methods.
 struct PassState {
     /// Serving-only hint: a previously seen corpus may treat an empty scan as 404, never as delete authority.
-    // hazard 3: Kotlin's `mutableSetOf()` (IndexBuilder.kt:145) is only probed and added to.
     corpus_seen: HashSet<RootName>,
-    // hazard 3: Kotlin's `mutableSetOf()` (IndexBuilder.kt:147) is only added to, for its answer.
     hidden_git_warnings: HashSet<RootName>,
 }
 
@@ -243,9 +234,7 @@ impl IndexBuilder {
         root_rank: &dyn Fn(&RootName) -> i32,
         ports: IndexBuilderPorts,
     ) -> Result<IndexBuilder, IndexBuilderError> {
-        // hazard 3: Kotlin compares `names.size` with `names.toSet().size` (IndexBuilder.kt:115) and lists the
-        // duplicates from `groupingBy { it }.eachCount()`, a LinkedHashMap in first-occurrence order; the IndexMap
-        // counts in the same order.
+        // Report duplicate names in first-occurrence order, matching the JVM server's construction error.
         let mut counts: IndexMap<&RootName, usize> = IndexMap::new();
         for source in &sources {
             *counts.entry(&source.root.name).or_default() += 1;
@@ -266,7 +255,7 @@ impl IndexBuilder {
             return Err(IndexBuilderError::UnknownRoot(unknown.root.name.clone()));
         }
         let mut sources = sources;
-        // hazard 2: Kotlin's `sortedBy` (IndexBuilder.kt:125) is a stable sort on the `Int` rank; so is `sort_by_key`.
+        // Keep equal-ranked sources in their original order, as the JVM server does.
         sources.sort_by_key(|source| root_rank(&source.root.name));
 
         let IndexBuilderPorts {
@@ -347,17 +336,16 @@ impl IndexBuilder {
     }
 
     /// Runs the serialized full pass and atomically publishes the new snapshot.
-    // hazard 11: Kotlin throws every failure of the pass out of here. RebuildScheduler.kt:84-89 logs a watcher
-    // rebuild's (rebuild_scheduler.rs runs it under `catch_unwind`), GuardedMutatingFacade.kt:561-567 contains an asset
-    // write's as WrittenButUnindexed and :590, :607 drop it, ReindexCommand.kt:210 runs inside the `runCatching` at :109
-    // (logged, exit 1), and the startup rebuild (ServerRunControl.kt:49) was not traced further.
+    // Pass failures propagate to the caller. The watcher scheduler logs them and keeps serving, containing panics
+    // with `catch_unwind`. Asset writes report WrittenButUnindexed; asset delete and move callers discard the
+    // failure. The reindex command logs it and exits 1. Startup also invokes this pass.
     pub fn rebuild(&self) -> Result<Arc<PageIndex>, ServiceError> {
         let mut state = self.monitor();
         self.rebuild_internal(&mut state, None)
     }
 
     /// Runs the same serialized full pass, allowing confirmation only for this eligible CREATE target.
-    // hazard 11: Kotlin throws; WritePipeline.kt:262-269 contains it as a create that is written but unindexed.
+    // The write pipeline reports a failed rebuild as a create that was written but remains unindexed.
     pub fn rebuild_after_create(
         &self,
         target: &RootedPath,
@@ -375,10 +363,9 @@ impl IndexBuilder {
     /// Rebuilds search from the current published snapshot under the rebuild monitor. This is a generation swap, not a
     /// page rescan or publication-listener replay. Durable retirement authority is read during the operation so stale
     /// snapshot pages are filtered; missing authority is a read failure, not mass-deletion permission.
-    // hazard 11: Kotlin's `requireNotNull` (IndexBuilder.kt:589) throws IllegalArgumentException, and the indexer's
-    // failures pass through. GuardedMutatingFacade.kt:629-633 releases its reindex flag and lets both reach the edge's
-    // 500, and ReindexCommand.kt:109-121 turns them into exit 1; both contain whatever is thrown, so the missing
-    // indexer is an `Err` with the Kotlin message rather than a panic.
+    // A missing indexer and an indexer failure both propagate after the facade releases its reindex flag.
+    // The HTTP layer answers 500; the reindex command logs the failure and exits 1. A missing indexer returns
+    // an `Err` with the JVM server's message so both callers can handle it.
     pub fn rebuild_search_index(&self) -> Result<usize, ServiceError> {
         let _monitor = self.monitor();
         let Some(indexer) = &self.search_indexer else {
@@ -407,15 +394,14 @@ impl IndexBuilder {
     /// Rendering must depend only on the page's own content and that URL view; folder landing pages remain
     /// client-rendered (ADR-0003). The bounded history lookup preserves the save path's cost; the page is stored before
     /// targeted search, whose failure is recovered as dirty state.
-    // hazard 11: every failure here is an `Err`, Kotlin's `error()` checks (IndexBuilder.kt:610, :612, :621) and its
-    // RootUnavailable throws (:614, :618) included: Kotlin throws them all, and WritePipeline.kt:262-269 (create) and
-    // :509-516 (save) absorb them as WrittenButUnindexed with the failure's message, while the boot reconcile
-    // (WritePipeline.kt:466) is contained per page at :391-397. A panic there would skip that recovery.
+    // Return every failure, including missing targets and unavailable roots, as an `Err`: create and save
+    // report WrittenButUnindexed with the message, and boot reconciliation contains failures per page.
+    // A panic would bypass that recovery.
     pub fn reindex(&self, target: &RootedPath) -> Result<Arc<PageIndex>, ServiceError> {
         let _monitor = self.monitor();
         let previous = self.current();
         let Some(page) = previous.by_path().get(target) else {
-            // hazard 13: Kotlin prints the data class `RootedPath` with its generated `toString`.
+            // Keep the JVM server's RootedPath diagnostic format.
             return Err(ServiceError::Internal(
                 format!(
                     "reindex(RootedPath(root={}, path={})): page not in the published snapshot \u{2014} a save-path \
@@ -515,8 +501,7 @@ impl IndexBuilder {
                 }
             })
             .collect();
-        // hazard 11: Kotlin's `PageIndex` constructor throws on a broken snapshot; it reaches WritePipeline's catch as
-        // above, so it is an `Err` here.
+        // A broken snapshot returns an `Err` so the write pipeline can recover it as WrittenButUnindexed.
         let snapshot = Arc::new(PageIndex::new(sections).map_err(internal)?);
         // Store before targeted search; search checks current durable retirement authority independently.
         self.publish(Arc::clone(&snapshot));
@@ -554,10 +539,8 @@ impl IndexBuilder {
         let previous = self.current();
         // The EMPTY holder is the startup sentinel: use the persisted checkpoint for the first alias comparison, then
         // use the previous published snapshot.
-        // hazard 13: Kotlin's `previous === PageIndex.EMPTY` (IndexBuilder.kt:168) is an identity test. The holder
-        // starts on the one shared `PageIndex::empty()` `Arc`, so `Arc::ptr_eq` answers it, and a published snapshot
-        // that happens to be empty is not the sentinel.
-        // hazard 3: Kotlin's `associate` (IndexBuilder.kt:171) and the checkpoint's map are only looked up.
+        // The holder starts on the shared `PageIndex::empty()` `Arc`, so identity distinguishes the startup
+        // sentinel from a published snapshot that happens to be empty.
         let previous_url_paths: IndexMap<RootedPageId, Option<TreePath>> =
             if Arc::ptr_eq(&previous, &PageIndex::empty()) {
                 self.checkpoint.load()
@@ -599,7 +582,6 @@ impl IndexBuilder {
             retired,
         } = applied.for_binding()?;
 
-        // hazard 3: Kotlin's `toSet()` (IndexBuilder.kt:224) is only probed and handed to binding as a set.
         let scanned_roots: HashSet<RootName> = scans
             .iter()
             .filter(|scan| scan.complete)
@@ -659,8 +641,6 @@ impl IndexBuilder {
     }
 
     fn is_eligible_create_confirmation(&self, target: &RootedPath, scans: &[SourceScan]) -> bool {
-        // hazard 3: Kotlin compares the registered set with `setOf(target.root)` (IndexBuilder.kt:255), which is set
-        // equality.
         if self.sources.len() != 1
             || self.registered_roots.len() != 1
             || !self.registered_roots.contains(&target.root)
@@ -728,8 +708,6 @@ impl IndexBuilder {
         );
         // Surface this pass's issues once at WARN so operators can find the affected paths.
         if !raised.is_empty() {
-            // hazard 1: Kotlin's `take(MAX_LOGGED_ISSUES)` (IndexBuilder.kt:288) takes list elements, not string
-            // units; so does `take` here.
             let shown: Vec<String> = raised.iter().take(MAX_LOGGED_ISSUES).map(summary).collect();
             let more = match raised.len().checked_sub(MAX_LOGGED_ISSUES) {
                 Some(more) if more > 0 => format!(" (+{more} more)"),
@@ -746,8 +724,8 @@ impl IndexBuilder {
     }
 
     /// Publishes `durableRows - witnessed - retired` as limbo and derives the root-level serving hint.
-    // hazard 11: Kotlin throws the id map's failure out of `rebuild` after the snapshot is published and before the
-    // listeners run; contained above `rebuild` as listed there.
+    // An id-map failure propagates from `rebuild` after snapshot publication but before listeners run;
+    // the rebuild caller handles it.
     fn publish_limbo(
         &self,
         state: &PassState,
@@ -755,9 +733,8 @@ impl IndexBuilder {
         scanned_roots: &HashSet<RootName>,
     ) -> Result<(), ServiceError> {
         let witnessed = witness.witnessed();
-        // hazard 3: Kotlin's `groupBy` (IndexBuilder.kt:542) keeps first-seen root order and each root's row order, and
-        // `mapValues { toSet() }` (:543) keeps both; the map is published (`RootLimbo::current` hands it out) and
-        // iterated for the log lines below, so it is an IndexMap of IndexSets.
+        // Preserve first-seen root order and each root's row order: the map is published through `RootLimbo::current`
+        // and iterated for log lines, so it uses an IndexMap of IndexSets.
         let mut stranded: IndexMap<RootName, IndexSet<BindingRef>> = IndexMap::new();
         for binding in self.id_map.bindings()? {
             if self.allows_file(&binding.path) && !witnessed.contains_key(&binding.path) {
@@ -784,7 +761,6 @@ impl IndexBuilder {
              for them; they self-heal the moment the pages are read again.",
             rows.join(", ")
         );
-        // hazard 3: Kotlin's `mapTo(mutableSetOf())` (IndexBuilder.kt:552) is only probed.
         let witnessed_roots: HashSet<&RootName> = witnessed.keys().map(|path| &path.root).collect();
         for (root, refs) in &stranded {
             // A previously witnessed root may serve an empty scan as 404; this hint never authorizes deletion.
@@ -820,8 +796,6 @@ impl IndexBuilder {
     }
 
     /// Kotlin's `sourcesByRoot[root]`.
-    // hazard 3: Kotlin's `associateBy` (IndexBuilder.kt:127) is only looked up; a search of the ordered sources answers
-    // the same.
     fn source(&self, root: &RootName) -> Option<&IndexBuilderSource> {
         self.sources.iter().find(|source| source.root.name == *root)
     }
@@ -829,10 +803,9 @@ impl IndexBuilder {
     /// Listener exception policy: contain and log - the publish stands, the remaining listeners still run.
     fn notify_published(&self, snapshot: &Arc<PageIndex>, retired: &IndexSet<RootedPageId>) {
         for listener in &self.listeners {
-            // hazard 11: Kotlin's `runCatching` (IndexBuilder.kt:665) contains a listener's Exception and logs it with
-            // its cause chain (:670). A returned failure and a panic (a Kotlin RuntimeException's counterpart) are both
-            // contained here, so the published snapshot stands and the later listeners run. Kotlin rethrows a JVM
-            // `Error` (:668); its Rust counterparts (out of memory, stack overflow) abort the process instead.
+            // Contain returned failures and panics, logging returned failures with their source chains, so the
+            // published snapshot stands and later listeners run. Out-of-memory and stack-overflow failures abort
+            // the process instead; the JVM server rethrows its corresponding fatal errors.
             match panic::catch_unwind(AssertUnwindSafe(|| listener.published(snapshot, retired))) {
                 Ok(Ok(())) => {}
                 Ok(Err(failure)) => tracing::error!(
@@ -850,9 +823,8 @@ impl IndexBuilder {
     /// Contains listener failures after the page snapshot has been published.
     fn notify_reindexed(&self, root: &RootName, page: &Arc<IndexedPage>) {
         for listener in &self.page_listeners {
-            // hazard 11: Kotlin's `runCatching` (IndexBuilder.kt:678) contains a listener's Exception and logs it
-            // (:682); its JVM `Error` rethrow (:681) has no Rust counterpart. A page listener returns nothing, so a
-            // panic is its only failure, and it is contained here.
+            // A page listener returns nothing, so its only recoverable failure is a panic. Contain it so later
+            // listeners run and the published page stands. Fatal allocation or stack failures abort the process.
             if let Err(payload) =
                 panic::catch_unwind(AssertUnwindSafe(|| listener.reindexed(root, page)))
             {
@@ -876,8 +848,8 @@ impl IndexBuilder {
     }
 
     /// Records move aliases, `redirect_from`, and shadow conflicts for one rebuild.
-    // hazard 11: Kotlin throws the alias registry's and the id map's store failures out of `rebuild` before the snapshot
-    // is published; contained above `rebuild` as listed there.
+    // Alias-registry and id-map store failures propagate from `rebuild` before snapshot publication;
+    // the rebuild caller handles them.
     fn record_aliases(
         &self,
         previous_url_paths: &IndexMap<RootedPageId, Option<TreePath>>,
@@ -885,7 +857,7 @@ impl IndexBuilder {
         // Keep alias conflicts in the same raised-issue accumulator as other identity issues.
         raised: &mut Vec<IdentityIssue>,
     ) -> Result<(), ServiceError> {
-        // hazard 3: `by_url_path`'s keys keep insertion order, and the shadow loop below records issues in it.
+        // Keep canonical paths in insertion order because shadow conflicts are recorded in that order.
         let live_canonicals = snapshot.by_url_path();
 
         // Register a changed rooted canonical path as an alias unless a live canonical shadows it. The first rebuild
@@ -975,7 +947,6 @@ impl IndexBuilder {
         live_canonicals: &IndexMap<RootedPath, Arc<IndexedPage>>,
         raised: &mut Vec<IdentityIssue>,
     ) -> Result<(), ServiceError> {
-        // hazard 7: not a regex match; `find` is the alias registry lookup.
         let existing = self.alias_registry.find(target);
         let rooted = page.rooted();
         if live_canonicals.contains_key(target) {
@@ -1895,7 +1866,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:115-117: every duplicated name is listed once, in first-occurrence order.
+    // List each duplicate root name once, in first-occurrence order.
     #[test]
     fn the_duplicate_message_lists_each_duplicated_root_once_in_first_occurrence_order() {
         let world = World::new(&[docs(), extra(), obj()]);
@@ -1919,8 +1890,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:125, :245: sources scan, and sections publish, in registry rank order
-    // whatever order they were wired in.
+    // Scan sources and publish sections in registry rank order regardless of wiring order.
     #[test]
     fn sources_scan_and_publish_in_registry_rank_order() {
         let world = World::new(&[docs(), extra()]);
@@ -1937,9 +1907,8 @@ mod tests {
 
     // ---- the absence pass's order, over fakes ----
 
-    // Not in the Kotlin suite. IndexBuilder.kt:174-186 and :489-496: every freshness stamp is read before any evidence,
-    // in capture's order: the epoch opens (its revoke), the other sources' tokens, the local binding epochs, then the
-    // Git HEADs; only then the first scan.
+    // Read every freshness stamp before any evidence, in capture order: the epoch's opening revoke,
+    // other sources' tokens, local binding epochs, then Git HEADs; only then begin scanning.
     #[test]
     fn freshness_is_captured_before_any_evidence_is_read() {
         let world = World::new(&[docs(), obj()]);
@@ -1973,9 +1942,8 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. The property behind the order: a break (a revoke) and a rebind (an advanced binding
-    // epoch) landing while the pass reads its evidence must not be absorbed into the GIT proof, which keeps the stamps
-    // the pass took before the scan, so the apply transaction's compare discards it (IndexBuilder.kt:420-421, :453-459).
+    // A revoke or advanced binding epoch arriving during evidence reads must not enter the GIT proof.
+    // The proof keeps pre-scan stamps so the apply transaction's comparison discards stale evidence.
     #[test]
     fn a_git_proof_carries_the_stamps_captured_before_the_scan_not_the_ones_landing_during_it() {
         let world = World::new(&[docs()]);
@@ -2044,7 +2012,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:206 before :233: the proofs are applied before any identity binds.
+    // Apply proofs before binding identities.
     #[test]
     fn proofs_are_applied_before_identity_binding() {
         let world = World::new(&[docs()]);
@@ -2077,10 +2045,9 @@ mod tests {
         });
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:188-192, :208 versus :217-223, :233, :274: the suspect draft (a.md now
-    // carries Y where the untrusted incumbent holds X) still refutes in the apply, which gets the full witness, while
-    // binding, publication and limbo get the filtered one: a.md is not bound or published, and its incumbent is in
-    // limbo.
+    // A suspect draft carrying Y where an untrusted incumbent holds X still refutes during apply, which
+    // gets the full witness. Binding, publication and limbo get the filtered witness: the draft is neither
+    // bound nor published, and its incumbent enters limbo.
     #[test]
     fn the_full_witness_feeds_the_apply_and_the_filtered_witness_feeds_binding_and_limbo() {
         let world = World::new(&[obj()]);
@@ -2121,9 +2088,8 @@ mod tests {
         assert_eq!(world.limbo.count(&obj()), 1);
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:194 into :297-317: one epoch fold per local root per pass. The fold is
-    // the epoch's second token read of a confirmation pass (the first is `establish`), and the deletion it confirms is
-    // the pass's one EPOCH proof.
+    // Fold each local root's epoch once per pass. This is the second token read in a confirmation pass
+    // (after `establish`), and the confirmed deletion is the pass's one EPOCH proof.
     #[test]
     fn one_epoch_fold_per_root_per_pass() {
         let world = World::new(&[docs()]);
@@ -2175,9 +2141,9 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:377: the OBJECT_LIST proof's observation token is the one the pass
-    // captured before its evidence, so a revoke landing while the pass reads (a break, a rebind's revoke) is not absorbed
-    // into it and the apply's compare can discard it. Its binding epoch is the manifest's (:378).
+    // The OBJECT_LIST proof keeps the observation token captured before evidence reads, so a concurrent
+    // revoke or rebind is not absorbed and the apply comparison can discard it. Its binding epoch comes
+    // from the manifest.
     #[test]
     fn an_object_list_proof_carries_the_token_captured_before_the_scan_not_one_revoked_during_it() {
         let world = World::new(&[obj()]);
@@ -2238,9 +2204,8 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:352: the EPOCH proof's binding epoch is the one the pass captured before
-    // its evidence, so a rebind landing while the pass reads (which advances the binding epoch and leaves the
-    // observation token, and so the epoch's confirmation, alone) is not absorbed into it.
+    // The EPOCH proof keeps the binding epoch captured before evidence reads, so a concurrent rebind
+    // cannot be absorbed even though it leaves the observation token and epoch confirmation unchanged.
     #[test]
     fn an_epoch_proof_carries_the_binding_epoch_captured_before_the_scan_not_one_advanced_during_it()
      {
@@ -2296,9 +2261,8 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:200, then :217 into BindingLatch.kt:96: `protects` is asked after
-    // `proven` has earned the trust, and after the apply. A consistent latch hands back the same suspects either way
-    // (trust needs every at-risk path witnessed with its own id), so the order is what this pins.
+    // Ask `protects` after `proven` earns trust and after apply. A consistent latch returns the same
+    // suspects either way: trust requires every at-risk path to be witnessed with its own id.
     #[test]
     fn the_latch_is_asked_what_it_protects_only_after_proven() {
         let world = World::new(&[obj()]);
@@ -2368,9 +2332,8 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:494-496 and :412-417: the pre-head is read at capture, before the scan,
-    // and the post-head after it. A stable head earns the baseline advance; a head that moves while the pass reads
-    // earns neither a proof nor an advance.
+    // Read the pre-head at capture before scanning, and the post-head afterward. A stable head earns
+    // a baseline advance; a head moving during reads earns neither a proof nor an advance.
     #[test]
     fn the_git_bracket_reads_the_pre_head_at_capture_and_the_post_head_after_the_scan() {
         for moved in [false, true] {
@@ -2417,9 +2380,8 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:211: the apply reads availability itself, inside its transaction, so a
-    // mark that lands after the evidence and before that read is seen. A set computed by the builder before the call
-    // would miss it.
+    // Apply reads availability inside its transaction, so it sees a mark arriving after evidence reads.
+    // A set computed by the builder before the call would miss it.
     #[test]
     fn the_apply_reads_availability_live() {
         let world = World::new(&[docs(), extra()]);
@@ -2434,10 +2396,9 @@ mod tests {
         assert_eq!(world.applied()[0].unavailable, HashSet::from([extra()]));
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:461-464 and :570-577: a deleted durable path hidden by root policy stalls
-    // the checkpoint, and its root enters the set that turns later warnings into DEBUG (the log levels are not
-    // observed); the GIT proof still covers the visible deletion. The fake apply keeps retired rows, so the second pass
-    // mints that proof again where a real store would mint nothing.
+    // A deleted durable path hidden by root policy stalls the checkpoint and suppresses later warnings
+    // to DEBUG; the GIT proof still covers visible deletion. Log levels are not observed here. The fake
+    // apply keeps retired rows, so the second pass mints the proof again where a real store would not.
     #[test]
     fn a_hidden_deleted_path_withholds_the_git_advance() {
         let world = World::new(&[docs()]);
@@ -2600,8 +2561,8 @@ mod tests {
             .expect("the pass deadlocked or panicked")
     }
 
-    // Not in the Kotlin suite; IndexBuilderListenerTest's first test, over fakes. IndexBuilder.kt:249-250: a listener
-    // runs after the store, so `current` answers the snapshot it was handed. Each pass hands over its own snapshot.
+    // Run listeners after publication, so `current` returns the snapshot passed to each listener.
+    // Each pass supplies its own snapshot.
     #[test]
     fn a_listener_reads_current_while_it_runs_and_sees_the_snapshot_it_was_handed() {
         let world = World::new(&[docs()]);
@@ -2628,9 +2589,7 @@ mod tests {
         assert!(!Arc::ptr_eq(&seen[0].0, &seen[1].0));
     }
 
-    // Not in the Kotlin suite; IndexBuilderListenerTest's exception policy, over fakes. IndexBuilder.kt:663-673: a
-    // listener that fails, and one that panics, are contained; the rebuild returns, the publish stands, and the
-    // listener after them still runs.
+    // Contain both listener errors and panics: rebuild returns, publication stands, and later listeners run.
     #[test]
     fn a_failing_or_panicking_listener_is_contained_and_the_later_listeners_run() {
         let world = World::new(&[docs()]);
@@ -2658,9 +2617,9 @@ mod tests {
         builder.rebuild().unwrap();
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:164-172: the first pass compares URLs against the persisted checkpoint
-    // (the startup sentinel is the one shared empty snapshot); later passes compare against the previous snapshot and
-    // never read the checkpoint again. A page moved during downtime gets its alias from the checkpoint.
+    // The first pass compares URLs against the persisted checkpoint using the shared empty sentinel.
+    // Later passes use the previous snapshot without rereading the checkpoint. A page moved during
+    // downtime gets its alias from the checkpoint.
     #[test]
     fn the_first_pass_reads_the_checkpoint_and_later_passes_the_previous_snapshot() {
         let world = World::new(&[docs()]);
@@ -2697,9 +2656,8 @@ mod tests {
         assert_eq!(empty.checkpoints.loads.load(Ordering::SeqCst), 1);
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:538-566: a complete scan of a never-seen root that reads ZERO pages
-    // while durable rows bind it is a broken view: the rows go to limbo and the root is marked CORPUS_MISSING. A root
-    // whose corpus this builder saw goes to limbo unmarked.
+    // A complete scan of a never-seen root with zero pages but durable bindings is a broken view: rows
+    // enter limbo and the root becomes CORPUS_MISSING. A previously seen corpus enters limbo unmarked.
     #[test]
     fn a_root_that_scans_to_zero_pages_with_durable_rows_is_a_broken_view_unless_its_corpus_was_seen()
      {
@@ -2764,9 +2722,9 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:606-656: the target is re-read, re-rendered and replaced by path, every
-    // other page instance is shared, the history lookup is one bounded `log(path, 1)` whose sha becomes the commit,
-    // the page listener runs after the store (it can read `current`) and a panicking one is contained.
+    // Reread, render and replace only the target path, sharing every other page instance. One bounded
+    // `log(path, 1)` supplies the commit. Notify page listeners after publication so they can read `current`,
+    // and contain listener panics.
     #[test]
     fn reindex_replaces_one_page_shares_the_rest_and_notifies_after_the_store() {
         let world = World::new(&[docs()]);
@@ -2825,9 +2783,8 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:609-621: each refusal is an `Err` with the Kotlin text, so the write
-    // pipeline can absorb it. A page outside the snapshot, a root this builder has no source for, a root marked
-    // unavailable, a read that answers RootDown, and a read that answers no bytes.
+    // Return each refusal with the JVM server's message so the write pipeline can absorb it: a target
+    // outside the snapshot, a root with no source, an unavailable root, RootDown, or missing bytes.
     #[test]
     fn reindex_refuses_with_the_kotlin_messages() {
         let world = World::new(&[docs(), extra()]);
@@ -2899,8 +2856,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:589: without a search indexer the generation swap is refused with the
-    // Kotlin message.
+    // Without a search indexer, refuse the generation swap with the JVM server's message.
     #[test]
     fn a_search_rebuild_without_an_indexer_is_refused() {
         let world = World::new(&[docs()]);
@@ -2940,8 +2896,7 @@ mod tests {
         (builder, history)
     }
 
-    // Not in the Kotlin suite (the Kotlin test reads a temp tree through IndexHarness). IndexBuilder.kt:186 through
-    // IndexSourceReader: one `last_commits` per pass, never a per-page `log`.
+    // Use one `last_commits` call per pass, never a per-page `log`.
     #[test]
     fn a_rebuild_calls_last_commits_exactly_once_regardless_of_page_count_never_log_per_page() {
         for n in [3, 30] {
@@ -2953,8 +2908,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite (as above). IndexBuilder.kt:626: a reindex makes one bounded `log(path, 1)` and no
-    // `last_commits` scan.
+    // A reindex uses one bounded `log(path, 1)` call and no `last_commits` scan.
     #[test]
     fn a_reindex_does_one_bounded_log_lookup_never_an_unbounded_last_commits_scan() {
         for n in [3, 30] {
@@ -2979,8 +2933,8 @@ mod tests {
 
     // ---- create confirmation ----
 
-    // Not in the Kotlin suite. IndexBuilder.kt:232 and :254-265: only a create into the single registered local root,
-    // whose complete clean scan holds the target, may ask the id map's unchanged-binding confirmation.
+    // Only a create into the single registered local root, with a complete clean scan containing the
+    // target, may request unchanged-binding confirmation from the id map.
     #[test]
     fn only_an_eligible_create_target_asks_for_the_unchanged_binding_confirmation() {
         let world = World::new(&[docs()]);
@@ -2998,7 +2952,7 @@ mod tests {
         assert_eq!(world.id_map.confirmations.load(Ordering::SeqCst), 1);
     }
 
-    // Not in the Kotlin suite. IndexBuilder.kt:286-292 and :794-804: the rebuild warning's summary text per issue kind.
+    // Keep the JVM server's rebuild-warning summary text for each issue kind.
     #[test]
     fn issue_summaries_carry_the_kotlin_text() {
         use crate::model::{DuplicateId, PatchRefused, PathCollision, PathSlugCollision};

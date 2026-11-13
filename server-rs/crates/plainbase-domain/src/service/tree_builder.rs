@@ -95,10 +95,8 @@ impl TreeBuilder {
         // One root's tree (the section accessor is total, so an unknown root yields the empty tree); the
         // per-root wire entry wrapping is TreeJsonCache's.
         let section = index.section(root);
-        // hazard 3: Kotlin's three `groupBy` maps are LinkedHashMaps, but `childrenOf` only looks them up by
-        // parent, so the order of the groups is never observed. The order inside each group is: it is the
-        // input order (`section.pages`, the IndexSet order of `section.assets`, `section.folders`), which
-        // decides ties in the stable sort, and each `Vec` keeps it.
+        // Only parent lookups observe the groups, so group order is irrelevant. Preserve each group's input
+        // order (pages, insertion-ordered assets, folders), because it decides ties in the stable sort.
         let lookups = Lookups {
             root,
             pages_by_parent: group_by(section.pages.iter().map(|it| &**it), |it| {
@@ -121,7 +119,7 @@ impl TreeBuilder {
             title: None,
             description: None,
             path: None,
-            // The synthetic root folder's URL prefix is the bare root landing (ADR-0011 D3).
+            // The synthetic root folder's URL prefix is the bare root landing (ADR-0011).
             url: Some(format!("/{}", root.value())),
             page_count: count_pages(&children),
             children,
@@ -257,9 +255,8 @@ fn count_pages(children: &[TreeNode]) -> usize {
 
 /// Fixed-width `YYYY-MM-DD` shape gate: pins the contract width before the calendar check (Kotlin's
 /// `LocalDate.parse`, which on its own would accept expanded/signed ISO years like `+12020-08-30`).
-// hazard 7: Kotlin's `Regex("""\d{4}-\d{2}-\d{2}""").matches` is a whole-string match, and Java's `\d` without
-// UNICODE_CHARACTER_CLASS is ASCII 0-9 only. So it accepts exactly ten ASCII bytes with `-` at 4 and 7 and
-// digits elsewhere, as this does; a trailing line terminator fails, because `Matcher.matches` allows none.
+// Accept exactly ten ASCII bytes, with `-` at offsets 4 and 7 and digits elsewhere, matching the
+// JVM server's whole-string date pattern. Trailing line terminators are rejected.
 fn is_iso_date(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     bytes.len() == 10
@@ -281,12 +278,10 @@ fn is_iso_date(raw: &str) -> bool {
 /// DISTINCT field, never a repoint.
 fn validated_updated(raw: Option<&str>) -> Option<String> {
     let raw = raw.filter(|it| is_iso_date(it))?;
-    // hazard 8: the shape gate leaves only ASCII digits in each field, so `str::parse` never meets the `+`
-    // it would accept.
+    // The shape gate admits only ASCII digits in each field, excluding the `+` that `str::parse` would accept.
     let field = |from: usize, to: usize| raw[from..to].parse::<u16>().ok();
-    // hazard 11: Kotlin's `runCatching` turns every `LocalDate.parse` throw into null. Past the shape gate the
-    // only throw left is an impossible month or day; `from_calendar_date` refuses the same dates (proleptic
-    // Gregorian, years 0000 to 9999 all in range) and the refusal becomes `None` here.
+    // After the shape gate, only an invalid month or day can fail. Return `None`, as the JVM server does.
+    // Both use the proleptic Gregorian calendar and support every year from 0000 to 9999.
     let month = time::Month::try_from(u8::try_from(field(5, 7)?).ok()?).ok()?;
     let day = u8::try_from(field(8, 10)?).ok()?;
     let date = time::Date::from_calendar_date(i32::from(field(0, 4)?), month, day).ok()?;
@@ -310,13 +305,8 @@ struct Sortable {
 /// Code-point comparison, not UTF-16 unit comparison: a `String.compareTo` would sort every supplementary
 /// character before the BMP code points U+E000..U+FFFF (its surrogate units sort below them); the documented
 /// collation says code points.
-// hazard 1: Kotlin walks both strings by UTF-16 index with `codePointAt` and `charCount`; the indices stay
-// inside the function. `chars()` visits the same code points.
-// hazard 2: Kotlin returns `ca.compareTo(cb)` at the first differing code point, as `Iterator::cmp` does. When
-// the loop ends, both indices sit after the same equal code points (`i == j`) and one string is exhausted, so
-// comparing the remaining UTF-16 lengths sorts a proper prefix first and equal strings as equal, which is
-// also what `Iterator::cmp` does. The one input where `codePointAt` differs, a lone surrogate, cannot occur
-// in a `str`.
+// Compare Unicode code points, as the JVM server does, placing proper prefixes first and equal
+// strings together. `chars()` visits those code points directly; a lone surrogate cannot occur in `str`.
 #[cfg(test)]
 fn compare_code_points(a: &str, b: &str) -> Ordering {
     a.chars().cmp(b.chars())

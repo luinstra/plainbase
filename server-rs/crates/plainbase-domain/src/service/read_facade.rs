@@ -18,7 +18,7 @@ use crate::root::{RootName, RootedPath};
 /// cannot reach a mutator through this trait (interface segregation). The action and resource pair is INTRINSIC to each
 /// method, so the route never passes an action, and REST and MCP get the identical check.
 ///
-/// Availability (ADR-0011 D5): the interface rule is that every method fails with `RootUnavailable` AFTER its read check
+/// Availability (ADR-0011): the interface rule is that every method fails with `RootUnavailable` AFTER its read check
 /// has passed, never before, when the root it resolves is not serving. The gate order is not an implementation detail:
 /// authn precedes topology, so an anonymous prober's answer is byte-identical on every surface and availability cannot
 /// leak. [`ReadFacade::current_snapshot`] is the deliberate exception. [`ReadFacade::git_enabled`] and
@@ -41,11 +41,9 @@ pub trait ReadFacade: Send + Sync {
     /// `Denied` from the read check. `RootUnavailable` when the resolved root is not serving. `AbsenceUnverified` when the
     /// id is still bound to the resolved root but the snapshot lacks the page. `AmbiguousPageId` for a bare id (no pin)
     /// that more than one root holds.
-    // hazard 11: Kotlin throws these out of GuardedReadFacade.pageById. The REST route runs inside `guarded`
-    // (RouteSupport.kt:372-456), which maps `Denied` to 401/403, `AmbiguousPageId` to 409, `RootUnavailable` to 503 and
-    // `AbsenceUnverified` to 503 `absence_unverified`. The permalink route takes the same `AmbiguousPageId` from its second
-    // read and answers 300 (PermalinkRoute.kt:135). MCP maps them at PlainbaseMcpServer.kt:348-351. Anything else reaches
-    // the catch-all 500 (KtorServer.kt:593-614).
+    // The REST guard maps `Denied` to 401/403, `AmbiguousPageId` to 409, `RootUnavailable` to 503,
+    // and `AbsenceUnverified` to 503 `absence_unverified`. The permalink route answers 300 for ambiguity
+    // on its second read. MCP maps these domain errors to tool outcomes; other failures reach HTTP 500.
     fn page_by_id(
         &self,
         principal: &Principal,
@@ -58,10 +56,8 @@ pub trait ReadFacade: Send + Sync {
     /// # Errors
     /// `Denied` from the read check. `RootUnavailable` when `root`, or the root of the page an alias resolves to, is not
     /// serving. `AbsenceUnverified` when an alias miss targets a page still bound to a serving root with no witnessed bytes.
-    // hazard 11: Kotlin throws these out of GuardedReadFacade.pageByUrlPath. Both callers run inside `guarded`
-    // (RouteSupport.kt:372-456), which answers as for `page_by_id`: the by-path route (PageRoutes.kt:69) and the Markdown
-    // branch of the root-content route (RootContentRoute.kt:58). Anything else reaches the catch-all 500
-    // (KtorServer.kt:593-614).
+    // Both the by-path route and the root-content route's Markdown branch use the REST guard's
+    // `page_by_id` error mapping. Other failures reach the HTTP catch-all 500.
     fn page_by_url_path(
         &self,
         principal: &Principal,
@@ -75,8 +71,7 @@ pub trait ReadFacade: Send + Sync {
     /// `Denied` from the read check. `RootUnavailable` when the resolved root is not serving. `AbsenceUnverified` when the
     /// id is still bound to the resolved root but the snapshot lacks the page. `AmbiguousPageId` for a bare id (no pin)
     /// that more than one root holds.
-    // hazard 11: Kotlin throws these out of GuardedReadFacade.pageHtml. The route runs inside `guarded` (RouteSupport.kt:372-456),
-    // as for `page_by_id`. Anything else reaches the catch-all 500 (KtorServer.kt:593-614).
+    // The REST guard maps errors as for `page_by_id`; other failures reach the HTTP catch-all 500.
     fn page_html(
         &self,
         principal: &Principal,
@@ -93,9 +88,8 @@ pub trait ReadFacade: Send + Sync {
     /// `Denied` from the read check. `RootUnavailable` when the resolved root is not serving. `AbsenceUnverified` when the
     /// id is still bound to the resolved root but the snapshot lacks the page. `AmbiguousPageId` for a bare id (no pin)
     /// that more than one root holds.
-    // hazard 11: Kotlin throws these out of GuardedReadFacade.validateLinks. The route runs inside `guarded`
-    // (RouteSupport.kt:372-456), as for `page_by_id`. Anything else reaches the catch-all 500 (KtorServer.kt:593-614). The
-    // MCP tool (PlainbaseMcpServer.kt:117) maps them at :346-356.
+    // The REST guard maps errors as for `page_by_id`; other failures reach the HTTP catch-all 500.
+    // The MCP validation tool also maps these domain errors to tool outcomes.
     fn validate_links(
         &self,
         principal: &Principal,
@@ -112,9 +106,8 @@ pub trait ReadFacade: Send + Sync {
     /// `Denied` from the read check. `RootUnavailable` when the resolved root is not serving. `AbsenceUnverified` when the
     /// id is still bound to the resolved root but the snapshot lacks the page. `AmbiguousPageId` for a bare id (no pin)
     /// that more than one root holds.
-    // hazard 11: Kotlin throws these out of GuardedReadFacade.pageMetadata. The route runs inside `guarded`
-    // (RouteSupport.kt:372-456), as for `page_by_id`. Anything else reaches the catch-all 500 (KtorServer.kt:593-614). The
-    // MCP tool (PlainbaseMcpServer.kt:109) maps them at :346-356.
+    // The REST guard maps errors as for `page_by_id`; other failures reach the HTTP catch-all 500.
+    // The MCP metadata tool also maps these domain errors to tool outcomes.
     fn page_metadata(
         &self,
         principal: &Principal,
@@ -128,11 +121,9 @@ pub trait ReadFacade: Send + Sync {
     /// # Errors
     /// `Denied` from the read check. `RootUnavailable` when a pinned `root` is not serving. A pinned root that is not
     /// registered is an `Ok` outcome (the search's invalid-root variant), not an error. A hit on a root that is not serving
-    /// is dropped at assembly, not raised, and the total still counts the engine's hits (ADR-0011 D5). `Internal` for a
+    /// is dropped at assembly, not raised, and the total still counts the engine's hits (ADR-0011). `Internal` for a
     /// search-provider store failure.
-    // hazard 11: Kotlin throws the provider's StoreError through here (GuardedReadFacade.kt:224 passes it on). The REST
-    // catch-all answers 500 (KtorServer.kt:605-614), and the MCP search tool answers the `internal` tool error
-    // (PlainbaseMcpServer.kt:87, :341-356).
+    // Provider store failures propagate to the HTTP catch-all 500 or the MCP search tool's `internal` error.
     fn search(
         &self,
         principal: &Principal,
@@ -147,16 +138,14 @@ pub trait ReadFacade: Send + Sync {
     /// # Errors
     /// `Denied` from the read check. No `RootUnavailable`: the impl does not gate on availability; it names no root and
     /// answers the memoized tree JSON.
-    // hazard 11: Kotlin throws `AccessDenied` out of GuardedReadFacade.tree. The route runs inside `guarded`
-    // (RouteSupport.kt:372-456), which maps it to 401/403. A store failure from the read check's role or token lookup
-    // reaches the catch-all 500 (KtorServer.kt:593-614).
+    // The REST guard maps denial to 401/403. Store failures in the role or token lookup reach HTTP 500.
     fn tree(&self, principal: &Principal) -> Result<String, ServiceError>;
 
     /// A read-only render of a submitted buffer against `root`'s view of the published snapshot.
     ///
     /// # Errors
     /// `Denied` from the read check. `RootUnavailable` when `root` is not serving.
-    // hazard 11: Kotlin throws these out of GuardedReadFacade.preview. The route runs inside `guarded` (RouteSupport.kt:372-456).
+    // The REST guard handles the returned domain errors.
     fn preview(
         &self,
         principal: &Principal,
@@ -171,9 +160,8 @@ pub trait ReadFacade: Send + Sync {
     /// `Denied` from the read check. `RootUnavailable` when `root` is not serving, or when it is lost during the git call
     /// (the root-loss boundary marks it). `Internal` for a git failure on a live root, which carries the git adapter's
     /// error as its source.
-    // hazard 11: Kotlin throws these out of GuardedReadFacade.history, through `RootLossClassifier.guarding` (:247). The
-    // history route (HistoryRoutes.kt:56) runs inside `guarded` (RouteSupport.kt:372-456) with no unknown-revision catch
-    // of its own, so every `Internal` reaches the catch-all 500 (KtorServer.kt:593-614).
+    // Errors pass through the root-loss boundary to the REST guard. The history route has no separate
+    // unknown-revision catch, so every `Internal` reaches the HTTP catch-all 500.
     fn history(
         &self,
         principal: &Principal,
@@ -187,10 +175,9 @@ pub trait ReadFacade: Send + Sync {
     /// # Errors
     /// `Denied` from the read check. `RootUnavailable` when `root` is not serving, or when it is lost during the git call.
     /// `Internal` for a git failure on a live root, as for [`ReadFacade::history`].
-    // hazard 11: Kotlin throws these out of GuardedReadFacade.diff, through `RootLossClassifier.guarding` (:253). The diff
-    // route catches the git adapter's unknown-revision error around this call alone (HistoryRoutes.kt:81-86) and answers
-    // 404, so its port must find that error in the `Internal` source chain. Other `Internal` values reach the catch-all
-    // 500 (KtorServer.kt:593-614).
+    // The diff route alone catches the git adapter's unknown-revision error and answers 404, so it must
+    // find that error in the `Internal` source chain. Other `Internal` values reach HTTP 500; domain
+    // errors pass through the root-loss boundary to the REST guard.
     fn diff(
         &self,
         principal: &Principal,
@@ -211,7 +198,7 @@ pub trait ReadFacade: Send + Sync {
     ///
     /// # Errors
     /// No `Denied`, because the principal is not checked. No `RootUnavailable` either: the impl does not run the
-    /// availability gate and answers from the root's provider flag directly (GuardedReadFacade.kt:260), which contradicts
+    /// availability gate and answers from the root's provider flag directly, which contradicts
     /// the interface-level rule. A root that is not registered is a wiring fault, not an error: the Rust per-root lookup
     /// panics (history_providers.rs).
     fn git_enabled(&self, principal: &Principal, root: &RootName) -> Result<bool, ServiceError>;
@@ -227,10 +214,9 @@ pub trait ReadFacade: Send + Sync {
     ///
     /// # Errors
     /// `Denied` from the read check. `RootUnavailable` when `root` is not serving, or when the root goes down during the
-    /// content read. `Internal` when the content read fails with an I/O error on a root that is still serving (Kotlin's
-    /// LocalContentStore.kt:265 rethrows it).
-    // hazard 11: Kotlin throws these out of GuardedReadFacade.assetRead. The asset route runs inside `guarded`
-    // (RouteSupport.kt:372-456), as for `page_by_id`.
+    /// content read. `Internal` when the content read fails with an I/O error on a root that is still serving;
+    /// the content store propagates it.
+    // The asset route uses the REST guard's `page_by_id` error mapping.
     fn asset_read(
         &self,
         principal: &Principal,
@@ -249,9 +235,7 @@ pub trait ReadFacade: Send + Sync {
     ///
     /// # Errors
     /// `Denied` from the read check. No `RootUnavailable`, by design (see above).
-    // hazard 11: Kotlin throws `AccessDenied` out of GuardedReadFacade.currentSnapshot. The route runs inside `guarded`
-    // (RouteSupport.kt:372-456), which maps it to 401/403. A store failure from the read check's role or token lookup
-    // reaches the catch-all 500 (KtorServer.kt:593-614).
+    // The REST guard maps denial to 401/403. Store failures in the role or token lookup reach HTTP 500.
     fn current_snapshot(
         &self,
         principal: &Principal,
@@ -272,12 +256,11 @@ pub trait ReadFacade: Send + Sync {
     ///
     /// # Errors
     /// A deny is `Ok(None)`, never `Denied`. `RootUnavailable` when the route's own `root` is not serving: the impl throws it
-    /// after the read check, and the route catches it and serves the shell (RootContentRoute.kt:66-70). An unavailable
+    /// after the read check, and the route catches it and serves the shell. An unavailable
     /// TARGET root does not error here (see above).
-    // hazard 11: Kotlin throws `RootUnavailable` out of GuardedReadFacade.resolveRootContentRedirect. RootContentRoute.kt:68
-    // catches it and falls back to the shell. The deny catch (GuardedReadFacade.kt:354) takes `AccessDenied` only, so a
-    // store failure from the read check or `bindsLive` passes through `guarded` (RouteSupport.kt:372-456) to the catch-all
-    // 500 (KtorServer.kt:593-614).
+    // The root-content route catches `RootUnavailable` and falls back to the shell. Only `AccessDenied`
+    // is hidden as a miss; store failures in the read check or `bindsLive` pass through the REST guard
+    // to the HTTP catch-all 500.
     fn resolve_root_content_redirect(
         &self,
         principal: &Principal,
@@ -295,7 +278,7 @@ pub trait ReadFacade: Send + Sync {
     ///
     /// # Errors
     /// `Denied` from the read check. `RootUnavailable` when `root` is not serving.
-    // hazard 11: Kotlin throws these out of GuardedReadFacade.browseTarget. The route runs inside `guarded` (RouteSupport.kt:372-456).
+    // The browse route uses the REST guard to handle these domain errors.
     fn browse_target(
         &self,
         principal: &Principal,
@@ -328,8 +311,7 @@ pub trait ReadFacade: Send + Sync {
     /// # Errors
     /// `Denied` from the read check. `RootUnavailable` for an unavailable live claimant. `AbsenceUnverified` for a page still
     /// bound to a root but missing from the snapshot.
-    // hazard 11: Kotlin throws these out of GuardedReadFacade.permalink. The permalink route runs inside `guarded`
-    // (RouteSupport.kt:372-456), as for `page_by_id`.
+    // The permalink route uses the REST guard's `page_by_id` error mapping.
     fn permalink(
         &self,
         principal: &Principal,
@@ -348,8 +330,7 @@ pub trait ReadFacade: Send + Sync {
     /// `Denied` from the read check. `RootUnavailable` when `root` is not serving and either its snapshot section holds
     /// the page or it still binds the id live; a down `root` with neither answers `Ok(Retired)` or `Ok(Unknown)`.
     /// `AbsenceUnverified` for a live-binding miss, as for [`ReadFacade::permalink`].
-    // hazard 11: Kotlin throws these out of GuardedReadFacade.permalinkAt. The pinned permalink route runs inside `guarded`
-    // (RouteSupport.kt:372-456), as for `page_by_id`.
+    // The pinned permalink route uses the REST guard's `page_by_id` error mapping.
     fn permalink_at(
         &self,
         principal: &Principal,
@@ -404,11 +385,9 @@ pub struct Retired {
 pub enum AssetReadOutcome {
     /// The path is not in the content tree's asset set (and is not a bundle name): a 404 miss.
     NotContentAsset,
-    // hazard 13: Kotlin overrides equals to compare `bytes` by content (`contentEquals`, ReadFacade.kt:226), not by array
-    // identity. The derived PartialEq over `Vec<u8>` compares by content too, so both answer the same way.
-    // hazard 14: Kotlin's hashCode is `bytes.contentHashCode()` (ReadFacade.kt:228). Its numeric value is not reproduced.
-    // No Kotlin code hashes or collects an AssetReadOutcome (AssetRoute.kt matches it with `when`), so no caller sees the
-    // number, and Hash is not derived.
+    // Compare asset bytes by content, matching the JVM server, rather than by array identity.
+    // The JVM server's numeric byte-content hash is not reproduced: no caller observes it, and
+    // `AssetReadOutcome` does not derive `Hash`.
     /// The path is an indexed content asset; `bytes` are its current on-disk content.
     Found { bytes: Vec<u8> },
     /// The path is an indexed content asset, but its on-disk file vanished: a 404 (the disk is the source of truth).

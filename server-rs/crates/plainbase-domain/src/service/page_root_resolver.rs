@@ -38,15 +38,11 @@ use crate::service::{IdResolution, ProposalGuard, ServiceError};
 /// **A recorded known, flagged for measurement before the bare-id fan-out widens (not a task, and deliberately not a
 /// gate):** every BARE id read now pays that durable point-SELECT; outside a transaction the app database checks out a
 /// connection for each statement, so the per-read cost is connection acquisition plus the indexed lookup.
-// hazard 11: Kotlin lets the id map's exception escape every method, and no caller catches it by type:
-// GuardedReadFacade.kt:160, :170, :301, :337, :344, GuardedMutatingFacade.kt:156, :158, :486-487,
-// GuardedProposalFacade.kt:113-114, :338 and `ProposalService`'s eligibility (RestModule.kt:179) pass it on, and
-// KtorServer.kt:605-614 answers the 500 and PlainbaseMcpServer.kt:346-356 `internal`. So every public method returns
-// `ServiceError`, the id map's `StoreError` as `Internal`.
+// Id-map store failures propagate through read, mutating and proposal facades, including proposal
+// eligibility. Public methods return them as `ServiceError::Internal`; HTTP answers 500 and MCP `internal`.
 pub struct PageRootResolver {
     id_map: Arc<dyn IdMapRepository>,
     registry: Arc<RootRegistry>,
-    // hazard 3: Kotlin's `Map` is only looked up (`allowsFile`), never iterated, so its order is unobservable.
     policies: IndexMap<RootName, Arc<ContentPathPolicy>>,
 }
 
@@ -80,15 +76,13 @@ impl PageRootResolver {
         Ok(self.claimants(id)?.resolution())
     }
 
-    /// [`IdMapRepository::claimant_state`] with BOTH lists registered-filtered and D7-ranked: the one snapshot every bare
+    /// [`IdMapRepository::claimant_state`] with BOTH lists registered-filtered and registry-ranked: the one snapshot every bare
     /// surface reads.
     pub fn claimants(&self, id: PageId) -> Result<ResolvedClaimants, ServiceError> {
         let state = self.id_map.claimant_state(id)?;
-        // The registered-ranked comparator.
-        // hazard 2: Kotlin `compareBy({ registry.rank(it) }, { it.value })` compares the rank as a number, then the name
-        // with `String.compareTo`, which orders by UTF-16 unit. `rank` is `None` only for an unregistered name, and `None`
-        // sorts first as Kotlin's `-1` did; both lists below are registered-filtered first, so it never decides. A root
-        // name is an ASCII slug, so UTF-16 and byte order agree; `kt::cmp_utf16` is used anyway.
+        // Compare numeric registry rank, then root name by UTF-16 units, matching the JVM server.
+        // A missing rank sorts first, but both lists are registered-filtered before sorting, so it cannot decide.
+        // Root names are ASCII slugs, for which byte and UTF-16 order agree.
         let registry = Arc::clone(&self.registry);
         let rank: RootRank = Box::new(move |a, b| {
             registry
@@ -96,7 +90,7 @@ impl PageRootResolver {
                 .cmp(&registry.rank(b))
                 .then_with(|| kt::cmp_utf16(a.value(), b.value()))
         });
-        // hazard 3: Kotlin `distinct()` keeps each root's first occurrence in claimant order; `IndexSet` keeps the same.
+        // Preserve the first occurrence of each root in claimant order.
         let mut live: Vec<RootName> = state
             .live
             .iter()
@@ -108,10 +102,10 @@ impl PageRootResolver {
             .collect::<IndexSet<_>>()
             .into_iter()
             .collect();
-        // hazard 2: Kotlin `sortedWith` is a stable sort, as `sort_by` is.
+        // Keep equal-ranked claimants in their original order.
         live.sort_by(|a, b| rank(a, b));
-        // registered-filter and D7-rank the TOMBSTONES too, so the mixed union and the pure-tombstone 300 emit in rank
-        // order
+        // Filter tombstones to registered roots and sort by registry rank too, so both mixed and
+        // pure-tombstone ambiguity responses emit candidates in that order.
         let mut retired: Vec<RetiredBinding> = state
             .retired
             .into_iter()
@@ -120,7 +114,7 @@ impl PageRootResolver {
                     && self.allows_file(&binding.path)
             })
             .collect();
-        // hazard 2: `sortedWith(compareBy(rank) { it.path.root })`, a stable sort by each tombstone's root.
+        // Keep tombstones in stable order by their root's rank and UTF-16 name.
         retired.sort_by(|a, b| rank(&a.path.root, &b.path.root));
         Ok(ResolvedClaimants {
             live,
@@ -231,7 +225,7 @@ impl PageRootResolver {
     }
 
     /// `root`'s serving status. DETACHED is checked FIRST: the availability holder only ever tracks REGISTERED roots,
-    /// so it answers a vacuous "available" for a name the registry does not know (ADR-0011 D15) - and a name read back
+    /// so it answers a vacuous "available" for a name the registry does not know (ADR-0011) - and a name read back
     /// off a durable row is exactly such a name.
     pub fn status_of(&self, root: &RootName, availability: &Snapshot) -> RootStatus {
         if self.registry.by_name(root).is_none() {
@@ -245,7 +239,7 @@ impl PageRootResolver {
 }
 
 /// A root's serving status. DETACHED is treated as permanently UNAVAILABLE everywhere it is consulted: the row stays as
-/// it is, is never applied, never rewritten, never deleted, and re-adding the root's name revives it (ADR-0011 D2/D15).
+/// it is, is never applied, never rewritten, never deleted, and re-adding the root's name revives it (ADR-0011).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RootStatus {
     Available,
@@ -267,7 +261,7 @@ impl fmt::Display for RootStatus {
 /// The registered-ranked order on root names that [`PageRootResolver::claimants`] builds.
 type RootRank = Box<dyn Fn(&RootName, &RootName) -> Ordering + Send + Sync>;
 
-/// One resolved snapshot of every claim on an id, `live` and `retired` both already registered-filtered and D7-ranked by
+/// One resolved snapshot of every claim on an id, `live` and `retired` both already registered-filtered and registry-ranked by
 /// [`PageRootResolver::claimants`]. `rank` is that same comparator, threaded in so the type needs no registry of its own
 /// and the two lists cannot drift out of order. [`ResolvedClaimants::resolution`] folds the two lists into an
 /// [`IdResolution`]: the ONE fail-closed rule every bare surface shares.
@@ -275,7 +269,7 @@ type RootRank = Box<dyn Fn(&RootName, &RootName) -> Ordering + Send + Sync>;
 pub struct ResolvedClaimants {
     pub live: Vec<RootName>,
     pub retired: Vec<RetiredBinding>,
-    // hazard 2: the comparator Kotlin keeps here is the one `claimants` sorted both lists with (rank, then UTF-16 name).
+    // Use the same comparator that sorted both claimant lists: rank, then UTF-16 root name.
     rank: RootRank,
 }
 
@@ -289,9 +283,9 @@ impl fmt::Debug for ResolvedClaimants {
 }
 
 impl ResolvedClaimants {
-    /// The tombstoned roots in the retired list's own D7-ranked order (de-duped).
+    /// The tombstoned roots in the retired list's own registry-ranked order (de-duped).
     pub fn retired_roots(&self) -> Vec<RootName> {
-        // hazard 3: Kotlin `distinct()` keeps first occurrences, in the retired list's ranked order.
+        // Deduplicate tombstoned roots while preserving their ranked order.
         self.retired
             .iter()
             .map(|binding| binding.path.root.clone())
@@ -311,7 +305,7 @@ impl ResolvedClaimants {
 
     /// The rank-ordered de-duped union of two claimant lists: the `Ambiguous` candidate order.
     fn ranked_union(&self, roots: Vec<RootName>) -> Vec<RootName> {
-        // hazard 3: `distinct()` keeps first occurrences. hazard 2: then the stable `sortedWith(rank)`.
+        // Keep first occurrences, then stably sort by registry rank and root name.
         let mut union: Vec<RootName> = roots
             .into_iter()
             .collect::<IndexSet<_>>()
@@ -382,7 +376,7 @@ mod tests {
         PageId::require("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a").unwrap()
     }
 
-    /// AmbiguousIdMap.kt:55: the fakes hold no real path, so each live claim sits at `live/<id>.md`, materialized.
+    /// The fakes hold no real path, so each live claim sits at `live/<id>.md`, materialized.
     fn live_binding(root: &RootName, id: PageId) -> IdBinding {
         IdBinding {
             path: RootedPath {
@@ -394,7 +388,7 @@ mod tests {
         }
     }
 
-    /// AmbiguousIdMap.kt:51-52: a synthetic tombstone at a stable placeholder path.
+    /// A synthetic tombstone at a stable placeholder path.
     fn tombstone(root: &RootName, id: PageId) -> RetiredBinding {
         RetiredBinding {
             id,
@@ -534,7 +528,7 @@ mod tests {
         }
     }
 
-    /// IndexHarness.kt:222 `localRoot`: an editable local root with history off. The registry never touches the path.
+    /// An editable local root with history off. The registry never touches the path.
     fn local_root(name: &str) -> Root {
         Root {
             name: root_name(name),
@@ -555,7 +549,7 @@ mod tests {
         Arc::new(RootRegistry::of(names.iter().map(|name| local_root(name)).collect()).unwrap())
     }
 
-    /// ContentPolicyTestConstructors.kt:12-13: the allow-all policy for every registered root.
+    /// The allow-all policy for every registered root.
     fn allow_all(registry: &RootRegistry) -> IndexMap<RootName, Arc<ContentPathPolicy>> {
         registry
             .roots()
@@ -612,7 +606,6 @@ mod tests {
         let IdResolution::Ambiguous { candidates, .. } = resolution else {
             panic!("expected Ambiguous, got {resolution:?}");
         };
-        // docs outranks notes (D7)
         assert_eq!(candidates, vec![RootName::PRIMARY, root_name("notes")]);
     }
 
@@ -670,9 +663,8 @@ mod tests {
 
     // ---- Rust-only ----
 
-    // Not in the Kotlin suite. PageRootResolver.kt:62: the order is registry rank, not name order. The Kotlin
-    // Ambiguous test cannot tell the two apart (`docs` sorts before `notes` both ways); here the registry declares
-    // `zeta, docs, alpha`, and a duplicated live claim collapses to its first occurrence.
+    // Registry rank must decide order, not root name: `docs, notes` cannot distinguish them.
+    // Declaring `zeta, docs, alpha` does; a repeated live claim collapses to its first occurrence.
     #[test]
     fn claimants_rank_by_registry_order_not_by_name() {
         let registry = registry(&["zeta", "docs", "alpha"]);
@@ -704,9 +696,8 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. PageRootResolver.kt:166-171: a live claim beside a registered tombstone is the
-    // fail-closed MIXED case, whose candidates are the ranked, de-duplicated union; a purely retired id is None, and its
-    // tombstones stay readable in rank order.
+    // A live claim beside a registered tombstone is the fail-closed MIXED case. Its candidates are the
+    // ranked, deduplicated union. A purely retired id resolves to None with readable tombstones in rank order.
     #[test]
     fn a_live_claim_beside_a_registered_tombstone_is_ambiguous_and_a_purely_retired_id_is_none() {
         let registry = registry(&["docs", "notes", "extra"]);
@@ -761,8 +752,7 @@ mod tests {
         assert_eq!(claims.retirement_at(&RootName::PRIMARY), None);
     }
 
-    // Not in the Kotlin suite. PageRootResolver.kt:88-96: every fail-closed arm of the proposal eligibility boundary,
-    // and the id map's failure passed on.
+    // Exercise every fail-closed eligibility outcome and propagate id-map failures.
     #[test]
     fn proposal_eligible_fails_closed_on_an_unknown_root_a_hidden_target_a_missing_page_id_and_a_hidden_claim()
      {
@@ -867,8 +857,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. PageRootResolver.kt:127-131: DETACHED is asked of the registry first, so a name the
-    // registry lacks is DETACHED even when the snapshot marks it unavailable.
+    // Consult the registry first: an unregistered root is DETACHED even if the snapshot marks it unavailable.
     #[test]
     fn status_of_answers_detached_before_availability() {
         let resolver = with_resolver(Vec::new());

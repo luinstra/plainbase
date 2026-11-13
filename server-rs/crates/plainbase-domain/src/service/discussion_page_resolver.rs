@@ -60,10 +60,8 @@ impl DiscussionPageResolver {
         page_path: Option<&TreePath>,
         snapshot: &PageIndex,
     ) -> Result<DiscussionPageResolution, ServiceError> {
-        // hazard 11: Kotlin throws IllegalArgumentException with this message (DiscussionSyncState.kt:54); the one caller,
-        // DiscussionReadProjection.kt:200, has no catch, so REST answers the catch-all 500 and MCP's
-        // `catchingDiscussionErrors` answers `internal`, as each edge answers a panic. With one shared sync state
-        // (DiscussionModule.kt:86, :148, :150), DiscussionReads.kt:158, :183 and :198 refuse the root first. A caller bug.
+        // A root outside discussion scope is a caller bug. The shared sync state lets discussion reads refuse
+        // it first; the read projection has no catch. HTTP answers its catch-all 500, and MCP answers `internal`.
         if let Err(failure) = self.sync.current(root) {
             panic!("{failure}");
         }
@@ -93,9 +91,8 @@ impl DiscussionPageResolver {
                 matched: Match::ByPath,
             });
         }
-        // hazard 11: Kotlin throws the id map's failure from absenceOfId (DiscussionPageResolver.kt:38) and absenceAt
-        // (:39). DiscussionReadProjection.kt:200 has no catch around the call, nor do DiscussionReads.kt:465 and :489
-        // where rootList's callback runs, nor the GuardedDiscussionFacade.kt path: REST's catch-all 500, MCP `internal`.
+        // Id-map failures from either absence lookup propagate through the read projection, root-list callbacks
+        // and guarded discussion facade. HTTP answers its catch-all 500; MCP answers `internal`.
         let id_absence = self.absence.absence_of_id(root, page_id)?;
         let path_absence = match &rooted_path {
             Some(rooted) => self.absence.absence_at(rooted)?,

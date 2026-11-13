@@ -40,10 +40,8 @@ use crate::service::{
 ///
 /// The service holds no transaction runner: claim, file write and terminal stamp are three separate repository calls,
 /// each one statement, and the stamp is a compare-and-set on APPLYING.
-// hazard 11, for every repository call below that returns its `StoreError` through `?`: Kotlin lets the store's
-// exception escape every method. GuardedProposalFacade.kt:137, :185, :197-200, :219, :262, :277-281, :328 and :333 do
-// not catch it, so KtorServer.kt:605-614 answers the 500 and PlainbaseMcpServer.kt:346-356 `internal`; the boot reconcile
-// (Application.kt:508) records it as the boot's failure at :527. `From<StoreError>` makes it `ServiceError::Internal`.
+// Repository `StoreError` values propagate through the facade as `ServiceError::Internal`.
+// The HTTP layer answers 500, MCP answers `internal`, and boot reconciliation records a startup failure.
 pub struct ProposalService {
     repository: Arc<dyn ProposalRepository>,
     citations: CitationFactory,
@@ -64,7 +62,7 @@ impl std::fmt::Debug for ProposalService {
 type ProposalEligibility = Box<dyn Fn(&ProposalGuard) -> Result<bool, ServiceError> + Send + Sync>;
 
 impl ProposalService {
-    /// `root_status` is the serving status of the root a durable ROW names (ADR-0011 D15): a NARROW function over domain
+    /// `root_status` is the serving status of the root a durable ROW names (ADR-0011): a NARROW function over domain
     /// types, not a service graph. The composition root closes over the resolver and the availability holder, exactly as
     /// `PolicyService` takes an `editable_of` and the local content store an `on_root_unavailable`. Kotlin defaults it to
     /// AVAILABLE (every root serves, so a single-root construction stays terse and inert); pass
@@ -79,8 +77,8 @@ impl ProposalService {
     /// `proposal_eligibility` is the shared proposal visibility boundary for recovery. Production closes it over
     /// `PageRootResolver::proposal_eligible`; Kotlin defaults it to always-true to keep policy-free domain fixtures
     /// concise, which is `Box::new(|_| Ok(true))` here.
-    // hazard 11: the production eligibility reads `IdMapRepository::claimant_state`, whose Kotlin failure escapes the
-    // predicate uncaught, so the predicate returns `Result` and its failure leaves through `?` as Kotlin's would.
+    // Eligibility reads `IdMapRepository::claimant_state`; return `Result` so an id-map failure propagates
+    // rather than being mistaken for ineligibility.
     pub fn new(
         repository: Arc<dyn ProposalRepository>,
         citations: CitationFactory,
@@ -131,9 +129,8 @@ impl ProposalService {
             ContentRead::Bytes(bytes) => bytes,
             // NEVER StaleBase: "your base moved" is a lie when the truth is that the disk is unmounted, and it is the
             // kind of lie that makes an agent re-read and re-propose against nothing.
-            // hazard 11: Kotlin throws `RootUnavailable`. Neither GuardedProposalFacade.kt:137 nor the degrade path
-            // through it (GuardedMutatingFacade.kt:379, :448) catches it: RouteSupport.kt:401 answers 503
-            // `root_unavailable` and PlainbaseMcpServer.kt:349 `unavailableResult`.
+            // `RootUnavailable` propagates through explicit proposals and degraded writes. HTTP answers 503
+            // `root_unavailable`; MCP answers `unavailableResult`.
             ContentRead::RootDown => {
                 return Err(RootUnavailable {
                     root: target.root,
@@ -144,8 +141,8 @@ impl ProposalService {
             // ...and the same lie, one step subtler: a page whose binding is still live and whose bytes we cannot
             // produce has NOT moved either. `StaleBase` tells the agent to re-read a base that is not there to be
             // re-read; 503 tells it to come back, which is the truth.
-            // hazard 11: Kotlin throws `AbsenceUnverified`, uncaught on the same paths: RouteSupport.kt:411 answers 503
-            // `absence_unverified` and PlainbaseMcpServer.kt:350 `unverifiedResult`.
+            // `AbsenceUnverified` propagates through the same callers. HTTP answers 503 `absence_unverified`;
+            // MCP answers `unverifiedResult`.
             ContentRead::AbsenceUnknown => return Err(AbsenceUnverified::at(&target).into()),
             ContentRead::ConfirmedAbsent => return Ok(ProposeOutcome::StaleBase),
         };
@@ -278,8 +275,7 @@ impl ProposalService {
         // (`recover_applying_row`): the bytes either landed (APPLIED "recovered") or did not (back to PENDING, decidable
         // again). Then log and pass the failure on, so the route still surfaces it (we are not swallowing the failure,
         // only un-wedging the row).
-        // hazard 11: Kotlin's `runCatching` catches every Throwable here. The body runs under `catch_unwind` because the
-        // APPLYING row is durable state: a panic runs the same recovery, then resumes.
+        // The APPLYING row is durable state, so `catch_unwind` runs the same recovery for a panic before resuming it.
         let attempt = panic::catch_unwind(AssertUnwindSafe(
             || -> Result<ApplyDisposition, ServiceError> {
                 // (3) write: routes through the guarded mutating path (the edit check, then the write pipeline) at the
@@ -345,9 +341,7 @@ impl ProposalService {
                         "apply {id}: the terminal CAS affected 0 rows \u{2014} the row left APPLYING under the \
                          single-writer (invariant breach)"
                     );
-                    // hazard 11: Kotlin's `error()` throws IllegalStateException inside the recovery block, so it is an
-                    // `Err` with the same text here; after the recovery GuardedProposalFacade.kt:262 passes it to the
-                    // edge's 500.
+                    // Return the invariant failure with the JVM server's message so recovery runs before HTTP answers 500.
                     return Err(ServiceError::Internal(
                         format!(
                             "apply {id}: terminal stamp CAS affected != 1 row (the APPLYING claim was lost \u{2014} broken \
@@ -359,9 +353,8 @@ impl ProposalService {
                 Ok(disposition)
             },
         ));
-        // hazard 11: the Kotlin catch arm logs, recovers and rethrows. A failing recovery replaces the original failure,
-        // as Kotlin's throw from `recoverApplyingRow` does. Nothing between GuardedProposalFacade.kt:262 and the edge
-        // catches either: the edge answers by type (RouteSupport.kt:372-456) or with its catch-all 500.
+        // Log and recover before propagating the original failure. A recovery failure replaces it.
+        // The facade passes either failure to the edge, which maps domain errors by type or answers HTTP 500.
         let disposition = match attempt {
             Ok(Ok(disposition)) => disposition,
             Ok(Err(failure)) => {
@@ -452,8 +445,7 @@ impl ProposalService {
                 // comes back empty for a reason the status has not heard about. Stamping the row terminally FAILED off
                 // THAT would rewrite durable state on evidence a missing root could not supply - and it would FORECLOSE
                 // the recovery that restoring the root would otherwise give. Leave it CONFLICTED; answer 503.
-                // hazard 11: Kotlin throws `RootUnavailable`; GuardedProposalFacade.kt:281 does not catch it, so
-                // RouteSupport.kt:401 answers 503 `root_unavailable`.
+                // `RootUnavailable` propagates through the facade as HTTP 503 `root_unavailable`.
                 ContentRead::RootDown => {
                     return Err(RootUnavailable {
                         root: target.root,
@@ -464,8 +456,7 @@ impl ProposalService {
                 // The SAME foreclosure, on the SAME durable row, from an absence nobody proved: `rebase_target_gone` is
                 // TERMINAL, and a page still bound in the index is not gone. Leave it CONFLICTED and answer 503 - the
                 // rebase is decidable again the moment the page is witnessed.
-                // hazard 11: Kotlin throws `AbsenceUnverified`, uncaught as above: RouteSupport.kt:411 answers 503
-                // `absence_unverified`.
+                // `AbsenceUnverified` propagates as HTTP 503 `absence_unverified`.
                 ContentRead::AbsenceUnknown => return Err(AbsenceUnverified::at(&target).into()),
                 ContentRead::ConfirmedAbsent => None,
             },
@@ -519,7 +510,7 @@ impl ProposalService {
     /// ALREADY-DECIDED row can be reported as decided (a 409) without first demanding that its root be up. Reading the
     /// state of a proposal nobody can act on any more needs no disk.
     ///
-    /// The root is the STORED one, for BOTH operations (ADR-0011 D15, ADR-0012). A create has no page to resolve one
+    /// The root is the STORED one, for BOTH operations (ADR-0011, ADR-0012). A create has no page to resolve one
     /// from. An edit HAS one - and still does not follow it: the same id may be live under SEVERAL roots at once, so
     /// following it would be picking a root rather than reading one, and could walk an approved edit off the root it was
     /// proposed, reviewed and gated against. The apply pins the same stored root (the save request's expected root), so
@@ -540,10 +531,9 @@ impl ProposalService {
     /// land, so return to PENDING for a fresh approve. Cannot race a live apply (the engine is not serving yet), the
     /// write pipeline's dirty-page reconcile guarantee. Detached, unavailable or policy-hidden rows remain APPLYING
     /// because those states cannot supply durable recovery evidence.
-    // hazard 11: Kotlin throws any failure out of the loop, aborting the reconcile; Application.kt:508 runs it unwrapped
-    // and the catch at :527 records it as the boot's failure.
+    // Any failure aborts reconciliation and is recorded as a startup failure.
     pub fn reconcile_applying(&self) -> Result<(), ServiceError> {
-        // hazard 2: the repository returns SQLite's scan order (`all_applying`), and rows recover and log in it.
+        // Recover and log rows in the repository's SQLite scan order.
         let applying = self.repository.all_applying()?;
         if applying.is_empty() {
             return Ok(());
@@ -670,8 +660,7 @@ impl ProposalService {
 
     /// Every proposal as a summary view, newest first, each carrying its LIVE-derived `base_drifted` flag. Kotlin
     /// defaults `eligible` to always-true; pass `&|_| Ok(true)` for that.
-    // hazard 11: a failure of `eligible` (the facade binds the resolver's id-map read) or of the base reader escapes, as
-    // in Kotlin: GuardedProposalFacade.kt:328 does not catch it and the edge answers 500.
+    // An eligibility id-map failure or base-reader failure propagates through the facade to HTTP 500.
     pub fn list(
         &self,
         eligible: &dyn Fn(&ProposalGuard) -> Result<bool, ServiceError>,
@@ -704,7 +693,7 @@ impl ProposalService {
 
     /// The full proposal view for `id` (including the stable `unified_diff`) with its LIVE `base_drifted`, or `None`.
     /// Kotlin defaults `eligible` to always-true; pass `&|_| Ok(true)` for that.
-    // hazard 11: failures escape as on `list` (GuardedProposalFacade.kt:333).
+    // Failures propagate through the facade as on `list`.
     pub fn get(
         &self,
         id: ProposalId,
@@ -778,8 +767,7 @@ impl ProposalService {
     /// existing rule (an unreadable base IS drift) is the honest "not applyable right now". It is an explicitly
     /// NON-AUTHORITATIVE triage datum, and the reviewer sees the real reason directly, because the row carries its `root`
     /// and the tree and health say whether that root is serving.
-    // hazard 11: a failing base read is not one of those classified arms: Kotlin lets the reader's exception out
-    // (IndexProposalBaseReader.kt:48), and so does the `?` here.
+    // A base-read failure is not a classified content outcome; propagate it to the caller.
     fn base_drifted(
         &self,
         status: ProposalStatus,
@@ -833,9 +821,9 @@ pub fn synthetic_email(issuer: &str, external_id: &str) -> String {
 /// drives the write pipeline's `write`); a CREATE goes to the guarded mutating create under the proposal-apply write
 /// origin (which mints the `CreateGrant` and drives the write pipeline's `create`, bypassing the agent glob gate).
 /// Domain-side so [`ProposalService`] stays framework-free.
-// hazard 11: Kotlin's binding throws what the guarded facade throws (a denial, a downed root, an unverified absence)
-// and the `error()` arms of its outcome bridge (GuardedProposalFacade.kt:367-370, :381-384). `ProposalService::apply`
-// contains every one of them: it recovers the APPLYING row, then passes the failure on.
+// The writer returns facade failures (denial, an unavailable root, or unverified absence) and
+// outcome-bridge invariant errors. `ProposalService::apply` recovers the APPLYING row before
+// propagating any of them.
 pub trait ProposalContentWriter: Send + Sync {
     fn write(
         &self,
@@ -1137,7 +1125,7 @@ mod tests {
         path_by_id: IndexMap<PageId, TreePath>,
         bytes_by_path: IndexMap<TreePath, Vec<u8>>,
         occupied_paths: IndexSet<TreePath>,
-        /// Paths whose ROOT is not serving: the arm that must never drive a durable rewrite (ADR-0011 D5).
+        /// Paths whose ROOT is not serving: the arm that must never drive a durable rewrite (ADR-0011).
         root_down_paths: IndexSet<TreePath>,
         /// Paths whose bytes are missing while the durable index STILL BINDS the page: the root is healthy, the page is
         /// in LIMBO, and its absence is unproven. The arm that must never become `StaleBase` or `rebase_target_gone` -
@@ -2811,9 +2799,8 @@ mod tests {
 
     // ---- Rust-only: the apply containment site and every Err path ----
 
-    // Not in the Kotlin suite. ProposalService.kt:213-262 catches every Throwable; a panic is the Rust form of a Kotlin
-    // bug-class throw, so it must run the same recovery: the bytes did not land, so the row goes back to PENDING, and
-    // the panic resumes.
+    // A panic must run the same recovery as a returned failure: when bytes did not land, restore PENDING
+    // before resuming the panic.
     #[test]
     fn a_panic_inside_the_apply_before_the_bytes_land_returns_the_applying_row_to_pending_and_resumes_the_panic()
      {
@@ -2867,8 +2854,8 @@ mod tests {
         assert_eq!(row.approver_issuer, None);
     }
 
-    // Not in the Kotlin suite. ProposalService.kt:249-254: a terminal stamp that affects no row is the invariant breach,
-    // an `Err` with Kotlin's `error()` text, and it runs the recovery like any other failure in the block.
+    // A terminal stamp affecting no row returns the invariant error with the JVM server's message
+    // and runs recovery like any other failure in the block.
     #[test]
     fn a_lost_terminal_stamp_is_an_internal_error_with_the_kotlin_message_and_the_row_is_recovered()
     {
@@ -2919,8 +2906,7 @@ mod tests {
         assert_eq!(backing.row(id).status, ProposalStatus::Pending);
     }
 
-    // Not in the Kotlin suite. ProposalService.kt:260-261: a recovery that fails throws before the rethrow, so its
-    // failure is the one the caller sees, and the row stays APPLYING.
+    // A recovery failure replaces the original failure, so the caller sees it and the row stays APPLYING.
     #[test]
     fn a_failing_recovery_replaces_the_apply_failure_and_leaves_the_row_applying() {
         let (svc, reader, repo) = edit_service();
@@ -2937,8 +2923,8 @@ mod tests {
         assert_eq!(repo.row(id).status, ProposalStatus::Applying);
     }
 
-    // Not in the Kotlin suite. ProposalService.kt:100: a downed root is `RootUnavailable` (VANISHED) for the row's root,
-    // never StaleBase, and nothing is persisted.
+    // A downed root returns `RootUnavailable` (VANISHED) for the row's root, never StaleBase,
+    // and nothing is persisted.
     #[test]
     fn propose_edit_against_a_downed_root_is_root_unavailable_and_persists_nothing() {
         let reader = edit_reader(OLD);
@@ -2964,8 +2950,7 @@ mod tests {
         assert_eq!(repo.len(), 0);
     }
 
-    // Not in the Kotlin suite. ProposalService.kt:302: a root that goes down under the rebase read is `RootUnavailable`
-    // and leaves the row CONFLICTED.
+    // A root going down during the rebase read returns `RootUnavailable` and leaves the row CONFLICTED.
     #[test]
     fn rebase_against_a_downed_root_is_root_unavailable_and_leaves_the_row_conflicted() {
         let (svc, reader, repo) = edit_service();
@@ -2990,8 +2975,7 @@ mod tests {
         assert_eq!(repo.row(id).status, ProposalStatus::Conflicted);
     }
 
-    // Not in the Kotlin suite. ProposalService.kt:395-401: a row the eligibility boundary hides stays APPLYING, before
-    // any read, and an eligibility failure leaves the reconcile as Kotlin's throw would.
+    // A row hidden by eligibility stays APPLYING without a base read; eligibility failures abort reconciliation.
     #[test]
     fn reconcile_applying_leaves_a_row_outside_the_content_scope_applying_and_passes_an_eligibility_failure_on()
      {
@@ -3020,7 +3004,7 @@ mod tests {
         assert_eq!(repo.row(id).status, ProposalStatus::Applying);
     }
 
-    // Not in the Kotlin suite. ProposalService.kt:460-474: `list` and `get` show only the rows `eligible` admits.
+    // `list` and `get` expose only rows admitted by eligibility.
     #[test]
     fn list_and_get_show_only_the_rows_the_eligibility_predicate_admits() {
         let (svc, _, _) = edit_service();
@@ -3042,7 +3026,7 @@ mod tests {
         assert_eq!(listed[0].row.id, create);
     }
 
-    // Not in the Kotlin suite. ProposalService.kt:351: the guard carries the stored row facts, and an unknown id has none.
+    // The guard carries stored row facts, which an unknown id cannot supply.
     #[test]
     fn guard_of_carries_the_stored_row_facts() {
         let (svc, _, _) = edit_service();

@@ -63,8 +63,7 @@ pub struct CanonicalUrlAssignment {
 /// re-exported as `crate::service::Result`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanonicalUrlResult {
-    // hazard 3: Kotlin's `associate` builds a LinkedHashMap in page order (a repeated path keeps its first
-    // position and takes the last value); an `IndexMap` built by `collect` does the same.
+    // Keep page order, retaining a repeated path's first position and last value, as the JVM server does.
     pub by_page: IndexMap<TreePath, CanonicalUrlAssignment>,
     pub issues: Vec<PathSlugCollision>,
 }
@@ -75,8 +74,8 @@ impl CanonicalUrlBuilder {
         pages: &[PageInput],
         folders: &[ContentFolder],
     ) -> CanonicalUrlResult {
-        // hazard 3: both maps are lookup only, never iterated. Collecting keeps Kotlin's last-wins value
-        // for a repeated path, so every entry of that path reads the last input's segment.
+        // These maps are only looked up. A repeated path takes the last value, so all its entries use
+        // the last input's segment.
         let folder_segments: HashMap<&TreePath, String> = folders
             .iter()
             .map(|folder| (&folder.path, folder_segment(folder)))
@@ -103,14 +102,12 @@ impl CanonicalUrlBuilder {
                 loser_path: collision.loser_path.clone(),
             })
             .collect();
-        // hazard 3: membership only.
         let losers: HashSet<&TreePath> = collisions
             .iter()
             .map(|collision| collision.loser_path)
             .collect();
 
-        // hazard 3: returned to the caller in page order, as Kotlin's LinkedHashMap; a repeated path keeps its
-        // first position and takes the last value.
+        // Return page order, retaining each repeated path's first position and last value.
         let by_page = pages
             .iter()
             .map(|page| {
@@ -130,18 +127,16 @@ impl CanonicalUrlBuilder {
     /// in the folder's own segment; `None` when the folder or any ancestor lost a same-role collision (a
     /// losing folder takes its whole subtree out of path space).
     pub fn folder_url_paths(folders: &[ContentFolder]) -> IndexMap<TreePath, Option<TreePath>> {
-        // hazard 3: lookup only, last-wins for a repeated path as in Kotlin's `associate`.
+        // Only lookups are observed; a repeated path takes the last value.
         let segments: HashMap<&TreePath, String> = folders
             .iter()
             .map(|folder| (&folder.path, folder_segment(folder)))
             .collect();
-        // hazard 3: membership only.
         let losers: HashSet<&TreePath> = folder_collisions(folders, &segments)
             .into_iter()
             .map(|collision| collision.loser_path)
             .collect();
-        // hazard 3: returned to the caller in folder order, as Kotlin's LinkedHashMap; a repeated path keeps
-        // its first position and takes the last value.
+        // Return folder order, retaining each repeated path's first position and last value.
         folders
             .iter()
             .map(|folder| {
@@ -171,7 +166,7 @@ impl CanonicalUrlBuilder {
     /// (folder fallback for ancestors, page fallback for the leaf). Returns `None` when no usable segment
     /// remains.
     pub fn redirect_url_path(value: &str) -> Option<TreePath> {
-        // hazard 5: Kotlin's `trim` uses the JDK whitespace set; `kt::trim` matches it.
+        // Use the JVM server's whitespace set for trimming.
         let trimmed = kt::trim(value);
         // Kotlin's `removePrefix` drops one leading `/`, and its `split('/')` keeps empty parts, as here.
         let parts: Vec<&str> = trimmed
@@ -180,8 +175,7 @@ impl CanonicalUrlBuilder {
             .split('/')
             .filter(|it| !it.is_empty() && *it != "." && *it != "..")
             .collect();
-        // hazard 1: `dropLast` and `last` index the list of parts, not a string. `removeSuffix(".md")` takes
-        // an ASCII suffix, so stripping its bytes removes exactly the UTF-16 units Kotlin removes.
+        // The parts are path segments; the suffix is ASCII, so byte stripping matches UTF-16 stripping.
         let (leaf, ancestors) = parts.split_last()?;
         let segments: Vec<String> = ancestors
             .iter()
@@ -214,8 +208,7 @@ struct Collision<'a> {
 /// One role's collisions: within each (parent, segment) group the [`RawByteOrder`] winner keeps it, the
 /// rest lose.
 fn collisions<'a>(siblings: impl IntoIterator<Item = Sibling<'a>>) -> Vec<Collision<'a>> {
-    // hazard 3: Kotlin's `groupBy` keeps groups in order of first appearance, and that order is the order
-    // of the persisted issues, so the groups go in an `IndexMap`.
+    // Keep groups in first-appearance order because that is the order of persisted issues.
     let mut groups: IndexMap<(Option<String>, &'a str), Vec<Sibling<'a>>> = IndexMap::new();
     for sibling in siblings {
         let key = (sibling.path.parent().map(|it| it.value()), sibling.segment);
@@ -225,10 +218,8 @@ fn collisions<'a>(siblings: impl IntoIterator<Item = Sibling<'a>>) -> Vec<Collis
         .into_values()
         .filter(|group| group.len() > 1)
         .flat_map(|mut group| {
-            // hazard 2: Kotlin sorts by `RawByteOrder` (unsigned UTF-8 bytes, not UTF-16 units), and its
-            // `sortedWith` is stable, as `sort_by` is: equal raw names keep their input order.
+            // Sort stably by unsigned UTF-8 bytes, preserving input order for equal raw names.
             group.sort_by(|a, b| RawByteOrder::compare(a.raw_name, b.raw_name));
-            // hazard 1: `first` and `drop(1)` index the sorted list, not a string.
             let kept_path = group[0].path;
             group.into_iter().skip(1).map(move |loser| Collision {
                 kept_path,
@@ -262,7 +253,7 @@ fn folder_segment(folder: &ContentFolder) -> String {
 
 /// Page slug: frontmatter `slug` (itself slugified) else the slugified filename stem.
 fn page_slug(page: &PageInput) -> String {
-    // hazard 1: `removeSuffix(".md")` takes an ASCII suffix, so byte and UTF-16 stripping agree.
+    // The suffix is ASCII, so byte stripping matches the JVM server's UTF-16 stripping.
     let source = page.slug_override.as_deref().unwrap_or_else(|| {
         let name = page.path.name();
         name.strip_suffix(".md").unwrap_or(name)
@@ -298,9 +289,8 @@ fn url_path(
 
 /// The proper ancestor directories of `path`, root-first.
 fn ancestors_of(path: &TreePath) -> Vec<TreePath> {
-    // hazard 1: `take(it)` counts list segments, not string units.
-    // hazard 11: Kotlin's `TreePath.require` cannot throw here: every prefix of a valid path's segments is
-    // itself a valid path. The panic keeps Kotlin's message.
+    // Every prefix of valid path segments is itself valid; validation cannot fail here.
+    // Keep the JVM server's diagnostic if that invariant breaks.
     (1..path.segments().len())
         .map(|it| {
             TreePath::require(&path.segments()[..it].join("/"))
@@ -310,11 +300,10 @@ fn ancestors_of(path: &TreePath) -> Vec<TreePath> {
 }
 
 /// Kotlin's `TreePath.require` over `/`-joined slugs.
-// hazard 11: Kotlin's throw is unreachable: a slug is never empty (the fallback), slugify keeps only letters,
-// marks, decimal digits, `-` and `_`, and no canonical decomposition holds `.`, `/` or NUL, so its final NFC
-// adds none; no segment is `.` or `..` or holds `/` or NUL. That alone justifies the panic with Kotlin's
-// message: a throw from `build` (rethrown at `IndexSourceReader.kt:62`) or from `IndexBuilder.kt:711` would
-// reach `RebuildScheduler.kt:84`, which logs it and keeps serving, so a reachable failure would need `Err`.
+// Slugs are never empty because of the fallback. Slugification keeps only letters, marks, decimal
+// digits, `-` and `_`; canonical decomposition and final NFC add no `.`, `/` or NUL. No segment can
+// be `.` or `..`, so validation cannot fail. A reachable failure would need an `Err`: the source
+// reader or index builder would propagate it to the rebuild scheduler, which logs and keeps serving.
 fn require_slug_path(joined: &str) -> TreePath {
     TreePath::require(joined).unwrap_or_else(|error| panic!("{error}"))
 }
@@ -789,8 +778,7 @@ mod tests {
                 .filter(|d| (1..=6).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_hexdigit()))
             {
                 Some(digits) => {
-                    // hazard 8: the pattern admits only 1 to 6 hex digits, so `from_str_radix` never meets
-                    // the sign it would accept.
+                    // The pattern admits only 1 to 6 hex digits, excluding the sign `from_str_radix` would accept.
                     let cp = u32::from_str_radix(digits, 16).expect("validated hex digits");
                     out.push(char::from_u32(cp).expect("golden escapes name scalar values"));
                     rest = &tail[digits.len() + 1..];

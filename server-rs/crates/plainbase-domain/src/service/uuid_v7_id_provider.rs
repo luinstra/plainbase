@@ -11,7 +11,6 @@ use crate::service::IdProvider;
 /// The production [`IdProvider`]: monotonic, time-ordered UUIDv7 ids (RFC 9562) from the uuid crate.
 /// Time-ordered ids sort by creation instant (the right-edge-insert property the BLOB primary key wants),
 /// and the generator is monotonic within a millisecond, keeping bulk `adopt` mints locally ordered.
-/// The owner ratified UUIDv7 over ULID before the id contracts froze.
 ///
 /// A recorded deviation from Kotlin: the crate's 42-bit counter spans rand_a and part of rand_b where Kotlin's
 /// 12-bit counter is rand_a alone, so the within-millisecond bit layout differs and the timestamp advances on
@@ -20,13 +19,11 @@ use crate::service::IdProvider;
 ///
 /// Test determinism comes from injecting a fake [`IdProvider`]; the shared generator also accepts a
 /// clock for its invariant tests without changing the production provider's interface.
-// hazard 13: Kotlin's `@file:OptIn(ExperimentalUuidApi::class)` has no counterpart; `uuid::Uuid` is stable API.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UuidV7IdProvider;
 
 impl IdProvider for UuidV7IdProvider {
-    // hazard 9: Kotlin calls the `PageId.of(uuid: Uuid)` overload, which wraps the value and parses no text, as
-    // `of_uuid` does.
+    // Wrap the generated UUID value without parsing text, as the JVM server does.
     fn next(&self) -> PageId {
         PageId::of_uuid(uuid_generate_v7())
     }

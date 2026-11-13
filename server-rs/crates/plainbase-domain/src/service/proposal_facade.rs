@@ -101,8 +101,8 @@ pub enum ProposeCommand {
     Create(Create),
 }
 
-// hazard 13: Kotlin compares a data class's `ByteArray` field by identity, so no `PartialEq` is derived here: a derived
-// comparison would compare the bytes and answer differently. Nothing in the port compares commands.
+// No `PartialEq` is derived: the JVM server compares command byte arrays by identity, while a derived
+// comparison would compare contents. No caller compares commands.
 
 /// An edit proposal. `page_id` is authoritative; `client_target_path` is the optional client path the service checks
 /// against the server-resolved target.
