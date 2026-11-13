@@ -7,6 +7,7 @@ use std::sync::Arc;
 use indexmap::IndexSet;
 use time::OffsetDateTime;
 
+use super::support::source_chain;
 use crate::content::{ContentRead, TreePath};
 use crate::discussion::{
     Anchor, Author, Comment, CommentId, CommentRecord, Decoded, DiscussionAssembly,
@@ -1203,25 +1204,9 @@ fn refused(status: i32, code: &str) -> DiscussionWriteOutcome {
 /// takes a bug-class RuntimeException, which a panic stands for.
 fn contained<T>(body: impl FnOnce() -> T) -> Result<T, BoxError> {
     catch_unwind(AssertUnwindSafe(body)).map_err(|payload| {
-        let text = payload
-            .downcast_ref::<&str>()
-            .map(|text| (*text).to_owned())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "a panic without a message".to_owned());
+        let text = super::support::panic_text(&*payload, "a panic without a message");
         text.into()
     })
-}
-
-/// A failure and its `source()` chain on one line, for a log at a containment point.
-fn source_chain(failure: &(dyn Error + 'static)) -> String {
-    let mut text = failure.to_string();
-    let mut next = failure.source();
-    while let Some(cause) = next {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
-        next = cause.source();
-    }
-    text
 }
 
 /// Kotlin's data-class `toString` of a store answer (`null` for none), which the discard and undo messages interpolate.

@@ -1,6 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/service/ContentWriteMonitor.kt`.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 /// One process-wide monitor shared by page saves and discussion writes across all roots, so their read/update steps
 /// cannot interleave. The lock is private so cooperating code uses [`ContentWriteMonitor::with_lock`], keeping lock
@@ -15,13 +15,10 @@ pub struct ContentWriteMonitor {
 }
 
 impl ContentWriteMonitor {
-    // hazard 12: Kotlin's `synchronized` monitor is reentrant and a std `Mutex` is not, so a nested `with_lock` on one
-    // thread would hang. Kotlin's callers take it once, at their entry, and never again inside the block:
-    // DiscussionWriter.kt:143 (traced on `DiscussionWriter::write`), WritePipeline.kt:83, :182, :382 and
-    // DiscussionBoot.kt:148. A panic inside `block` poisons the lock; the next caller recovers it with `into_inner`,
-    // as a Kotlin monitor is simply released when its block throws.
+    // Callers take the monitor once at entry; nesting on the same thread would deadlock.
+    // A panic releases the guard, and the next caller recovers the shared monitor.
     pub fn with_lock<T>(&self, block: impl FnOnce() -> T) -> T {
-        let _held = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _held = super::support::lock_unpoisoned(&self.lock);
         block()
     }
 }

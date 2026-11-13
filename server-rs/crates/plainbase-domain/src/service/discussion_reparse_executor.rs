@@ -1,6 +1,5 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/service/DiscussionReparseExecutor.kt`.
 
-use std::any::Any;
 use std::error::Error;
 use std::panic::{self, AssertUnwindSafe};
 // hazard 12: Kotlin's `AtomicLong` (:9) for `closed` and `nextToken`; see the fields.
@@ -10,7 +9,8 @@ use std::time::Instant;
 
 use indexmap::{IndexMap, IndexSet};
 
-use super::rebuild_scheduler::{panic_message, source_chain};
+use super::rebuild_scheduler::panic_message;
+use super::support::source_chain;
 use crate::discussion::{DiscussionId, DiscussionWatchSink};
 use crate::root::{RootAvailability, RootName};
 use crate::service::{
@@ -725,11 +725,11 @@ impl DiscussionReparseExecutor {
         let rerun = {
             // hazard 12: Kotlin `synchronized(lock)` in the `finally` (:373).
             let mut state = self.lock();
-            // `getValue` (:374) throws for a missing key; the lock above found the entry, and no entry is ever removed.
+            // The task was found before the run, and root entries are never removed.
             let task = state
                 .roots
                 .get_mut(root)
-                .unwrap_or_else(|| panic!("Key {} is missing in the map.", root.value()));
+                .unwrap_or_else(|| super::support::missing_key(root.value()));
             task.running = false;
             if !self.is_closed() && task.dirty {
                 task.dirty = false;
@@ -897,11 +897,11 @@ impl DiscussionReparseExecutor {
     fn finish_recovery(&self, root: &RootName, cleared: bool) -> bool {
         // hazard 12: Kotlin `synchronized(lock)` (:482).
         let mut guard = self.lock();
-        // `getValue` (:483) throws for a missing key; `run_recovery` found the slot, and the slots never change.
+        // Recovery already found this slot, and the slots never change.
         let slot = guard
             .recovery
             .get_mut(root)
-            .unwrap_or_else(|| panic!("Key {} is missing in the map.", root.value()));
+            .unwrap_or_else(|| super::support::missing_key(root.value()));
         slot.state = RecoveryState::Idle;
         let state = self.sync_state(root);
         if matches!(state, RootSync::Synced { .. }) || cleared {
@@ -995,16 +995,11 @@ impl DiscussionReparseExecutor {
             .wrapping_add(1)
     }
 
-    // hazard 12: Kotlin's `synchronized(lock)` monitor is reentrant; this `Mutex` is not, so nothing may take it twice on
-    // one thread. Under it run map and token work, the `nano_time` callback (which must not block or re-enter),
-    // `availability.current()` (a read lock that clones an `Arc`) and `sync.current` (a per-root lock that calls out to
-    // nothing). `Alarm::after`, every re-parse, `sync.enter`,
-    // `with_rows_write` and the clear hooks run with it released. `sync.enter` runs the callback `start` attached,
-    // `schedule_recovery`, on the calling thread: it takes this lock afresh and only schedules, so `enter` may be called
-    // from a re-parse, a hook or another service. A poisoned lock recovers with `into_inner`, as a Kotlin monitor is
-    // released by a throw.
+    // The lock is not reentrant. Under it run only map and token work, the `nano_time` callback (which must not block or
+    // re-enter) and short state reads; alarm scheduling, re-parses, sync transitions and clear hooks run with it released
+    // and may take it afresh.
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        super::support::lock_unpoisoned(&self.state)
     }
 }
 
@@ -1045,17 +1040,9 @@ fn contained<T>(
 ) -> Result<T, ServiceError> {
     panic::catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|payload| {
         Err(ServiceError::Internal(
-            panic_text(&*payload).unwrap_or(fallback).into(),
+            super::support::panic_text(&*payload, fallback).into(),
         ))
     })
-}
-
-/// The text of a `panic!` payload.
-fn panic_text(payload: &(dyn Any + Send)) -> Option<&str> {
-    payload
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
 }
 
 /// A scope refusal inside a try body: Kotlin's IllegalArgumentException, which the body's `catch (Exception)` takes.

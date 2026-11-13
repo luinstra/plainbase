@@ -2,11 +2,12 @@
 
 use std::error::Error;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use indexmap::{IndexMap, IndexSet};
 
-use super::rebuild_scheduler::{panic_message, source_chain};
+use super::rebuild_scheduler::panic_message;
+use super::support::source_chain;
 use crate::content::{ContentRead, ContentStore};
 use crate::discussion::{
     DiscussionAssembly, DiscussionId, DiscussionPersistenceFailure, DiscussionRead, DiscussionRow,
@@ -742,14 +743,10 @@ impl AnchorPrecompute {
         self.arm_locked(state, 0);
     }
 
-    // hazard 12: Kotlin's `synchronized(lock)` monitor is reentrant; this `Mutex` is not, so nothing may take it twice on
-    // one thread. Under it run only `availability.current()` and `sync.is_unsynced` (each a short lock of its own that
-    // calls out to nothing), `current()` in `root_synced`, and `Alarm::after`, whose action never runs inline. `run_next`
-    // releases it before the page work, so the `reindexed` call from inside a run takes it afresh, and `sync.enter`, whose
-    // callback schedules a re-parse, runs outside it. A poisoned lock recovers with `into_inner`, as a Kotlin monitor is
-    // released by a throw.
+    // Availability reads and alarm scheduling cannot re-enter while this lock is held.
+    // Page work and callbacks run after release, so they can schedule more work safely.
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        super::support::lock_unpoisoned(&self.state)
     }
 }
 

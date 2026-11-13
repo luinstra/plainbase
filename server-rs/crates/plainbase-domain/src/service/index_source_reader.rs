@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use indexmap::IndexSet;
 
+use super::support::source_chain;
 use crate::content::{ContentFile, ContentRead, ContentStore, ScanIssue, TreePath};
 use crate::history::{HistoryCommandException, HistoryError, HistoryProvider};
 use crate::kt;
@@ -304,14 +305,6 @@ fn skip_and_carry(
          still be reconciled, and it will serve 503 until it is restored and the server restarted"
     );
     None
-}
-
-/// `failure` and each `source()` below it, joined by `": "`: the whole chain a containment log owes.
-fn source_chain(failure: &(dyn Error + 'static)) -> String {
-    std::iter::successors(Some(failure), |&cause| cause.source())
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(": ")
 }
 
 // Preserve the raw loser name; TreePath normalization would change the collision diagnostic.

@@ -160,7 +160,7 @@ impl DiscussionSyncState {
 
     // Nothing panics while a state lock is held, so a poisoned lock still holds a whole value.
     fn lock(state: &Mutex<RootSync>) -> MutexGuard<'_, RootSync> {
-        state.lock().unwrap_or_else(PoisonError::into_inner)
+        super::support::lock_unpoisoned(state)
     }
 }
 

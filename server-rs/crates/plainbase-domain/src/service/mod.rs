@@ -56,6 +56,7 @@ mod search_service;
 mod section_splitter;
 mod session_service;
 mod setup_service;
+pub(crate) mod support;
 mod synced_discussion_index;
 mod tree_builder;
 mod unified_diff;

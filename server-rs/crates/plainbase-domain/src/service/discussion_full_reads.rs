@@ -101,7 +101,7 @@ impl FairSemaphore {
 
     // Nothing panics while `tickets` is held, so a poisoned lock still holds whole counts.
     fn lock(&self) -> MutexGuard<'_, Tickets> {
-        self.tickets.lock().unwrap_or_else(PoisonError::into_inner)
+        super::support::lock_unpoisoned(&self.tickets)
     }
 }
 

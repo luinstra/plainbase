@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use indexmap::IndexSet;
 
-use super::rebuild_scheduler::source_chain;
+use super::support::source_chain;
 use crate::discussion::{
     CollectionVisit, DiscussionId, DiscussionPersistenceFailure, DiscussionRowWriter,
     DiscussionRows, DiscussionStore, EntriesRead, RowDerivation, RowReadError, RowUpdate, Stamp,

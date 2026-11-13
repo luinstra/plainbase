@@ -151,13 +151,11 @@ impl Lookups<'_> {
                 }
                 let configured_title = self.folder_labels.get(folder.path.value().as_str());
                 let meta_title = folder.meta.as_ref().and_then(|it| it.title.as_ref());
-                // hazard 11: Kotlin's `getValue` throws NoSuchElementException for a missing key. It cannot
-                // here: `folder_urls` is built from every path of `section.folders`, and this loop only visits
-                // entries of that same list.
+                // Both lookups are built from the same folder list, so every visited path has a URL entry.
                 let url_path = self
                     .folder_urls
                     .get(&folder.path)
-                    .unwrap_or_else(|| panic!("Key {} is missing in the map.", folder.path));
+                    .unwrap_or_else(|| super::support::missing_key(&folder.path));
                 Some(Sortable {
                     order: folder.meta.as_ref().and_then(|it| it.order),
                     sort_title: configured_title

@@ -3,8 +3,9 @@
 use std::any::Any;
 use std::error::Error;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
+use super::support::source_chain;
 use crate::kt::{self, Clock};
 
 /// The work an [`Alarm`] runs once its delay has passed.
@@ -219,12 +220,11 @@ impl RebuildScheduler {
         Ok(())
     }
 
-    // hazard 12: Kotlin's `synchronized(lock)` monitor is reentrant; this `Mutex` is not, so nothing may take it twice on
-    // one thread. Under it run only the clock and `Alarm::after`, whose action never runs inline. `rebuild` runs with the
-    // lock released, so a rebuild that calls `schedule` (events landing while it runs) takes it afresh. A poisoned lock (a
-    // panicking clock or alarm) recovers with `into_inner`, as a Kotlin monitor is released by a throw.
+    // The lock is not reentrant. Under it run only the clock and `Alarm::after`, whose action never runs inline; a
+    // rebuild runs with it released, so a rebuild that schedules takes it afresh. A clock or alarm panic poisons it, and
+    // the next caller recovers the state.
     fn lock(&self) -> MutexGuard<'_, SchedulerState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        super::support::lock_unpoisoned(&self.state)
     }
 }
 
@@ -237,25 +237,10 @@ fn current_time_millis() -> i64 {
     i64::try_from(millis).expect("the wall clock fits a Long of milliseconds")
 }
 
-/// `error` and every `source()` below it, joined by `: `, for a log line at a containment point: a Kotlin logger given the
-/// throwable prints the whole cause chain.
-pub(super) fn source_chain(error: &(dyn Error + 'static)) -> String {
-    std::iter::successors(Some(error), |&error| error.source())
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(": ")
-}
-
 /// A caught panic as an error, for the containment points that treat it as Kotlin treats a RuntimeException. The payload
 /// carries only the message; the location is the panic hook's to log.
 pub(super) fn panic_message(payload: Box<dyn Any + Send>) -> Box<dyn Error + Send + Sync> {
-    let message = match payload.downcast::<String>() {
-        Ok(text) => *text,
-        Err(payload) => payload.downcast_ref::<&str>().map_or_else(
-            || "a panic without a message".to_owned(),
-            |text| (*text).to_owned(),
-        ),
-    };
+    let message = super::support::panic_text(&*payload, "a panic without a message");
     format!("panicked: {message}").into()
 }
 

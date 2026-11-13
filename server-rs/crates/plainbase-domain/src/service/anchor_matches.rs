@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use indexmap::IndexSet;
 
-use super::rebuild_scheduler::source_chain;
+use super::support::source_chain;
 use crate::discussion::{
     AnchorMatch, DiscussionAssembly, DiscussionId, DiscussionRead, DiscussionRecord, DiscussionRow,
     DiscussionRows, DiscussionStore, EntryName, PageBytes, Reanchor, Stored, UnreadableReason,

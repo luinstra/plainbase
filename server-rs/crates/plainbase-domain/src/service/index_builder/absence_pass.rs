@@ -55,25 +55,22 @@ pub struct PassStamps {
 impl PassStamps {
     /// The observation token `root` was stamped with: the one its epoch was established under, else the durable token
     /// read right after, both before any evidence.
-    // hazard 11: Kotlin's `getValue` throws NoSuchElementException on a root the pass did not stamp. The pass stamps
-    // every source and mints only for sources, so this cannot fire there; a panic marks a broken pass, and the
-    // rebuild's callers contain it as they contain Kotlin's throw (RebuildScheduler.kt:84-89 runs the rebuild under
-    // `catch_unwind` in rebuild_scheduler.rs; WritePipeline.kt:262-269 and GuardedMutatingFacade.kt:561-567 catch it).
+    // Every source is stamped before proofs are minted, so each requested source has an entry.
     pub fn observation(&self, root: &RootName) -> ObservationId {
         *self
             .observation
             .get(root)
-            .unwrap_or_else(|| panic!("Key {root} is missing in the map."))
+            .unwrap_or_else(|| crate::service::support::missing_key(root))
     }
 
     /// The binding epoch `root` was stamped with, read before any evidence. Only local roots carry one: an object
     /// root's OBJECT_LIST proof takes its epoch from the manifest, co-read at the LIST boundary.
-    // hazard 11: as `observation`: the pass stamps every local root and asks only for local roots (EPOCH and GIT).
+    // The pass stamps every local root and asks only for local roots (EPOCH and GIT).
     pub fn binding_epoch(&self, root: &RootName) -> BindingEpoch {
         *self
             .binding
             .get(root)
-            .unwrap_or_else(|| panic!("Key {root} is missing in the map."))
+            .unwrap_or_else(|| crate::service::support::missing_key(root))
     }
 
     /// Stamps chosen by a test, for the tests that mint inferred proofs directly (store, retirement and harness tests in

@@ -7,12 +7,13 @@
 use std::collections::HashSet;
 use std::error::Error;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use arc_swap::ArcSwap;
 use indexmap::{IndexMap, IndexSet};
 
-use super::rebuild_scheduler::{panic_message, source_chain};
+use super::rebuild_scheduler::panic_message;
+use super::support::source_chain;
 use crate::content::{ContentPathPolicy, ContentRead, ContentStore, TreePath, allows_rooted_file};
 use crate::history::{HistoryError, HistoryProvider};
 use crate::kt;
@@ -993,7 +994,7 @@ impl IndexBuilder {
     }
 
     fn monitor(&self) -> MutexGuard<'_, PassState> {
-        self.monitor.lock().unwrap_or_else(PoisonError::into_inner)
+        super::support::lock_unpoisoned(&self.monitor)
     }
 }
 

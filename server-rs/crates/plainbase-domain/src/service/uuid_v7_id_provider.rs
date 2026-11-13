@@ -40,9 +40,7 @@ pub(crate) fn uuid_generate_v7() -> Uuid {
 }
 
 fn generate_v7(context: &Mutex<(ContextV7, u64)>, mut now_millis: impl FnMut() -> i64) -> Uuid {
-    let mut state = context
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut state = super::support::lock_unpoisoned(context);
     let (context, last_millis) = &mut *state;
     // The crate's step-back handling can stamp ahead across a second boundary.
     let millis = (now_millis().max(0) as u64).max(*last_millis);

@@ -8,6 +8,7 @@ use std::error::Error;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
+use super::support::source_chain;
 use crate::content::{ContentRead, TreePath};
 use crate::history::CommitIdentity;
 use crate::kt;
@@ -821,21 +822,9 @@ impl ProposalService {
     }
 }
 
-/// The text of a failure and every `source()` below it, for the containment log.
-fn source_chain(failure: &(dyn Error + 'static)) -> String {
-    std::iter::successors(Some(failure), |&error| error.source())
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(": ")
-}
-
 /// A panic payload as text: the `panic!` message when it is one.
 fn panic_text(payload: &(dyn Any + Send)) -> &str {
-    payload
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("a panic with a non-text payload")
+    super::support::panic_text(payload, "a panic with a non-text payload")
 }
 
 /// A deterministic, non-routable synthetic git email for an issuer and externalId pair. Git requires an email, and

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 
-use super::rebuild_scheduler::source_chain;
+use super::support::source_chain;
 use crate::content::{
     CasResult, ContentPathPolicy, ContentRead, ContentStore, CreateResult, TreePath,
     allows_rooted_file,
@@ -870,12 +870,7 @@ fn contained<T>(step: impl FnOnce() -> Result<T, ServiceError>) -> Result<T, Ser
 /// A panic payload's text: the `panic!` message, or "unknown" for a payload that is not text, which has neither a
 /// message nor a class name.
 fn panic_text(payload: Box<dyn Any + Send>) -> String {
-    match payload.downcast::<String>() {
-        Ok(text) => *text,
-        Err(payload) => payload
-            .downcast_ref::<&str>()
-            .map_or_else(|| "unknown".to_owned(), |text| (*text).to_owned()),
-    }
+    super::support::panic_text(&*payload, "unknown").to_owned()
 }
 
 /// The ancestor-folder walk of a create's canonical-URL guard.
