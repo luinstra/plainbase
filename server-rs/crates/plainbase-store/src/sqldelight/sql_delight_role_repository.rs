@@ -1,7 +1,7 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightRoleRepository.kt`.
 
 use super::sql_delight_transaction_runner::{
-    execute, instant, millis, read_all, read_one, required_text,
+    epoch_milliseconds, execute, instant, named_text, read_all, read_one,
 };
 use super::{AppDb, Bound};
 use plainbase_domain::repository::{Role, RoleRepository, StoreError, SubjectRoleRow};
@@ -12,6 +12,13 @@ use time::OffsetDateTime;
 /// Enum names and epoch milliseconds are mapped here so the domain row keeps Role and Instant types.
 pub struct SqlDelightRoleRepository {
     db: Arc<AppDb>,
+}
+
+impl std::fmt::Debug for SqlDelightRoleRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlDelightRoleRepository")
+            .finish_non_exhaustive()
+    }
 }
 
 impl SqlDelightRoleRepository {
@@ -48,7 +55,7 @@ impl RoleRepository for Bound<'_> {
             "SubjectRole",
             "selectByIdentity",
             named_params! { ":issuer": issuer, ":externalId": external_id },
-            |r| role_value(&required_text(self.connection, r, "role")?),
+            |r| role_value(&named_text(self.connection, r, "role")?),
         )
     }
     fn upsert(
@@ -62,16 +69,16 @@ impl RoleRepository for Bound<'_> {
             self.connection,
             "SubjectRole",
             "upsert",
-            named_params! { ":issuer": issuer, ":externalId": external_id, ":role": role.name(), ":createdAt": millis(at) },
+            named_params! { ":issuer": issuer, ":externalId": external_id, ":role": role.name(), ":createdAt": epoch_milliseconds(at) },
         )?;
         Ok(())
     }
     fn all(&self) -> Result<Vec<SubjectRoleRow>, StoreError> {
         read_all(self.connection, "SubjectRole", "selectAll", [], |r| {
             Ok(SubjectRoleRow {
-                issuer: required_text(self.connection, r, "issuer")?,
-                external_id: required_text(self.connection, r, "external_id")?,
-                role: role_value(&required_text(self.connection, r, "role")?)?,
+                issuer: named_text(self.connection, r, "issuer")?,
+                external_id: named_text(self.connection, r, "external_id")?,
+                role: role_value(&named_text(self.connection, r, "role")?)?,
                 created_at: instant(self.connection, r, "created_at")?,
             })
         })
@@ -92,7 +99,7 @@ fn role_value(name: &str) -> Result<Role, StoreError> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::sql_delight_transaction_runner::{sql_error, tests::memory_db};
+    use super::super::sql_delight_transaction_runner::{store_error, tests::memory_db};
     use super::*;
 
     fn at() -> OffsetDateTime {
@@ -173,7 +180,7 @@ mod tests {
         repo.upsert("builtin", "alice", Role::Admin, at()).unwrap();
         db.read::<_, StoreError>(|c| {
             c.execute("UPDATE subject_role SET role = CAST('EDITOR' AS BLOB)", [])
-                .map_err(sql_error)?;
+                .map_err(store_error)?;
             Ok(())
         })
         .unwrap();
@@ -184,7 +191,7 @@ mod tests {
         assert_eq!(repo.all().unwrap()[0].role, Role::Editor);
         db.read::<_, StoreError>(|c| {
             c.execute("UPDATE subject_role SET role = 'editor'", [])
-                .map_err(sql_error)?;
+                .map_err(store_error)?;
             Ok(())
         })
         .unwrap();

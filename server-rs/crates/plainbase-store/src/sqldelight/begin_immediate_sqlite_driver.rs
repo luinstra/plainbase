@@ -130,7 +130,7 @@ impl AppDb {
                     .busy_timeout(self.busy_timeout)
                     .map_err(store_error)?;
                 connection.set_transaction_behavior(TransactionBehavior::Immediate);
-                // Keep all 91 labeled statements and five distinct coercion queries across transactions.
+                // Keep all 91 labeled statements and both coercion queries across transactions.
                 connection.set_prepared_statement_cache_capacity(96);
                 // xerial leaves foreign_keys off; never tune journal_mode or other persistent pragmas.
                 connection

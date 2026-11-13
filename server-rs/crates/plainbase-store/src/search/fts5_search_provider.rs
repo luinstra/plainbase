@@ -1,7 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/search/Fts5SearchProvider.kt`.
 
 use std::collections::HashMap;
-use std::error::Error;
 use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
@@ -17,7 +16,7 @@ use plainbase_domain::search::{
 use rusqlite::{Connection, OptionalExtension, Row, Statement, params};
 
 use crate::search::{Fts5RebuildExclusions, SearchDb, transaction};
-use crate::sqldelight::{self, sql_error};
+use crate::sqldelight::{self, store_error};
 
 /// The embedded engine: SQLite FTS5 over [`SearchDb`]. What each port operation maps to:
 ///
@@ -207,9 +206,9 @@ impl SearchProvider for Fts5SearchProvider {
                     .prepare_cached(
                         "UPDATE search_meta SET value = ? WHERE key = 'active_generation'",
                     )
-                    .map_err(sql_error)?
+                    .map_err(store_error)?
                     .execute([next.to_string()])
-                    .map_err(sql_error)?;
+                    .map_err(store_error)?;
                 // A two-step "GC deletes generations < N+1 afterwards" would leave a crash window between the flip and
                 // the GC; folding the GC into the swap transaction keeps its intent (only the active generation
                 // survives a rebuild) and closes that window.
@@ -228,22 +227,22 @@ impl SearchProvider for Fts5SearchProvider {
         self.db.write(|connection| {
             let mut statement = connection
                 .prepare_cached("SELECT page_id, content_hash, root, path FROM search_page WHERE generation = ?")
-                .map_err(sql_error)?;
+                .map_err(store_error)?;
             let mut rows = statement
                 .query([active_generation(connection)?])
-                .map_err(sql_error)?;
+                .map_err(store_error)?;
             // hazard 2: no ORDER BY, as in Kotlin: the map takes SQLite's row order for the same SQL.
             // hazard 3: IndexMap keeps that order; `insert` on a repeated key keeps the first position, as `put` does.
             let mut state = IndexMap::new();
-            while let Some(row) = rows.next().map_err(sql_error)? {
+            while let Some(row) = rows.next().map_err(store_error)? {
                 let key = RootedPageId {
                     root: stored_root(connection, row)?,
                     id: stored_page_id(connection, row)?,
                 };
                 let value = PageSearchState {
-                    content_hash: sqldelight::required_text(connection, row, "content_hash")?,
-                    path: TreePath::require(&sqldelight::required_text(connection, row, "path")?)
-                        .map_err(decode_failure)?,
+                    content_hash: sqldelight::named_text(connection, row, "content_hash")?,
+                    path: TreePath::require(&sqldelight::named_text(connection, row, "path")?)
+                        .map_err(store_error)?,
                 };
                 state.insert(key, value);
             }
@@ -278,9 +277,9 @@ fn carry_unretired(connection: &Connection, from: i64, to: i64) -> Result<(), St
         );
         connection
             .prepare_cached(&format!("UPDATE {table} SET generation = ? WHERE generation = ?{not_retired}{not_superseded}"))
-            .map_err(sql_error)?
+            .map_err(store_error)?
             .execute(params![to, from, to])
-            .map_err(sql_error)?;
+            .map_err(store_error)?;
     }
     Ok(())
 }
@@ -327,18 +326,18 @@ fn run_query(
             body_column = index.body_column,
             tokens = Fts5SearchProvider::SNIPPET_TOKENS,
         ))
-        .map_err(sql_error)?;
+        .map_err(store_error)?;
     let next = bind_predicates(&mut statement, matched, query)?;
     // hazard 14: limit and offset bind as the Kotlin Ints they are, unclamped.
     statement
         .raw_bind_parameter(next, query.limit)
-        .map_err(sql_error)?;
+        .map_err(store_error)?;
     statement
         .raw_bind_parameter(next + 1, query.offset)
-        .map_err(sql_error)?;
+        .map_err(store_error)?;
     let mut hits = Vec::new();
     let mut rows = statement.raw_query();
-    while let Some(row) = rows.next().map_err(sql_error)? {
+    while let Some(row) = rows.next().map_err(store_error)? {
         hits.push(read_hit(connection, row)?);
     }
 
@@ -346,15 +345,15 @@ fn run_query(
     // than the hits above.
     let mut statement = connection
         .prepare_cached(&format!("SELECT count(*) {from}\n{where_clause}"))
-        .map_err(sql_error)?;
+        .map_err(store_error)?;
     bind_predicates(&mut statement, matched, query)?;
     let total = statement
         .raw_query()
         .next()
-        .map_err(sql_error)?
+        .map_err(store_error)?
         .expect("count(*) without GROUP BY returns one row")
         .get::<_, i64>(0)
-        .map_err(sql_error)?;
+        .map_err(store_error)?;
     Ok(SearchResults {
         total,
         hits: with_body_fallbacks(connection, index, hits)?,
@@ -365,20 +364,20 @@ fn read_hit(connection: &Connection, row: &Row<'_>) -> Result<SearchHit, StoreEr
     // snippet() yields TEXT, or NULL only for a NULL body, which Kotlin refuses with a NullPointerException.
     let marked = row
         .get_ref("snip")
-        .map_err(sql_error)?
+        .map_err(store_error)?
         .as_bytes()
-        .map_err(decode_failure)?;
+        .map_err(store_error)?;
     let (snippet, highlights) = SnippetMarkers::to_highlights(&kt::decode_to_string(marked));
     Ok(SearchHit {
         page_id: stored_page_id(connection, row)?,
         root: stored_root(connection, row)?,
-        heading_id: sqldelight::text(connection, row, "heading_id")?,
+        heading_id: sqldelight::xerial_text(connection, row, "heading_id")?,
         snippet,
         highlights,
         // xerial getDouble reads NULL (SQLite's result for a NaN bm25) as 0.0; the negated bm25 is otherwise REAL.
         score: row
             .get::<_, Option<f64>>("score")
-            .map_err(sql_error)?
+            .map_err(store_error)?
             .unwrap_or(0.0),
     })
 }
@@ -406,7 +405,7 @@ fn with_body_fallbacks(
              ORDER BY d.doc_id LIMIT 1",
             table = index.table,
         ))
-        .map_err(sql_error)?;
+        .map_err(store_error)?;
     hits.into_iter()
         .map(|hit| {
             if !kt::is_blank(&hit.snippet) {
@@ -444,21 +443,21 @@ fn fallback_prefix(
             page.root.value(),
             page.id.to_byte_array()
         ])
-        .map_err(sql_error)?;
-    let Some(row) = rows.next().map_err(sql_error)? else {
+        .map_err(store_error)?;
+    let Some(row) = rows.next().map_err(store_error)? else {
         return Ok(String::new());
     };
     // substr yields TEXT or BLOB; the WHERE clause already refused a NULL body.
     let mut prefix = kt::decode_to_string(
         row.get_ref(0)
-            .map_err(sql_error)?
+            .map_err(store_error)?
             .as_bytes()
-            .map_err(decode_failure)?,
+            .map_err(store_error)?,
     );
     // xerial getBoolean is getInt != 0; the comparison yields only 0 or 1.
     if row
         .get::<_, Option<i64>>(1)
-        .map_err(sql_error)?
+        .map_err(store_error)?
         .is_some_and(|truncated| truncated != 0)
     {
         prefix.push('…');
@@ -475,18 +474,18 @@ fn bind_predicates(
     let mut next = 1;
     statement
         .raw_bind_parameter(next, matched)
-        .map_err(sql_error)?;
+        .map_err(store_error)?;
     next += 1;
     for status in query.status_filter.iter().flatten() {
         statement
             .raw_bind_parameter(next, status)
-            .map_err(sql_error)?;
+            .map_err(store_error)?;
         next += 1;
     }
     if let Some(root) = &query.root_filter {
         statement
             .raw_bind_parameter(next, root.value())
-            .map_err(sql_error)?;
+            .map_err(store_error)?;
         next += 1;
     }
     Ok(next)
@@ -498,10 +497,10 @@ fn active_generation(connection: &Connection) -> Result<i64, StoreError> {
         .prepare_cached(
             "SELECT CAST(value AS INTEGER) FROM search_meta WHERE key = 'active_generation'",
         )
-        .map_err(sql_error)?
+        .map_err(store_error)?
         .query_row([], |row| row.get::<_, Option<i64>>(0))
         .optional()
-        .map_err(sql_error)?
+        .map_err(store_error)?
         .flatten()
         .unwrap_or(0))
 }
@@ -516,18 +515,18 @@ fn insert_page(
     let root = page.root.value();
     connection
         .prepare_cached("INSERT INTO search_page(generation, page_id, content_hash, root, path) VALUES (?, ?, ?, ?, ?)")
-        .map_err(sql_error)?
+        .map_err(store_error)?
         .execute(params![generation, page_id, page.content_hash, root, page.path.value()])
-        .map_err(sql_error)?;
+        .map_err(store_error)?;
     let mut insert_doc = connection
         .prepare_cached("INSERT INTO section_doc(generation, page_id, root, heading_id, status) VALUES (?, ?, ?, ?, ?)")
-        .map_err(sql_error)?;
+        .map_err(store_error)?;
     let mut insert_fts = connection
         .prepare_cached("INSERT INTO section_fts(rowid, title, heading, body, tags, aliases, owner) VALUES (?, ?, ?, ?, ?, ?, ?)")
-        .map_err(sql_error)?;
+        .map_err(store_error)?;
     let mut insert_trigram = connection
         .prepare_cached("INSERT INTO section_trigram(rowid, title, body) VALUES (?, ?, ?)")
-        .map_err(sql_error)?;
+        .map_err(store_error)?;
     for section in &page.sections {
         insert_doc
             .execute(params![
@@ -537,7 +536,7 @@ fn insert_page(
                 section.heading_id,
                 section.status
             ])
-            .map_err(sql_error)?;
+            .map_err(store_error)?;
         // xerial answers Kotlin's generated-key request with last_insert_rowid().
         let doc_id = connection.last_insert_rowid();
         // Lists collapse to newline-joined text: `\n` is a tokenizer separator and the only control character (with
@@ -552,10 +551,10 @@ fn insert_page(
                 section.aliases.join("\n"),
                 section.owner,
             ])
-            .map_err(sql_error)?;
+            .map_err(store_error)?;
         insert_trigram
             .execute(params![doc_id, section.title, section.body])
-            .map_err(sql_error)?;
+            .map_err(store_error)?;
     }
     Ok(())
 }
@@ -577,9 +576,9 @@ fn delete_page(
     for sql in statements {
         connection
             .prepare_cached(&sql)
-            .map_err(sql_error)?
+            .map_err(store_error)?
             .execute(params![generation, root.value(), id.to_byte_array()])
-            .map_err(sql_error)?;
+            .map_err(store_error)?;
     }
     Ok(())
 }
@@ -601,9 +600,9 @@ fn delete_generations(
     for sql in statements {
         connection
             .prepare_cached(&sql)
-            .map_err(sql_error)?
+            .map_err(store_error)?
             .execute([bound])
-            .map_err(sql_error)?;
+            .map_err(store_error)?;
     }
     Ok(())
 }
@@ -611,15 +610,12 @@ fn delete_generations(
 // hazard 9: xerial getBytes and getString coerce a wrong storage class (a 16-byte TEXT page_id is a valid id to
 // Kotlin), so the stored columns go through the shared xerial readers before the domain decode.
 fn stored_page_id(connection: &Connection, row: &Row<'_>) -> Result<PageId, StoreError> {
-    PageId::from_byte_array(&sqldelight::bytes(connection, row, "page_id")?).map_err(decode_failure)
+    PageId::from_byte_array(&sqldelight::named_bytes(connection, row, "page_id")?)
+        .map_err(store_error)
 }
 
 fn stored_root(connection: &Connection, row: &Row<'_>) -> Result<RootName, StoreError> {
-    RootName::require(&sqldelight::required_text(connection, row, "root")?).map_err(decode_failure)
-}
-
-fn decode_failure(failure: impl Error + Send + Sync + 'static) -> StoreError {
-    StoreError::caused_by(failure.to_string(), failure)
+    RootName::require(&sqldelight::named_text(connection, row, "root")?).map_err(store_error)
 }
 
 /// The MATCH builder: the engine half of the frozen promise that a bare query is PLAIN TEXT and no input ever surfaces
@@ -2045,7 +2041,7 @@ mod tests {
                         "UPDATE search_meta SET value = '{}' WHERE key = 'active_generation'",
                         i64::MAX
                     ))
-                    .map_err(sql_error)
+                    .map_err(store_error)
             })
             .unwrap();
             rebuild(
@@ -2083,7 +2079,7 @@ mod tests {
                          INSERT INTO section_fts(rowid, title, heading, body, tags, aliases, owner)
                              VALUES (1, 'Needle', NULL, 'body text', '', '', NULL);",
                     )
-                    .map_err(sql_error)
+                    .map_err(store_error)
             })
             .unwrap();
             let text_id = PageId::from_byte_array(b"abcdefghijklmnop").unwrap();

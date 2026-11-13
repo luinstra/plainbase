@@ -37,7 +37,7 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
     fn insert(&self, row: ApiTokenRow) -> Result<(), StoreError> {
         self.db.read(|c| {
             c.prepare_cached(query("ApiTokens", "insert")?)
-                .map_err(sqlite_store_error)?
+                .map_err(store_error)?
                 .execute(named_params! {
                     ":id": row.id, ":secretHash": row.secret_hash, ":agentLabel": row.agent_label,
                     ":issuer": row.issuer, ":externalId": row.external_id, ":mode": row.mode.name(),
@@ -46,7 +46,7 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
                     ":expiresAt": row.expires_at.map(epoch_milliseconds),
                     ":revokedAt": row.revoked_at.map(epoch_milliseconds),
                 })
-                .map_err(sqlite_store_error)?;
+                .map_err(store_error)?;
             Ok(())
         })
     }
@@ -55,12 +55,12 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
         self.db.read(|c| {
             let mut statement = c
                 .prepare_cached(query("ApiTokens", "selectById")?)
-                .map_err(sqlite_store_error)?;
+                .map_err(store_error)?;
             let mut rows = statement
                 .query(named_params! {":id": id})
-                .map_err(sqlite_store_error)?;
+                .map_err(store_error)?;
             rows.next()
-                .map_err(sqlite_store_error)?
+                .map_err(store_error)?
                 .map(|row| {
                     Ok(ApiTokenRow {
                         id: xerial_required_text(c, row, "id")?,
@@ -83,12 +83,12 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
         self.db.read(|c| {
             let mut statement = c
                 .prepare_cached(query("ApiTokens", "modeOf")?)
-                .map_err(sqlite_store_error)?;
+                .map_err(store_error)?;
             let mut rows = statement
                 .query(named_params! {":id": id, ":now": epoch_milliseconds(now)})
-                .map_err(sqlite_store_error)?;
+                .map_err(store_error)?;
             rows.next()
-                .map_err(sqlite_store_error)?
+                .map_err(store_error)?
                 .map(|row| stored_agent_mode(&xerial_required_text(c, row, "mode")?))
                 .transpose()
         })
@@ -98,12 +98,12 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
         self.db.read(|c| {
             let mut statement = c
                 .prepare_cached(query("ApiTokens", "agentLabelById")?)
-                .map_err(sqlite_store_error)?;
+                .map_err(store_error)?;
             let mut rows = statement
                 .query(named_params! {":id": id})
-                .map_err(sqlite_store_error)?;
+                .map_err(store_error)?;
             rows.next()
-                .map_err(sqlite_store_error)?
+                .map_err(store_error)?
                 .map(|row| xerial_required_text(c, row, "agent_label"))
                 .transpose()
         })
@@ -114,9 +114,9 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
             // The affected-row count is the atomic active-token decision: exactly one means the token
             // was still active when the conditional UPDATE committed, closing the read/write race.
             Ok(c.prepare_cached(query("ApiTokens", "touchIfActive")?)
-                .map_err(sqlite_store_error)?
+                .map_err(store_error)?
                 .execute(named_params! {":now": epoch_milliseconds(at), ":id": id})
-                .map_err(sqlite_store_error)?
+                .map_err(store_error)?
                 == 1)
         })
     }
@@ -124,9 +124,9 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
     fn revoke(&self, id: &str, at: OffsetDateTime) -> Result<(), StoreError> {
         self.db.read(|c| {
             c.prepare_cached(query("ApiTokens", "revoke")?)
-                .map_err(sqlite_store_error)?
+                .map_err(store_error)?
                 .execute(named_params! {":revokedAt": epoch_milliseconds(at), ":id": id})
-                .map_err(sqlite_store_error)?;
+                .map_err(store_error)?;
             Ok(())
         })
     }
@@ -136,10 +136,10 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
             // hazard 2: SQLite owns created_at ordering, with no added tie-break. This projection never reads secrets.
             let mut statement = c
                 .prepare_cached(query("ApiTokens", "selectAllMeta")?)
-                .map_err(sqlite_store_error)?;
-            let mut rows = statement.query([]).map_err(sqlite_store_error)?;
+                .map_err(store_error)?;
+            let mut rows = statement.query([]).map_err(store_error)?;
             let mut result = Vec::new();
-            while let Some(row) = rows.next().map_err(sqlite_store_error)? {
+            while let Some(row) = rows.next().map_err(store_error)? {
                 result.push(ApiTokenMeta {
                     id: xerial_required_text(c, row, "id")?,
                     agent_label: xerial_required_text(c, row, "agent_label")?,
@@ -167,8 +167,7 @@ fn stored_agent_mode(name: &str) -> Result<AgentMode, StoreError> {
 
 pub use super::rows::{
     epoch_milliseconds, instant_from_epoch_milliseconds, optional_stored_instant,
-    required_stored_instant, store_error as sqlite_store_error, xerial_required_bytes,
-    xerial_required_text, xerial_text,
+    required_stored_instant, store_error, xerial_required_bytes, xerial_required_text, xerial_text,
 };
 
 #[cfg(test)]
@@ -421,7 +420,7 @@ mod tests {
         assert!(repo.insert(row("abc")).is_err());
         db.read::<_, StoreError>(|c| {
             c.execute("UPDATE api_tokens SET mode = 'read_only'", [])
-                .map_err(sqlite_store_error)?;
+                .map_err(store_error)?;
             Ok(())
         })
         .unwrap();
@@ -443,7 +442,7 @@ mod tests {
                 env!("CARGO_MANIFEST_DIR"),
                 "/tests/fixtures/tokens-audit/coercions.sql"
             )))
-            .map_err(sqlite_store_error)
+            .map_err(store_error)
         })
         .unwrap();
         let repo = SqlDelightApiTokenRepository::new(db);

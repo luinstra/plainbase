@@ -62,8 +62,8 @@ impl TransactionRunner for AppDb {
 }
 
 pub(crate) use super::rows::{
-    epoch_milliseconds as millis, instant, long, named_bytes as bytes, named_text as required_text,
-    optional_stored_instant as optional_instant, store_error as sql_error, xerial_text as text,
+    epoch_milliseconds, instant, long, named_bytes, named_text, optional_stored_instant,
+    store_error, xerial_text,
 };
 
 pub(crate) fn execute(
@@ -73,9 +73,9 @@ pub(crate) fn execute(
     params: impl Params,
 ) -> Result<usize, StoreError> {
     c.prepare_cached(query(source, label)?)
-        .map_err(sql_error)?
+        .map_err(store_error)?
         .execute(params)
-        .map_err(sql_error)
+        .map_err(store_error)
 }
 
 pub(crate) fn read_all<T>(
@@ -85,11 +85,13 @@ pub(crate) fn read_all<T>(
     params: impl Params,
     mut decode: impl FnMut(&Row<'_>) -> Result<T, StoreError>,
 ) -> Result<Vec<T>, StoreError> {
-    let mut statement = c.prepare_cached(query(source, label)?).map_err(sql_error)?;
-    let mut rows = statement.query(params).map_err(sql_error)?;
+    let mut statement = c
+        .prepare_cached(query(source, label)?)
+        .map_err(store_error)?;
+    let mut rows = statement.query(params).map_err(store_error)?;
     let mut result = Vec::new();
     // hazard 2: preserve SQLite's ORDER BY and its unspecified order for equal timestamps, without a Rust sort.
-    while let Some(row) = rows.next().map_err(sql_error)? {
+    while let Some(row) = rows.next().map_err(store_error)? {
         result.push(decode(row)?);
     }
     Ok(result)
@@ -393,11 +395,11 @@ pub(crate) mod tests {
     #[test]
     fn epoch_milliseconds_floor_negative_fractional_instants() {
         assert_eq!(
-            millis(OffsetDateTime::UNIX_EPOCH - time::Duration::nanoseconds(1)),
+            epoch_milliseconds(OffsetDateTime::UNIX_EPOCH - time::Duration::nanoseconds(1)),
             -1
         );
         assert_eq!(
-            millis(OffsetDateTime::UNIX_EPOCH + time::Duration::microseconds(999)),
+            epoch_milliseconds(OffsetDateTime::UNIX_EPOCH + time::Duration::microseconds(999)),
             0
         );
     }
@@ -420,11 +422,11 @@ pub(crate) mod tests {
             db.read::<_, StoreError>(|c| {
                 let mut statement = c
                     .prepare(&format!("SELECT {} AS value", fields[0]))
-                    .map_err(sql_error)?;
-                let mut rows = statement.query([]).map_err(sql_error)?;
-                let row = rows.next().map_err(sql_error)?.unwrap();
+                    .map_err(store_error)?;
+                let mut rows = statement.query([]).map_err(store_error)?;
+                let row = rows.next().map_err(store_error)?.unwrap();
                 assert_eq!(
-                    text(c, row, "value")?
+                    xerial_text(c, row, "value")?
                         .as_deref()
                         .map(|v| hex(v.as_bytes()))
                         .as_deref()
@@ -434,10 +436,10 @@ pub(crate) mod tests {
                     fields[0]
                 );
                 if fields[2] == "null" {
-                    assert!(bytes(c, row, "value").is_err());
+                    assert!(named_bytes(c, row, "value").is_err());
                 } else {
                     assert_eq!(
-                        hex(&bytes(c, row, "value")?),
+                        hex(&named_bytes(c, row, "value")?),
                         fields[2],
                         "{} blob",
                         fields[0]

@@ -1,13 +1,14 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightUrlAliasRepository.kt`.
 
-use std::error::Error;
 use std::sync::Arc;
 
 use plainbase_domain::repository::{StoreError, UrlAlias, UrlAliasRepository};
 use plainbase_domain::root::{RootName, RootedPageId, RootedPath};
 use rusqlite::{Connection, Row, named_params};
 
-use super::sql_delight_transaction_runner::{bytes, execute, read_all, read_one, required_text};
+use super::sql_delight_transaction_runner::{
+    execute, named_bytes, named_text, read_all, read_one, store_error,
+};
 use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAdapter};
 
 /// App-DB adapter for the URL alias registry over the `url_alias` table (IdMap.sq).
@@ -17,6 +18,13 @@ use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAda
 /// (root, path), so a re-claimed old path simply re-points and every recorded old path resolves in one hop.
 pub struct SqlDelightUrlAliasRepository {
     db: Arc<AppDb>,
+}
+
+impl std::fmt::Debug for SqlDelightUrlAliasRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlDelightUrlAliasRepository")
+            .finish_non_exhaustive()
+    }
 }
 
 impl SqlDelightUrlAliasRepository {
@@ -59,10 +67,11 @@ impl UrlAliasRepository for SqlDelightUrlAliasRepository {
             read_all(c, "IdMap", "selectAllAliases", [], |r| {
                 let root = read_root(c, r, "root")?;
                 // hazard 4: the alias path decodes through TreePath's NFC normalization.
-                let path = TreePathColumnAdapter::decode(&required_text(c, r, "path")?)
-                    .map_err(decode_error)?;
+                let path = TreePathColumnAdapter::decode(&named_text(c, r, "path")?)
+                    .map_err(store_error)?;
                 // Kotlin's generated mapper decodes `id` before `target_root` for this query.
-                let id = PageIdColumnAdapter::decode(&bytes(c, r, "id")?).map_err(decode_error)?;
+                let id =
+                    PageIdColumnAdapter::decode(&named_bytes(c, r, "id")?).map_err(store_error)?;
                 let target_root = read_root(c, r, "target_root")?;
                 Ok(UrlAlias {
                     path: RootedPath { root, path },
@@ -117,16 +126,12 @@ fn find_target(c: &Connection, path: &RootedPath) -> Result<Option<RootedPageId>
 fn read_target(c: &Connection, row: &Row<'_>) -> Result<RootedPageId, StoreError> {
     let root = read_root(c, row, "target_root")?;
     // hazard 9: the adapter keeps Kotlin's exact 16-byte id acceptance.
-    let id = PageIdColumnAdapter::decode(&bytes(c, row, "id")?).map_err(decode_error)?;
+    let id = PageIdColumnAdapter::decode(&named_bytes(c, row, "id")?).map_err(store_error)?;
     Ok(RootedPageId { root, id })
 }
 
 fn read_root(c: &Connection, row: &Row<'_>, name: &str) -> Result<RootName, StoreError> {
-    RootNameColumnAdapter::decode(&required_text(c, row, name)?).map_err(decode_error)
-}
-
-fn decode_error(failure: impl Error + Send + Sync + 'static) -> StoreError {
-    StoreError::caused_by(failure.to_string(), failure)
+    RootNameColumnAdapter::decode(&named_text(c, row, name)?).map_err(store_error)
 }
 
 #[cfg(test)]
@@ -141,7 +146,7 @@ mod tests {
 
     use super::super::SqlDelightIdMapRepository;
     use super::super::begin_immediate_sqlite_driver::tests::DatabaseFile;
-    use super::super::sql_delight_transaction_runner::sql_error;
+    use super::super::sql_delight_transaction_runner::store_error;
     use super::*;
 
     const WRONG_STORAGE: &str = include_str!(concat!(
@@ -166,7 +171,7 @@ mod tests {
     fn query_long(aliases: &SqlDelightUrlAliasRepository, sql: &str) -> i64 {
         aliases
             .db
-            .read::<_, StoreError>(|c| c.query_row(sql, [], |r| r.get(0)).map_err(sql_error))
+            .read::<_, StoreError>(|c| c.query_row(sql, [], |r| r.get(0)).map_err(store_error))
             .unwrap()
     }
 
@@ -386,7 +391,7 @@ mod tests {
                     c.execute_batch(
                         "UPDATE url_alias SET id = x'BADBAD', target_root = 'NOT A SLUG'",
                     )
-                    .map_err(sql_error)
+                    .map_err(store_error)
                 })
                 .unwrap();
             assert_eq!(
@@ -401,7 +406,7 @@ mod tests {
         with_repos(|aliases, _| {
             aliases
                 .db
-                .read::<_, StoreError>(|c| c.execute_batch(WRONG_STORAGE).map_err(sql_error))
+                .read::<_, StoreError>(|c| c.execute_batch(WRONG_STORAGE).map_err(store_error))
                 .unwrap();
             assert_eq!(query_long(aliases, "SELECT count(*) FROM url_alias"), 2);
             let coerced_target = rooted(

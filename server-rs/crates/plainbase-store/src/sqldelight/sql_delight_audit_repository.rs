@@ -6,8 +6,8 @@ use plainbase_domain::repository::{AuditEntry, AuditRepository, StoreError};
 use rusqlite::named_params;
 
 use crate::sqldelight::{
-    AppDb, epoch_milliseconds, query, required_stored_instant, sqlite_store_error,
-    xerial_required_text, xerial_text,
+    AppDb, epoch_milliseconds, query, required_stored_instant, store_error, xerial_required_text,
+    xerial_text,
 };
 
 /// Primitive SQL columns need no custom domain adapter. Milliseconds are mapped at the SQL boundary;
@@ -35,14 +35,14 @@ impl AuditRepository for SqlDelightAuditRepository {
     fn record(&self, entry: AuditEntry) -> Result<(), StoreError> {
         self.db.read(|c| {
             c.prepare_cached(query("AuditLog", "insert")?)
-                .map_err(sqlite_store_error)?
+                .map_err(store_error)?
                 .execute(named_params! {
                     ":id": entry.id, ":ts": epoch_milliseconds(entry.ts),
                     ":principalKind": entry.principal_kind, ":issuer": entry.issuer,
                     ":externalId": entry.external_id, ":action": entry.action,
                     ":resource": entry.resource, ":decision": entry.decision,
                 })
-                .map_err(sqlite_store_error)?;
+                .map_err(store_error)?;
             Ok(())
         })
     }
@@ -53,12 +53,12 @@ impl AuditRepository for SqlDelightAuditRepository {
             // hazard 2: preserve SQLite ORDER BY ts DESC, id DESC, including its deterministic tie-break.
             let mut statement = c
                 .prepare_cached(query("AuditLog", "selectRecent")?)
-                .map_err(sqlite_store_error)?;
+                .map_err(store_error)?;
             let mut rows = statement
                 .query(named_params! {":limit": i64::from(limit)})
-                .map_err(sqlite_store_error)?;
+                .map_err(store_error)?;
             let mut result = Vec::new();
-            while let Some(row) = rows.next().map_err(sqlite_store_error)? {
+            while let Some(row) = rows.next().map_err(store_error)? {
                 result.push(AuditEntry {
                     id: xerial_required_text(c, row, "id")?,
                     ts: required_stored_instant(c, row, "ts")?,
@@ -175,7 +175,7 @@ mod tests {
                 env!("CARGO_MANIFEST_DIR"),
                 "/tests/fixtures/tokens-audit/coercions.sql"
             )))
-            .map_err(sqlite_store_error)
+            .map_err(store_error)
         })
         .unwrap();
         let rows = SqlDelightAuditRepository::new(db).recent(-1).unwrap();

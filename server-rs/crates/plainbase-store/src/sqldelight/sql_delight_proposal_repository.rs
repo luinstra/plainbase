@@ -12,7 +12,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Row, ToSql, named_params};
 use time::OffsetDateTime;
 
-use super::rows::{self, epoch_milliseconds as epoch_millis, store_error};
+use super::rows::{self, epoch_milliseconds, store_error};
 use super::{
     AppDb, PageIdColumnAdapter, ProposalIdColumnAdapter, RootNameColumnAdapter,
     TreePathColumnAdapter, query,
@@ -89,8 +89,8 @@ impl ProposalRepository for SqlDelightProposalRepository {
                 ":approverIssuer": row.approver_issuer,
                 ":approverExternalId": row.approver_external_id,
                 ":decisionComment": row.decision_comment,
-                ":createdAt": epoch_millis(row.created_at),
-                ":decidedAt": row.decided_at.map(epoch_millis),
+                ":createdAt": epoch_milliseconds(row.created_at),
+                ":decidedAt": row.decided_at.map(epoch_milliseconds),
                 ":appliedCommit": row.applied_commit,
                 ":statusReason": row.status_reason,
                 ":root": RootNameColumnAdapter::encode(&row.root),
@@ -127,7 +127,7 @@ impl ProposalRepository for SqlDelightProposalRepository {
             "reject",
             named_params! {
                 ":id": ProposalIdColumnAdapter::encode(id), ":issuer": approver_issuer,
-                ":externalId": approver_external_id, ":comment": comment, ":at": epoch_millis(at),
+                ":externalId": approver_external_id, ":comment": comment, ":at": epoch_milliseconds(at),
             },
         )? == 1)
     }
@@ -159,7 +159,7 @@ impl ProposalRepository for SqlDelightProposalRepository {
             named_params! {
                 ":id": ProposalIdColumnAdapter::encode(id), ":appliedCommit": applied_commit,
                 ":statusReason": status_reason, ":approverIssuer": approver_issuer,
-                ":approverExternalId": approver_external_id, ":at": epoch_millis(at),
+                ":approverExternalId": approver_external_id, ":at": epoch_milliseconds(at),
             },
         )? == 1)
     }
@@ -174,7 +174,7 @@ impl ProposalRepository for SqlDelightProposalRepository {
     ) -> Result<bool, StoreError> {
         Ok(self.execute("markConflicted", named_params! {
             ":id": ProposalIdColumnAdapter::encode(id), ":statusReason": status_reason,
-            ":approverIssuer": approver_issuer, ":approverExternalId": approver_external_id, ":at": epoch_millis(at),
+            ":approverIssuer": approver_issuer, ":approverExternalId": approver_external_id, ":at": epoch_milliseconds(at),
         })? == 1)
     }
 
@@ -188,7 +188,7 @@ impl ProposalRepository for SqlDelightProposalRepository {
     ) -> Result<bool, StoreError> {
         Ok(self.execute("markFailed", named_params! {
             ":id": ProposalIdColumnAdapter::encode(id), ":statusReason": status_reason,
-            ":approverIssuer": approver_issuer, ":approverExternalId": approver_external_id, ":at": epoch_millis(at),
+            ":approverIssuer": approver_issuer, ":approverExternalId": approver_external_id, ":at": epoch_milliseconds(at),
         })? == 1)
     }
 
@@ -199,7 +199,7 @@ impl ProposalRepository for SqlDelightProposalRepository {
         at: OffsetDateTime,
     ) -> Result<bool, StoreError> {
         Ok(self.execute("failConflicted", named_params! {
-            ":id": ProposalIdColumnAdapter::encode(id), ":statusReason": status_reason, ":at": epoch_millis(at),
+            ":id": ProposalIdColumnAdapter::encode(id), ":statusReason": status_reason, ":at": epoch_milliseconds(at),
         })? == 1)
     }
 
@@ -395,6 +395,24 @@ mod tests {
             Duration::from_millis(3000),
         ));
         (file, SqlDelightProposalRepository::new(db))
+    }
+
+    #[test]
+    fn null_proposal_bytes_name_the_stored_column() {
+        let (_file, repo) = repo();
+        let row = row();
+        let id = row.id;
+        repo.insert(row).unwrap();
+        update(
+            &repo,
+            "ALTER TABLE proposals RENAME TO original_proposals;
+            CREATE TABLE proposals AS SELECT * FROM original_proposals;
+            UPDATE proposals SET proposed_content = NULL",
+        );
+        assert_eq!(
+            repo.find_by_id(id).err().unwrap().to_string(),
+            "Invalid column type Null at index: 5, name: proposed_content"
+        );
     }
 
     fn read(repo: &SqlDelightProposalRepository, id: ProposalId) -> ProposalRow {

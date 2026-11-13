@@ -1,6 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/search/SearchDb.kt`.
 
-use crate::sqldelight::rows::store_error as sql_failure;
+use crate::sqldelight::rows::store_error;
 
 use std::collections::VecDeque;
 use std::error::Error;
@@ -20,7 +20,7 @@ pub trait SearchDbConnection: Send {
     fn execute(&self, sql: &str) -> Result<(), Arc<StoreError>> {
         self.connection()
             .execute_batch(sql)
-            .map_err(|failure| Arc::new(sql_failure(failure)))
+            .map_err(|failure| Arc::new(store_error(failure)))
     }
 
     fn close(self: Box<Self>) -> Result<(), Arc<StoreError>>;
@@ -32,7 +32,7 @@ impl SearchDbConnection for Connection {
     }
 
     fn close(self: Box<Self>) -> Result<(), Arc<StoreError>> {
-        Connection::close(*self).map_err(|(_, failure)| Arc::new(sql_failure(failure)))
+        Connection::close(*self).map_err(|(_, failure)| Arc::new(store_error(failure)))
     }
 }
 
@@ -62,7 +62,7 @@ impl SearchDbCleanupFailure {
     }
 
     fn into_store_error(self) -> StoreError {
-        sql_failure(self)
+        store_error(self)
     }
 }
 
@@ -119,6 +119,12 @@ pub struct SearchDb {
     reader_returned: Condvar,
 }
 
+impl std::fmt::Debug for SearchDb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchDb").finish_non_exhaustive()
+    }
+}
+
 impl SearchDb {
     /// Bump on any schema change: derived state is dropped and recreated, never migrated.
     pub const SCHEMA_VERSION: i32 = 3;
@@ -129,7 +135,7 @@ impl SearchDb {
         Self::with_connection_opener(path, |path| {
             Connection::open(path)
                 .map(|connection| Box::new(connection) as Box<dyn SearchDbConnection>)
-                .map_err(|failure| Arc::new(sql_failure(failure)))
+                .map_err(|failure| Arc::new(store_error(failure)))
         })
     }
 
@@ -294,6 +300,11 @@ fn open_connection(
     opener: &mut impl FnMut(&Path) -> Result<Box<dyn SearchDbConnection>, Arc<StoreError>>,
 ) -> Result<AcquiredConnection, SearchDbCleanupFailure> {
     let connection = AcquiredConnection(Some(opener(path).map_err(SearchDbCleanupFailure::new)?));
+    // A rebuild prepares 19 distinct statements, exceeding rusqlite's default cache of 16.
+    connection
+        .get()
+        .connection()
+        .set_prepared_statement_cache_capacity(19);
     let setup = (|| {
         connection.get().execute("PRAGMA journal_mode=WAL")?;
         connection.get().execute(&format!(
@@ -355,7 +366,7 @@ fn drop_all_tables(connection: &dyn SearchDbConnection) -> Result<(), SearchDbCl
                     .query_map([], |row| row.get::<_, String>(0))?
                     .collect::<Result<Vec<_>, _>>()
             })
-            .map_err(sql_failure)?;
+            .map_err(store_error)?;
         if tables.is_empty() {
             return Ok(());
         }
@@ -423,7 +434,12 @@ fn query_value(connection: &Connection, sql: &str) -> Result<Option<String>, rus
             Ok(match row.get_ref(0)? {
                 rusqlite::types::ValueRef::Null => None,
                 rusqlite::types::ValueRef::Integer(value) => Some(value.to_string()),
-                rusqlite::types::ValueRef::Real(value) => Some(format!("{value:?}")),
+                // SQLite renders REAL itself (1.0e+20), as JDBC getString does; Rust's float formatting differs.
+                rusqlite::types::ValueRef::Real(value) => Some(connection.query_row(
+                    "SELECT CAST(?1 AS TEXT)",
+                    [value],
+                    |cast| cast.get::<_, String>(0),
+                )?),
                 rusqlite::types::ValueRef::Text(value) | rusqlite::types::ValueRef::Blob(value) => {
                     Some(plainbase_domain::kt::decode_to_string(value))
                 }
@@ -433,40 +449,40 @@ fn query_value(connection: &Connection, sql: &str) -> Result<Option<String>, rus
         .map(Option::flatten)
 }
 
-/// A DEFERRED transaction: the first statement establishes the WAL snapshot. Commit success,
-/// rollback failure, and return the original failure unless rollback or restoring autocommit fails.
+/// A DEFERRED transaction establishes its WAL snapshot at the first statement. Commits on success
+/// and rolls back on failure. Rollback or autocommit-restoration failures replace the original failure.
 pub fn transaction<T, E: From<StoreError>>(
     connection: &Connection,
     block: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E> {
     connection
         .execute_batch("BEGIN DEFERRED")
-        .map_err(sql_failure)?;
+        .map_err(store_error)?;
     // hazard 11: Kotlin's finally restores autoCommit even after a throwing block/commit/rollback;
     // a failed rollback replaces the body failure, and a failed restoration replaces either.
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         let result = block().and_then(|value| {
-            connection.execute_batch("COMMIT").map_err(sql_failure)?;
+            connection.execute_batch("COMMIT").map_err(store_error)?;
             Ok(value)
         });
         match result {
             Ok(value) => Ok(value),
             Err(failure) => {
-                connection.execute_batch("ROLLBACK").map_err(sql_failure)?;
+                connection.execute_batch("ROLLBACK").map_err(store_error)?;
                 Err(failure)
             }
         }
     }));
     let outcome = match outcome {
         Ok(result) => Ok(result),
-        Err(panic) => match connection.execute_batch("ROLLBACK").map_err(sql_failure) {
+        Err(panic) => match connection.execute_batch("ROLLBACK").map_err(store_error) {
             Ok(()) => Err(panic),
             Err(failure) => Ok(Err(E::from(failure))),
         },
     };
     // xerial setAutoCommit(true) commits a transaction still open after a failed rollback.
     if !connection.is_autocommit() {
-        connection.execute_batch("COMMIT").map_err(sql_failure)?;
+        connection.execute_batch("COMMIT").map_err(store_error)?;
     }
     match outcome {
         Ok(result) => result,
@@ -483,6 +499,49 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn real_metadata_retains_fraction_and_exponent_formatting() {
+        let connection = Connection::open_in_memory().unwrap();
+        // SQLite's own text, which JDBC getString returns to the JVM server.
+        for (literal, expected) in [("3.0", "3.0"), ("1e20", "1.0e+20"), ("1e-7", "1.0e-07")] {
+            assert_eq!(
+                query_value(&connection, &format!("SELECT {literal} AS value"))
+                    .unwrap()
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn search_connections_keep_nineteen_statements_cached() {
+        let fixture = Fixture::new();
+        let db = SearchDb::new(&fixture.path()).unwrap();
+        let check = |c: &Connection| -> Result<(), StoreError> {
+            for n in 0..19 {
+                c.prepare_cached(&format!("SELECT {n}"))
+                    .unwrap()
+                    .query_row([], |_| Ok(()))
+                    .unwrap();
+            }
+            for n in 0..19 {
+                assert_eq!(
+                    c.prepare_cached(&format!("SELECT {n}"))
+                        .unwrap()
+                        .get_status(rusqlite::StatementStatus::Run),
+                    1,
+                    "cached statement {n}"
+                );
+            }
+            Ok(())
+        };
+        db.write(check).unwrap();
+        for _ in 0..SearchDb::READER_POOL_SIZE {
+            db.read(check).unwrap();
+        }
+        db.close().unwrap();
+    }
 
     struct Fixture(PathBuf);
 
@@ -540,14 +599,14 @@ mod tests {
             }
             self.real
                 .execute_batch(sql)
-                .map_err(|failure| Arc::new(sql_failure(failure)))
+                .map_err(|failure| Arc::new(store_error(failure)))
         }
 
         fn close(self: Box<Self>) -> Result<(), Arc<StoreError>> {
             self.record.count.fetch_add(1, Ordering::SeqCst);
             self.real
                 .close()
-                .map_err(|(_, failure)| Arc::new(sql_failure(failure)))?;
+                .map_err(|(_, failure)| Arc::new(store_error(failure)))?;
             self.record.closed.store(true, Ordering::SeqCst);
             match self.faults.close {
                 None => Ok(()),
@@ -823,7 +882,7 @@ mod tests {
 
     fn read_string(connection: &Connection, sql: &str) -> Result<String, StoreError> {
         query_value(connection, sql)
-            .map_err(sql_failure)
+            .map_err(store_error)
             .map(Option::unwrap)
     }
 
@@ -925,7 +984,7 @@ mod tests {
                  INSERT INTO search_page VALUES(0, X'01', 'hash', 'main', 'page.md');
                  INSERT INTO section_fts(title, heading, body) VALUES('Café', 'Own heading', '中文搜索');
                  INSERT INTO section_trigram(title, body) VALUES('Café', '中文搜索');"
-            ).map_err(sql_failure)
+            ).map_err(store_error)
         }).unwrap();
         db.close().unwrap();
         let db = SearchDb::new(&path).unwrap();
@@ -954,7 +1013,7 @@ mod tests {
         db.write(|connection| {
             connection
                 .execute_batch("UPDATE search_meta SET value='999' WHERE key='schema_version'")
-                .map_err(sql_failure)
+                .map_err(store_error)
         })
         .unwrap();
         db.close().unwrap();
@@ -1015,7 +1074,7 @@ mod tests {
         transaction(&connection, || {
             connection
                 .execute_batch("INSERT INTO probe VALUES(1)")
-                .map_err(sql_failure)?;
+                .map_err(store_error)?;
             Ok::<_, StoreError>(7)
         })
         .map(|value| assert_eq!(value, 7))
@@ -1023,7 +1082,7 @@ mod tests {
         let actual = transaction(&connection, || {
             connection
                 .execute_batch("INSERT INTO probe VALUES(2)")
-                .map_err(sql_failure)?;
+                .map_err(store_error)?;
             Err::<(), _>(StoreError::new("body failed"))
         })
         .unwrap_err();

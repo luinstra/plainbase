@@ -9,7 +9,9 @@ use plainbase_domain::repository::{PageCheckpointRepository, StoreError};
 use plainbase_domain::root::RootedPageId;
 use rusqlite::{Connection, Row, named_params};
 
-use super::sql_delight_transaction_runner::{bytes, execute, read_all, required_text, text};
+use super::sql_delight_transaction_runner::{
+    execute, named_bytes, named_text, read_all, store_error, xerial_text,
+};
 use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAdapter};
 
 /// App-DB adapter for the page checkpoint over the `page_checkpoint` table, keyed by (root, id). Ids are 16-byte BLOBs,
@@ -22,6 +24,13 @@ use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAda
 /// complete checkpoint, never a half-written one.
 pub struct SqlDelightPageCheckpointRepository {
     db: Arc<AppDb>,
+}
+
+impl std::fmt::Debug for SqlDelightPageCheckpointRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlDelightPageCheckpointRepository")
+            .finish_non_exhaustive()
+    }
 }
 
 impl SqlDelightPageCheckpointRepository {
@@ -88,19 +97,14 @@ impl PageCheckpointRepository for SqlDelightPageCheckpointRepository {
 // loser's `None`.
 fn read_row(c: &Connection, row: &Row<'_>) -> Result<(RootedPageId, Option<TreePath>), StoreError> {
     // hazard 9: the adapters keep Kotlin's exact 16-byte id and slug acceptance.
-    let id = PageIdColumnAdapter::decode(&bytes(c, row, "id")?).map_err(decode_error)?;
-    let root =
-        RootNameColumnAdapter::decode(&required_text(c, row, "root")?).map_err(decode_error)?;
+    let id = PageIdColumnAdapter::decode(&named_bytes(c, row, "id")?).map_err(store_error)?;
+    let root = RootNameColumnAdapter::decode(&named_text(c, row, "root")?).map_err(store_error)?;
     // hazard 4: the url path decodes through TreePath's NFC normalization.
-    let url_path = text(c, row, "url_path")?
+    let url_path = xerial_text(c, row, "url_path")?
         .map(|raw| TreePathColumnAdapter::decode(&raw))
         .transpose()
-        .map_err(decode_error)?;
+        .map_err(store_error)?;
     Ok((RootedPageId { root, id }, url_path))
-}
-
-fn decode_error(failure: impl Error + Send + Sync + 'static) -> StoreError {
-    StoreError::caused_by(failure.to_string(), failure)
 }
 
 /// `failure` and every `source()` below it, joined by `: `, as a Kotlin logger given the throwable prints its causes.
@@ -128,7 +132,7 @@ mod tests {
     use tracing::{Event, Level, Metadata, Subscriber};
 
     use super::super::begin_immediate_sqlite_driver::tests::DatabaseFile;
-    use super::super::sql_delight_transaction_runner::sql_error;
+    use super::super::sql_delight_transaction_runner::store_error;
     use super::*;
 
     const WRONG_STORAGE: &str = include_str!(concat!(
@@ -155,7 +159,7 @@ mod tests {
 
     fn sql(repo: &SqlDelightPageCheckpointRepository, sql: &str) {
         repo.db
-            .read::<_, StoreError>(|c| c.execute_batch(sql).map_err(sql_error))
+            .read::<_, StoreError>(|c| c.execute_batch(sql).map_err(store_error))
             .unwrap();
     }
 
@@ -371,7 +375,7 @@ mod tests {
                     .read::<_, StoreError>(|c| c
                         .query_row("SELECT count(*) FROM page_checkpoint", [], |r| r
                             .get::<_, i64>(0))
-                        .map_err(sql_error))
+                        .map_err(store_error))
                     .unwrap(),
                 3
             );

@@ -1,6 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/search/Fts5RebuildExclusions.kt`.
 
-use crate::sqldelight::rows::store_error as sql_failure;
+use crate::sqldelight::rows::store_error;
 
 use indexmap::IndexSet;
 use plainbase_domain::repository::StoreError;
@@ -33,9 +33,9 @@ impl Fts5RebuildExclusions {
                 "CREATE TEMP TABLE IF NOT EXISTS rebuild_exclusion(\
                  root TEXT NOT NULL, page_id BLOB NOT NULL, PRIMARY KEY(root, page_id))",
             )
-            .map_err(sql_failure)?
+            .map_err(store_error)?
             .execute([])
-            .map_err(sql_failure)?;
+            .map_err(store_error)?;
         Self::clear(connection)?;
         if retired.is_empty() {
             return Ok(());
@@ -43,14 +43,14 @@ impl Fts5RebuildExclusions {
 
         let mut statement = connection
             .prepare_cached("INSERT INTO temp.rebuild_exclusion(root, page_id) VALUES (?, ?)")
-            .map_err(sql_failure)?;
+            .map_err(store_error)?;
         // hazard 3: Kotlin iterates the supplied set without sorting; IndexSet retains that order.
         for rooted in retired {
             // hazard 9: Kotlin binds id.toByteArray(), the 16 msb||lsb bytes, with setBytes as a BLOB;
             // to_byte_array yields the same bytes and [u8; 16] binds as a BLOB, never UUID text.
             statement
                 .execute(params![rooted.root.value(), rooted.id.to_byte_array()])
-                .map_err(sql_failure)?;
+                .map_err(store_error)?;
         }
         Ok(())
     }
@@ -60,9 +60,9 @@ impl Fts5RebuildExclusions {
     pub fn clear(connection: &Connection) -> Result<(), StoreError> {
         connection
             .prepare_cached("DELETE FROM temp.rebuild_exclusion")
-            .map_err(sql_failure)?
+            .map_err(store_error)?
             .execute([])
-            .map_err(sql_failure)?;
+            .map_err(store_error)?;
         Ok(())
     }
 }

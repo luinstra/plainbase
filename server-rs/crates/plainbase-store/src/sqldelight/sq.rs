@@ -162,13 +162,7 @@ mod tests {
             move || rusqlite::Connection::open(&path),
             std::time::Duration::from_millis(3000),
         );
-        let casts = [
-            "SELECT CAST(?1 AS BLOB)",
-            "SELECT CAST(?1 AS INTEGER)",
-            "SELECT CAST(?1 AS TEXT)",
-            "SELECT CAST(?1 AS BLOB) AS value",
-            "SELECT CAST(?1 AS INTEGER) AS value",
-        ];
+        let casts = ["SELECT CAST(?1 AS BLOB)", "SELECT CAST(?1 AS INTEGER)"];
         db.read::<_, StoreError>(|c| {
             for sql in casts {
                 c.prepare_cached(sql)

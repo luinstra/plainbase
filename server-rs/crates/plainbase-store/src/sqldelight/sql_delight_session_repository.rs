@@ -1,7 +1,8 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightSessionRepository.kt`.
 
 use super::sql_delight_transaction_runner::{
-    bytes, execute, instant, millis, optional_instant, read_one, required_text,
+    epoch_milliseconds, execute, instant, named_bytes, named_text, optional_stored_instant,
+    read_one,
 };
 use super::{AppDb, Bound};
 use plainbase_domain::repository::{SessionRepository, SessionRow, StoreError};
@@ -13,6 +14,13 @@ use time::OffsetDateTime;
 /// Raw hash/CSRF bytes and epoch milliseconds are mapped at the boundary, without custom domain column types.
 pub struct SqlDelightSessionRepository {
     db: Arc<AppDb>,
+}
+
+impl std::fmt::Debug for SqlDelightSessionRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlDelightSessionRepository")
+            .finish_non_exhaustive()
+    }
 }
 
 impl SqlDelightSessionRepository {
@@ -59,8 +67,8 @@ impl SessionRepository for Bound<'_> {
             "insert",
             named_params! {
                 ":tokenHash": row.token_hash, ":userId": row.user_id, ":csrfToken": row.csrf_token,
-                ":createdAt": millis(row.created_at), ":idleExpiresAt": millis(row.idle_expires_at),
-                ":absoluteExpiresAt": millis(row.absolute_expires_at), ":revokedAt": row.revoked_at.map(millis),
+                ":createdAt": epoch_milliseconds(row.created_at), ":idleExpiresAt": epoch_milliseconds(row.idle_expires_at),
+                ":absoluteExpiresAt": epoch_milliseconds(row.absolute_expires_at), ":revokedAt": row.revoked_at.map(epoch_milliseconds),
             },
         )?;
         Ok(())
@@ -73,13 +81,13 @@ impl SessionRepository for Bound<'_> {
             named_params! { ":tokenHash": hash },
             |r| {
                 Ok(SessionRow {
-                    token_hash: bytes(self.connection, r, "token_hash")?,
-                    user_id: required_text(self.connection, r, "user_id")?,
-                    csrf_token: bytes(self.connection, r, "csrf_token")?,
+                    token_hash: named_bytes(self.connection, r, "token_hash")?,
+                    user_id: named_text(self.connection, r, "user_id")?,
+                    csrf_token: named_bytes(self.connection, r, "csrf_token")?,
                     created_at: instant(self.connection, r, "created_at")?,
                     idle_expires_at: instant(self.connection, r, "idle_expires_at")?,
                     absolute_expires_at: instant(self.connection, r, "absolute_expires_at")?,
-                    revoked_at: optional_instant(self.connection, r, "revoked_at")?,
+                    revoked_at: optional_stored_instant(self.connection, r, "revoked_at")?,
                 })
             },
         )
@@ -106,7 +114,7 @@ impl SessionRepository for Bound<'_> {
             "Sessions",
             "touchIfActive",
             named_params! {
-                ":tokenHash": hash, ":now": millis(now), ":idleExpiresAt": millis(expires),
+                ":tokenHash": hash, ":now": epoch_milliseconds(now), ":idleExpiresAt": epoch_milliseconds(expires),
             },
         )? == 1)
     }
@@ -115,7 +123,7 @@ impl SessionRepository for Bound<'_> {
             self.connection,
             "Sessions",
             "revokeByTokenHash",
-            named_params! { ":tokenHash": hash, ":revokedAt": millis(at) },
+            named_params! { ":tokenHash": hash, ":revokedAt": epoch_milliseconds(at) },
         )?;
         Ok(())
     }
@@ -124,7 +132,7 @@ impl SessionRepository for Bound<'_> {
             self.connection,
             "Sessions",
             "revokeAllForUser",
-            named_params! { ":userId": user_id, ":revokedAt": millis(at) },
+            named_params! { ":userId": user_id, ":revokedAt": epoch_milliseconds(at) },
         )?;
         Ok(())
     }
@@ -133,7 +141,7 @@ impl SessionRepository for Bound<'_> {
             self.connection,
             "Sessions",
             "pruneDead",
-            named_params! { ":now": millis(now) },
+            named_params! { ":now": epoch_milliseconds(now) },
         )?;
         Ok(())
     }
@@ -141,7 +149,7 @@ impl SessionRepository for Bound<'_> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::sql_delight_transaction_runner::{sql_error, tests::memory_db};
+    use super::super::sql_delight_transaction_runner::{store_error, tests::memory_db};
     use super::*;
 
     const IDLE: Duration = Duration::from_secs(7 * 86400);
@@ -313,7 +321,7 @@ pub(crate) mod tests {
                 "UPDATE sessions SET csrf_token = 'csrf', user_id = CAST('u9' AS BLOB)",
                 [],
             )
-            .map_err(sql_error)?;
+            .map_err(store_error)?;
             Ok(())
         })
         .unwrap();

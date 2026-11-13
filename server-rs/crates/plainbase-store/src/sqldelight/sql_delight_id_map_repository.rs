@@ -19,8 +19,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Params, Row, named_params};
 
 use super::rows::{
-    required_long as read_long, store_error, xerial_required_bytes as read_bytes,
-    xerial_required_text as read_text,
+    epoch_milliseconds, required_long, store_error, xerial_required_bytes, xerial_required_text,
 };
 use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAdapter, query};
 
@@ -99,7 +98,7 @@ impl IdMapRepository for SqlDelightIdMapRepository {
 
     fn retired_unbound_ids(&self) -> Result<IndexSet<RootedPageId>, StoreError> {
         self.db.read(|c| {
-            // hazard 3: Kotlin toSet preserves the query's insertion order, including deduplication.
+            // Preserve query insertion order when deduplicating rooted IDs.
             Ok(select(c, "IdMap", "selectRetiredUnboundIds", [], |r| {
                 read_rooted_id(c, r)
             })?
@@ -139,10 +138,10 @@ impl IdMapRepository for SqlDelightIdMapRepository {
                 "selectClaimantsById",
                 named_params! {":id": PageIdColumnAdapter::encode(id)},
                 |r| {
-                    let kind = read_long(c, r, "kind")?;
+                    let kind = required_long(c, r, "kind")?;
                     let binding = read_binding(c, r)?;
                     let retired_at = if kind == RETIRED_CLAIMANT {
-                        Some(read_long(c, r, "retired_at")?)
+                        Some(required_long(c, r, "retired_at")?)
                     } else {
                         None
                     };
@@ -199,12 +198,10 @@ impl IdMapRepository for SqlDelightIdMapRepository {
             if let Some(displaced) = find_binding(c, path)?
                 && displaced.id != id
             {
-                // hazard 14: Kotlin epoch milliseconds floor fractional milliseconds, including before 1970.
-                let millis = self.clock.now().unix_timestamp_nanos().div_euclid(1_000_000);
                 execute(c, "IdMap", "retire", named_params! {
                     ":id": PageIdColumnAdapter::encode(displaced.id), ":root": path.root.value(),
                     ":path": path.path.value(), ":materialized": displaced.materialized,
-                    ":retiredAt": i64::try_from(millis).expect("instant epoch milliseconds fit in Long")
+                    ":retiredAt": epoch_milliseconds(self.clock.now())
                 })?;
             }
             if tombstone.is_some() {
@@ -224,20 +221,15 @@ impl IdMapRepository for SqlDelightIdMapRepository {
     }
 
     fn confirm_unchanged_bindings(&self, expected: &[IdBinding]) -> Result<bool, StoreError> {
-        let copied = expected.to_vec();
-        if !valid_confirmation_input(&copied) {
+        if !valid_confirmation_input(expected) {
             return Ok(false);
         }
-        let root = &copied[0].path.root;
-        let count = i64::try_from(copied.len()).expect("binding count fits in Long");
-        // hazard 3: associateBy is used only for map equality, so iteration order is unobservable.
-        let expected_by_path: HashMap<_, _> = copied
-            .iter()
-            .map(|b| (b.path.path.clone(), b.clone()))
-            .collect();
+        let root = &expected[0].path.root;
+        let count = i64::try_from(expected.len()).map_err(store_error)?;
+        let expected_by_path: HashMap<_, _> = expected.iter().map(|b| (&b.path.path, b)).collect();
         self.db.write(|c| {
             let epoch_row = one(select(c, "RootObservation", "selectConfirmationEpoch", named_params! {":root": root.value()}, |r| {
-                Ok((read_long(c, r, "binding_epoch")?, read_text(c, r, "binding_epoch_type")?))
+                Ok((required_long(c, r, "binding_epoch")?, xerial_required_text(c, r, "binding_epoch_type")?))
             })?)?;
             let Some((epoch, kind)) = epoch_row else { return Ok(false) };
             // Validate before reading/comparing the set: corruption must fail even if bindings mismatch.
@@ -252,10 +244,10 @@ impl IdMapRepository for SqlDelightIdMapRepository {
                 };
                 Ok((IdBinding { path: RootedPath { root: root.clone(), path }, id, materialized }, tombstone))
             })?;
-            if rows.len() != copied.len() || rows.iter().any(|(_, tombstone)| tombstone.is_some()) {
+            if rows.len() != expected.len() || rows.iter().any(|(_, tombstone)| tombstone.is_some()) {
                 return Ok(false);
             }
-            let actual_by_path: HashMap<_, _> = rows.into_iter().map(|(b, _)| (b.path.path.clone(), b)).collect();
+            let actual_by_path: HashMap<_, _> = rows.iter().map(|(b, _)| (&b.path.path, b)).collect();
             if actual_by_path != expected_by_path {
                 return Ok(false);
             }
@@ -426,22 +418,22 @@ fn execute(
 }
 
 fn read_root(c: &Connection, row: &Row<'_>) -> Result<RootName, StoreError> {
-    RootNameColumnAdapter::decode(&read_text(c, row, "root")?).map_err(store_error)
+    RootNameColumnAdapter::decode(&xerial_required_text(c, row, "root")?).map_err(store_error)
 }
 
 fn read_bool(c: &Connection, row: &Row<'_>, name: &str) -> Result<bool, StoreError> {
     // hazard 14: JdbcCursor.getBoolean calls xerial getInt, so nonzero means the low 32 bits, not Long.
-    Ok(read_long(c, row, name)? as i32 != 0)
+    Ok(required_long(c, row, name)? as i32 != 0)
 }
 
 fn read_path(c: &Connection, row: &Row<'_>) -> Result<TreePath, StoreError> {
     // hazard 4: canonical paths normalize through the adapter, never the raw collision filename.
-    TreePathColumnAdapter::decode(&read_text(c, row, "path")?).map_err(store_error)
+    TreePathColumnAdapter::decode(&xerial_required_text(c, row, "path")?).map_err(store_error)
 }
 
 fn read_id(c: &Connection, row: &Row<'_>, name: &str) -> Result<PageId, StoreError> {
     // hazard 9: decode accepts exactly Kotlin's 16-byte representation, including coerced TEXT.
-    PageIdColumnAdapter::decode(&read_bytes(c, row, name)?).map_err(store_error)
+    PageIdColumnAdapter::decode(&xerial_required_bytes(c, row, name)?).map_err(store_error)
 }
 
 fn read_rooted_id(c: &Connection, row: &Row<'_>) -> Result<RootedPageId, StoreError> {
@@ -468,7 +460,7 @@ fn read_retired(c: &Connection, row: &Row<'_>) -> Result<RetiredBinding, StoreEr
         id: binding.id,
         path: binding.path,
         materialized: binding.materialized,
-        retired_at: read_long(c, row, "retired_at")?,
+        retired_at: required_long(c, row, "retired_at")?,
     })
 }
 
@@ -531,14 +523,14 @@ impl<'a> IssueRow<'a> {
 }
 
 fn read_issue(c: &Connection, row: &Row<'_>) -> Result<IdentityIssue, StoreError> {
-    let kind = read_text(c, row, "kind")?;
+    let kind = xerial_required_text(c, row, "kind")?;
     let root = read_root(c, row)?;
     let path = read_path(c, row)?;
-    let _other_root = read_text(c, row, "other_root")?;
-    let other_path = read_text(c, row, "other_path")?;
+    let _other_root = xerial_required_text(c, row, "other_root")?;
+    let other_path = xerial_required_text(c, row, "other_path")?;
     let other_path = (!other_path.is_empty()).then_some(other_path);
     // Decode even for kinds that do not use page_id: Kotlin eagerly validates every nonempty value.
-    let bytes = read_bytes(c, row, "page_id")?;
+    let bytes = xerial_required_bytes(c, row, "page_id")?;
     let page_id = if bytes.is_empty() {
         None
     } else {
@@ -546,7 +538,7 @@ fn read_issue(c: &Connection, row: &Row<'_>) -> Result<IdentityIssue, StoreError
     };
     let message = match row.get_ref("message").map_err(store_error)? {
         ValueRef::Null => None,
-        _ => Some(read_text(c, row, "message")?),
+        _ => Some(xerial_required_text(c, row, "message")?),
     };
     let required = || StoreError::new("Required value was null.");
     // hazard 13: Kotlin's Kind.valueOf refusal names the enum's qualified JVM class, reproduced here verbatim;
@@ -1022,8 +1014,8 @@ mod tests {
                             named_params! {":root": "docs"},
                             |r| {
                                 Ok((
-                                    read_text(c, r, "binding_epoch_type")?,
-                                    read_long(c, r, "binding_epoch")?,
+                                    xerial_required_text(c, r, "binding_epoch_type")?,
+                                    required_long(c, r, "binding_epoch")?,
                                 ))
                             },
                         )?;
@@ -1543,25 +1535,25 @@ mod tests {
                     let mut rows = statement.query([]).map_err(store_error)?;
                     let row = rows.next().map_err(store_error)?.unwrap();
                     if fields[2] == "NULL" {
-                        assert!(read_bytes(c, row, "value").is_err());
-                        assert!(read_text(c, row, "value").is_err());
-                        assert!(read_long(c, row, "value").is_err());
+                        assert!(xerial_required_bytes(c, row, "value").is_err());
+                        assert!(xerial_required_text(c, row, "value").is_err());
+                        assert!(required_long(c, row, "value").is_err());
                         assert!(read_bool(c, row, "value").is_err());
                     } else {
                         assert_eq!(
-                            hex(&read_bytes(c, row, "value")?),
+                            hex(&xerial_required_bytes(c, row, "value")?),
                             fields[2],
                             "{} bytes",
                             fields[0]
                         );
                         assert_eq!(
-                            hex(read_text(c, row, "value")?.as_bytes()),
+                            hex(xerial_required_text(c, row, "value")?.as_bytes()),
                             fields[3],
                             "{} text",
                             fields[0]
                         );
                         assert_eq!(
-                            read_long(c, row, "value")?,
+                            required_long(c, row, "value")?,
                             fields[4].parse::<i64>().unwrap(),
                             "{} long",
                             fields[0]

@@ -12,10 +12,7 @@ use plainbase_domain::root::{
 use rusqlite::{Connection, named_params};
 use serde::{Deserialize, Serialize};
 
-use super::rows::{
-    column_long, store_error, store_error as decode_error, stored_bytes as bytes,
-    stored_text as text,
-};
+use super::rows::{column_long, store_error, stored_bytes, stored_text};
 use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAdapter, query};
 
 /// The durable binding latch shares the database with id_map and root_observation. Snapshotting what a
@@ -105,12 +102,13 @@ impl RootTopologyRepository for SqlDelightRootTopologyRepository {
                 let mut refs = IndexSet::new();
                 while let Some(row) = rows.next().map_err(store_error)? {
                     let stored_root =
-                        RootNameColumnAdapter::decode(&text(connection, row, "root")?)
-                            .map_err(decode_error)?;
-                    let path = TreePathColumnAdapter::decode(&text(connection, row, "path")?)
-                        .map_err(decode_error)?;
-                    let id = PageIdColumnAdapter::decode(&bytes(connection, row, "id")?)
-                        .map_err(decode_error)?;
+                        RootNameColumnAdapter::decode(&stored_text(connection, row, "root")?)
+                            .map_err(store_error)?;
+                    let path =
+                        TreePathColumnAdapter::decode(&stored_text(connection, row, "path")?)
+                            .map_err(store_error)?;
+                    let id = PageIdColumnAdapter::decode(&stored_bytes(connection, row, "id")?)
+                        .map_err(store_error)?;
                     if &stored_root == root {
                         refs.insert(BindingRef { path, id });
                     }
@@ -209,11 +207,11 @@ fn select_topology(
         return Ok(None);
     };
     Ok(Some(StoredTopology {
-        root: RootNameColumnAdapter::decode(&text(connection, row, "root")?)
-            .map_err(decode_error)?,
-        binding: text(connection, row, "binding")?,
-        status: text(connection, row, "status")?,
-        at_risk: text(connection, row, "at_risk")?,
+        root: RootNameColumnAdapter::decode(&stored_text(connection, row, "root")?)
+            .map_err(store_error)?,
+        binding: stored_text(connection, row, "binding")?,
+        status: stored_text(connection, row, "status")?,
+        at_risk: stored_text(connection, row, "at_risk")?,
     }))
 }
 
@@ -270,7 +268,7 @@ fn encode(refs: &IndexSet<BindingRef>) -> Result<String, StoreError> {
         version: AT_RISK_VERSION,
         bindings,
     })
-    .map_err(decode_error)
+    .map_err(store_error)
 }
 
 /// Corruption must never become an empty set: an empty latch is trivially satisfied and could trust
@@ -387,6 +385,31 @@ mod tests {
 
     fn binding() -> RootBinding {
         RootBinding::new("https://objects.example|handbook|")
+    }
+
+    #[test]
+    fn null_topology_columns_name_the_stored_column() {
+        for (sql, expected) in [
+            ("ALTER TABLE root_topology RENAME TO original_topology;
+                CREATE TABLE root_topology AS SELECT * FROM original_topology;
+                UPDATE root_topology SET binding = NULL",
+                "Invalid column type Null at index: 1, name: binding"),
+            ("ALTER TABLE id_map RENAME TO original_id_map;
+                CREATE TABLE id_map AS SELECT * FROM original_id_map;
+                INSERT INTO id_map(root, path, id, materialized) VALUES ('main', 'page.md', NULL, 0)",
+                "Invalid column type Null at index: 2, name: id"),
+            ("ALTER TABLE root_observation RENAME TO original_observation;
+                CREATE TABLE root_observation AS SELECT * FROM original_observation;
+                UPDATE root_observation SET observation_id = NULL",
+                "Invalid column type Null at index: 0, name: observation_id"),
+        ] {
+            let (_file, db, repo) = fixture();
+            repo.observe_binding(&RootName::PRIMARY, &binding()).unwrap();
+            execute(&db, sql);
+            let error = repo.observe_binding(&RootName::PRIMARY, &RootBinding::new("changed"))
+                .unwrap_err();
+            assert_eq!(error.to_string(), expected);
+        }
     }
 
     fn reference() -> BindingRef {

@@ -1,6 +1,5 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightDirtyPageRepository.kt`.
 
-use std::error::Error;
 use std::sync::Arc;
 
 use plainbase_domain::content::TreePath;
@@ -10,7 +9,7 @@ use plainbase_domain::root::{RootName, RootedPageId, RootedPath};
 use rusqlite::{Connection, Row, named_params};
 
 use super::sql_delight_transaction_runner::{
-    bytes, execute, read_all, read_one, required_text, sql_error,
+    execute, named_bytes, named_text, read_all, read_one, store_error,
 };
 use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAdapter, query};
 
@@ -84,7 +83,7 @@ impl DirtyPageRepository for SqlDelightDirtyPageRepository {
             // EXISTS always yields one INTEGER row, 0 or 1, so no storage-class coercion applies here.
             let exists: i64 = c
                 .prepare_cached(query("DirtyPage", "isDirty")?)
-                .map_err(sql_error)?
+                .map_err(store_error)?
                 .query_row(
                     named_params! {
                         ":root": RootNameColumnAdapter::encode(&path.root),
@@ -92,7 +91,7 @@ impl DirtyPageRepository for SqlDelightDirtyPageRepository {
                     },
                     |r| r.get(0),
                 )
-                .map_err(sql_error)?;
+                .map_err(store_error)?;
             Ok(exists != 0)
         })
     }
@@ -168,22 +167,16 @@ impl DirtyPageRow {
 fn read_dirty_row(c: &Connection, row: &Row<'_>) -> Result<DirtyPageRow, StoreError> {
     // hazard 9: the adapters keep Kotlin's exact 16-byte id, slug and path acceptance.
     // hazard 4: the path decodes through TreePath's NFC normalization.
-    let page_id = PageIdColumnAdapter::decode(&bytes(c, row, "id")?).map_err(decode_error)?;
-    let root =
-        RootNameColumnAdapter::decode(&required_text(c, row, "root")?).map_err(decode_error)?;
-    let path =
-        TreePathColumnAdapter::decode(&required_text(c, row, "path")?).map_err(decode_error)?;
+    let page_id = PageIdColumnAdapter::decode(&named_bytes(c, row, "id")?).map_err(store_error)?;
+    let root = RootNameColumnAdapter::decode(&named_text(c, row, "root")?).map_err(store_error)?;
+    let path = TreePathColumnAdapter::decode(&named_text(c, row, "path")?).map_err(store_error)?;
     Ok(DirtyPageRow {
         page_id,
         root,
         path,
-        expected_hash: required_text(c, row, "expected_hash")?,
-        stage: required_text(c, row, "stage")?,
+        expected_hash: named_text(c, row, "expected_hash")?,
+        stage: named_text(c, row, "stage")?,
     })
-}
-
-fn decode_error(failure: impl Error + Send + Sync + 'static) -> StoreError {
-    StoreError::caused_by(failure.to_string(), failure)
 }
 
 #[cfg(test)]
@@ -211,7 +204,7 @@ mod tests {
 
     fn sql(repo: &SqlDelightDirtyPageRepository, sql: &str) {
         repo.db
-            .read::<_, StoreError>(|c| c.execute_batch(sql).map_err(sql_error))
+            .read::<_, StoreError>(|c| c.execute_batch(sql).map_err(store_error))
             .unwrap();
     }
 

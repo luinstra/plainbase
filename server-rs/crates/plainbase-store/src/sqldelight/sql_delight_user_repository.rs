@@ -1,7 +1,7 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightUserRepository.kt`.
 
 use super::sql_delight_transaction_runner::{
-    execute, instant, long, millis, read_all, read_one, required_text, text,
+    epoch_milliseconds, execute, instant, long, named_text, read_all, read_one, xerial_text,
 };
 use super::{AppDb, Bound};
 use plainbase_domain::repository::{
@@ -14,6 +14,13 @@ use time::OffsetDateTime;
 /// Primitive SQL columns keep Boolean and Instant mapping at the boundary, leaving domain rows independent of SQL.
 pub struct SqlDelightUserRepository {
     db: Arc<AppDb>,
+}
+
+impl std::fmt::Debug for SqlDelightUserRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlDelightUserRepository")
+            .finish_non_exhaustive()
+    }
 }
 
 impl SqlDelightUserRepository {
@@ -70,18 +77,20 @@ impl UserRepository for Bound<'_> {
             named_params! {
                 ":id": row.id, ":username": row.username, ":passwordHash": row.password_hash,
                 ":displayName": row.display_name, ":disabled": i64::from(row.disabled),
-                ":createdAt": millis(row.created_at), ":updatedAt": millis(row.updated_at),
+                ":createdAt": epoch_milliseconds(row.created_at), ":updatedAt": epoch_milliseconds(row.updated_at),
             },
         );
-        // hazard 11: Kotlin throws; SetupService.kt:88 and GuardedAdminFacade.kt:76 map only this constraint
-        // to UsernameExists after rollback, so racing duplicate creates answer 409. An id PK failure stays a 500.
+        // Only a UNIQUE failure on users.username is a taken name. An accepted database may carry other unique
+        // indexes (a partial one, for example), and those stay store errors, as do primary-key failures.
         match result {
             Err(error)
                 if std::error::Error::source(&error)
                     .and_then(|e| e.downcast_ref::<rusqlite::Error>())
                     .is_some_and(|e| {
                         matches!(e, rusqlite::Error::SqliteFailure(code, Some(message))
-                    if code.extended_code == 2067 && message.contains("users.username"))
+                    if code.code == rusqlite::ErrorCode::ConstraintViolation
+                        && code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                        && message.contains("users.username"))
                     }) =>
             {
                 Err(UserInsertError::DuplicateUsername {
@@ -118,7 +127,7 @@ impl UserRepository for Bound<'_> {
             "Users",
             "displayNameById",
             named_params! { ":id": id },
-            |r| text(self.connection, r, "display_name"),
+            |r| xerial_text(self.connection, r, "display_name"),
         )?
         .flatten())
     }
@@ -132,7 +141,7 @@ impl UserRepository for Bound<'_> {
             self.connection,
             "Users",
             "setPasswordHash",
-            named_params! { ":id": id, ":passwordHash": hash, ":updatedAt": millis(at) },
+            named_params! { ":id": id, ":passwordHash": hash, ":updatedAt": epoch_milliseconds(at) },
         )?;
         Ok(())
     }
@@ -141,16 +150,16 @@ impl UserRepository for Bound<'_> {
             self.connection,
             "Users",
             "setDisabled",
-            named_params! { ":id": id, ":disabled": i64::from(disabled), ":updatedAt": millis(at) },
+            named_params! { ":id": id, ":disabled": i64::from(disabled), ":updatedAt": epoch_milliseconds(at) },
         )?;
         Ok(())
     }
     fn all(&self) -> Result<Vec<UserMeta>, StoreError> {
         read_all(self.connection, "Users", "selectAllMeta", [], |r| {
             Ok(UserMeta {
-                id: required_text(self.connection, r, "id")?,
-                username: required_text(self.connection, r, "username")?,
-                display_name: text(self.connection, r, "display_name")?,
+                id: named_text(self.connection, r, "id")?,
+                username: named_text(self.connection, r, "username")?,
+                display_name: xerial_text(self.connection, r, "display_name")?,
                 disabled: long(self.connection, r, "disabled")? != 0,
                 created_at: instant(self.connection, r, "created_at")?,
                 updated_at: instant(self.connection, r, "updated_at")?,
@@ -170,10 +179,10 @@ impl UserRepository for Bound<'_> {
 impl Bound<'_> {
     fn user_row(&self, r: &rusqlite::Row<'_>) -> Result<UserRow, StoreError> {
         Ok(UserRow {
-            id: required_text(self.connection, r, "id")?,
-            username: required_text(self.connection, r, "username")?,
-            password_hash: required_text(self.connection, r, "password_hash")?,
-            display_name: text(self.connection, r, "display_name")?,
+            id: named_text(self.connection, r, "id")?,
+            username: named_text(self.connection, r, "username")?,
+            password_hash: named_text(self.connection, r, "password_hash")?,
+            display_name: xerial_text(self.connection, r, "display_name")?,
             disabled: long(self.connection, r, "disabled")? != 0,
             created_at: instant(self.connection, r, "created_at")?,
             updated_at: instant(self.connection, r, "updated_at")?,
@@ -183,7 +192,7 @@ impl Bound<'_> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::sql_delight_transaction_runner::sql_error;
+    use super::super::sql_delight_transaction_runner::store_error;
     use super::super::sql_delight_transaction_runner::tests::memory_db;
     use super::*;
 
@@ -217,6 +226,26 @@ pub(crate) mod tests {
         repo.insert(row("u1", "alice")).unwrap();
         repo.insert(row("u2", "bob")).unwrap();
         assert_eq!(repo.find_by_username("bob").unwrap().unwrap().id, "u2");
+    }
+
+    #[test]
+    fn a_unique_violation_on_another_column_is_a_store_error_not_a_duplicate_username() {
+        let db = memory_db();
+        db.read::<_, StoreError>(|c| {
+            c.execute_batch("CREATE UNIQUE INDEX fixture ON users(display_name) WHERE disabled = 0")
+                .map_err(|e| StoreError::new(e.to_string()))
+        })
+        .unwrap();
+        let repo = SqlDelightUserRepository::new(db);
+        let mut first = row("u1", "alice");
+        first.display_name = Some("X".into());
+        repo.insert(first).unwrap();
+        let mut second = row("u2", "bob");
+        second.display_name = Some("X".into());
+        assert!(matches!(
+            repo.insert(second),
+            Err(UserInsertError::Store(_))
+        ));
     }
 
     #[test]
@@ -280,15 +309,15 @@ pub(crate) mod tests {
         let repo = SqlDelightUserRepository::new(Arc::clone(&db));
         repo.insert(row("u1", "alice")).unwrap();
         db.read::<_, StoreError>(|c| {
-            c.execute("UPDATE users SET password_hash = CAST('hash' AS BLOB), display_name = CAST('Alice' AS BLOB), disabled = CAST('2tail' AS BLOB), created_at = CAST('-1' AS BLOB), updated_at = CAST('bogus' AS BLOB)", []).map_err(sql_error)?;
+            c.execute("UPDATE users SET password_hash = CAST('hash' AS BLOB), display_name = CAST('Alice' AS BLOB), disabled = CAST('2tail' AS BLOB), created_at = CAST('-1' AS BLOB), updated_at = CAST('bogus' AS BLOB)", []).map_err(store_error)?;
             Ok(())
         }).unwrap();
         let found = repo.find_by_id("u1").unwrap().unwrap();
         assert_eq!(found, repo.find_by_username("alice").unwrap().unwrap());
         assert_eq!(found.password_hash, "hash");
         assert!(found.disabled);
-        assert_eq!(millis(found.created_at), -1);
-        assert_eq!(millis(found.updated_at), 0);
+        assert_eq!(epoch_milliseconds(found.created_at), -1);
+        assert_eq!(epoch_milliseconds(found.updated_at), 0);
         assert_eq!(
             repo.display_name_by_id("u1").unwrap().as_deref(),
             Some("Alice")

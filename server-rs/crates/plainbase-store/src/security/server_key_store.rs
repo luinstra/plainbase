@@ -3,8 +3,9 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use plainbase_domain::repository::StoreError;
 use rusqlite::named_params;
+use zeroize::Zeroizing;
 
-use crate::sqldelight::{AppDb, query, sqlite_store_error, xerial_required_text};
+use crate::sqldelight::{AppDb, query, store_error, xerial_required_text};
 
 const PROXY_CSRF_HMAC_KEY: &str = "proxy_csrf_hmac_key";
 const KEY_BYTES: usize = 32;
@@ -13,53 +14,51 @@ const KEY_BYTES: usize = 32;
 /// without operator configuration. A single key does not warrant a domain port. Key material is never logged.
 ///
 /// MUST be called inside the DataDirLock region so two processes cannot race a double generation.
-// hazard 12: the caller's single-instance boot lock, rather than an in-process lock, serializes generation.
 pub fn load_or_create_proxy_csrf_key(db: &AppDb) -> Result<Vec<u8>, StoreError> {
     load_or_create_proxy_csrf_key_with_random(db, |key| {
         getrandom::fill(key).map_err(|error| StoreError::caused_by(error.to_string(), error))
     })
 }
 
-/// Explicit random source corresponding to Kotlin's injectable SecureRandom argument.
-// hazard 11: Kotlin throws read/random/upsert failures; RestModule.kt:188 passes construction to
-// ServerResourceOwner.construct, whose catch at ServerResourceOwner.kt:83 cleans up and rethrows boot failure.
+/// Loads or generates a key using the supplied random source, propagating storage and random failures.
 pub fn load_or_create_proxy_csrf_key_with_random(
     db: &AppDb,
     random: impl FnOnce(&mut [u8]) -> Result<(), StoreError>,
 ) -> Result<Vec<u8>, StoreError> {
     let stored = db.read(|c| {
         let mut statement = c
-            .prepare(query("AppMeta", "selectByKey")?)
-            .map_err(sqlite_store_error)?;
+            .prepare_cached(query("AppMeta", "selectByKey")?)
+            .map_err(store_error)?;
         let mut rows = statement
             .query(named_params! {":key": PROXY_CSRF_HMAC_KEY})
-            .map_err(sqlite_store_error)?;
+            .map_err(store_error)?;
         rows.next()
-            .map_err(sqlite_store_error)?
+            .map_err(store_error)?
             .map(|row| xerial_required_text(c, row, "value"))
             .transpose()
     })?;
     if let Some(stored) = stored {
-        // hazard 9: Kotlin ABSENT rejects padding, foreign alphabet characters and nonzero trailing pad bits.
-        // hazard 11: only decode failure is swallowed by Kotlin runCatching, never a database/random failure.
-        if let Ok(key) = URL_SAFE_NO_PAD.decode(stored)
+        let stored = Zeroizing::new(stored);
+        if let Ok(key) = URL_SAFE_NO_PAD
+            .decode(stored.as_bytes())
+            .map(Zeroizing::new)
             && key.len() == KEY_BYTES
         {
-            return Ok(key);
+            return Ok(key.to_vec());
         }
         // Manual edits or corruption must fail forward to a usable key when decoding or length is invalid.
     }
-    let mut key = vec![0; KEY_BYTES];
+    let mut key = Zeroizing::new(vec![0; KEY_BYTES]);
     random(&mut key)?;
+    let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(&key));
     db.read(|c| {
-        c.execute(
-            query("AppMeta", "upsert")?,
-            named_params! {":key": PROXY_CSRF_HMAC_KEY, ":value": URL_SAFE_NO_PAD.encode(&key)},
-        )
-        .map_err(sqlite_store_error)?;
+        c.prepare_cached(query("AppMeta", "upsert")?)
+            .map_err(store_error)?
+            .execute(named_params! {":key": PROXY_CSRF_HMAC_KEY, ":value": encoded.as_str()})
+            .map_err(store_error)?;
         Ok::<_, StoreError>(())
     })?;
-    Ok(key)
+    Ok(key.to_vec())
 }
 
 #[cfg(test)]
@@ -79,7 +78,7 @@ mod tests {
                 [PROXY_CSRF_HMAC_KEY],
                 |row| row.get(0),
             )
-            .map_err(sqlite_store_error)
+            .map_err(store_error)
         })
         .unwrap()
     }
@@ -90,7 +89,27 @@ mod tests {
                 query("AppMeta", "upsert")?,
                 named_params! {":key": PROXY_CSRF_HMAC_KEY, ":value": value},
             )
-            .map_err(sqlite_store_error)?;
+            .map_err(store_error)?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn key_load_and_generation_reuse_app_meta_statements() {
+        let db = test_db();
+        let key = load_or_create_proxy_csrf_key(&db).unwrap();
+        assert_eq!(load_or_create_proxy_csrf_key(&db).unwrap(), key);
+        db.read::<_, StoreError>(|c| {
+            for (label, runs) in [("selectByKey", 2), ("upsert", 1)] {
+                assert_eq!(
+                    c.prepare_cached(query("AppMeta", label)?)
+                        .unwrap()
+                        .get_status(rusqlite::StatementStatus::Run),
+                    runs,
+                    "cached AppMeta.{label}"
+                );
+            }
             Ok(())
         })
         .unwrap();
@@ -185,7 +204,7 @@ mod tests {
                 query("AppMeta", "upsert")?,
                 named_params! {":key": PROXY_CSRF_HMAC_KEY, ":value": encoded.as_bytes()},
             )
-            .map_err(sqlite_store_error)?;
+            .map_err(store_error)?;
             Ok(())
         })
         .unwrap();
@@ -236,7 +255,7 @@ mod tests {
         assert_eq!(error.to_string(), "random failed");
         db.read::<_, StoreError>(|c| c.execute_batch(
             "CREATE TRIGGER refuse_key BEFORE INSERT ON app_meta BEGIN SELECT RAISE(ABORT, 'write failed'); END;"
-        ).map_err(sqlite_store_error)).unwrap();
+        ).map_err(store_error)).unwrap();
         let error = load_or_create_proxy_csrf_key_with_random(&db, |_| Ok(())).unwrap_err();
         assert_eq!(error.to_string(), "write failed");
     }
