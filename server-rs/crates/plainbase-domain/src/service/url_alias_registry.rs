@@ -1,11 +1,9 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/service/UrlAliasRegistry.kt`.
 
-// hazard 12: Kotlin's `@file:OptIn(ExperimentalAtomicApi::class)` and its atomics imports exist only for
-// `AtomicReference`; the std lock and `Arc` below take its place (see `UrlAliasRegistry::aliases`).
-// hazard 13: that `::class` is a compile-time opt-in argument, not runtime reflection; nothing reads a class name.
-use std::mem;
-use std::sync::{Arc, PoisonError, RwLock};
+// hazard 13: Kotlin's `ExperimentalAtomicApi::class` is a compile-time opt-in, not runtime reflection.
+use std::sync::Arc;
 
+use arc_swap::ArcSwap;
 use indexmap::IndexMap;
 
 use crate::repository::{StoreError, UrlAlias, UrlAliasRepository};
@@ -20,15 +18,14 @@ use crate::root::{RootedPageId, RootedPath};
 /// path re-points it (one row per rooted path).
 ///
 /// The view is an immutable map swapped whole (copy-on-write): a reader always sees a complete map. Kotlin swaps it
-/// through an `AtomicReference`, with no locks and no `@Volatile`; here a lock guards the `Arc`, held only to clone it
-/// or to swap it, never across the repository call or the map copy. Loading happens once at construction: the
-/// registry is app state in DATA_DIR, NOT rebuildable from the tree alone (a documented exception); rebuilds only
+/// through an `AtomicReference`, with no locks and no `@Volatile`; `ArcSwap` keeps readers lock-free.
+/// Loading happens once at construction: the registry is app state in DATA_DIR, NOT rebuildable from the tree alone
+/// (a documented exception); rebuilds only
 /// append through [`register`](Self::register) and [`drop_shadowed`](Self::drop_shadowed).
 pub struct UrlAliasRegistry {
     repository: Arc<dyn UrlAliasRepository>,
     // hazard 12: Kotlin `AtomicReference<Map>` with a plain `load` and a plain `store`: a reader sees a whole map and
-    // every store that completed before its load. The lock gives the same visibility (release on unlock, acquire on
-    // lock) and guards only the `Arc` pointer, so a reader waits at most for a pointer clone or swap. A write is a
+    // every store that completed before its load. `ArcSwap` preserves this visibility. A write is a
     // separate load and store, never a compare-and-set, as in Kotlin, so two concurrent writers can lose one's update
     // in memory (the repository keeps both). The only production writer is IndexBuilder's alias pass
     // (IndexBuilder.kt:722, :757, :786), which runs inside the `@Synchronized` `rebuild` and `rebuildAfterCreate`
@@ -37,7 +34,7 @@ pub struct UrlAliasRegistry {
     // so two calls with no write between them share one allocation, as Kotlin returns one map object.
     // hazard 3: Kotlin's `associate`, `Map + pair` and `Map - key` each build a `LinkedHashMap`, and `all` hands the
     // map to callers, so this is an `IndexMap`. Its equality ignores order, as Kotlin's `Map` equality does.
-    aliases: RwLock<Arc<IndexMap<RootedPath, RootedPageId>>>,
+    aliases: ArcSwap<IndexMap<RootedPath, RootedPageId>>,
 }
 
 impl UrlAliasRegistry {
@@ -55,7 +52,7 @@ impl UrlAliasRegistry {
             .collect();
         Ok(UrlAliasRegistry {
             repository,
-            aliases: RwLock::new(Arc::new(aliases)),
+            aliases: ArcSwap::from_pointee(aliases),
         })
     }
 
@@ -109,21 +106,12 @@ impl UrlAliasRegistry {
         Ok(Some(dropped))
     }
 
-    // Nothing under the lock can panic (an `Arc` clone or a pointer swap), so a poisoned lock still holds a whole map
-    // and is used as is.
     fn load(&self) -> Arc<IndexMap<RootedPath, RootedPageId>> {
-        Arc::clone(&self.aliases.read().unwrap_or_else(PoisonError::into_inner))
+        self.aliases.load_full()
     }
 
     fn store(&self, next: IndexMap<RootedPath, RootedPageId>) {
-        let next = Arc::new(next);
-        let replaced = mem::replace(
-            &mut *self.aliases.write().unwrap_or_else(PoisonError::into_inner),
-            next,
-        );
-        // The write guard was released at the end of the statement above, so freeing the old map never holds a
-        // reader up.
-        drop(replaced);
+        self.aliases.store(Arc::new(next));
     }
 }
 
@@ -230,6 +218,40 @@ mod tests {
 
     fn keys(registry: &UrlAliasRegistry) -> Vec<RootedPath> {
         registry.all().keys().cloned().collect()
+    }
+
+    #[test]
+    fn concurrent_publication_reads_only_complete_published_values() {
+        let registry = UrlAliasRegistry::new(FakeAliases::with(Vec::new())).unwrap();
+        let snapshots: Vec<_> = (0..8)
+            .map(|i| {
+                IndexMap::from([
+                    (rooted(&format!("a{i}")), page(X)),
+                    (rooted(&format!("b{i}")), page(Y)),
+                ])
+            })
+            .collect();
+        registry.store(snapshots[0].clone());
+        let start = std::sync::Barrier::new(snapshots.len());
+        std::thread::scope(|scope| {
+            for next in &snapshots {
+                let (registry, snapshots, start) = (&registry, &snapshots, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    for _ in 0..128 {
+                        registry.store(next.clone());
+                        let read = registry.all();
+                        assert!(snapshots.iter().any(|value| value == read.as_ref()));
+                        assert_eq!(read.len(), 2);
+                    }
+                });
+            }
+        });
+        assert!(
+            snapshots
+                .iter()
+                .any(|value| value == registry.all().as_ref())
+        );
     }
 
     #[test]

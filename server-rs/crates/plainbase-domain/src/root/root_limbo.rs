@@ -1,7 +1,8 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/root/RootLimbo.kt`.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
+use arc_swap::ArcSwap;
 use indexmap::{IndexMap, IndexSet};
 
 use crate::page::PageId;
@@ -19,27 +20,24 @@ use crate::root::{BindingRef, RootName};
 /// lands in `witnessed`, it drops out of the next derivation, and no code runs.
 ///
 /// Same immutable-snapshot publication as `RootConvergence` / `RootAvailability` (Kotlin: an `AtomicReference`, no
-/// `@Volatile`, no j.u.c; here a lock around an `Arc`). It is a WHOLE-VALUE swap rather than a CAS loop because limbo
+/// `@Volatile`, no j.u.c; here an `ArcSwap`). It is a WHOLE-VALUE swap rather than a CAS loop because limbo
 /// is re-derived wholesale by the serialized rebuild - there is one writer and nothing to merge, so a compare-and-set
-/// would be ceremony around a fact that is already atomic. Readers hold the lock only to clone the `Arc`, never while
-/// they read the set, and always see a complete, internally consistent set.
+/// would be ceremony around a fact that is already atomic. Readers stay lock-free and always see a complete,
+/// internally consistent set.
 #[derive(Debug, Default)]
 pub struct RootLimbo {
     // hazard 12: Kotlin publishes through an `AtomicReference` with plain `load` and `store`, so its readers never
-    // block. No `arc-swap` crate is available, so a `Mutex` guards the `Arc`: readers clone it under the lock, and
-    // `publish` builds the new map before locking, then swaps it in, freeing the old map under the lock when no reader
-    // still holds it. The lock orders a `publish` before any read that starts after it returns, as the atomic store
-    // and load do. Kotlin's `@file:OptIn(ExperimentalAtomicApi::class)` exists only for that API.
+    // block. `ArcSwap` publishes the whole map with the same load/store ordering.
     // hazard 13: nothing compares snapshots by identity, in Kotlin or here.
     // hazard 3: Kotlin `Map` and `Set` keep insertion order and `current` hands the map to callers, so both are
     // Index collections. Their equality ignores order, as Kotlin's does.
-    holder: Mutex<Arc<IndexMap<RootName, IndexSet<BindingRef>>>>,
+    holder: ArcSwap<IndexMap<RootName, IndexSet<BindingRef>>>,
 }
 
 impl RootLimbo {
     /// The current limbo set per root - a complete, consistent snapshot (empty when every row was accounted for).
     pub fn current(&self) -> Arc<IndexMap<RootName, IndexSet<BindingRef>>> {
-        Arc::clone(&self.lock())
+        self.holder.load_full()
     }
 
     /// Whether `root`'s `id` is in limbo: the durable row is there, the page is not, and nothing proved it gone.
@@ -62,13 +60,7 @@ impl RootLimbo {
             .filter(|(_, refs)| !refs.is_empty())
             .map(|(root, refs)| (root.clone(), refs.clone()))
             .collect();
-        *self.lock() = Arc::new(published);
-    }
-
-    // Nothing that runs under the lock can panic (an `Arc` clone or an assignment), so a poisoned lock still holds a
-    // whole snapshot and is used as is.
-    fn lock(&self) -> MutexGuard<'_, Arc<IndexMap<RootName, IndexSet<BindingRef>>>> {
-        self.holder.lock().unwrap_or_else(PoisonError::into_inner)
+        self.holder.store(Arc::new(published));
     }
 }
 
@@ -86,6 +78,44 @@ mod tests {
 
     const X: &str = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
     const Y: &str = "0197b555-1111-7222-8333-444455556666";
+
+    #[test]
+    fn concurrent_publication_reads_only_complete_published_values() {
+        let limbo = RootLimbo::default();
+        let snapshots: Vec<_> = (0..8)
+            .map(|i| {
+                IndexMap::from([(
+                    RootName::PRIMARY,
+                    IndexSet::from([
+                        binding(&format!("a{i}.md"), X),
+                        binding(&format!("b{i}.md"), Y),
+                    ]),
+                )])
+            })
+            .collect();
+        limbo.publish(&snapshots[0]);
+        let start = std::sync::Barrier::new(snapshots.len());
+        std::thread::scope(|scope| {
+            for next in &snapshots {
+                let (limbo, snapshots, start) = (&limbo, &snapshots, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    for _ in 0..128 {
+                        limbo.publish(next);
+                        let read = limbo.current();
+                        assert!(snapshots.iter().any(|value| value == read.as_ref()));
+                        assert_eq!(read.len(), 1);
+                        assert_eq!(read[&RootName::PRIMARY].len(), 2);
+                    }
+                });
+            }
+        });
+        assert!(
+            snapshots
+                .iter()
+                .any(|value| value == limbo.current().as_ref())
+        );
+    }
 
     #[test]
     fn publish_drops_empty_roots_and_readers_see_the_published_set() {

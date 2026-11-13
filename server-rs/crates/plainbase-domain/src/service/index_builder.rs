@@ -3,15 +3,13 @@
 //! The absence pass (Kotlin's nested `AbsencePass`) lives in the child module `absence_pass`, so its capability type
 //! can keep a constructor no other module reaches.
 
-// hazard 12: Kotlin's `@file:OptIn(ExperimentalAtomicApi::class)` and its atomics imports (IndexBuilder.kt:1, :50-51)
-// exist only for the `AtomicReference` holder; the std `RwLock` around an `Arc` below takes its place.
-// hazard 13: that `::class` (:1) is a compile-time opt-in argument, not runtime reflection; nothing reads a class name.
+// hazard 13: Kotlin's `ExperimentalAtomicApi::class` (:1) is a compile-time opt-in, not runtime reflection.
 use std::collections::HashSet;
 use std::error::Error;
-use std::mem;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use arc_swap::ArcSwap;
 use indexmap::{IndexMap, IndexSet};
 
 use super::rebuild_scheduler::{panic_message, source_chain};
@@ -150,11 +148,10 @@ pub struct IndexBuilderPorts {
 /// checkpoint seeds the first rebuild for aliases after downtime. Listeners run after publication: a failure or a panic
 /// is contained and logged, and no rollback is promised for earlier durable effects.
 ///
-/// Two locks. The monitor serializes the full pass, the search generation swap and the targeted reindex, as Kotlin's
-/// `@Synchronized` does, and guards the pass's own mutable sets. The holder guards only the published `Arc`: it is held
-/// for a clone or a swap, never across a listener, so a listener (or a reader holding its own lock, as the anchor
-/// precompute's `root_synced` does) may read [`current`](Self::current) while a pass holds the monitor. Nothing that
-/// runs under the monitor takes it again, and nothing takes the monitor while holding the holder.
+/// The monitor serializes the full pass, the search generation swap and the targeted reindex, as Kotlin's
+/// `@Synchronized` does, and guards the pass's own mutable sets. The `ArcSwap` holder lets a listener (or a reader
+/// holding its own lock, as the anchor precompute's `root_synced` does) read [`current`](Self::current) while a pass
+/// holds the monitor. Nothing that runs under the monitor takes it again.
 pub struct IndexBuilder {
     // Enforce one deterministic source and section order. Rank does not choose an id across roots (ADR-0012).
     sources: Vec<IndexBuilderSource>,
@@ -194,11 +191,9 @@ pub struct IndexBuilder {
     // Kotlin monitor is released by a throw; the two sets it guards stay as the pass left them, as Kotlin's do.
     monitor: Mutex<PassState>,
     /// The atomically published snapshot; authority evidence remains pass-local.
-    // hazard 12: Kotlin's `AtomicReference<PageIndex>` (IndexBuilder.kt:150) with plain `load` and `store`. The lock
-    // guards only the `Arc` pointer: a reader holds it for a clone, a writer for a swap, and the write guard is dropped
-    // before any listener runs, so a listener (or a thread holding its own lock while it reads `current`) never waits
-    // on a pass.
-    holder: RwLock<Arc<PageIndex>>,
+    // hazard 12: Kotlin's `AtomicReference<PageIndex>` (IndexBuilder.kt:150) with plain `load` and `store`.
+    // `ArcSwap` keeps reads independent of the pass monitor; publication completes before listeners run.
+    holder: ArcSwap<PageIndex>,
 }
 
 /// The mutable sets Kotlin keeps as fields and touches only inside its `@Synchronized` methods.
@@ -321,15 +316,13 @@ impl IndexBuilder {
                 corpus_seen: HashSet::new(),
                 hidden_git_warnings: HashSet::new(),
             }),
-            holder: RwLock::new(PageIndex::empty()),
+            holder: ArcSwap::from(PageIndex::empty()),
         })
     }
 
     /// The published snapshot, initially `PageIndex::empty()`. Never waits on a pass.
     pub fn current(&self) -> Arc<PageIndex> {
-        // Nothing under the lock can panic (an `Arc` clone or a pointer swap), so a poisoned lock still holds a whole
-        // snapshot.
-        Arc::clone(&self.holder.read().unwrap_or_else(PoisonError::into_inner))
+        self.holder.load_full()
     }
 
     /// Runs the serialized full pass and atomically publishes the new snapshot.
@@ -994,14 +987,9 @@ impl IndexBuilder {
         }
     }
 
-    /// Kotlin's `holder.store(snapshot)`. The write guard is a temporary of the one statement, so it is released before
-    /// the caller notifies a listener, and the replaced snapshot is freed after it.
+    /// Kotlin's `holder.store(snapshot)`: publication completes before the caller notifies a listener.
     fn publish(&self, snapshot: Arc<PageIndex>) {
-        let replaced = mem::replace(
-            &mut *self.holder.write().unwrap_or_else(PoisonError::into_inner),
-            snapshot,
-        );
-        drop(replaced);
+        self.holder.store(snapshot);
     }
 
     fn monitor(&self) -> MutexGuard<'_, PassState> {
@@ -2535,8 +2523,54 @@ mod tests {
         )
     }
 
-    /// Runs `body` on its own thread and fails, rather than hangs, when it does not finish: a listener called under the
-    /// holder's write guard would deadlock reading `current`.
+    #[test]
+    fn concurrent_publication_reads_only_complete_published_values() {
+        let world = World::new(&[docs()]);
+        let builder = world.builder(vec![two_pages(&world)]);
+        let base = builder.rebuild().unwrap();
+        let snapshots: Vec<_> = (0..8)
+            .map(|i| {
+                let mut sections = base.sections().to_vec();
+                sections[0].assets.insert(path(&format!("asset{i}.png")));
+                Arc::new(PageIndex::new(sections).unwrap())
+            })
+            .collect();
+        builder.publish(snapshots[0].clone());
+        let start = std::sync::Barrier::new(snapshots.len());
+        std::thread::scope(|scope| {
+            for next in &snapshots {
+                let (builder, snapshots, start) = (&builder, &snapshots, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    for _ in 0..128 {
+                        builder.publish(next.clone());
+                        let read = builder.current();
+                        assert!(snapshots.iter().any(|value| Arc::ptr_eq(value, &read)));
+                        assert_eq!(read.sections().len(), 1);
+                        assert_eq!(read.sections()[0].assets.len(), 1);
+                        assert_eq!(read.pages().len(), 2);
+                        for page in read.pages() {
+                            assert!(Arc::ptr_eq(&read.by_rooted_id()[&page.rooted()], page));
+                            assert!(Arc::ptr_eq(
+                                &read.by_path()[&RootedPath {
+                                    root: page.root.clone(),
+                                    path: page.path.clone()
+                                }],
+                                page
+                            ));
+                        }
+                    }
+                });
+            }
+        });
+        assert!(
+            snapshots
+                .iter()
+                .any(|value| Arc::ptr_eq(value, &builder.current()))
+        );
+    }
+
+    /// Runs `body` on its own thread and fails, rather than hangs, when it does not finish.
     fn within_a_second<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
         let (done, finished) = mpsc::channel();
         std::thread::spawn(move || {
@@ -2548,8 +2582,7 @@ mod tests {
     }
 
     // Not in the Kotlin suite; IndexBuilderListenerTest's first test, over fakes. IndexBuilder.kt:249-250: a listener
-    // runs after the store, so `current` answers the snapshot it was handed, and the holder's lock is free while it
-    // runs. Each pass hands over its own snapshot.
+    // runs after the store, so `current` answers the snapshot it was handed. Each pass hands over its own snapshot.
     #[test]
     fn a_listener_reads_current_while_it_runs_and_sees_the_snapshot_it_was_handed() {
         let world = World::new(&[docs()]);

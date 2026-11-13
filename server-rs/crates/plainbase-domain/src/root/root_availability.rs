@@ -1,10 +1,9 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/root/RootAvailability.kt`.
 
-// hazard 12: Kotlin's `@file:OptIn(ExperimentalAtomicApi::class)` and its atomics imports exist only for
-// `AtomicReference`; the std lock and `Arc` below take its place (see `RootAvailability::holder`).
 use std::fmt;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 
+use arc_swap::ArcSwap;
 use indexmap::IndexMap;
 use time::OffsetDateTime;
 
@@ -118,10 +117,7 @@ impl Snapshot {
 /// immutable published [`Snapshot`] behind a compare-and-set reference (the `IndexBuilder` house pattern), so every
 /// reader observes a complete, consistent map, old or new, never torn.
 ///
-/// Kotlin publishes through a lock-free `AtomicReference` (never `@Volatile`, never j.u.c). Rust std has no atomic
-/// `Arc`, so the reference sits behind an `RwLock` held only to clone the `Arc` or to compare-and-swap it: never
-/// across the clock, the map copy, IO or logging. A reader can wait, but only for a pointer swap, so a read inside
-/// an app-DB transaction (the deletion pass's `unavailableNow`) still never blocks on anything else.
+/// Kotlin publishes through an `AtomicReference` (never `@Volatile`, never j.u.c); `ArcSwap` keeps readers lock-free.
 ///
 /// **Monotonic and sticky-until-restart** (the D5 contract): a root is marked at most ONCE - the first
 /// writer's [`UnavailableCause`] wins - and NEVER flips back. A root whose path REAPPEARS mid-run stays
@@ -134,16 +130,15 @@ impl Snapshot {
 pub struct RootAvailability {
     clock: Arc<dyn kt::Clock>,
     // hazard 12: Kotlin `AtomicReference<Snapshot>`. `load` is a volatile read and `compareAndSet` an identity CAS,
-    // so a reader sees a whole snapshot and every mark that completed before the read. The lock gives the same
-    // visibility (release on unlock, acquire on lock) and guards only the `Arc` pointer.
-    holder: RwLock<Arc<Snapshot>>,
+    // so a reader sees a whole snapshot and every mark that completed before the read. `ArcSwap` preserves this.
+    holder: ArcSwap<Snapshot>,
 }
 
 impl RootAvailability {
     pub fn new(clock: Arc<dyn kt::Clock>) -> Self {
         RootAvailability {
             clock,
-            holder: RwLock::new(Arc::new(Snapshot::new(IndexMap::new()))),
+            holder: ArcSwap::from_pointee(Snapshot::new(IndexMap::new())),
         }
     }
 
@@ -151,9 +146,7 @@ impl RootAvailability {
     ///
     /// Two calls with no mark between them return the same `Arc` (the memo key); a mark always publishes a new one.
     pub fn current(&self) -> Arc<Snapshot> {
-        // The guarded value is one `Arc` and nothing under the lock can panic, so a poisoned lock still holds a whole
-        // snapshot.
-        Arc::clone(&self.holder.read().unwrap_or_else(PoisonError::into_inner))
+        self.holder.load_full()
     }
 
     /// Marks `root` unavailable with `cause`, idempotently: an already-marked root keeps its FIRST cause
@@ -187,7 +180,7 @@ impl RootAvailability {
             }
             let mut unavailable = current.unavailable.clone();
             // hazard 12: the clock is read on every attempt, as Kotlin reads it inside its CAS loop, and before
-            // `compare_and_set` takes the lock, so `since` is the instant of the attempt that published.
+            // `compare_and_set`, so `since` is the instant of the attempt that published.
             unavailable.insert(
                 root.clone(),
                 Unavailable {
@@ -204,14 +197,8 @@ impl RootAvailability {
     /// Kotlin `holder.compareAndSet(expectedValue, newValue)`: publishes `next` only if `expected` is still the
     /// published snapshot.
     fn compare_and_set(&self, expected: &Arc<Snapshot>, next: Arc<Snapshot>) -> bool {
-        let mut slot = self.holder.write().unwrap_or_else(PoisonError::into_inner);
         // hazard 13: Kotlin's `compareAndSet` compares references (`===`), never `equals`.
-        if !Arc::ptr_eq(&slot, expected) {
-            return false;
-        }
-        // The replaced snapshot is not freed here: the caller still holds `expected`.
-        *slot = next;
-        true
+        Arc::ptr_eq(&self.holder.compare_and_swap(expected, next), expected)
     }
 }
 
@@ -274,6 +261,57 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_publication_reads_only_complete_published_values() {
+        let availability = RootAvailability::new(SteppingClock::new());
+        let snapshots: Vec<_> = (0..8)
+            .map(|i| {
+                Arc::new(Snapshot::new(IndexMap::from([
+                    (
+                        name("alpha"),
+                        Unavailable {
+                            cause: UnavailableCause::Vanished,
+                            since: SteppingClock::instant(i),
+                        },
+                    ),
+                    (
+                        name("beta"),
+                        Unavailable {
+                            cause: UnavailableCause::WatcherFailed,
+                            since: SteppingClock::instant(i),
+                        },
+                    ),
+                ])))
+            })
+            .collect();
+        assert!(availability.compare_and_set(&availability.current(), snapshots[0].clone()));
+        let start = Barrier::new(snapshots.len());
+        std::thread::scope(|scope| {
+            for next in &snapshots {
+                let (availability, snapshots, start) = (&availability, &snapshots, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    for _ in 0..128 {
+                        while !availability.compare_and_set(&availability.current(), next.clone()) {
+                        }
+                        let read = availability.current();
+                        assert!(snapshots.iter().any(|value| Arc::ptr_eq(value, &read)));
+                        assert_eq!(read.unavailable().len(), 2);
+                        assert_eq!(
+                            read.unavailable()[&name("alpha")].since,
+                            read.unavailable()[&name("beta")].since
+                        );
+                    }
+                });
+            }
+        });
+        assert!(
+            snapshots
+                .iter()
+                .any(|value| Arc::ptr_eq(value, &availability.current()))
+        );
+    }
+
+    #[test]
     fn a_mark_that_loses_the_compare_and_set_retries_and_reads_the_clock_again() {
         let (other, extra) = (name("other"), name("extra"));
         let clock = Arc::new(InterleavingClock {
@@ -285,8 +323,7 @@ mod tests {
         clock.holder.set(Arc::downgrade(&availability)).unwrap();
 
         // Clock call 1 is this mark's first attempt and publishes `other` (call 2) before this attempt can; the
-        // compare-and-set then fails, and the retry reads call 3. A clock read under the write lock would make the
-        // nested mark take the lock its own thread holds, which std's `RwLock` answers with a deadlock or a panic.
+        // compare-and-set then fails, and the retry reads call 3. The nested mark must remain reentrant.
         availability.mark_unavailable(&extra, UnavailableCause::WatcherFailed);
 
         let snapshot = availability.current();

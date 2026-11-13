@@ -1,10 +1,9 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/root/ObservationEpoch.kt`.
 
-// hazard 12: Kotlin's `@file:OptIn(ExperimentalAtomicApi::class)` and its atomics imports exist only for
-// `AtomicReference`; the std lock and `Arc` below take its place (see `ObservationEpoch::holder`).
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 
+use arc_swap::ArcSwap;
 use indexmap::IndexSet;
 
 use crate::content::TreePath;
@@ -69,13 +68,12 @@ pub struct ObservationEpoch {
     // hazard 12: Kotlin `AtomicReference<Map<RootName, Epoch>>` with plain `load` and `store`: each is atomic and a load
     // sees every store that completed before it, but `store(load() + pair)` is two operations, so a racing store can
     // lose a write. That is deliberate and the type KDoc names what makes it safe (the token re-check in `live_epoch`
-    // and the availability belt). `load` and `store` below take the lock once each, so the same window stays open; a
-    // read-modify-write under one lock would not close the documented race anyway, because `confirm_from_scan` stores an
-    // `Open` it read before `live_epoch`'s repository call. The lock is never held across a repository call or a log.
+    // and the availability belt). Separate `ArcSwap` loads and stores keep that window open, without retrying
+    // repository calls or logs.
     // hazard 13: there is no compare-and-set, so no snapshot is ever compared by identity.
     // hazard 3: Kotlin `Map + pair` keeps insertion order, but the map is private and only looked up, never iterated,
     // so a HashMap loses nothing observable.
-    holder: RwLock<Arc<HashMap<RootName, Epoch>>>,
+    holder: ArcSwap<HashMap<RootName, Epoch>>,
 }
 
 /// The epoch's continuity token and the non-empty bindings its confirmation scan proved gone.
@@ -157,7 +155,7 @@ impl ObservationEpoch {
         ObservationEpoch {
             retirements,
             convergence,
-            holder: RwLock::new(Arc::new(HashMap::new())),
+            holder: ArcSwap::from_pointee(HashMap::new()),
         }
     }
 
@@ -400,9 +398,7 @@ impl ObservationEpoch {
 
     /// Kotlin `holder.load()`: the published map, whole.
     fn load(&self) -> Arc<HashMap<RootName, Epoch>> {
-        // The guarded value is one `Arc` and nothing under the lock can panic, so a poisoned lock still holds a whole
-        // map.
-        Arc::clone(&self.holder.read().unwrap_or_else(PoisonError::into_inner))
+        self.holder.load_full()
     }
 
     /// Kotlin `holder.load() + (root to epoch)`: a fresh load, copied with one entry replaced, not yet published.
@@ -414,7 +410,7 @@ impl ObservationEpoch {
 
     /// Kotlin `holder.store(next)`: publishes `next`, whatever was published since it was loaded.
     fn store(&self, next: HashMap<RootName, Epoch>) {
-        *self.holder.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(next);
+        self.holder.store(Arc::new(next));
     }
 }
 
@@ -965,6 +961,45 @@ mod tests {
     #[should_panic(expected = "an epoch confirmation that names nothing gone confirms nothing")]
     fn an_epoch_confirmation_that_names_nothing_gone_is_refused() {
         EpochConfirmation::new(ObservationId::new(1), IndexSet::new());
+    }
+
+    #[test]
+    fn concurrent_publication_reads_only_complete_published_values() {
+        let epochs = epoch_over(Arc::new(RootConvergence::new()));
+        let snapshots: Vec<_> = (0..8)
+            .map(|i| {
+                let open = Epoch::Open(Open {
+                    observation_id: ObservationId::new(i),
+                    witnessed: Arc::new(HashSet::from([
+                        path(&format!("a{i}.md")),
+                        path(&format!("b{i}.md")),
+                    ])),
+                });
+                HashMap::from([(handbook(), open.clone()), (extra(), open)])
+            })
+            .collect();
+        epochs.store(snapshots[0].clone());
+        let start = std::sync::Barrier::new(snapshots.len());
+        std::thread::scope(|scope| {
+            for next in &snapshots {
+                let (epochs, snapshots, start) = (&epochs, &snapshots, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    for _ in 0..128 {
+                        epochs.store(next.clone());
+                        let read = epochs.load();
+                        assert!(snapshots.iter().any(|value| value == read.as_ref()));
+                        assert_eq!(read.len(), 2);
+                        assert_eq!(read[&handbook()], read[&extra()]);
+                    }
+                });
+            }
+        });
+        assert!(
+            snapshots
+                .iter()
+                .any(|value| value == epochs.load().as_ref())
+        );
     }
 
     #[test]

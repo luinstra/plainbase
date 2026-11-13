@@ -1,9 +1,8 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/root/RootConvergence.kt`.
 
-// hazard 12: Kotlin's `@file:OptIn(ExperimentalAtomicApi::class)` and its atomics imports exist only for
-// `AtomicReference`; the std lock and `Arc` below take its place (see `RootConvergence::holder`).
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 
+use arc_swap::ArcSwap;
 use indexmap::IndexSet;
 
 use crate::root::RootName;
@@ -20,16 +19,14 @@ use crate::root::RootName;
 /// converging pass meanwhile, so an edit under an unwatched subtree lands late rather than never).
 ///
 /// Same immutable-snapshot publication as `RootAvailability` (a compare-and-set reference: one holder, whole
-/// snapshots). Kotlin's readers are lock-free (`AtomicReference`, no `@Volatile`, no j.u.c); here the reference sits
-/// behind an `RwLock` held only to clone the `Arc` or to compare-and-swap it, never across building the next set.
+/// snapshots). Readers stay lock-free through `ArcSwap`, as with Kotlin's `AtomicReference`.
 #[derive(Default)]
 pub struct RootConvergence {
     // hazard 12: Kotlin `AtomicReference<Set<RootName>>`. `load` is a volatile read and `compareAndSet` an identity
-    // CAS, so a reader sees a whole set and every record that completed before the read. The lock gives the same
-    // visibility and guards only the `Arc` pointer.
+    // CAS, so a reader sees a whole set and every record that completed before the read. `ArcSwap` preserves this.
     // hazard 3: Kotlin's `Set + root` and `Set - root` build a `LinkedHashSet`, so the set iterates in the order roots
     // were first recorded partial. `IndexSet` keeps that order.
-    holder: RwLock<Arc<IndexSet<RootName>>>,
+    holder: ArcSwap<IndexSet<RootName>>,
 }
 
 impl RootConvergence {
@@ -39,9 +36,7 @@ impl RootConvergence {
 
     /// The roots whose watch coverage is currently PARTIAL - a complete, consistent snapshot.
     pub fn degraded(&self) -> Arc<IndexSet<RootName>> {
-        // The guarded value is one `Arc` and nothing under the lock can panic, so a poisoned lock still holds a whole
-        // set.
-        Arc::clone(&self.holder.read().unwrap_or_else(PoisonError::into_inner))
+        self.holder.load_full()
     }
 
     /// Whether `root`'s tree is fully watched (the health wire's per-root flag).
@@ -78,14 +73,8 @@ impl RootConvergence {
         expected: &Arc<IndexSet<RootName>>,
         next: Arc<IndexSet<RootName>>,
     ) -> bool {
-        let mut slot = self.holder.write().unwrap_or_else(PoisonError::into_inner);
         // hazard 13: Kotlin's `compareAndSet` compares references (`===`), never `equals`.
-        if !Arc::ptr_eq(&slot, expected) {
-            return false;
-        }
-        // The replaced set is not freed here: the caller still holds `expected`.
-        *slot = next;
-        true
+        Arc::ptr_eq(&self.holder.compare_and_swap(expected, next), expected)
     }
 }
 
@@ -101,6 +90,49 @@ mod tests {
 
     fn values(set: &IndexSet<RootName>) -> Vec<String> {
         set.iter().map(|root| root.value().to_owned()).collect()
+    }
+
+    #[test]
+    fn concurrent_publication_reads_only_complete_published_values() {
+        let convergence = RootConvergence::new();
+        let snapshots: Vec<_> = (0..8)
+            .map(|i| {
+                Arc::new(IndexSet::from([
+                    name(&format!("root{i}")),
+                    name(&format!("peer{i}")),
+                ]))
+            })
+            .collect();
+        assert!(convergence.compare_and_set(&convergence.degraded(), snapshots[0].clone()));
+        let start = Barrier::new(snapshots.len());
+        std::thread::scope(|scope| {
+            for next in &snapshots {
+                let (convergence, snapshots, start) = (&convergence, &snapshots, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    for _ in 0..128 {
+                        while !convergence.compare_and_set(&convergence.degraded(), next.clone()) {}
+                        let read = convergence.degraded();
+                        assert!(snapshots.iter().any(|value| Arc::ptr_eq(value, &read)));
+                        assert_eq!(read.len(), 2);
+                    }
+                });
+            }
+        });
+        assert!(
+            snapshots
+                .iter()
+                .any(|value| Arc::ptr_eq(value, &convergence.degraded()))
+        );
+    }
+
+    #[test]
+    fn compare_and_set_requires_pointer_identity_even_for_equal_sets() {
+        let convergence = RootConvergence::new();
+        let current = convergence.degraded();
+        let equal = Arc::new(IndexSet::clone(&current));
+        assert!(!convergence.compare_and_set(&equal, Arc::new(IndexSet::from([name("extra")]))));
+        assert!(Arc::ptr_eq(&current, &convergence.degraded()));
     }
 
     #[test]
