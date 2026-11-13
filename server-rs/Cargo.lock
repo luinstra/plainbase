@@ -956,6 +956,7 @@ dependencies = [
  "plainbase-domain",
  "plainbase-fs",
  "proptest",
+ "tempfile",
  "thiserror",
  "tracing",
 ]

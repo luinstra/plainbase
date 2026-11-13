@@ -14,6 +14,7 @@ plainbase-fs.workspace = true
 thiserror.workspace = true
 indexmap.workspace = true
 ipnet.workspace = true
+tempfile.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
