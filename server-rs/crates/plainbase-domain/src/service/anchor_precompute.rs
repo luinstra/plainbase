@@ -34,8 +34,7 @@ pub type RootContents = Box<
     dyn Fn(&RootName) -> Result<Arc<dyn ContentStore>, Box<dyn Error + Send + Sync>> + Send + Sync,
 >;
 
-/// The published page index. `root_synced` reads it while holding the precompute's lock, so it must not wait on a lock
-/// the index holds while it calls `published` or `reindexed`.
+/// The published page index. Called without the precompute's state lock so the provider can reenter it.
 pub type CurrentIndex = Box<dyn Fn() -> Arc<PageIndex> + Send + Sync>;
 
 /// What [`AnchorPrecompute::new`] wires together. Kotlin's constructor parameters become fields here, because that many
@@ -62,6 +61,19 @@ pub struct AnchorPrecompute {
     state: Mutex<State>,
 }
 
+impl std::fmt::Debug for AnchorPrecomputePorts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnchorPrecomputePorts")
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for AnchorPrecompute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnchorPrecompute").finish_non_exhaustive()
+    }
+}
+
 /// Everything Kotlin guards with `synchronized(lock)`.
 struct State {
     // hazard 3: Kotlin's `LinkedHashMap` (AnchorPrecompute.kt:48). `take_targeted_locked` takes the first eligible entry,
@@ -71,6 +83,7 @@ struct State {
     // entry; kept the same way.
     retries: IndexMap<RootedPageId, Retry>,
     full_pass: Option<FullPass>,
+    full_pass_generation: u64,
     retry_token: i64,
     wake_token: i64,
     wake_delay: Option<i64>,
@@ -180,6 +193,7 @@ impl AnchorPrecompute {
                 targeted: IndexMap::new(),
                 retries: IndexMap::new(),
                 full_pass: None,
+                full_pass_generation: 0,
                 retry_token: 0,
                 wake_token: 0,
                 wake_delay: None,
@@ -197,6 +211,7 @@ impl AnchorPrecompute {
             state.targeted.shift_remove(key);
             state.retries.shift_remove(key);
         }
+        state.full_pass_generation = state.full_pass_generation.wrapping_add(1);
         state.full_pass = Some(FullPass {
             snapshot: Arc::clone(snapshot),
             next: 0,
@@ -221,7 +236,6 @@ impl AnchorPrecompute {
     }
 
     pub fn root_synced(&self, root: &RootName) {
-        // hazard 12: Kotlin `synchronized(lock)` (AnchorPrecompute.kt:81).
         let mut state = self.lock();
         self.drop_unavailable_locked(&mut state);
         if state.closed || !self.accepts(root) {
@@ -229,10 +243,17 @@ impl AnchorPrecompute {
         }
         state.targeted.retain(|key, _| key.root != *root);
         state.retries.retain(|key, _| key.root != *root);
-        state.full_pass = Some(FullPass {
-            snapshot: (self.ports.current)(),
-            next: 0,
-        });
+        state.full_pass_generation = state.full_pass_generation.wrapping_add(1);
+        let generation = state.full_pass_generation;
+        drop(state);
+        let snapshot = (self.ports.current)();
+        let mut state = self.lock();
+        // A publication or another sync signal during the read owns the newer full pass. Acceptance is not
+        // re-checked: a root lost during the read would otherwise cancel the pass an overlapping sync handed over.
+        if state.closed || state.full_pass_generation != generation {
+            return;
+        }
+        state.full_pass = Some(FullPass { snapshot, next: 0 });
         self.arm_locked(&mut state, 0);
     }
 
@@ -256,6 +277,7 @@ impl AnchorPrecompute {
     }
 
     /// `reindexed` and `root_synced` take work only for a scope root that is available.
+    // Safe under State: scope roots are immutable and availability loads an ArcSwap snapshot; neither calls back.
     fn accepts(&self, root: &RootName) -> bool {
         self.ports.sync.scope_roots().contains(root)
             && self.ports.availability.current().is_available(root)
@@ -386,6 +408,7 @@ impl AnchorPrecompute {
     }
 
     fn drop_unavailable_locked(&self, state: &mut State) {
+        // This concrete availability read only loads an ArcSwap snapshot and never calls back.
         let roots = self.ports.availability.current();
         state
             .targeted
@@ -462,6 +485,8 @@ impl AnchorPrecompute {
     }
 
     fn can_precompute(&self, root: &RootName) -> bool {
+        // Safe under State: scope roots are immutable, availability is an ArcSwap read, and sync releases its
+        // per-root mutex before invoking callbacks, so no reverse lock path exists.
         // The scope test comes first, so `is_unsynced` is only asked about a root it accepts.
         self.ports.sync.scope_roots().contains(root)
             && self.ports.availability.current().is_available(root)
@@ -1241,6 +1266,15 @@ mod tests {
             &self,
             read: impl Fn() -> Result<EntriesRead, RootStoreError> + Send + Sync + 'static,
         ) -> Arc<AnchorPrecompute> {
+            let index = Arc::clone(&self.index);
+            self.precompute_with_current(read, Box::new(move || Arc::clone(&index.lock().unwrap())))
+        }
+
+        fn precompute_with_current(
+            &self,
+            read: impl Fn() -> Result<EntriesRead, RootStoreError> + Send + Sync + 'static,
+            current: CurrentIndex,
+        ) -> Arc<AnchorPrecompute> {
             let store = Arc::new(FakeStore::new(read, || {
                 unreachable!("the precompute never reads a stamp")
             }));
@@ -1257,10 +1291,6 @@ mod tests {
                     }
                     Ok(Arc::clone(&content) as Arc<dyn ContentStore>)
                 })
-            };
-            let current: CurrentIndex = {
-                let index = Arc::clone(&self.index);
-                Box::new(move || Arc::clone(&index.lock().unwrap()))
             };
             AnchorPrecompute::new(AnchorPrecomputePorts {
                 rows: Arc::clone(&self.rows) as Arc<dyn DiscussionRows>,
@@ -1325,6 +1355,95 @@ mod tests {
         Ok(EntriesRead::Failed {
             cause: "transient marker read".to_owned(),
         })
+    }
+
+    #[test]
+    fn root_synced_reads_the_current_index_without_holding_state() {
+        let world = World::new(FakeRows::of(Vec::new()));
+        let owner: Arc<std::sync::OnceLock<Weak<AnchorPrecompute>>> = Arc::default();
+        let handle = Arc::clone(&owner);
+        let snapshot = world.index();
+        let current = Arc::clone(&snapshot);
+        let precompute = world.precompute_with_current(
+            || unreachable!("no alarm is run"),
+            Box::new(move || {
+                let precompute = handle.get().unwrap().upgrade().unwrap();
+                assert!(
+                    precompute.state.try_lock().is_ok(),
+                    "current called while State is locked"
+                );
+                precompute.reindexed(&root(), &current.pages()[0]);
+                Arc::clone(&current)
+            }),
+        );
+        owner.set(Arc::downgrade(&precompute)).unwrap();
+
+        precompute.root_synced(&root());
+
+        let state = precompute.lock();
+        assert_eq!(state.targeted.len(), 1);
+        assert!(Arc::ptr_eq(
+            &state.full_pass.as_ref().unwrap().snapshot,
+            &snapshot
+        ));
+    }
+
+    #[test]
+    fn root_synced_preserves_a_publication_during_the_current_index_read() {
+        let world = World::new(FakeRows::of(Vec::new()));
+        let owner: Arc<std::sync::OnceLock<Weak<AnchorPrecompute>>> = Arc::default();
+        let handle = Arc::clone(&owner);
+        let old = world.index();
+        let newer = index_of(&page_with_hash("newer".to_owned()));
+        let published = Arc::clone(&newer);
+        let precompute = world.precompute_with_current(
+            || unreachable!("no alarm is run"),
+            Box::new(move || {
+                handle
+                    .get()
+                    .unwrap()
+                    .upgrade()
+                    .unwrap()
+                    .published(&published, &IndexSet::new());
+                Arc::clone(&old)
+            }),
+        );
+        owner.set(Arc::downgrade(&precompute)).unwrap();
+
+        precompute.root_synced(&root());
+
+        let state = precompute.lock();
+        assert!(Arc::ptr_eq(
+            &state.full_pass.as_ref().unwrap().snapshot,
+            &newer
+        ));
+    }
+
+    #[test]
+    fn root_synced_keeps_its_pass_when_an_overlapping_sync_loses_its_root() {
+        let mut world = World::new(FakeRows::of(Vec::new()));
+        let extra = RootName::require("extra").unwrap();
+        world.sync = Arc::new(DiscussionSyncState::new([root(), extra.clone()]));
+        let availability = Arc::clone(&world.availability);
+        let owner: Arc<std::sync::OnceLock<Weak<AnchorPrecompute>>> = Arc::default();
+        let handle = Arc::clone(&owner);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let snapshot = world.index();
+        let precompute = world.precompute_with_current(
+            || unreachable!("no alarm is run"),
+            Box::new(move || {
+                match calls.fetch_add(1, Ordering::SeqCst) {
+                    0 => handle.get().unwrap().upgrade().unwrap().root_synced(&extra),
+                    _ => availability.mark_unavailable(&extra, UnavailableCause::Vanished),
+                }
+                Arc::clone(&snapshot)
+            }),
+        );
+        owner.set(Arc::downgrade(&precompute)).unwrap();
+
+        precompute.root_synced(&root());
+
+        assert!(precompute.lock().full_pass.is_some());
     }
 
     #[test]

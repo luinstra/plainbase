@@ -150,9 +150,9 @@ pub struct IndexBuilderPorts {
 /// is contained and logged, and no rollback is promised for earlier durable effects.
 ///
 /// The monitor serializes the full pass, the search generation swap and the targeted reindex, as Kotlin's
-/// `@Synchronized` does, and guards the pass's own mutable sets. The `ArcSwap` holder lets a listener (or a reader
-/// holding its own lock, as the anchor precompute's `root_synced` does) read [`current`](Self::current) while a pass
-/// holds the monitor. Nothing that runs under the monitor takes it again.
+/// `@Synchronized` does, and guards the pass's own mutable sets. The `ArcSwap` holder lets a listener or any other
+/// reader read [`current`](Self::current) without the monitor while a pass holds it. Nothing that runs under the
+/// monitor takes it again.
 pub struct IndexBuilder {
     // Enforce one deterministic source and section order. Rank does not choose an id across roots (ADR-0012).
     sources: Vec<IndexBuilderSource>,

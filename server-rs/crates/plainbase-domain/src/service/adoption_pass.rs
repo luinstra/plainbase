@@ -497,18 +497,21 @@ impl AdoptionPass {
         for source in &self.sources {
             scanned.extend(self.scan(source)?);
         }
-        // ONE frontmatter read per draft, feeding all THREE consumers below: the resolve's raw value, the
-        // ordering, and the witness. (Reading inside a sort key re-reads on every comparison, and reading again at
-        // the resolve made "one parse" untrue the moment it was written.)
-        // hazard 3: Kotlin's `associate` (:267) and `mapValues` (:268) build LinkedHashMaps in scan order; these
-        // IndexMaps keep that order, though both are only looked up and mapped onward.
+        // Parse once per draft for resolution, ordering and the complete scan-order witness.
         let observed_raw: IndexMap<RootedPath, Option<String>> = scanned
             .iter()
             .map(|draft| (draft.page.clone(), self.patcher.read_id_value(&draft.bytes)))
             .collect();
-        let observed: IndexMap<RootedPath, Option<PageId>> = observed_raw
+        let observed: IndexMap<&RootedPath, Option<PageId>> = observed_raw
             .iter()
-            .map(|(page, raw)| (page.clone(), raw.as_deref().and_then(PageId::of)))
+            .map(|(page, raw)| (page, raw.as_deref().and_then(PageId::of)))
+            .collect();
+        // The witness records the id each walked path was observed to carry, not merely that it was walked:
+        // [`BindingVisibility::is_owner`] needs it to tell a reused path apart from an unmaterialized page
+        // witnessing itself.
+        let witnessed: IndexMap<RootedPath, Witness> = observed
+            .iter()
+            .map(|(page, id)| ((*page).clone(), Witness { observed_id: *id }))
             .collect();
         // Within each root, frontmatter-carrying drafts resolve FIRST, then by path - `IndexBuilder`'s
         // `precedenceOrdered`, ported here because it is load-bearing for the SAME reason: with the path-reuse
@@ -522,22 +525,13 @@ impl AdoptionPass {
             .enumerate()
             .map(|(index, source)| (&source.root, index))
             .collect();
-        let mut drafts: Vec<&Draft> = scanned.iter().collect();
-        // hazard 2: Kotlin's `sortedWith(compareBy(Int, Boolean))` (:275-276) is a stable sort with the root's index
-        // first and `false` before `true` second; the tuple key orders the same and `sort_by_key` is stable.
+        let mut drafts = scanned;
         drafts.sort_by_key(|draft| {
             (
                 root_order[&draft.page.root],
                 observed[&draft.page].is_none(),
             )
         });
-        // The witness records what each walked path was OBSERVED to carry, not merely that it was walked - the same
-        // shape `IndexBuilder` keeps, and what [`BindingVisibility::is_owner`] needs to tell a reused path apart from
-        // an unmaterialized page witnessing itself.
-        let witnessed: IndexMap<RootedPath, Witness> = observed
-            .iter()
-            .map(|(page, id)| (page.clone(), Witness { observed_id: *id }))
-            .collect();
         // hazard 3: Kotlin's HashMaps (:282, :283), only looked up (and counted, for `patched`).
         let mut claimed: HashMap<RootedPageId, RootedPath> = HashMap::new();
         let mut patched: HashMap<RootedPath, PlannedWrite> = HashMap::new();
@@ -553,6 +547,7 @@ impl AdoptionPass {
         );
 
         let mut pages = Vec::with_capacity(drafts.len());
+        // Consuming each draft releases its input bytes as soon as its planned output is ready.
         for draft in drafts {
             let root = &draft.page.root;
             // hazard 7: not a regex match; `find` is the id map lookup (:297).
@@ -599,7 +594,7 @@ impl AdoptionPass {
                 },
                 draft.page.clone(),
             );
-            pages.push(self.plan_page(mode, draft, assignment, &mut patched));
+            pages.push(self.plan_page(mode, &draft, assignment, &mut patched));
         }
 
         tracing::info!(

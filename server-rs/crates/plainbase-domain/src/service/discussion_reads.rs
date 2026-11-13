@@ -13,10 +13,9 @@ use crate::discussion::{
     Accumulator, Anchor, CollectionVisit, Comment, CommentId, CommentRecord, DiscussionAssembly,
     DiscussionId, DiscussionRead, DiscussionReadUnreadable, DiscussionRow, DiscussionRowData,
     DiscussionRows, DiscussionStore, EntriesRead, EntryListing, EntryName, IdentityDigest,
-    PageAttachment, Present, RawEntry, RowDerivation, RowReadError, RowUpdate, Stored,
-    UnreadableReason, discussion_limit,
+    PageAttachment, PageAttachmentError, Present, RawEntry, RowDerivation, RowReadError, RowUpdate,
+    Stored, UnreadableReason, discussion_limit,
 };
-use crate::kt;
 use crate::page::{IndexedPage, PageId, PageIndex};
 use crate::root::{RootAvailability, RootName, RootedPageId};
 use crate::service::{
@@ -140,8 +139,6 @@ pub struct DiscussionReads {
     full_reads: Arc<DiscussionFullReads>,
     sync: Arc<DiscussionSyncState>,
     availability: Arc<RootAvailability>,
-    #[cfg(test)]
-    detail_state_failure: Option<&'static str>,
 }
 
 impl std::fmt::Debug for DiscussionReads {
@@ -168,8 +165,6 @@ impl DiscussionReads {
             full_reads,
             sync,
             availability,
-            #[cfg(test)]
-            detail_state_failure: None,
         }
     }
 
@@ -326,19 +321,10 @@ impl DiscussionReads {
             .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
         in_scope(self.sync.current(root));
         self.require_available(root)?;
-        if !in_scope(self.sync.is_unsynced(root)) {
-            match PageAttachment::rows(self.rows.as_ref(), root, page, snapshot, after, limit) {
-                Ok(paged) => {
-                    return Ok(PagedDiscussionSummaries {
-                        discussions: paged.rows.iter().map(summary).collect(),
-                        next: paged.next,
-                    });
-                }
-                // hazard 11: Kotlin's catch-all (:169-171): a persistence failure and a decode failure both mark the
-                // root unsynced with their text, and the files answer. Its `RootUnavailable` rethrow (:164-165) has
-                // nothing to rethrow: no rows read can raise one.
-                Err(failure) => in_scope(self.sync.enter(root, &failure.to_string())),
-            }
+        if !in_scope(self.sync.is_unsynced(root))
+            && let Some(paged) = self.page_rows(root, page, snapshot, after, limit)?
+        {
+            return Ok(paged);
         }
         self.page_files(root, page, snapshot, after, file_limit)
             .map_err(ServiceError::from)
@@ -383,11 +369,7 @@ impl DiscussionReads {
             .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
         in_scope(self.sync.current(root));
         self.require_available(root)?;
-        // hazard 11: Kotlin's catch (:204-212): `RootUnavailable` and `DiscussionReadFailed` are rethrown, and anything
-        // else, a store `Io` or `Other` or the present-discussion check reached from :300, becomes
-        // `DiscussionReadFailed` with its text, a 503 rather than the edge 500.
-        self.detail_body(root, id, after_comment, limit)
-            .map_err(|failure| rethrow_lifted(root, failure).into())
+        detail_result(root, || self.detail_body(root, id, after_comment, limit))
     }
 
     /// Kotlin's try body at DiscussionReads.kt:201-203.
@@ -398,11 +380,6 @@ impl DiscussionReads {
         after_comment: Option<&CommentId>,
         limit: usize,
     ) -> Result<DetailPage, ReadFailure> {
-        // The store guards currently prevent the summary check from failing; inject it to test detail's catch.
-        #[cfg(test)]
-        if let Some(message) = self.detail_state_failure {
-            return Err(ReadFailure::State(message));
-        }
         let indexed = self.indexed_detail_row(root, id);
         if let Some(projected) = indexed.as_ref().and_then(indexed_detail_projection) {
             return Ok(projected);
@@ -453,7 +430,7 @@ impl DiscussionReads {
                     );
                 }
                 EntryListing::TooMany { count } => {
-                    let entry = format!("{}/", id.value());
+                    let entry = format!("{id}/");
                     return metadata_unreadable(
                         id,
                         UnreadableReason::TooManyComments,
@@ -487,15 +464,11 @@ impl DiscussionReads {
         indexed: Option<&DiscussionRow>,
         before: &Present,
     ) -> Result<Option<Content>, ReadFailure> {
-        // hazard 2: Kotlin's `it.id.value > after.value` compares the canonical id text in UTF-16 order.
+        // Canonical lowercase UUID text has the same order as UUID bytes.
         let names: Vec<&Comment> = before
             .comments
             .iter()
-            .filter(|it| {
-                after.is_none_or(|after| {
-                    kt::cmp_utf16(&it.id.value(), &after.value()) == Ordering::Greater
-                })
-            })
+            .filter(|it| after.is_none_or(|after| it.id.as_uuid() > after.as_uuid()))
             .collect();
         // hazard 1: `take` counts list elements, not text units.
         let window: Vec<Comment> = names.iter().take(limit).map(|&it| it.clone()).collect();
@@ -787,6 +760,32 @@ impl DiscussionReads {
     }
 
     /// `None` when a rows query failed, so the files must answer.
+    fn page_rows(
+        &self,
+        root: &RootName,
+        page: &IndexedPage,
+        snapshot: &PageIndex,
+        after: Option<&DiscussionId>,
+        limit: i32,
+    ) -> Result<Option<PagedDiscussionSummaries>, ServiceError> {
+        match PageAttachment::rows(self.rows.as_ref(), root, page, snapshot, after, limit) {
+            Ok(paged) => Ok(Some(PagedDiscussionSummaries {
+                discussions: paged.rows.iter().map(summary).collect(),
+                next: paged.next,
+            })),
+            // Limit validation is a request failure even if the two page-size bounds ever diverge.
+            Err(PageAttachmentError::InvalidLimit(failure)) => {
+                Err(ServiceError::Internal(Box::new(failure)))
+            }
+            // Derived-row failures mark the root unsynced so its files can answer.
+            Err(PageAttachmentError::Read(failure)) => {
+                in_scope(self.sync.enter(root, &failure.to_string()));
+                Ok(None)
+            }
+        }
+    }
+
+    /// `None` when a rows query failed, so the files must answer.
     fn root_rows(
         &self,
         root: &RootName,
@@ -801,8 +800,8 @@ impl DiscussionReads {
         let budget = 4 * limit;
         while inspected < budget && output.len() < limit {
             let batch_limit = (limit - output.len()).min(budget - inspected);
-            // `root_discussions` bounds limit to ROOT_LIMIT, so each batch fits in i32.
-            let rows_limit = batch_limit as i32;
+            let rows_limit = i32::try_from(batch_limit)
+                .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
             let Some(batch) = self.query_rows(root, || {
                 self.rows.rows_after(root, cursor.as_ref(), rows_limit)
             }) else {
@@ -940,9 +939,16 @@ impl DiscussionReads {
     }
 }
 
-/// Kotlin's catch that rethrows `RootUnavailable` and `DiscussionReadFailed` and turns any other failure into
-/// `DiscussionReadFailed(root, message)` (DiscussionReads.kt:204-212, :388-394, :539-547). Kotlin passes no cause, so
-/// none is kept. Kotlin's fallback texts are for a failure without a message; a Rust error always has one.
+// Detail reports unexpected read failures as content unreadable rather than an internal server error.
+fn detail_result(
+    root: &RootName,
+    read: impl FnOnce() -> Result<DetailPage, ReadFailure>,
+) -> Result<DetailPage, ServiceError> {
+    read().map_err(|failure| rethrow_lifted(root, failure).into())
+}
+
+/// Keeps a lost root and a discussion read failure as they are, and turns any other failure into a discussion read
+/// failure that carries only its text, with no source.
 fn rethrow_lifted(root: &RootName, failure: ReadFailure) -> ReadFailure {
     match failure {
         lifted @ (ReadFailure::Unavailable(_) | ReadFailure::Failed(_)) => lifted,
@@ -1261,23 +1267,21 @@ fn belongs_to_page(
             }))
 }
 
-/// Kotlin's `id.value <= after.value` and `id.value < ...`.
-// hazard 2: Kotlin compares the canonical id text, a `String`, in UTF-16 order: `kt::cmp_utf16`. On canonical
-// lowercase UUID text that is also the order of the UUIDs.
+// Canonical lowercase UUID text has the same order as UUID bytes.
 fn id_order(a: &DiscussionId, b: &DiscussionId) -> Ordering {
-    kt::cmp_utf16(&a.value(), &b.value())
+    a.as_uuid().cmp(b.as_uuid())
 }
 
 /// A heap entry ordered by its discussion id text, as Kotlin's queue comparators `{ it.id.value }` and `{ it.value }`.
 struct ById<T> {
-    key: String,
+    key: DiscussionId,
     item: T,
 }
 
 impl<T> ById<T> {
     fn new(id: &DiscussionId, item: T) -> Self {
         Self {
-            key: id.value(),
+            key: id.clone(),
             item,
         }
     }
@@ -1298,9 +1302,8 @@ impl<T> PartialOrd for ById<T> {
 }
 
 impl<T> Ord for ById<T> {
-    // hazard 2: UTF-16 order of the id text, as Kotlin's `String` comparator.
     fn cmp(&self, other: &Self) -> Ordering {
-        kt::cmp_utf16(&self.key, &other.key)
+        id_order(&self.key, &other.key)
     }
 }
 
@@ -2224,6 +2227,22 @@ mod tests {
         assert_eq!(world.store.visited.load(Count::SeqCst), 0);
     }
 
+    #[test]
+    fn an_invalid_page_rows_limit_fails_without_entering_unsynced() {
+        let world = world(FakeRows::default(), FakeStore::default(), false);
+        let page = guide();
+        let snapshot = snapshot(std::slice::from_ref(&page));
+        for limit in [0, DiscussionReads::PAGE_LIMIT + 1] {
+            let error = world
+                .reads
+                .page_rows(&root(), &page, &snapshot, None, limit)
+                .unwrap_err();
+            assert!(matches!(error, ServiceError::Internal(_)), "{error:?}");
+            assert_eq!(error.to_string(), "Failed requirement.");
+            assert_eq!(unsynced_cause(&world.sync), None);
+        }
+    }
+
     // DiscussionUnsyncedTest: an unreadable database serves facts and lists from the files (the page list half).
     #[test]
     fn a_page_rows_failure_enters_unsynced_with_its_text_and_lists_from_the_files() {
@@ -3080,13 +3099,12 @@ mod tests {
         }
     }
 
-    // The present-discussion check (DiscussionReads.kt:371) inside detail's try (:200-213).
     #[test]
     fn the_present_discussion_check_is_an_err_that_detail_answers_as_a_read_failure() {
-        let mut world = world(FakeRows::default(), FakeStore::default(), false);
-        world.reads.detail_state_failure = Some("detail summary requires a present discussion");
-
-        let failed = read_failed(world.reads.detail(&root(), &discussion(1), None, 1));
+        let failed = read_failed(detail_result(&root(), || {
+            file_summary(&discussion(1), &DiscussionRead::Absent, 0, None)?;
+            Ok(DetailPage::Absent)
+        }));
         assert_eq!(
             failed.reason,
             "detail summary requires a present discussion"
