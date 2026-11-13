@@ -25,7 +25,7 @@ use crate::service::PassStamps;
 ///    ([`RetiredBinding`]) in the same transaction as the new bind, so `/p/{root}/{oldId}` stays a 410 rather than
 ///    becoming a 404.
 ///  - **CONTEST** - WITHIN one root, two pages resolve to the same id and BOTH are witnessed (the same id in two
-///    DIFFERENT roots is legal post-flip and contests nothing, C5). The PREVIOUSLY-BOUND path keeps the id (on first
+///    DIFFERENT roots is legal and contests nothing). The PREVIOUSLY-BOUND path keeps the id (on first
 ///    detection, whichever the pass resolves first); the loser reassigns to a fresh id and records a `DuplicateId`
 ///    (`PageIdentityService`). Registry rank compares ROOTS, so it decides nothing here - within one root the
 ///    order is the caller's: `IndexBuilder` takes frontmatter-carrying pages first and then path, while
@@ -34,10 +34,9 @@ use crate::service::PassStamps;
 ///  - **ABSENCE** - we did NOT see it. *This is the only one that needs a proof, and it is the only one that
 ///    has ever destroyed a corpus.*
 ///
-/// **C0 shipped with ZERO proof sources** - `proofs` was always empty and nothing could be reaped by inference at all,
-/// which was the safety floor and a property of the TYPE rather than of a policy anyone could forget. `EPOCH` (C2),
-/// `OBJECT_LIST` (C3) and `GIT` (C4) have since bought delete convergence back with EVIDENCE rather than with a guess;
-/// `OPERATOR` (C5) ships as the `admin force-retire` un-wedge hatch, and `API_DELETE` is still to come. A page no
+/// Without proof sources, `proofs` is empty and nothing can be reaped by inference: the type enforces the safety
+/// floor. `EPOCH`, `OBJECT_LIST` and `GIT` provide delete convergence with evidence rather than a guess;
+/// `OPERATOR` supports explicit retirement through `admin force-retire`, and `API_DELETE` is still to come. A page no
 /// source can account for sits in limbo ([`RootLimbo`](crate::root::RootLimbo)) and
 /// reads 503 - never a 404, and never a reap.
 ///
@@ -140,13 +139,13 @@ impl ObservationId {
 
     /// The next token. Monotonic per root; minting one IS the revocation of the last.
     pub fn next(self) -> ObservationId {
-        // hazard 14: Kotlin `Long` addition wraps at `Long.MAX_VALUE`; `wrapping_add` does the same where `+` would
+        // Kotlin `Long` addition wraps at `Long.MAX_VALUE`; `wrapping_add` does the same where `+` would
         // panic in a debug build.
         ObservationId(self.0.wrapping_add(1))
     }
 }
 
-/// The SECOND freshness stamp, ORTHOGONAL to [`ObservationId`] (`root_observation.binding_epoch`, C5 revoke-before-stamp).
+/// The SECOND freshness stamp, ORTHOGONAL to [`ObservationId`] (`root_observation.binding_epoch`, revoke-before-stamp).
 ///
 /// A per-root, monotonic, never-reset counter that a successful `bind` or unchanged binding confirmation advances.
 /// Where [`ObservationId`] gates epoch CONTINUITY - a break/restart/unmount mints a new one and kills every live epoch -
@@ -217,8 +216,8 @@ pub struct AbsenceProof {
     source: ProofSource,
     observation_id: ObservationId,
     binding_epoch: BindingEpoch,
-    // hazard 3: Kotlin `Set` keeps insertion order, and the apply transaction retires `covers` in that order and
-    // returns the retired ids in it (SqlDelightRetirementRepository.kt:111), so this is an IndexSet. Its equality
+    // Kotlin `Set` keeps insertion order, and the apply transaction retires `covers` in that order and
+    // returns the retired ids in it, so this is an IndexSet. Its equality
     // ignores order, as Kotlin's does, which is why the proof is not `Hash`.
     covers: IndexSet<BindingRef>,
 }
@@ -280,7 +279,7 @@ impl AbsenceProof {
     /// `witnessed` is keyed by **IDENTITY**, and that is the whole point: every enforcement of this rule that came before
     /// was keyed by PATH, and a rename is precisely the event that changes the path. An id is the only key that survives one.
     ///
-    /// It is PER-ROOT (per-root identity, C5): the witness is `RootedPageId(self.root, it.id)`, so an id read in root B
+    /// It is PER-ROOT: the witness is `RootedPageId(self.root, it.id)`, so an id read in root B
     /// refutes only an absence claimed in root B. A stale copy of one root's corpus mounted under ANOTHER root no longer
     /// holds up this root's legitimate deletes - the copy witnesses its OWN root's id, not this one's.
     ///
@@ -292,11 +291,11 @@ impl AbsenceProof {
     #[must_use = "only the surviving proof may authorize retirement"]
     pub fn survives(&self, witnessed: &HashSet<RootedPageId>) -> Option<AbsenceProof> {
         if !self.source.inferred() || witnessed.is_empty() {
-            // hazard 13: Kotlin returns `this`. This returns an equal clone; no caller compares the result by identity
-            // (SqlDelightRetirementRepository.kt:99-111 compares cover counts).
+            // Kotlin returns `this`. This returns an equal clone; no caller compares the result by identity
+            // (the retirement store compares cover counts).
             return Some(self.clone());
         }
-        // hazard 3: Kotlin `filterNotTo(mutableSetOf())` fills a LinkedHashSet in `covers` order; the IndexSet keeps it.
+        // Kotlin `filterNotTo(mutableSetOf())` fills a LinkedHashSet in `covers` order; the IndexSet keeps it.
         let gone: IndexSet<BindingRef> = self
             .covers
             .iter()
@@ -321,9 +320,9 @@ impl AbsenceProof {
     /// Kotlin `AbsenceProof.accepted`: a proof whose absence was CAUSED or ACCEPTED rather than inferred.
     ///
     /// Kotlin's `require(!source.inferred)` is the type of `source`: [`AcceptedSource`] has no inferred variant.
-    // hazard 11: Kotlin throws IllegalArgumentException on empty covers. AdminCommand.kt:86-97 (`run`'s `runCatching`)
-    // contains it as `admin: unexpected failure` with exit code 1. Its one production caller, AdminCommand.kt:290,
-    // passes a one-element set, so it cannot fire there.
+    // Empty covers are invalid. The admin CLI reports validation failures as `admin: unexpected failure`
+    // with exit code 1, as in the JVM server. Its one production caller passes a one-element set,
+    // so this check cannot fail there.
     pub fn accepted(
         root: RootName,
         source: AcceptedSource,
@@ -335,7 +334,7 @@ impl AbsenceProof {
     }
 
     // Kotlin's one `inferred` factory took any `ProofSource` and both stamps, and refused an accepted source at run time
-    // (AbsenceProof.kt:197). Here each inferred source has its own mint, which fixes the source by its name and takes
+    // at construction. Here each inferred source has its own mint, which fixes the source by its name and takes
     // the absence pass's captured `PassStamps` in place of the stamps it captured, so neither an accepted source nor a
     // stamp read late can be passed. Only the absence pass holds a `PassStamps`. The exception is OBJECT_LIST's binding
     // epoch, which `object_list` takes from the caller's `ObjectManifest` (co-read with the manifest's rows at the LIST
@@ -362,9 +361,9 @@ impl AbsenceProof {
     /// An OBJECT_LIST proof: the absence a complete bucket LIST under a trusted binding proved. The observation token is
     /// the pass's capture; the binding epoch is the manifest's, co-read with its rows at the LIST boundary (a later live
     /// read would absorb a rebind landing between the poll and the mint).
-    // hazard 11: Kotlin's `require(covers.isNotEmpty())` throws IllegalArgumentException; here it is `Err(EmptyCovers)`.
-    // The pass reads that as "mint nothing", which is Kotlin's `if (gone.isEmpty()) null` before the mint
-    // (IndexBuilder.kt:369), so nothing above the pass sees it.
+    // Kotlin's `require(covers.isNotEmpty())` throws IllegalArgumentException; here it is `Err(EmptyCovers)`.
+    // The pass reads that as "mint nothing", matching the JVM server's empty-set check before the mint,
+    // so nothing above the pass sees it.
     pub fn object_list(
         stamps: &PassStamps,
         root: RootName,
@@ -382,8 +381,7 @@ impl AbsenceProof {
     }
 
     /// A GIT proof: the absence a commit range on a head-stable pass proved. Both stamps are the pass's capture.
-    // hazard 11: as `object_list`; the pass treats `EmptyCovers` as "mint nothing", Kotlin's `takeIf { it.isNotEmpty() }`
-    // (IndexBuilder.kt:452).
+    // As `object_list`, the pass treats `EmptyCovers` as "mint nothing", as the JVM server does.
     pub fn git(
         stamps: &PassStamps,
         root: RootName,
@@ -401,7 +399,7 @@ impl AbsenceProof {
     }
 }
 
-/// A GIT-checkpoint advance (C4): move `root`'s recorded HEAD to `head` - but ONLY if `observation_id` AND
+/// A GIT-checkpoint advance: move `root`'s recorded HEAD to `head` - but ONLY if `observation_id` AND
 /// `binding_epoch` BOTH still equal the root's current tokens INSIDE the proof-apply transaction, the SAME two-token
 /// freshness gate a proof rides, so a view revoked (or a binding re-created) between the mint and the apply advances
 /// nothing.
@@ -414,10 +412,10 @@ impl AbsenceProof {
 ///
 /// The advance is RESOLUTION-based, not reap-based: an EMPTY effective reap set still advances (a restored file
 /// that pinned the checkpoint would otherwise re-diff an ever-growing range forever), while an UNREAD path in the
-/// range withholds it (a page the walk saw and the read failed on is not accounted for). See the C4 mint.
+/// range withholds it (a page the walk saw and the read failed on is not accounted for).
 ///
 /// **One stated residue, fail-closed:**
-///  - **`head` is compared by STRING EQUALITY, so the G2 bracket has an ABA residue.** A mid-pass `A -> B -> A`
+///  - **`head` is compared by STRING EQUALITY, so the before/after HEAD check has an ABA residue.** A mid-pass `A -> B -> A`
 ///    (a commit and a `reset --hard` back, inside one walk) reads A at both ends and the bracket sees nothing move.
 ///    The window is one pass wide and needs a history rewrite landing inside it; the alternative - a reflog walk
 ///    per pass - buys a narrower race at a cost the oracle is not worth. Named, not fixed.
@@ -452,8 +450,8 @@ pub struct Witness {
 /// A tombstoned binding: the id is RESERVED within its root, and `/p/{root}/{id}` answers **410 Gone** naming
 /// `path` rather than the 404 that tells an agent to drop its citation.
 ///
-/// Tombstones live OUTSIDE the live `(root, path)` key space (their own table, keyed by `(root, id)` post-flip so
-/// two roots may each tombstone the same id, C5), so ordinary path reuse - delete a page, later create a different
+/// Tombstones live OUTSIDE the live `(root, path)` key space (their own table, keyed by `(root, id)` so
+/// two roots may each tombstone the same id), so ordinary path reuse - delete a page, later create a different
 /// page at the same path - cannot collide with one. `path` is the LAST-KNOWN path, and it is deliberately NOT a
 /// key: reuse is legal.
 ///
@@ -461,7 +459,7 @@ pub struct Witness {
 /// likely to be a paste as a return, and a page that moved and a file that was COPIED are observationally
 /// identical - so we must not guess. Returning to your own path is the one case that carries its own evidence.
 /// Anyone else claiming the id WITHIN that root mints a fresh one and raises a `DuplicateId` (the same id in
-/// another root is legal post-flip and claims nothing here, C5).
+/// another root is legal and claims nothing here).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RetiredBinding {
     pub id: PageId,
@@ -560,7 +558,7 @@ mod tests {
      {
         let x = id(X);
         let p = proof(ProofSource::Epoch, &RootName::PRIMARY, &[x]);
-        // Bare-id membership would refute this (the pre-C5 bug); the per-root witness keeps it alive.
+        // Bare-id membership would wrongly refute this; the per-root witness keeps it alive.
         assert_eq!(p.survives(&witness(&extra(), x)), Some(p.clone()));
     }
 
@@ -700,8 +698,8 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. Each inferred mint fixes its own source, and takes its stamps where the absence pass
-    // takes them (IndexBuilder.kt:374-379, :453-459): OBJECT_LIST the pass's observation token and the manifest's
+    // Each inferred mint fixes its own source, and takes its stamps where the absence pass
+    // takes them: OBJECT_LIST the pass's observation token and the manifest's
     // binding epoch, GIT both of the pass's stamps. The covers keep their order.
     #[test]
     fn each_inferred_mint_fixes_its_source_and_takes_its_stamps_from_the_pass() {

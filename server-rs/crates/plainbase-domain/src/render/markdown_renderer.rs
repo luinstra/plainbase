@@ -16,8 +16,8 @@ pub trait MarkdownRenderer: Send + Sync {
     /// resolver needs it to resolve relative hrefs). The shared frontmatter detector finds the frontmatter BOUNDARY so
     /// only the body region renders to HTML. Frontmatter VALUE extraction is the `FrontmatterParser`'s job: exactly one
     /// parse per page, owned by the `IndexBuilder`, never re-run here.
-    // No Result: the Kotlin signature declares no failure. An internal invariant violation (the adapter's `error()`
-    // at FlexmarkRenderer.kt:306) is a bug, and a bug is a panic.
+    // The port declares no recoverable failure, as in the JVM server. The Flexmark adapter's internal
+    // invariant violation is a programming error.
     fn render(&self, source_path: &TreePath, source: &[u8]) -> RenderedPage;
 
     /// Renders a Markdown fragment without page frontmatter handling, page anchors, or source ranges.
@@ -63,7 +63,7 @@ pub enum SourceBlockKind {
 /// spans include it. `data-pb-src` values are not unique per element: an indented code block that is a container's
 /// sole content can share its range, so consumers should use the nearest attributed ancestor. HTML block ranges cover
 /// `HtmlBlock` and `HtmlCommentBlock` nodes.
-// hazard 1: the bounds are UTF-8 byte offsets, not UTF-16 units. The Kotlin KDoc defines them as byte ranges, so the
+// The bounds are UTF-8 byte offsets, not UTF-16 units. The Kotlin KDoc defines them as byte ranges, so the
 // port keeps the numbers as Kotlin `Int`s and does no conversion.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SourceBlock {

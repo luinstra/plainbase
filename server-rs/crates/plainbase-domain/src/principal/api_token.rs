@@ -1,7 +1,7 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/principal/ApiToken.kt`.
 
 use base64::Engine as _;
-// hazard 9: encoding has no acceptance set. Kotlin `Base64.UrlSafe.withPadding(ABSENT)` writes the URL-safe alphabet
+// Encoding has no acceptance set. Kotlin `Base64.UrlSafe.withPadding(ABSENT)` writes the URL-safe alphabet
 // (`-` and `_`) with no `=` padding, and so does this engine (pinned by the encode test below).
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
@@ -76,17 +76,17 @@ pub trait TokenSecretHasher: Send + Sync {
 /// decoding, so a hostile oversized bearer does no decode or hash work, while a real token still parses.
 pub fn parse_token(raw: &str) -> Option<ParsedToken> {
     let body = raw.strip_prefix(TOKEN_PREFIX)?;
-    // hazard 1: Kotlin indexes UTF-16 units here. The boundary is compared only against 0 and the last unit, and
+    // Kotlin indexes UTF-16 units here. The boundary is compared only against 0 and the last unit, and
     // `_` is ASCII, so byte offsets give the same answer. The id and secret are sliced, never reported as offsets.
     let at = body.find('_').filter(|&at| at > 0 && at + 1 < body.len())?;
     let (id, encoded) = (&body[..at], &body[at + 1..]);
-    // hazard 7: Kotlin `Regex("[0-9a-f]{16}").matches`, a whole-string match. Hand-written instead of a regex.
+    // Kotlin `Regex("[0-9a-f]{16}").matches`, a whole-string match. Hand-written instead of a regex.
     if !is_token_id(id) || kt::utf16_len(encoded) != SECRET_BASE64_LENGTH {
         return None;
     }
-    // hazard 9: the Kotlin acceptance set is the URL-safe alphabet, no padding, and zero pad bits. The crate
+    // The Kotlin acceptance set is the URL-safe alphabet, no padding, and zero pad bits. The crate
     // matches it on the 64 possible final characters and on padding (see the tests below).
-    // hazard 11: Kotlin `runCatching` turns any decode failure into null. `.ok()?` does the same.
+    // Kotlin `runCatching` turns any decode failure into null. `.ok()?` does the same.
     let bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
     let secret: [u8; SECRET_BYTES] = bytes.try_into().ok()?;
     Some(ParsedToken {
@@ -107,7 +107,7 @@ pub fn encode_token_id(id_bytes: &[u8]) -> String {
 
 /// Encodes the secret bytes as base64url without padding, the high-entropy secret alphabet.
 pub fn encode_token_secret(secret: &[u8]) -> String {
-    // hazard 9: no acceptance set on the encode side; the alphabet and absent padding match Kotlin (see the `use`).
+    // No acceptance set on the encode side; the alphabet and absent padding match Kotlin (see the `use`).
     URL_SAFE_NO_PAD.encode(secret)
 }
 

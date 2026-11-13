@@ -39,7 +39,7 @@ pub struct RootName {
 }
 
 impl RootName {
-    /// The reserved, REQUIRED primary root (ADR-0011 D1): config validation demands it, the CLI refuses to
+    /// The reserved, REQUIRED primary root: config validation demands it, the CLI refuses to
     /// remove or rename it, and `main` is reserved so no live root can bind over its migration stamps.
     pub const PRIMARY: RootName = RootName {
         value: Cow::Borrowed("docs"),
@@ -48,7 +48,7 @@ impl RootName {
     /// Builds a [`RootName`] from `raw`, or returns `None` unless it matches the slug rule and is not
     /// page-id-shaped.
     pub fn of(raw: &str) -> Option<RootName> {
-        // hazard 1: Kotlin `length` counts UTF-16 units. The slug is ASCII-only, so this only decides between
+        // Kotlin `length` counts UTF-16 units. The slug is ASCII-only, so this only decides between
         // inputs the slug check already rejects; it is counted the Kotlin way anyway.
         let length_fits = (MIN_LENGTH..=MAX_LENGTH).contains(&kt::utf16_len(raw));
         // The page-id guard is NOT subsumed by the shape rules: "a".repeat(32) satisfies every one of them
@@ -59,12 +59,10 @@ impl RootName {
     }
 
     /// Like [`RootName::of`] but fails when the slug is invalid or the value parses as a page id.
-    // hazard 11: Kotlin throws IllegalArgumentException. No caller traced here contains it. Callers in the
-    // Kotlin tree: RootNameColumnAdapter.kt:13 (the SQLDelight row decode, no catch in that file),
-    // Fts5SearchProvider.kt:134 and :202 (no catch in that file), and JdbcDiscussionRows.kt:278 and :298 (the
-    // row mappers `discussionRow` and `entryRow`). The only catch in JdbcDiscussionRows.kt is `jdbcCall`
-    // (:202-206), which catches SQLException and so would not contain this. Which callers reach the row
-    // mappers inside `jdbcCall` was not traced. What contains the exception above those files was not traced.
+    // Invalid stored names fail decoding. In the JVM server, the SQLDelight root-name adapter, FTS5 provider
+    // and discussion/entry row mappers propagate the validation exception. The discussion adapter's `jdbcCall`
+    // catches only SQL exceptions. Whether row mapping runs inside that helper, and which higher-level callers
+    // contain validation failures, has not been established.
     pub fn require(raw: &str) -> Result<RootName, RootNameError> {
         RootName::of(raw).ok_or_else(|| RootNameError::Invalid {
             raw: raw.to_owned(),
@@ -118,7 +116,7 @@ pub enum RootNameError {
 // tests (`RootNameTest`, `RootsConfigTest`, `RootCommandTest`); nothing gates the three doc copies. Changing the
 // rule means editing all eight by hand, plus the `RootName` documentation and the tests' own restatements of the
 // pattern (`RootNameTest`, and `reference_accepts` below).
-// hazard 7: `Regex.matches` is a whole-string match; this function is that match, not a search.
+// `Regex.matches` is a whole-string match; this function is that match, not a search.
 fn is_slug(value: &str) -> bool {
     let mut segments = value.split('-');
     let Some(head) = segments.next() else {

@@ -54,10 +54,9 @@ impl SetupTokenPurpose {
     }
 
     /// The purpose whose name is exactly `name` (Kotlin `valueOf`), or `None` for any other text.
-    // hazard 11: Kotlin `valueOf` throws IllegalArgumentException on unknown stored text and the adapter lets it
-    // escape (SqlDelightSetupTokenRepository.kt:43). Only the setup routes read token rows, so
-    // frameworks/ktor/KtorServer.kt:605-614 contains it as a 500 `internal_error`. Here it is `None`; the store must
-    // turn that into a `StoreError`, since an unknown stored name is an error, not an absent row.
+    // Unknown stored names are errors, not absent rows: the store must turn `None` into a `StoreError`.
+    // Only the setup routes read these rows; the HTTP layer answers with 500 `internal_error`, matching
+    // the JVM server's handling of the adapter's decode exception.
     pub fn value_of(name: &str) -> Option<Self> {
         Self::ENTRIES
             .into_iter()

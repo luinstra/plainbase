@@ -62,7 +62,7 @@ pub enum Kind {
     /// The ADR-0008 fail-closed bind guard. Root-independent, so `roots` is empty.
     BindGuard,
 
-    /// `gateCheck()` threw for this root: missing binary, version floor, access probe, or the D4 guard.
+    /// `gateCheck()` failed for this root: missing binary, version floor, access probe, or the native-history guard.
     GitGate,
 }
 

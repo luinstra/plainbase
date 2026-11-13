@@ -9,7 +9,7 @@ use crate::root::{Root, RootName};
 /// never a registry mutation.
 ///
 /// `roots` preserves the order [`RootRegistry::of`] was given, which config parsing produces as origin-line-with-
-/// name-tiebreak order (ADR-0011 D7), the deterministic contract SOURCE precedence inherits. Since per-root
+/// name-tiebreak order, the deterministic contract SOURCE precedence inherits. Since per-root
 /// identity (ADR-0012) that is ALL rank decides: it never awards an id to a root. It is NOT raw declaration order
 /// in the two documented edge cases (same-line declarations, per-file line numbers under includes), so never
 /// label it that.
@@ -17,7 +17,7 @@ use crate::root::{Root, RootName};
 pub struct RootRegistry {
     roots: Vec<Root>,
     /// Index of the reserved primary root in `roots`. A construction-time GUARANTEE, not a runtime search: `of`
-    /// resolves and validates it once, over the same snapshot `roots` holds. NOT necessarily `roots[0]`: the D7
+    /// resolves and validates it once, over the same snapshot `roots` holds. NOT necessarily `roots[0]`: the config
     /// order is preserved verbatim and primary sits wherever config declared it, because `rank` (source
     /// precedence across roots) reads that order.
     primary: usize,
@@ -29,12 +29,12 @@ impl RootRegistry {
         &self.roots[self.primary]
     }
 
-    /// Every root in D7 order, primary included.
+    /// Every root in config order, primary included.
     pub fn roots(&self) -> &[Root] {
         &self.roots
     }
 
-    /// Every root except the primary, in D7 order. A partition of `roots`, NOT a reordering: `rank` still reads
+    /// Every root except the primary, in config order. A partition of `roots`, NOT a reordering: `rank` still reads
     /// `roots`, where primary sits wherever config declared it. Exists so the per-root wiring folds over EXTRAS and
     /// primary's entry is constructed explicitly, instead of a fold re-selecting primary by name (the multi-root
     /// HistoryModule bug: primary's arm short-circuited to a single that had drifted mode-blind).
@@ -45,7 +45,7 @@ impl RootRegistry {
     }
 
     /// The root registered under `name`, if any.
-    // hazard 3: Kotlin keeps a name-keyed map for lookups only and never iterates it, so a scan of `roots`
+    // Kotlin keeps a name-keyed map for lookups only and never iterates it, so a scan of `roots`
     // answers the same. Names are unique by construction (`of` rejects duplicates).
     pub fn by_name(&self, name: &RootName) -> Option<&Root> {
         self.roots.iter().find(|root| root.name == *name)
@@ -70,8 +70,8 @@ impl RootRegistry {
         root.name == self.primary().name
     }
 
-    /// `name`'s D7 rank in `roots`, or `None` when it is unregistered. `None` sorts before every registered root,
-    /// which is the order the Kotlin `-1` sentinel gave. This is the deterministic order SOURCE precedence inherits
+    /// `name`'s config-order rank in `roots`, or `None` when it is unregistered. `None` sorts before every registered
+    /// root, which is the order the Kotlin `-1` sentinel gave. This is the deterministic order SOURCE precedence inherits
     /// (ADR-0012). It settles which root's copy a pass reads first, NEVER which root owns an id: the same id under two
     /// roots is two pages. ONE definition, consumed by `IndexBuilder`, `AdoptionPass` and `PageRootResolver`'s
     /// candidate order (NOT by `PageIdentityService`, which takes no rank). Two inlined copies could drift and split
@@ -86,21 +86,15 @@ impl RootRegistry {
     ///
     /// The Kotlin `of` copied its argument, so the caller's list could change afterwards without touching the
     /// registry. Taking the `Vec` by value gives the same guarantee.
-    // hazard 11: Kotlin throws IllegalArgumentException (`require`, and `requireNotNull` for the primary). Every
-    // Kotlin caller passes a `RootsConfig.list` (ReindexCommand.kt:176, AdoptCommand.kt:148,
-    // RootBootPreparation.kt:46, AdminCommand.kt:259-260), and `RootsConfig.of` (RootsConfig.kt:36-41) already
-    // requires a `docs` root and distinct names behind a private constructor and copy, so no caller reaches this
-    // Err; it guards direct construction. Where it would surface: ReindexCommand.kt:109-121 and AdminCommand.kt:86-96
-    // contain it in `runCatching` (logged, exit 1). RootBootPreparation.kt:46 runs under `prepareRootBootInputs`.
-    // From Application.kt:235, `runOwnedServer` retains it at :527 and rethrows it at :555 after cleanup, and
-    // `runServer` rethrows it at :162-163; DesktopServeCommand.kt:139 contains that as `desktop-serve: <message>`
-    // with exit 1, ManagedChildCommand.kt:27 as exit 1, and `serve()` (Application.kt:137) does not catch it. From
-    // Application.kt:877 (`bootGateFor`, before the try at :882), the RootCommand.kt:396-397 calls are contained by
-    // `runControlled` (RootCommand.kt:88-98, logged, exit 1); InstallationRecords.kt:136 and ProvisionCandidate.kt:107
-    // were not traced. AdoptCommand.kt:148 has no matching catch (:127 catches ProvisionRefusal only) and
-    // Application.kt:117 calls `runAsMain` unwrapped.
+    // Config validation already requires `docs` and distinct names behind private construction and copying;
+    // reindex, adopt, boot preparation and admin pass that validated list. These errors guard direct construction.
+    // In the JVM server, reindex and admin log validation exceptions and exit 1. Boot preparation propagates them
+    // through server cleanup: desktop-serve reports `desktop-serve: <message>` and exits 1, managed-child exits 1,
+    // and ordinary serve propagates them. Root commands log boot-gate failures and exit 1. Adopt catches only
+    // provisioning refusals, so these validation failures propagate, as they do from `runAsMain`.
+    // Exception handling above installation records and provision candidates has not been established.
     pub fn of(roots: Vec<Root>) -> Result<RootRegistry, RootRegistryError> {
-        // hazard 3: Kotlin `groupBy` keeps first-appearance order for its keys, and the message lists the duplicates
+        // Kotlin `groupBy` keeps first-appearance order for its keys, and the message lists the duplicates
         // in that order. An IndexMap keeps the same order.
         let mut counts: IndexMap<&RootName, usize> = IndexMap::new();
         for root in &roots {

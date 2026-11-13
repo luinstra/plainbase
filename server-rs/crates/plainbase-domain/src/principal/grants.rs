@@ -149,7 +149,7 @@ mod tests {
     use super::*;
     use crate::principal::SubjectKey;
 
-    // Not in the Kotlin suite. Grants.kt:53-54: the test grant is rooted and never requires ownership.
+    // The test grant is rooted and never requires ownership.
     #[test]
     fn the_discussion_test_factory_roots_the_grant_and_requires_no_ownership() {
         let notes = RootName::require("notes").unwrap();
@@ -165,8 +165,8 @@ mod tests {
         assert!(!grant.ownership_required());
     }
 
-    // Not in the Kotlin suite. The gate passes a null root for an unowned target and may require ownership
-    // (PolicyService.kt:123); the readers return exactly what it passed.
+    // PolicyService passes a null root for an unowned target and may require ownership;
+    // the readers return exactly what the gate passed.
     #[test]
     fn a_minted_discussion_grant_keeps_the_facts_the_gate_gave_it() {
         let grant = DiscussionGrant::new(

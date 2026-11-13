@@ -9,16 +9,15 @@ use crate::root::RootName;
 /// the caller), a `limit`/`offset` page window, and an optional `status_filter` restricting hits to documents
 /// whose `status` is in the set. The filter is port-level only: the REST `status` parameter is deliberately
 /// left out of the frozen API surface.
-// hazard 14: `limit` and `offset` are Kotlin `Int`s stored as given; the type neither clamps nor rejects them.
-// SearchService.kt:60-61 rejects out-of-range values before it builds a query, and the FTS5 adapter binds both
-// unchanged (Fts5SearchProvider.kt:193-194).
+// `limit` and `offset` are Kotlin `Int`s stored as given; the type neither clamps nor rejects them.
+// SearchService rejects out-of-range values before it builds a query, and the FTS5 adapter binds both unchanged.
 // No Hash: `IndexSet` does not implement `Hash`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchQuery {
     pub text: String,
     pub limit: i32,
     pub offset: i32,
-    // hazard 3: Kotlin `setOf` keeps insertion order and `Set` equality ignores it. `IndexSet` keeps the order
+    // Kotlin `setOf` keeps insertion order and `Set` equality ignores it. `IndexSet` keeps the order
     // and its equality ignores it too.
     pub status_filter: Option<IndexSet<String>>,
     pub root_filter: Option<RootName>,
@@ -55,7 +54,7 @@ pub struct SearchHit {
     /// the one thing a page id cannot carry: since per-root identity (ADR-0012) the SAME id may be live under SEVERAL
     /// roots at once, so an id names a page only together with its root. Assembly compares this against the root the
     /// page has in the CURRENT snapshot and DROPS the hit if they differ, so one root's snippet can never be served
-    /// under another root's name, url and availability check (ADR-0011 D5, ADR-0012).
+    /// under another root's name, url and availability check (ADR-0011, ADR-0012).
     pub root: RootName,
     /// The matched section's PB-SLUG-1 anchor; `None` for a page-level hit.
     pub heading_id: Option<String>,
@@ -65,12 +64,12 @@ pub struct SearchHit {
     pub highlights: Vec<Highlight>,
     /// Finite; higher is more relevant; values are engine-scaled, never comparable across engines. The type does not
     /// enforce finiteness, as the Kotlin type does not; the engine adapter is responsible for it.
-    // hazard 14: the score reaches the wire as a JSON number (SearchService.kt:137, SearchDtos.kt:33), and
+    // SearchService sends the score on the wire as a JSON number, and
     // kotlinx.serialization and serde_json print doubles differently, so the protocol unit owns its text.
     pub score: f64,
 }
 
-// hazard 14: Kotlin's data-class `equals` compares a `Double` property with `Double.compare`, so every NaN equals
+// Kotlin's data-class `equals` compares a `Double` property with `Double.compare`, so every NaN equals
 // every NaN and `0.0` differs from `-0.0`. IEEE `==` does neither, so the score is compared with those rules here.
 impl PartialEq for SearchHit {
     fn eq(&self, other: &Self) -> bool {
@@ -95,7 +94,7 @@ fn same_double(a: f64, b: f64) -> bool {
 }
 
 /// A highlight range: UTF-16 code-unit offsets into the snippet, half-open `[start, end)`.
-// hazard 1: the offsets count UTF-16 code units, as Kotlin's `String` indexes do. They reach the wire (the REST
+// The offsets count UTF-16 code units, as Kotlin's `String` indexes do. They reach the wire (the REST
 // highlight DTO copies them unchanged), so they stay in UTF-16 units and the engine adapter converts its byte
 // positions before it builds a hit.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -55,11 +55,9 @@ impl Role {
     }
 
     /// The role whose name is exactly `name` (Kotlin `valueOf`), or `None` for any other text.
-    // hazard 11: Kotlin `valueOf` throws IllegalArgumentException on unknown stored text and the adapter lets it
-    // escape (SqlDelightRoleRepository.kt:23, :35). frameworks/ktor/KtorServer.kt:605-614 contains it as a 500
-    // `internal_error` (REST), frameworks/mcp/PlainbaseMcpServer.kt:346-356 as an `internal` tool error (MCP), and
-    // frameworks/cli/AdminCommand.kt:86-97 as `admin: unexpected failure` (CLI). Here it is `None`; the store must
-    // turn that into a `StoreError`, since an unknown stored name is an error, not an absent row.
+    // Unknown stored names are errors, not absent rows: the store must turn `None` into a `StoreError`.
+    // The HTTP layer answers with 500 `internal_error`, MCP with an `internal` tool error, and the admin CLI
+    // with `admin: unexpected failure`, matching the JVM server's handling of the adapter's decode exception.
     pub fn value_of(name: &str) -> Option<Self> {
         Self::ENTRIES.into_iter().find(|role| role.name() == name)
     }

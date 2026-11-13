@@ -11,11 +11,10 @@ use crate::repository::{RetirementRepository, StoreError};
 use crate::root::{BindingRef, ObservationId, RootConvergence, RootName};
 use crate::service::PassStamps;
 
-/// **The event never carries authority. The unbroken OBSERVATION does, and the scan confirms.** (C2)
+/// **The event never carries authority. The unbroken OBSERVATION does, and the scan confirms.**
 ///
-/// This is the first source that earns an EPOCH confirmation, and therefore the source that lets the absence pass give
-/// back ONLINE delete convergence: after C0 nothing reaps at all, by design (the safety floor), and this confirms
-/// exactly the deletes we can honestly prove.
+/// EPOCH confirmation lets the absence pass converge online deletes. Without a proof source nothing can be
+/// reaped; this source confirms exactly the deletes an unbroken observation can prove.
 ///
 /// **Why not trust the delete EVENT?** Because an unmount, a rename-flip's `rm -rf site.old` landing on
 /// inode-tracked watches, and a watcher fault all produce delete events - and on macOS the JDK `WatchService` is a
@@ -28,7 +27,7 @@ use crate::service::PassStamps;
 ///         mint a NEW ObservationId over an EMPTY witness; earn NO CONFIRMATION - it has nothing to compare against, and
 ///         RETROACTIVE authority IS the decoy hole. The pass's own scan then folds its pages into the witness, so an
 ///         opening pass still proves exactly nothing. The open happens HERE, before any evidence is read, so that its
-///         revoke can never be mistaken for a mid-pass break by a stamp taken later (C5, revoke-before-stamp).
+///         revoke can never be mistaken for a mid-pass break by a stamp taken later (revoke-before-stamp).
 ///
 /// OPEN --[a COMPLETE scan, epoch UNBROKEN]--> OPEN                  (a CONFIRMATION scan)
 ///         KEEP the id. Confirm every binding the epoch WITNESSED that this scan did NOT see; then fold the newly-seen
@@ -65,7 +64,7 @@ pub struct ObservationEpoch {
     retirements: Arc<dyn RetirementRepository>,
     /// Watch coverage, read (never written) here: an epoch may not OPEN on a tree whose watcher cannot see all of it.
     convergence: Arc<RootConvergence>,
-    // hazard 12: Kotlin `AtomicReference<Map<RootName, Epoch>>` with plain `load` and `store`: each is atomic and a load
+    // Kotlin `AtomicReference<Map<RootName, Epoch>>` with plain `load` and `store`: each is atomic and a load
     // sees every store that completed before it, but `store(load() + pair)` is two operations, so a racing store can
     // lose a write. That is deliberate and the type KDoc names what makes it safe (the token re-check in `live_epoch`
     // and the availability belt). Separate loads and stores keep that window open on purpose: `live_epoch` reads the
@@ -73,8 +72,8 @@ pub struct ObservationEpoch {
     // a break landing between the two is overwritten. A compare-and-set retry would rebuild the same `Open` from a
     // read taken before `retirements.observation`, so closing the race would mean redoing the repository call
     // inside the retry.
-    // hazard 13: there is no compare-and-set, so no snapshot is ever compared by identity.
-    // hazard 3: Kotlin `Map + pair` keeps insertion order, but the map is private and only looked up, never iterated,
+    // There is no compare-and-set, so no snapshot is ever compared by identity.
+    // Kotlin `Map + pair` keeps insertion order, but the map is private and only looked up, never iterated,
     // so a HashMap loses nothing observable.
     holder: ArcSwap<HashMap<RootName, Epoch>>,
 }
@@ -92,17 +91,15 @@ impl std::fmt::Debug for ObservationEpoch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EpochConfirmation {
     observation_id: ObservationId,
-    // hazard 3: filled in `durable` order, which becomes the EPOCH proof's covers; IndexSet equality ignores order, as
+    // Filled in `durable` order, which becomes the EPOCH proof's covers; IndexSet equality ignores order, as
     // Kotlin's does.
     gone: IndexSet<BindingRef>,
 }
 
 impl EpochConfirmation {
     fn new(observation_id: ObservationId, gone: IndexSet<BindingRef>) -> Self {
-        // hazard 11: Kotlin's `init` throws IllegalArgumentException on an empty set. The only caller
-        // (ObservationEpoch.kt:228, `confirm_from_scan` here) returns null first when nothing is gone, so the
-        // `require` can never fire there; with the constructor private it guards an internal invariant, so it panics
-        // with the same message rather than returning an `Err` nobody could see.
+        // The only caller, `confirm_from_scan`, returns `None` when nothing is gone. This private constructor
+        // therefore guards an internal invariant, using the same message as the JVM server's empty-set check.
         assert!(
             !gone.is_empty(),
             "an epoch confirmation that names nothing gone confirms nothing"
@@ -132,9 +129,9 @@ pub enum Epoch {
     /// "confirm" a delete: two scans with an `rm` between them look exactly like two scans with an unmounted submount
     /// between them, and it is the WATCHER - not the scan - that tells those apart.
     ///
-    /// A watcher that DIES returns the root here rather than merely closing its epoch, which is also what C5's
-    /// recoverable availability will need: *recovery restores READS ONLY; it is not an epoch and mints no
-    /// absence authority.* And note the PRECONDITION that feature carries, spelled out at
+    /// A watcher that DIES returns the root here rather than merely closing its epoch. Any future
+    /// availability recovery must restore READS ONLY; it is not an epoch and mints no
+    /// absence authority. The precondition for recovery is described at
     /// [`RootAvailability::mark_unavailable`](crate::root::RootAvailability::mark_unavailable): the reaper's standing
     /// check leans on marks being sticky, so availability transitions must become DURABLE before any of them can be
     /// cleared.
@@ -150,7 +147,7 @@ pub enum Epoch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Open {
     pub observation_id: ObservationId,
-    // hazard 3: only probed for membership and unioned (ObservationEpoch.kt:221-222), so a HashSet loses nothing.
+    // Only probed for membership and unioned during scan confirmation, so a HashSet loses nothing.
     // Shared behind an `Arc`, so a store's copy of the map shares every root's witness set as Kotlin's copy shares
     // its immutable sets. Folding a scan in copies the one set it extends, as Kotlin's `+` does.
     pub witnessed: Arc<HashSet<TreePath>>,
@@ -170,7 +167,7 @@ impl ObservationEpoch {
 
     /// Whether `root` currently holds an unbroken observation (health/reporting; the proofs come from
     /// [`scanned`](Self::scanned)).
-    // hazard 11: Kotlin throws from `retirements.observation`. No production code calls this; tests do.
+    // Kotlin throws from `retirements.observation`. No production code calls this; tests do.
     pub fn is_open(&self, root: &RootName) -> Result<bool, StoreError> {
         Ok(self.live_epoch(root)?.is_some())
     }
@@ -178,9 +175,8 @@ impl ObservationEpoch {
     /// **`root` is now under continuous, break-reporting observation** - called from the one place that can say so:
     /// where its watcher is installed. It grants only the RIGHT TO EARN an epoch, never an epoch: the next complete
     /// scan opens one, and that scan still proves nothing.
-    // hazard 11: Kotlin throws from `revoke`, after the map already says Closed, and so does this. The production caller
-    // (Application.kt:392) runs inside `runOwnedServer`'s try, and Application.kt:527-532 contains it as a CONSTRUCTION
-    // failure: resources close and the server does not start.
+    // A `revoke` failure occurs after the map already says Closed, as in the JVM server. The production caller
+    // runs inside server construction: resources close and the server does not start.
     pub fn observing(&self, root: &RootName) -> Result<(), StoreError> {
         self.store(self.load_plus(root, Epoch::Closed));
         // whatever a previous watcher's epoch could say, this one has not seen it
@@ -188,8 +184,8 @@ impl ObservationEpoch {
         Ok(())
     }
 
-    /// **Bring `root`'s epoch to the state this pass will reason from, BEFORE the pass reads any evidence** (C5,
-    /// revoke-before-stamp extended to the observation token).
+    /// **Bring `root`'s epoch to the state this pass will reason from, BEFORE the pass reads any evidence**:
+    /// revoke-before-stamp applies to the observation token too.
     ///
     /// An epoch OPEN mints nothing, so the only durable thing it does is REVOKE - and a revoke landing mid-pass is
     /// indistinguishable, at the freshness compare, from a watcher BREAK landing mid-pass. That is what let a break
@@ -207,10 +203,9 @@ impl ObservationEpoch {
     /// that re-READ the token afterwards would pick up a break that landed in between and stamp its proofs with the very
     /// value the apply-time compare will see - swallowing it. The value handed back here is the one this pass installed,
     /// so a break after it moves the durable token PAST the stamp and the proof fails closed.
-    // hazard 11: Kotlin throws from `observation` or `revoke`. The rebuild calls this before any evidence
-    // (IndexBuilder.kt:489) and lets it escape `rebuild`, which RebuildScheduler.kt:84-90 contains as `scheduled rebuild
-    // failed`, WritePipeline.kt:262-269 as a create that is written but unindexed, and GuardedMutatingFacade.kt:561-567
-    // as an asset that is written but unindexed.
+    // The rebuild calls this before gathering evidence and propagates `observation` or `revoke` failures.
+    // The scheduler logs `scheduled rebuild failed`; the write pipeline reports a create as written but
+    // unindexed, and the mutating facade does the same for assets.
     pub fn establish(&self, root: &RootName) -> Result<Option<ObservationId>, StoreError> {
         if self.is_unobserved(root) {
             return Ok(None); // nobody is watching: there is no epoch to be earned here
@@ -239,16 +234,12 @@ impl ObservationEpoch {
     /// A [`BreakCause::blinding`] one goes further and takes the root back to [`Epoch::Unobserved`]: a dead watcher and
     /// a lost root do not leave a tree we are merely out of date about, they leave a tree nobody is watching, and the
     /// next complete scan of it must not be allowed to open an epoch on the strength of a watcher that is gone.
-    // hazard 11: Kotlin throws from `revoke` before touching the map, and so does this: the map and the durable token
-    // are both left as they were, so an epoch that was live stays live. That is Kotlin's behavior, kept as is. The
-    // watcher calls this through `onBreak` (Application.kt:401): FileWatcher.kt:393-398 contains it per event (the
-    // OVERFLOW break, logged as `watch event handling failed`), FileWatcher.kt:350-356 contains it as a dead worker for
-    // the breaks raised from the poll loop (but `fail`, FileWatcher.kt:338-342, then raises WATCHER_DIED, and if that
-    // revoke fails too it escapes `fail` before `onFailure` runs, so the root is never marked WATCHER_FAILED, the
-    // availability belt the type KDoc leans on), and FileWatcher.kt:190-196 rethrows it from construction into
-    // Application.kt:527-532. Breaks queued at boot are delivered by BootRootSignals.kt:33-41, which records and
-    // rethrows a failure. The rebuild's SCAN_FAILED break (IndexBuilder.kt:306) escapes `rebuild` and is contained at
-    // the sites listed on `establish`.
+    // A `revoke` failure leaves both the map and durable token unchanged, so a live epoch stays live, as in the JVM
+    // server. The watcher's `onBreak` handler logs OVERFLOW failures per event as `watch event handling failed`.
+    // A poll-loop break failure kills the worker, whose failure handler then raises WATCHER_DIED. If that revoke
+    // also fails, it escapes before `onFailure`, so the root never gets the WATCHER_FAILED availability mark.
+    // Construction failures propagate to server startup. BootRootSignals records and propagates failures from
+    // queued boot breaks. A rebuild's SCAN_FAILED break propagates to the handlers described on `establish`.
     pub fn broke(&self, root: &RootName, cause: BreakCause) -> Result<(), StoreError> {
         let revoked = self.retirements.revoke(root)?;
         // A break never PROMOTES. Landing on a root with no entry at all (reachable: `broke(SCAN_FAILED)` fires for
@@ -287,12 +278,12 @@ impl ObservationEpoch {
     ///
     /// **Witnessed, absent, and UNREAD are three answers, not two.** The third one goes to limbo, and it self-heals.
     // `_stamps` is the absence pass's captured-stamps capability, and it is only that: the fold widens this epoch's
-    // future EPOCH authority (ObservationEpoch.kt:221-222), so only the pass, which alone holds a `PassStamps`, may call
-    // it. Kotlin had one caller (IndexBuilder.kt:309) by convention.
-    // hazard 3: `durable` is an IndexSet because the confirmation's `gone` is filtered from it in order. `witnessed`
+    // future EPOCH authority, so only the pass, which alone holds a `PassStamps`, may call it. The JVM server
+    // enforced this by convention with a single caller in IndexBuilder.
+    // `durable` is an IndexSet because the confirmation's `gone` is filtered from it in order. `witnessed`
     // is probed for membership and unioned into the witness set, `unread` only probed, so HashSets lose nothing.
-    // hazard 11: Kotlin throws from `observation` or, on a coverage loss, `revoke`. The rebuild calls this
-    // (IndexBuilder.kt:309) and lets it escape `rebuild`, contained at the sites listed on `establish`.
+    // An `observation` failure, or a `revoke` failure on coverage loss, propagates through the rebuild
+    // to the handlers described on `establish`.
     pub fn scanned(
         &self,
         _stamps: &PassStamps,
@@ -324,7 +315,7 @@ impl ObservationEpoch {
         durable: &IndexSet<BindingRef>,
         epoch: Open,
     ) -> Option<EpochConfirmation> {
-        // hazard 3: Kotlin `filterTo(mutableSetOf())` fills a LinkedHashSet in `durable` order; the IndexSet keeps it.
+        // Kotlin `filterTo(mutableSetOf())` fills a LinkedHashSet in `durable` order; the IndexSet keeps it.
         let gone: IndexSet<BindingRef> = durable
             .iter()
             .filter(|binding| {
@@ -400,7 +391,7 @@ impl ObservationEpoch {
     }
 
     /// Kotlin `(holder.load()[root] ?: Epoch.Unobserved) == Epoch.Unobserved`.
-    // hazard 13: `Unobserved` is a Kotlin `data object`, whose `==` is a type test, as `matches!` is here.
+    // `Unobserved` is a Kotlin `data object`, whose `==` is a type test, as `matches!` is here.
     fn is_unobserved(&self, root: &RootName) -> bool {
         matches!(self.load().get(root), None | Some(Epoch::Unobserved))
     }
@@ -491,7 +482,7 @@ mod tests {
     };
     use crate::service::{IdProvider, UuidV7IdProvider};
 
-    // The C2 state machine, on its own: **an OPENING scan proves nothing; only a CONFIRMATION scan can.**
+    // The observation state machine: **an OPENING scan proves nothing; only a CONFIRMATION scan can.**
     //
     // Every row here is about the ASYMMETRY, because that is the whole safety argument. An epoch must have SEEN a page
     // before it may say the page is gone - so a re-registration on a bare mountpoint opens an epoch that is powerless
@@ -590,7 +581,7 @@ mod tests {
 
     /// One PASS over `root`, in production's own order: [`ObservationEpoch::establish`] settles the epoch this pass will
     /// reason from - which is where an OPEN now happens, above any evidence, so its revoke can never be mistaken for a
-    /// mid-pass break (C5, revoke-before-stamp) - and only then does the scan speak. Every ported row below is a
+    /// mid-pass break (revoke-before-stamp) - and only then does the scan speak. Every ported row below is a
     /// sequence of passes, so folding both halves in here is what keeps them modelling the real thing rather than a
     /// state machine driven by hand.
     ///
@@ -932,7 +923,7 @@ mod tests {
         assert_send_sync::<EpochConfirmation>();
     }
 
-    // Not in the Kotlin suite. The EPOCH mint (IndexBuilder.kt:348-354) stamps a proof with the token the epoch was
+    // The EPOCH proof mint stamps a proof with the token the epoch was
     // opened under, which the confirmation carries, and the binding epoch the pass captured; its covers are the
     // confirmation's `gone`, in order.
     #[test]

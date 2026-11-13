@@ -19,9 +19,9 @@ pub trait UserRepository {
     /// is the authority; other constraint failures remain store errors. A preflight existence check is only a fast
     /// path: two concurrent creates can both pass it, and the loser surfaces here as the constraint violation, which
     /// callers map to their 409 outcome, never a 500.
-    // hazard 11: Kotlin throws DuplicateUsernameException out of the transaction block, which rolls the block back
-    // (the setup token's `markUsed` included); SetupService.kt:88 and GuardedAdminFacade.kt:76 catch it only after
-    // `inTransaction` returns, as `UsernameExists`. Return it from the body as `Err` and map it after, never inside.
+    // A duplicate username must roll back the transaction, including the setup token's `markUsed`.
+    // SetupService and GuardedAdminFacade map it to `UsernameExists` only after the transaction returns,
+    // as the JVM server does. Return it from the body as `Err` and map it after, never inside.
     fn insert(&self, row: UserRow) -> Result<(), UserInsertError>;
 
     /// The login lookup: the row for `username` (with the password hash for the verify), or `None` if unknown.

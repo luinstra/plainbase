@@ -27,7 +27,7 @@ impl std::fmt::Debug for RootStoreEntry {
 /// The per-root content stores, built from the registry and looked up by the named root.
 #[derive(Clone, Debug)]
 pub struct RootStores {
-    // hazard 3: lookups only; nothing iterates the map.
+    // Lookups only; nothing iterates the map.
     by_root: IndexMap<RootName, RootStoreEntry>,
 }
 
@@ -40,13 +40,11 @@ impl RootStores {
     ///
     /// # Panics
     /// When `root` has no store.
-    // hazard 11: Kotlin's `requireNotNull` throws IllegalArgumentException. The `runCatching` lookups
-    // (WritePipeline.kt:477, :492) use `find` here. Bare request lookups also arrive through `stores::get`
-    // (GuardedApplicationFactory.kt:119, RestModule.kt:84, :160, DiscussionModule.kt:118, :126); a wiring-bug miss
-    // reaches the edge's catch-all 500, as this panic must. Boot wiring and CLI callers instead fail startup or the
-    // command (ReindexCommand.kt:307 logs and exits 1; AdoptCommand.kt:192, :338 lets it escape).
+    // The write pipeline's fallible lookups use `find`. Guarded application, REST and discussion request wiring
+    // also calls `get`; a wiring-bug miss must reach the edge's catch-all 500, as the JVM server's validation
+    // exception does. Boot and CLI callers fail startup or the command: reindex logs and exits 1, adopt propagates it.
     // The registry-built map and resolved/available root guards prevent misses in correctly wired request paths;
-    // DiscussionModule.kt:98 reads only after finding a page in that root's snapshot.
+    // Discussion wiring reads only after finding a page in that root's snapshot.
     pub fn get(&self, root: &RootName) -> &Arc<dyn ContentStore> {
         self.find(root).unwrap_or_else(|| {
             panic!(
@@ -151,7 +149,7 @@ mod tests {
         )]))
     }
 
-    // Not in the Kotlin suite (its tests use RootStores only as wiring). RootStores.kt:11-13: the failure names the root.
+    // A missing-store failure must name the root.
     #[test]
     #[should_panic(
         expected = "no store for root 'extra': a per-root lookup ran on an unregistered root - resolve PageRootResolver.statusOf first"
@@ -160,8 +158,8 @@ mod tests {
         local(docs()).get(&RootName::require("extra").unwrap());
     }
 
-    // Not in the Kotlin suite. A registered root answers its store; `find` answers `None` where `get` would panic, and
-    // a local root has no manifest source (RootStores.kt:16).
+    // A registered root answers its store; `find` answers `None` where `get` would panic, and
+    // a local root has no manifest source.
     #[test]
     fn a_registered_root_answers_its_store_and_a_local_root_no_manifests() {
         let stores = local(docs());

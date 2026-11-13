@@ -28,7 +28,7 @@ use crate::root::RootName;
 #[derive(Debug)]
 pub struct ReservedSegments;
 
-// hazard 3: Kotlin `setOf` keeps insertion order and `words` is public, so the order is observable. An IndexSet
+// Kotlin `setOf` keeps insertion order and `words` is public, so the order is observable. An IndexSet
 // keeps the declaration order that a HashSet would scramble.
 static WORDS: LazyLock<IndexSet<&'static str>> = LazyLock::new(|| {
     IndexSet::from([
@@ -133,7 +133,7 @@ impl ReservedSegments {
 ///
 /// Loosening a reservation later is additive and breaks nothing; tightening one boot-refuses an install that
 /// already took the name, so this is claimed now rather than argued about later.
-// hazard 7: `VERSION.matches` is a whole-string match. A search for `v[0-9]+` would reserve `dev1`.
+// `VERSION.matches` is a whole-string match. A search for `v[0-9]+` would reserve `dev1`.
 fn is_version_shape(value: &str) -> bool {
     value
         .strip_prefix('v')

@@ -2,7 +2,7 @@
 //!
 //! Kotlin strings are UTF-16 and its text functions follow the JDK character tables. The Rust standard
 //! library differs on every point below without failing to compile. Ported code calls these instead of the
-//! `str` methods of the same name. See "Translation hazards" in `.crew/plans/rust-port/00-conventions.md`.
+//! `str` methods of the same name to preserve the JVM server's behavior.
 
 use std::cmp::Ordering;
 
@@ -478,7 +478,7 @@ fn to_signed_or_null<T: Into<i128>>(s: &str, max: T) -> Option<i128> {
 /// The first code point of each run of ten BMP decimal digits that JDK 25's `Character.digit(c, 10)` accepts,
 /// read from the JDK itself. Kotlin parses UTF-16 units, so a supplementary-plane digit is two surrogates, neither
 /// a digit, and only BMP runs apply.
-// hazard 8: tied to the JDK's Unicode 16 tables, the version of the ICU4X data pinned exactly in Cargo.toml; moving
+// Tied to the JDK's Unicode 16 tables, the version of the ICU4X data pinned exactly in Cargo.toml; moving
 // either to a newer Unicode adds runs.
 const JDK_DIGIT_ZEROS: [u32; 37] = [
     0x0030, 0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6,
@@ -499,7 +499,7 @@ fn jdk_decimal_digit(c: char) -> Option<u8> {
 /// or the 32-character hex form, hex digits in either case, and nothing else: no braces, no `urn:uuid:`
 /// prefix, no surrounding whitespace, no sign, no non-ASCII digits. Established against kotlin-stdlib
 /// 2.4.20.
-// hazard 9: the 32/36-byte gate excludes the braced and URN forms the crate also accepts.
+// The 32/36-byte gate excludes the braced and URN forms the crate also accepts.
 // Accepted characters are ASCII, so byte length and Kotlin's UTF-16 length select the same forms.
 pub fn uuid_parse_or_null(text: &str) -> Option<uuid::Uuid> {
     if !matches!(text.len(), 32 | 36) {

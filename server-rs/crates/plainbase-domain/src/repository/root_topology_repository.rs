@@ -25,7 +25,7 @@ pub trait RootTopologyRepository: Send + Sync {
     /// The snapshot includes all live bindings, including unmaterialized ones; revocation preserves `binding_epoch`.
     /// An unchanged row's stored binding, status and snapshot remain untouched; the return decodes status and snapshot
     /// conservatively as [`topology`](Self::topology) does.
-    // The store does all of this in its own transaction (SqlDelightRootTopologyRepository.kt:52). It joins no unit of
+    // The store does all of this in its own transaction. It joins no unit of
     // work: from inside a transaction body it is the store's same-thread `Err`.
     fn observe_binding(
         &self,

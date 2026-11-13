@@ -247,7 +247,7 @@ enum LineResult {
 pub struct TintedSchemes;
 
 impl TintedSchemes {
-    // hazard 3: Kotlin's `reserved` and `scalarOnly` are sets used only for membership, so their
+    // Kotlin's `reserved` and `scalarOnly` are sets used only for membership, so their
     // iteration order is never observed and plain arrays serve.
     const RESERVED: [&'static str; 12] = [
         "null", "true", "false", "yes", "no", "on", "off", "y", "n", "inf", "nan", "infinity",
@@ -284,7 +284,7 @@ impl TintedSchemes {
         match Self::parse(text) {
             DocumentResult::Rejected(failure) => TintedConversion::Rejected { failure },
             DocumentResult::Parsed { palette, variant } => {
-                // hazard 4: Kotlin lowercases the enum names LIGHT and DARK, which are ASCII.
+                // Kotlin lowercases the enum names LIGHT and DARK, which are ASCII.
                 let mode_name = match mode {
                     ThemeMode::Light => "light",
                     ThemeMode::Dark => "dark",
@@ -313,8 +313,8 @@ impl TintedSchemes {
             fallback,
         } in &Self::MAPPING
         {
-            // hazard 11: Kotlin's `requireNotNull` and `getValue` cannot fail once the palette is
-            // validated. They panic with Kotlin's messages.
+            // Validation guarantees every slot or its configured fallback exists; invariant failures
+            // retain the JVM server's messages.
             let hex = palette.get(*slot).unwrap_or_else(|| {
                 let fallback = fallback.expect("Required value was null.");
                 palette
@@ -348,7 +348,7 @@ impl TintedSchemes {
         if let Some(failure) = Self::known_value_failure(entries) {
             return DocumentResult::Rejected(failure);
         }
-        // hazard 11: unreachable `requireNotNull`, a panic with Kotlin's message.
+        // Parsing makes `system` a scalar, and the required-key check guarantees it exists.
         let system = Self::text_entry(entries, "system").expect("Required value was null.");
         let expected = if system.text == "base24" {
             &Self::BASE24_SLOTS[..]
@@ -359,7 +359,7 @@ impl TintedSchemes {
             return DocumentResult::Rejected(failure);
         }
         DocumentResult::Parsed {
-            // hazard 1 and 4: every value matched `#[0-9a-fA-F]{6}`, so dropping one UTF-16 unit is
+            // Every value matched `#[0-9a-fA-F]{6}`, so dropping one UTF-16 unit is
             // dropping one byte, and the lowercase is ASCII.
             palette: palette
                 .iter()
@@ -390,7 +390,7 @@ impl TintedSchemes {
     }
 
     fn known_value_failure(entries: &IndexMap<String, Value>) -> Option<TintedFailure> {
-        // hazard 11: unreachable `requireNotNull`, a panic with Kotlin's message.
+        // Parsing makes `system` a scalar, and the required-key check guarantees it exists.
         let system = Self::text_entry(entries, "system").expect("Required value was null.");
         let variant = Self::text_entry(entries, "variant");
         let declared_slug = Self::text_entry(entries, "slug");
@@ -428,7 +428,7 @@ impl TintedSchemes {
         !needs_letter_or_digit
     }
 
-    // hazard 3: the palette keeps file order, so the first unexpected slot and the first bad color are
+    // The palette keeps file order, so the first unexpected slot and the first bad color are
     // the ones Kotlin's linked map reports.
     fn palette_failure(
         entries: &IndexMap<String, Value>,
@@ -443,7 +443,7 @@ impl TintedSchemes {
             return Some(Self::failure(TintedRule::SlotUnexpected, Some(value.line)));
         }
         if expected.iter().any(|slot| !palette.contains_key(*slot)) {
-            // hazard 11: unreachable `getValue`, a panic with Kotlin's message.
+            // The required-key check guarantees a palette header for the missing-slot error's line number.
             let header = entries
                 .get("palette")
                 .unwrap_or_else(|| panic!("Key palette is missing in the map."));
@@ -465,7 +465,7 @@ impl TintedSchemes {
         if let Some(failure) = Self::character_failure(text) {
             return ParseResult::Rejected(failure);
         }
-        // hazard 6: Kotlin splits on `\n` only, drops the empty segment after a final `\n`, then
+        // Kotlin splits on `\n` only, drops the empty segment after a final `\n`, then
         // strips one `\r` from each line. `kt::lines` would differ: it splits on a bare CR and keeps
         // that final empty line. A bare CR never gets here.
         let lines = text.strip_suffix('\n').unwrap_or(text).split('\n');
@@ -496,7 +496,7 @@ impl TintedSchemes {
         if text == "|" && !Self::SCALAR_ONLY.contains(&key) {
             return ScalarResult::Parsed(Value::Literal { line });
         }
-        // hazard 4: Kotlin `value.lowercase() !in reserved` on user text; see
+        // Kotlin `value.lowercase() !in reserved` on user text; see
         // `is_reserved` for why ASCII case-insensitive equality gives the same answer.
         match Self::plain_text(text) {
             Some(value)
@@ -522,7 +522,7 @@ impl TintedSchemes {
         if after_tab.chars().any(|c| c != ' ' && c != '\t') {
             return None;
         }
-        // hazard 5: Kotlin `trimEnd(' ')` strips U+0020 only, not whitespace.
+        // Kotlin `trimEnd(' ')` strips U+0020 only, not whitespace.
         let value = content
             .split_once('\t')
             .map_or(content, |(before, _)| before)
@@ -538,11 +538,11 @@ impl TintedSchemes {
         while let Some(char) = chars.next() {
             // The arms keep Kotlin's order: U+2028 and U+2029 also lie in the accepted range.
             let rule = match char {
-                // hazard 6: a CR is accepted only as the first half of CRLF.
+                // A CR is accepted only as the first half of CRLF.
                 '\r' => (chars.peek() != Some(&'\n')).then_some(TintedRule::CarriageReturn),
                 '\u{85}' | '\u{2028}' | '\u{2029}' => Some(TintedRule::YamlLineBreak),
                 '\t' | '\n' | ' '..='~' | '\u{A0}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' => None,
-                // hazard 1: Kotlin walks UTF-16 units and accepts a high surrogate followed by a low
+                // Kotlin walks UTF-16 units and accepts a high surrogate followed by a low
                 // one, which is exactly a `char` from U+10000 up. A lone surrogate cannot occur in a
                 // `str`; the theme adapter rejects one when it decodes the file as strict UTF-8.
                 '\u{10000}'..=char::MAX => None,
@@ -566,7 +566,7 @@ impl TintedSchemes {
         TintedFailure { rule, line }
     }
 
-    // hazard 4: Kotlin compares `lowercase()` with the reserved words. For a
+    // Kotlin compares `lowercase()` with the reserved words. For a
     // plain value that is user text; the JDK 25 root-locale mapping turns a non-ASCII code point into
     // pure ASCII only for U+212A (Kelvin sign, to `k`), and no reserved word holds a `k`, so ASCII
     // case-insensitive equality gives the same answer. A key is ASCII already, by `top_entry`.
@@ -576,7 +576,7 @@ impl TintedSchemes {
             .any(|word| word.eq_ignore_ascii_case(text))
     }
 
-    // hazard 7: whole-input Kotlin matches use \A and \z. Java dot excludes all five line
+    // Whole-input Kotlin matches use \A and \z. Java dot excludes all five line
     // terminators; ASCII ranges stay ASCII. The entry lookaheads are checked after capture.
     fn entry_key<'a>(line: &'a str, pattern: &Regex) -> Option<&'a str> {
         let entry = pattern.captures(line)?;
@@ -639,7 +639,7 @@ impl TintedSchemes {
     }
 }
 
-// hazard 3: Kotlin fills linked maps, so both keep insertion order.
+// Kotlin fills linked maps, so both keep insertion order.
 struct LineParser {
     entries: IndexMap<String, Value>,
     palette: IndexMap<String, Text>,
@@ -656,11 +656,10 @@ impl LineParser {
     }
 
     fn consume(&mut self, line: &str, number: i32) -> LineResult {
-        // hazard 1: the indent counts ASCII spaces, so bytes equal Kotlin's UTF-16 units.
+        // The indent counts ASCII spaces, so bytes equal Kotlin's UTF-16 units.
         let indent = line.len() - line.trim_start_matches(' ').len();
         match self.context {
             Context::BlockStart { line: start } => {
-                // hazard 5: Kotlin `isBlank`.
                 if indent == 0 || kt::is_blank(line) {
                     return TintedSchemes::line_rejected(TintedRule::ValueForm, start);
                 }
@@ -668,7 +667,6 @@ impl LineParser {
                 return LineResult::Accepted;
             }
             Context::BlockContent { indent: block } => {
-                // hazard 5: Kotlin `isNotBlank`, through `kt::is_blank`.
                 if !kt::is_blank(line) && indent >= block {
                     return LineResult::Accepted;
                 }
@@ -680,7 +678,7 @@ impl LineParser {
     }
 
     fn ordinary_line(&mut self, line: &str, number: i32, indent: usize) -> LineResult {
-        // hazard 1: Kotlin `drop(indent)` drops UTF-16 units, here all ASCII spaces, so dropping as
+        // Kotlin `drop(indent)` drops UTF-16 units, here all ASCII spaces, so dropping as
         // many bytes is the same cut.
         let unindented = &line[indent..];
         if line.starts_with("---") || line.starts_with("...") {
@@ -711,8 +709,7 @@ impl LineParser {
         if self.palette.contains_key(key) {
             return TintedSchemes::line_rejected(TintedRule::DuplicateKey, number);
         }
-        // Kotlin `substringAfter(':')`; the entry matched, so there is a colon. hazard 5: Kotlin
-        // `trimStart(' ')` strips U+0020 only, not whitespace.
+        // The entry matched, so there is a colon. Strip U+0020 only, matching the JVM server's trim.
         let after = line.split_once(':').map_or(line, |(_, after)| after);
         let Some(value) = TintedSchemes::quoted(after.trim_start_matches(' ')) else {
             return TintedSchemes::line_rejected(TintedRule::PaletteValueForm, number);
@@ -733,7 +730,7 @@ impl LineParser {
         };
         // Kotlin `substringAfter(':')`; the entry matched, so there is a colon.
         let suffix = line.split_once(':').map_or(line, |(_, after)| after);
-        // hazard 4: Kotlin `key.lowercase() in reserved`. `top_entry` limits the key to ASCII, so the
+        // Kotlin `key.lowercase() in reserved`. `top_entry` limits the key to ASCII, so the
         // ASCII case-insensitive comparison in `is_reserved` is exact here.
         if TintedSchemes::is_reserved(key) {
             TintedSchemes::line_rejected(TintedRule::KeyForm, number)
@@ -749,7 +746,7 @@ impl LineParser {
                 LineResult::Accepted
             }
         } else {
-            // hazard 5: Kotlin `trimStart(' ')` strips U+0020 only, not whitespace.
+            // Kotlin `trimStart(' ')` strips U+0020 only, not whitespace.
             match TintedSchemes::scalar(key, suffix.trim_start_matches(' '), number) {
                 ScalarResult::Rejected(rule) => TintedSchemes::line_rejected(rule, number),
                 ScalarResult::Parsed(value) => {

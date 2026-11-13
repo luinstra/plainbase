@@ -23,7 +23,7 @@ use crate::root::{BindingEpoch, BindingRef, RootBinding};
 /// `binding` is stamped in so the manifest can never be cashed against a bucket it did not list: a generation from the
 /// binding we USED to point at proves nothing about the one we point at now.
 ///
-/// `binding_epoch` is the SECOND freshness stamp (revoke-before-stamp, C5), co-read with `rows_at_start` at the
+/// `binding_epoch` is the SECOND freshness stamp (revoke-before-stamp), co-read with `rows_at_start` at the
 /// pagination boundary - NOT at mint time, which is a whole poll cycle later. The negative evidence an `OBJECT_LIST`
 /// proof rests on is `rows_at_start - listed`, snapshotted when the LIST began; stamping the proof with the epoch AS OF
 /// THAT SNAPSHOT is what lets a restore's re-bind landing between the poll and the reap advance the root's
@@ -33,11 +33,11 @@ use crate::root::{BindingEpoch, BindingRef, RootBinding};
 pub struct ObjectManifest {
     pub binding: RootBinding,
     /// Every eligible key the LIST returned, as the [`TreePath`] the mirror serves it under.
-    // hazard 3: Kotlin `Set` keeps insertion order, but only membership is ever read (BindingLatch.kt:83), so a
+    // The JVM server's set keeps insertion order, but BindingLatch only checks membership, so a
     // HashSet loses nothing observable.
     pub listed: HashSet<TreePath>,
     /// The durable bindings for this root, read BEFORE the first LIST page. The boundary - see the type doc.
-    // hazard 3: BindingLatch.kt:82 filters this in insertion order into the OBJECT_LIST proof's covers, so it is an
+    // BindingLatch filters this in insertion order into the OBJECT_LIST proof's covers, so it is an
     // IndexSet. Its equality ignores order, as Kotlin's does.
     pub rows_at_start: IndexSet<BindingRef>,
     /// The root's binding_epoch, co-read with `rows_at_start` at that same boundary (revoke-before-stamp).
@@ -49,7 +49,7 @@ pub struct ObjectManifest {
 /// read FIRST, so a bind landing in the gap advances it past this value and the proof it stamps fails closed).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowsAtStart {
-    // hazard 3: becomes `ObjectManifest::rows_at_start` (ObjectMirrorSupport.kt:211), whose order is observed.
+    // Object mirror support passes this to `ObjectManifest::rows_at_start`, whose order is observed.
     pub rows: IndexSet<BindingRef>,
     pub binding_epoch: BindingEpoch,
 }

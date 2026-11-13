@@ -10,7 +10,7 @@ use crate::root::{
     RootedPath, Witness,
 };
 
-/// **A successful complete bucket LIST is positive proof of absence - but only about the bucket it LISTED.** (C3)
+/// **A successful complete bucket LIST is positive proof of absence - but only about the bucket it LISTED.**
 ///
 /// That sentence is the whole of this class. A wrong bucket name, a wrong prefix, or credentials scoped to a different
 /// EMPTY bucket produce a **successful empty LIST**, which reads as an authoritative "the corpus is gone" and deletes
@@ -20,7 +20,7 @@ use crate::root::{
 /// So a LIST is not authority. A LIST **under a binding we have verified is the same universe our rows describe** is:
 ///
 /// ```text
-/// UNRESOLVED --[every at-risk binding WITNESSED BY IDENTITY]--> TRUSTED   (or an operator accepts - C5)
+/// UNRESOLVED --[every at-risk binding WITNESSED BY IDENTITY]--> TRUSTED   (or an operator accepts)
 ///     mints NOTHING while it waits, across polls AND restarts.
 ///
 /// TRUSTED --[a complete, generation-bound LIST]--> an OBJECT_LIST absence proof over rowsAtStart - listed
@@ -38,9 +38,9 @@ use crate::root::{
 ///
 /// **The honest residue, said out loud rather than papered over:** an UNMATERIALIZED page carries no id in its bytes,
 /// so it cannot be witnessed this way at all. A root holding any of them can never earn TRUSTED by witness, and needs
-/// the operator path (`plainbase root reconcile --accept`, C5). It still SERVES every page it can read; what it does
+/// the operator path (`plainbase root reconcile --accept`). It still SERVES every page it can read; what it does
 /// not get is the right to delete anything. That is the correct trade, and it is not a bug to be optimized away.
-// hazard 12: no state of its own. Every fact lives behind the topology port, so the latch adds no lock.
+// No state of its own. Every fact lives behind the topology port, so the latch adds no lock.
 pub struct BindingLatch {
     topology: Arc<dyn RootTopologyRepository>,
 }
@@ -63,9 +63,8 @@ impl BindingLatch {
     /// The status comes back because the caller owes an UNRESOLVED binding one more thing: it must re-derive whatever
     /// DERIVED VIEW it serves that root from (the object backend's mirror), so that what the latch later witnesses is
     /// the tree we are now bound to rather than a cached copy of the one we used to be.
-    // hazard 11: Kotlin throws from `observeBinding`. Its one production caller, `hydrateObjectMode`
-    // (Application.kt:668), runs inside `runOwnedServer`'s try, and Application.kt:527-532 contains it as a
-    // CONSTRUCTION failure: resources close and the server does not start.
+    // An `observe_binding` failure propagates through object-mode hydration to server construction:
+    // resources close and the server does not start, as in the JVM server.
     pub fn observe(
         &self,
         root: &RootName,
@@ -93,12 +92,10 @@ impl BindingLatch {
     /// `witnessed` is the pass's own witness map, carrying the id each page's bytes actually held. A page this pass
     /// READ is never covered: a witness is positive evidence of PRESENCE, and proving a page we are looking at to be
     /// absent is not a proof, it is a contradiction.
-    // hazard 3: `witnessed` is only looked up here. It is an IndexMap because the pass hands over its own witness map
-    // as is, and that map keeps the order it was read in (IndexBuilder.kt:188-192).
-    // hazard 11: Kotlin throws from `topology` or `trust`. The rebuild calls this (IndexBuilder.kt:368) and lets it
-    // escape `rebuild`, which RebuildScheduler.kt:84-90 contains as `scheduled rebuild failed`, WritePipeline.kt:262-269
-    // as a create that is written but unindexed, and GuardedMutatingFacade.kt:561-567 as an asset that is written but
-    // unindexed.
+    // `witnessed` is only looked up here. It is an IndexMap because the pass hands over its own witness map
+    // as is, and that map keeps the order IndexBuilder read it in.
+    // A `topology` or `trust` failure propagates through the rebuild. The scheduler logs `scheduled rebuild failed`;
+    // the write pipeline reports a create as written but unindexed, and the mutating facade does the same for assets.
     pub fn proven(
         &self,
         root: &RootName,
@@ -122,7 +119,7 @@ impl BindingLatch {
         if !self.trusted(root, &latched, witnessed)? {
             return Ok(IndexSet::new());
         }
-        // hazard 3: Kotlin `filterTo(mutableSetOf())` fills a LinkedHashSet in `rowsAtStart` order, and that order
+        // Kotlin `filterTo(mutableSetOf())` fills a LinkedHashSet in `rowsAtStart` order, and that order
         // becomes the OBJECT_LIST proof's covers; the IndexSet keeps it.
         let gone: IndexSet<BindingRef> = manifest
             .rows_at_start
@@ -157,8 +154,7 @@ impl BindingLatch {
     /// - turning every protected page into a 410 before the binding is trusted at all.
     ///
     /// "We saw it" only means something once we know WHAT WE ARE LOOKING AT.
-    // hazard 11: Kotlin throws from `topology`. The rebuild calls this (IndexBuilder.kt:531) and lets it escape
-    // `rebuild`, contained at the sites listed on `proven`.
+    // A `topology` failure propagates through the rebuild to the handlers described on `proven`.
     pub fn protects(&self, root: &RootName) -> Result<IndexSet<BindingRef>, StoreError> {
         let Some(latched) = self.topology.topology(root)? else {
             return Ok(IndexSet::new());

@@ -23,10 +23,10 @@ pub struct SubjectKey {
 
 impl SubjectKey {
     /// Kotlin throws `IllegalArgumentException` from `init`; this returns the error instead.
-    // hazard 11: Kotlin throws; domain/discussion/DiscussionCodec.kt:529 contains it as a null actor, returned for a
-    // blank part before the call at :530, which therefore cannot throw. The other callers go through `of` below.
+    // DiscussionCodec returns a null actor for a blank part before constructing the key, so its construction
+    // cannot fail. The other callers go through `of` below.
     pub fn new(issuer: &str, id: &str) -> Result<Self, SubjectKeyError> {
-        // hazard 5: `isBlank` uses the Kotlin whitespace set (U+001C to U+001F count, U+0085 does not).
+        // `isBlank` uses the Kotlin whitespace set (U+001C to U+001F count, U+0085 does not).
         if kt::is_blank(issuer) {
             return Err(SubjectKeyError::BlankIssuer);
         }
@@ -48,9 +48,8 @@ impl SubjectKey {
     }
 
     /// Kotlin `SubjectKey.of`. A blank external id or token id makes it fail, as the Kotlin constructor does.
-    // hazard 11: Kotlin throws; frameworks/ktor/KtorServer.kt:605-614 contains it as a 500 `internal_error` (REST),
-    // and frameworks/mcp/PlainbaseMcpServer.kt:219-226 as an `internal` tool error (MCP, logged at :353). Neither
-    // caller, domain/service/PolicyService.kt:151 or frameworks/ktor/GuardedDiscussionFacade.kt:375, catches it.
+    // PolicyService and the guarded discussion facade propagate failures to the HTTP 500 `internal_error`
+    // or MCP `internal` tool-error handler, which also logs the failure, as in the JVM server.
     pub fn of(principal: &Principal) -> Result<Self, SubjectKeyError> {
         match principal {
             Principal::Human(Human {
@@ -72,7 +71,7 @@ mod tests {
 
     #[test]
     fn subject_key_rejects_blank_issuer_and_id() {
-        // hazard 11: the Kotlin test expects a thrown IllegalArgumentException; here the error is a value.
+        // The Kotlin test expects a thrown IllegalArgumentException; here the error is a value.
         assert_eq!(
             SubjectKey::new(" ", "user-1"),
             Err(SubjectKeyError::BlankIssuer)

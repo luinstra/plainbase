@@ -22,9 +22,9 @@ use crate::root::RootName;
 /// snapshots). Readers stay lock-free through `ArcSwap`, as with Kotlin's `AtomicReference`.
 #[derive(Default, Debug)]
 pub struct RootConvergence {
-    // hazard 12: Kotlin `AtomicReference<Set<RootName>>`. `load` is a volatile read and `compareAndSet` an identity
+    // Kotlin `AtomicReference<Set<RootName>>`. `load` is a volatile read and `compareAndSet` an identity
     // CAS, so a reader sees a whole set and every record that completed before the read. `ArcSwap` preserves this.
-    // hazard 3: Kotlin's `Set + root` and `Set - root` build a `LinkedHashSet`, so the set iterates in the order roots
+    // Kotlin's `Set + root` and `Set - root` build a `LinkedHashSet`, so the set iterates in the order roots
     // were first recorded partial. `IndexSet` keeps that order.
     holder: ArcSwap<IndexSet<RootName>>,
 }
@@ -50,7 +50,7 @@ impl RootConvergence {
             let current = self.degraded();
             let mut next = IndexSet::clone(&current);
             if whole {
-                // hazard 3: `shift_remove`, because Kotlin's `Set - root` keeps the other roots in order.
+                // `shift_remove`, because Kotlin's `Set - root` keeps the other roots in order.
                 next.shift_remove(root);
             } else {
                 next.insert(root.clone());
@@ -73,7 +73,7 @@ impl RootConvergence {
         expected: &Arc<IndexSet<RootName>>,
         next: Arc<IndexSet<RootName>>,
     ) -> bool {
-        // hazard 13: Kotlin's `compareAndSet` compares references (`===`), never `equals`.
+        // Kotlin's `compareAndSet` compares references (`===`), never `equals`.
         Arc::ptr_eq(&self.holder.compare_and_swap(expected, next), expected)
     }
 }

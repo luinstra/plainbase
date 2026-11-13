@@ -39,14 +39,11 @@ use crate::root::{BindingRef, RetiredBinding, RootName, RootedPageId, RootedPath
 ///
 /// Pure domain port: only domain types appear; the at-rest representation (16-byte BLOBs) is invisible here, and is
 /// the store's single concern.
-// Kotlin's KDoc links a nonexistent `AbsenceReaper` and adds "no production code mints a proof", which
-// RetirementRepository.kt:33-36 contradicts (EPOCH, OBJECT_LIST, GIT and OPERATOR mint). This names the real
-// transaction and drops the stale sentence.
-//
+// EPOCH, OBJECT_LIST, GIT and OPERATOR sources mint proofs; only `apply_proofs` applies absence retirements.
 // Transactions: every read runs alone in autocommit. `bind` and `confirm_unchanged_bindings` each run in the store's own
-// `BEGIN IMMEDIATE` transaction (SqlDelightIdMapRepository.kt:112, :146). None joins a unit of work, and no transaction
+// `BEGIN IMMEDIATE` transaction. None joins a unit of work, and no transaction
 // body calls one: from inside a body, each is the store's same-thread `Err`. Callers sequence binds and their follow-up
-// steps as separate calls on purpose (AdoptionPass.kt:356-366 binds, logs intent, writes, then marks materialized).
+// steps as separate calls on purpose: adoption binds, logs intent, writes, then marks materialized.
 pub trait IdMapRepository: Send + Sync {
     /// The binding for `path`, or `None` when the rooted path is unmapped.
     fn find(&self, path: &RootedPath) -> Result<Option<IdBinding>, StoreError>;
@@ -54,11 +51,11 @@ pub trait IdMapRepository: Send + Sync {
     /// Every root holding a LIVE binding for `id`: the bare-id resolver's durable claimant list. `UNIQUE(id, root)`
     /// legalizes the same id in several roots, so this is 0..N names, one per root holding it live; the
     /// One/Ambiguous/None contract classifies the count.
-    // hazard 2: IdMap.sq:120 `selectRootsHoldingId` has no ORDER BY, so the order is SQLite's scan order, not a contract.
+    // IdMap.sq:120 `selectRootsHoldingId` has no ORDER BY, so the order is SQLite's scan order, not a contract.
     fn roots_holding_id(&self, id: PageId) -> Result<Vec<RootName>, StoreError>;
 
     /// Every root holding a TOMBSTONE for `id`: the retired-claimant list behind the permalink 410 arm.
-    // hazard 2: IdMap.sq:128 `selectRetiredRootsHoldingId` has no ORDER BY.
+    // IdMap.sq:128 `selectRetiredRootsHoldingId` has no ORDER BY.
     fn retired_roots_holding_id(&self, id: PageId) -> Result<Vec<RootName>, StoreError>;
 
     /// The tombstone at the full (`root`, `id`) key, or `None`: the resolved retirement's last-known path.
@@ -70,24 +67,23 @@ pub trait IdMapRepository: Send + Sync {
     -> Result<Option<IdBinding>, StoreError>;
 
     /// Every rooted tombstone that has no corresponding live binding.
-    // hazard 3: Kotlin `toSet()` builds a LinkedHashSet in row order (SqlDelightIdMapRepository.kt:48). SearchIndexer
-    // probes it (SearchIndexer.kt:35, :37) and passes it, joined with its hidden rows, to the search provider's
-    // `rebuild` (SearchIndexer.kt:75), whose port takes an `IndexSet`, so this is one too.
-    // hazard 2: that row order is IdMap.sq:142 `selectRetiredUnboundIds`, which has no ORDER BY.
+    // Keep row order as the JVM server does. SearchIndexer probes membership and combines these ids with its
+    // hidden rows for the search provider's `rebuild`, whose port takes an `IndexSet`.
+    // That row order is IdMap.sq:142 `selectRetiredUnboundIds`, which has no ORDER BY.
     fn retired_unbound_ids(&self) -> Result<IndexSet<RootedPageId>, StoreError>;
 
     /// Whether `rooted` is tombstoned without a corresponding live binding.
     fn is_retired_unbound(&self, rooted: &RootedPageId) -> Result<bool, StoreError>;
 
     /// Every tombstone, for reporting and tests.
-    // hazard 2: IdMap.sq:176 `selectAllRetired` has no ORDER BY.
+    // IdMap.sq:176 `selectAllRetired` has no ORDER BY.
     fn retired_bindings(&self) -> Result<Vec<RetiredBinding>, StoreError>;
 
     /// One durable snapshot of every claim on `id`: who holds it LIVE, and who holds a TOMBSTONE (with its path).
     // ONE statement (IdMap.sq:259 `selectClaimantsById`) reads both lists off a single consistent SQLite snapshot with
-    // NO transaction (SqlDelightIdMapRepository.kt:55-60). `BEGIN IMMEDIATE` takes the write lock at BEGIN, so wrapping
+    // NO transaction. `BEGIN IMMEDIATE` takes the write lock at BEGIN, so wrapping
     // this hot bare-id read in a transaction would put that global lock in front of every resolve.
-    // hazard 2: the statement has no ORDER BY, so neither list's order is a contract.
+    // The statement has no ORDER BY, so neither list's order is a contract.
     fn claimant_state(&self, id: PageId) -> Result<ClaimantState, StoreError>;
 
     /// Binds `path` to `id` under the stated `supersession` authority, tombstoning whatever id this key held before
@@ -100,7 +96,7 @@ pub trait IdMapRepository: Send + Sync {
     ///
     /// Kotlin defaults `supersession` to `Supersession.NONE`. Rust has no default arguments, so it is an explicit
     /// parameter, and [`Supersession::none`] is that default: a bind that states no authority displaces nobody.
-    // The store does all of this in ONE transaction (SqlDelightIdMapRepository.kt:111-138), and consults
+    // The store does all of this in ONE transaction, and consults
     // `supersession` inside it, so `Supersession::eligible` runs under the write lock. A successful upsert stores the
     // supplied `materialized`, including false on a same-key rebind. Displacement refreshes the tombstone's path and
     // materialized on conflict but retains its first `retired_at`, as `apply_proofs` does (IdMap.sq `retire`).
@@ -108,9 +104,9 @@ pub trait IdMapRepository: Send + Sync {
     // stamped before it can no longer reap the binding it re-created), except when no observation row exists: the
     // UPDATE advances nothing, and no proof can exist without that row (RootObservation.sq `incrementBindingEpoch`).
     // Only the `Bound` path advances: a refusal advances nothing, and even an idempotent same-(root, path, id) re-bind
-    // advances an existing epoch (SqlDelightIdMapRepository.kt:102-109). The displacement
+    // advances an existing epoch. The displacement
     // tombstone is safe against a same-pass claimant of the displaced id only because both passes bind in one shared
-    // deterministic order, so a winner always binds before the page it beat (SqlDelightIdMapRepository.kt:96-101).
+    // deterministic order, so a winner always binds before the page it beat.
     fn bind(
         &self,
         path: &RootedPath,
@@ -126,8 +122,7 @@ pub trait IdMapRepository: Send + Sync {
     /// database failures. The default keeps alternate and test implementations on the ordinary bind path.
     // Invalid input is rejected before opening the transaction. Inside it, epoch validation precedes the durable-set
     // and tombstone comparisons, so an invalid epoch errors even if the set mismatches. The store compares and advances
-    // in ONE transaction (SqlDelightIdMapRepository.kt:146), by one epoch step per confirmed binding (:157-160, pinned
-    // by SqlDelightIdMapRepositoryTest.kt:95-96).
+    // in ONE transaction, by one epoch step per confirmed binding.
     fn confirm_unchanged_bindings(&self, expected: &[IdBinding]) -> Result<bool, StoreError> {
         let _ = expected;
         Ok(false)
@@ -137,14 +132,13 @@ pub trait IdMapRepository: Send + Sync {
     fn mark_materialized(&self, path: &RootedPath) -> Result<(), StoreError>;
 
     /// Every binding, for reporting and tests.
-    // hazard 2: IdMap.sq:162 `selectAllBindings` has no ORDER BY.
+    // IdMap.sq:162 `selectAllBindings` has no ORDER BY.
     fn bindings(&self) -> Result<Vec<IdBinding>, StoreError>;
 
     /// Every root name holding at least one binding: the boot detached-root guard and health seam.
-    // hazard 3: Kotlin `toSet()` keeps row order (SqlDelightIdMapRepository.kt:198). The boot guard hands this set to
-    // `DetachedRoots::evaluate` (Application.kt:297), which takes an IndexSet and keeps its order in the verdict; the
-    // guard's messages sort the names (Application.kt:909, :917), so no output depends on that order.
-    // hazard 2: that row order is IdMap.sq:166 `selectDistinctRoots`, which has no ORDER BY.
+    // Keep row order as the JVM server does. The boot guard hands this set to `DetachedRoots::evaluate`,
+    // which preserves it in the verdict; the guard's messages sort the names, so no output depends on that order.
+    // That row order is IdMap.sq:166 `selectDistinctRoots`, which has no ORDER BY.
     fn roots(&self) -> Result<IndexSet<RootName>, StoreError>;
 
     /// Upserts by `(kind, root, path, other_root, other_path, page_id)`. A changed message is refreshed; only a
@@ -152,7 +146,7 @@ pub trait IdMapRepository: Send + Sync {
     fn record(&self, issue: &IdentityIssue) -> Result<(), StoreError>;
 
     /// Every recorded issue. Malformed kinds or required fields fail the whole read rather than skipping a row.
-    // hazard 2: IdMap.sq:205 `selectAllIssues` has no ORDER BY.
+    // IdMap.sq:205 `selectAllIssues` has no ORDER BY.
     fn issues(&self) -> Result<Vec<IdentityIssue>, StoreError>;
 }
 
@@ -203,9 +197,9 @@ pub struct ClaimantState {
 /// fresh, an issue names both sides, and the unobservable incumbent keeps its permalink.
 // Kotlin `Supersession` is a plain class: identity equality and no useful `toString`, so this derives neither
 // `PartialEq` nor `Debug`.
-// hazard 3: all four sets are only probed for membership (and `registered_roots` for emptiness), so HashSets lose
-// nothing Kotlin could observe. The main-code callers pass `witnessed.keys`, a view of a map they never mutate while the
-// gate lives (IndexIdentityAssignments.kt:38-43, AdoptionPass.kt:286-291), so an owned snapshot sees the same members.
+// All four sets are only probed for membership (and `registered_roots` for emptiness), so HashSets lose
+// nothing the JVM server could observe. Identity assignment and adoption pass `witnessed.keys`, a view of a map
+// they never mutate while the gate lives, so an owned snapshot sees the same members.
 pub struct Supersession {
     witnessed: HashSet<RootedPath>,
     scanned_roots: HashSet<RootName>,
@@ -227,8 +221,8 @@ impl Supersession {
     /// **`eligible` runs inside the bind transaction**: the store calls [`may_displace`](Self::may_displace) while
     /// holding the app-DB write lock, so `eligible` must not log, must not block on IO, and must not call a repository
     /// (a same-thread repository call while that transaction is open is an `Err`). The main-code callers pass a
-    /// path-policy check that touches no database (IndexBuilder.kt:568 through IndexIdentityAssignments.kt:42, and
-    /// AdoptionPass.kt:290, :435). Nothing in its type enforces this.
+    /// path-policy check from identity assignment or adoption that touches no database. Nothing in its type
+    /// enforces this.
     pub fn new(
         witnessed: HashSet<RootedPath>,
         scanned_roots: HashSet<RootName>,
@@ -250,7 +244,7 @@ impl Supersession {
     /// binds under it without ever noticing it is there.
     // Kotlin `Supersession.NONE` is a companion `val`; a HashSet and a boxed closure cannot be a `const`, so this builds
     // an equal gate on each call.
-    // hazard 13: Kotlin's singleton is only ever used as a default (IdMapRepository.kt:90, AdoptionPass.kt:223) and
+    // The JVM server's singleton is only ever used as a default for binding and adoption, and
     // nothing compares it by identity, so a fresh value per call changes nothing observable.
     pub fn none() -> Self {
         Supersession::new(
@@ -278,7 +272,7 @@ impl Supersession {
         }) {
             return true;
         }
-        // DETACHED (ADR-0011 D2): a binding under a root no longer in `roots {}` is not an OWNER at all, so there is no
+        // A binding under a root no longer in `roots {}` is not an OWNER at all, so there is no
         // negative claim here to authorize: the operator already made it, deliberately and backup-first, by removing
         // the root. It stays sweepable, and it must: the resolver does not treat it as an owner either, so refusing here
         // would mean the two disagree and a live claimant would be denied an id nobody holds. (Guarded on a KNOWN
@@ -289,7 +283,7 @@ impl Supersession {
         {
             return true;
         }
-        // A root the pass could not LOOK AT is untouchable however the two sides rank (ADR-0011 D16, D-C4-10): rank
+        // A root the pass could not LOOK AT is untouchable however the two sides rank: rank
         // cannot settle a contest one side did not turn up to.
         if !self.scanned_roots.contains(&incumbent.path.root) {
             return false;

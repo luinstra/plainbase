@@ -4,13 +4,13 @@ use indexmap::IndexSet;
 
 use crate::root::RootName;
 
-/// The boot-time detached-root verdict (ADR-0011 D1/D15; synthesis: the data half of the rename-trap package,
-/// the required-main validation being the config half). A DETACHED root is a name holding id_map bindings but
+/// The boot-time detached-root verdict complements the required-primary-root config validation to guard
+/// against accidental root renames. A DETACHED root is a name holding id_map bindings but
 /// absent from the configured registry: its pages are unserved and its permalinks dormant until a root with the
 /// same name returns (names are permanent identifiers).
 ///
 /// Partial detachment is a WARN; a nonempty id_map whose roots are ENTIRELY disjoint from the configuration is
-/// almost certainly a wrong DATA_DIR or a wholesale-rewritten roots block, so it is a FATAL refusal (D15): fail
+/// almost certainly a wrong DATA_DIR or a wholesale-rewritten roots block, so it is a FATAL refusal: fail
 /// closed, with remediation text that is config-first and never delete-the-database (the app DB also holds
 /// users, sessions, tokens, roles, proposals, and the audit log).
 #[derive(Debug)]
@@ -25,7 +25,7 @@ pub enum Verdict {
     /// Some bindings are detached (`roots`); serve continues with a WARN.
     Detached { roots: IndexSet<RootName> },
 
-    /// EVERY binding is detached (`roots` nonempty): refuse to serve (D15).
+    /// EVERY binding is detached (`roots` nonempty): refuse to serve.
     AllDetached { roots: IndexSet<RootName> },
 }
 
@@ -33,7 +33,7 @@ impl DetachedRoots {
     /// Kotlin `evaluate`: `bound_roots - configured` in the order `bound_roots` holds it. The verdict is
     /// `AllDetached` when that difference is the whole bound set.
     pub fn evaluate(bound_roots: &IndexSet<RootName>, configured: &IndexSet<RootName>) -> Verdict {
-        // hazard 3: Kotlin `boundRoots - configured` keeps `boundRoots` order in the verdict; the IndexSet keeps it too.
+        // Kotlin `boundRoots - configured` keeps `boundRoots` order in the verdict; the IndexSet keeps it too.
         let detached: IndexSet<RootName> = bound_roots
             .iter()
             .filter(|name| !configured.contains(*name))

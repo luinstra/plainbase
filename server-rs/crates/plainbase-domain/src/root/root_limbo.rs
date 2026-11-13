@@ -26,10 +26,10 @@ use crate::root::{BindingRef, RootName};
 /// internally consistent set.
 #[derive(Debug, Default)]
 pub struct RootLimbo {
-    // hazard 12: Kotlin publishes through an `AtomicReference` with plain `load` and `store`, so its readers never
+    // Kotlin publishes through an `AtomicReference` with plain `load` and `store`, so its readers never
     // block. `ArcSwap` publishes the whole map with the same load/store ordering.
-    // hazard 13: nothing compares snapshots by identity, in Kotlin or here.
-    // hazard 3: Kotlin `Map` and `Set` keep insertion order and `current` hands the map to callers, so both are
+    // Nothing compares snapshots by identity, in Kotlin or here.
+    // Kotlin `Map` and `Set` keep insertion order and `current` hands the map to callers, so both are
     // Index collections. Their equality ignores order, as Kotlin's does.
     holder: ArcSwap<IndexMap<RootName, IndexSet<BindingRef>>>,
 }
@@ -54,7 +54,7 @@ impl RootLimbo {
 
     /// Publishes the freshly DERIVED limbo set. Roots with nothing in limbo are absent from `limbo`, never empty entries.
     pub fn publish(&self, limbo: &IndexMap<RootName, IndexSet<BindingRef>>) {
-        // hazard 3: Kotlin `filterValues` keeps the map's order; so does this filter.
+        // Kotlin `filterValues` keeps the map's order; so does this filter.
         let published = limbo
             .iter()
             .filter(|(_, refs)| !refs.is_empty())

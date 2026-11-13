@@ -28,8 +28,8 @@ pub trait DirtyPageRepository: Send + Sync {
     ) -> Result<(), StoreError>;
 
     /// Every page still dirty, for startup reconciliation.
-    // hazard 2: DirtyPage.sq `selectAll` has no ORDER BY, so Kotlin returns SQLite's scan order, and
-    // `reconcileDirtyPages` (WritePipeline.kt:389) recovers and logs page by page in it. Nothing promises that order.
+    // The query has no ORDER BY. Startup reconciliation recovers and logs pages in SQLite's scan order,
+    // which is not guaranteed.
     fn all(&self) -> Result<Vec<DirtyPage>, StoreError>;
 
     /// True iff ANY dirty row currently carries the rooted `path`. An indexed single-row existence check for the
@@ -70,17 +70,12 @@ impl Stage {
     }
 
     /// The stage whose name is exactly `name` (Kotlin `valueOf`), or `None` for any other text.
-    // hazard 11: Kotlin `valueOf` throws IllegalArgumentException on unknown stored text and the adapter lets it
-    // escape (SqlDelightDirtyPageRepository.kt:29, :37); `isDirty` is an EXISTS and parses no stage. The boot
-    // reconcile reads `all()` at WritePipeline.kt:385, before its per-page `runCatching` (:391), so the throw leaves
-    // `reconcileDirtyPages` (Application.kt:504) and the catch at Application.kt:527 records it as the boot's failure.
-    // The write path's `get` (WritePipeline.kt:94) is contained by frameworks/ktor/KtorServer.kt:605-614 as a 500
-    // `internal_error` (REST) and by frameworks/mcp/PlainbaseMcpServer.kt:346-356 as an `internal` tool error (MCP).
-    // The object-mode `dirtyPaths` closures over `all()` (ContentModule.kt:106, ReindexCommand.kt:280,
-    // AdoptCommand.kt:171) are read only by `ObjectContentStore.hydrate` (ObjectContentStore.kt:696), which lets the
-    // throw escape: serve contains it at Application.kt:694-697 as a serve refusal, adopt at AdoptCommand.kt:222-233
-    // as `adopt: <message>`, and reindex at ReindexCommand.kt:109-121 as exit status 1. Here it is `None`; the store
-    // must turn that into a `StoreError`, since an unknown stored name is an error, not an absent row.
+    // Unknown stored names are errors, not absent rows: the store must turn `None` into a `StoreError`.
+    // The JVM adapter lets its decode exception escape; `is_dirty` uses EXISTS and parses no stage.
+    // Startup reconciliation reads `all()` before its per-page error handler, so a decode failure fails boot.
+    // On the write path, `get` failures reach the HTTP 500 `internal_error` or MCP `internal` tool-error handler.
+    // In object mode, serve, reindex and adopt supply `dirtyPaths` closures over `all()` to hydration, which
+    // propagates failures: serve refuses startup, adopt reports `adopt: <message>`, and reindex exits with status 1.
     pub fn value_of(name: &str) -> Option<Self> {
         Self::ENTRIES.into_iter().find(|stage| stage.name() == name)
     }

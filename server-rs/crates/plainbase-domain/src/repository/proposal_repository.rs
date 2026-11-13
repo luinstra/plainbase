@@ -111,18 +111,15 @@ pub trait ProposalRepository: Send + Sync {
     fn mark_pending_from_applying(&self, id: ProposalId) -> Result<bool, StoreError>;
 
     /// Every APPLYING row (the inspect-then-decide reconciler reads each one's disk hash to choose the terminal state).
-    // hazard 2: Proposals.sq `selectApplying` has no ORDER BY, so Kotlin returns SQLite's scan order, and the boot
-    // reconcile (ProposalService.kt:369) recovers and logs row by row in it. Nothing promises that order.
+    // The query has no ORDER BY. Startup reconciliation recovers and logs rows in SQLite's scan order,
+    // which is not guaranteed.
     fn all_applying(&self) -> Result<Vec<ProposalRow>, StoreError>;
 }
 
-// hazard 11, for both `value_of`s below: Kotlin `valueOf` throws IllegalArgumentException on unknown stored text and
-// the adapter lets it escape (SqlDelightProposalRepository.kt:154, :162, :195, :200). On the request paths
-// (ProposalService.kt:173, :199, :203, :282, :351, :460, :471) frameworks/ktor/KtorServer.kt:605-614 contains it as a
-// 500 `internal_error` (REST) and frameworks/mcp/PlainbaseMcpServer.kt:346-356 as an `internal` tool error (MCP). The
-// boot reconcile reads `all_applying` (ProposalService.kt:366, called at Application.kt:508), and the catch at
-// Application.kt:527 records the throw as the boot's failure. Here it is `None`; the store must turn that into a
-// `StoreError`, since an unknown stored name is an error, not an absent row.
+// For both `value_of` methods, unknown stored names are errors, not absent rows: the store must turn `None`
+// into a `StoreError`, matching the JVM adapter's escaping decode exception. Request failures reach the HTTP
+// 500 `internal_error` or MCP `internal` tool-error handler. Startup reconciliation reads `all_applying`,
+// so a decode failure there is recorded as the boot's failure.
 
 /// The proposal operation discriminator. Stored as the enum NAME (uppercase); the wire serializes it lowercase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -212,7 +209,7 @@ pub struct ProposalRow {
     pub id: ProposalId,
     pub operation: ProposalOperation,
     pub page_id: Option<PageId>,
-    /// The root `target_path` lives under (ADR-0011 D18). AUTHORITATIVE for BOTH operations: it is the root apply
+    /// The root `target_path` lives under. AUTHORITATIVE for BOTH operations: it is the root apply
     /// writes into. A create has no page to resolve one from; an edit has one and still does not follow it, because
     /// the same id may be live under SEVERAL roots at once (ADR-0012), so following it would be picking a root rather
     /// than reading one, and an approved edit must land in the root it was proposed, reviewed and gated against (the

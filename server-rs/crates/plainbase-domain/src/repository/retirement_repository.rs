@@ -34,7 +34,7 @@ use crate::root::{
 /// force-retire`) mint against it; API_DELETE arrives later. The safety floor stands: a reaper that cannot be handed a
 /// licence cannot reap, and a source that cannot answer *"what did we SEE?"* cannot call this at all.
 // `apply_proofs`, `observation` and `revoke` each run in the store's own transaction
-// (SqlDelightRetirementRepository.kt:51, :185, :203). None joins a unit of work, and no transaction body calls one:
+// as separate operations. None joins a unit of work, and no transaction body calls one:
 // from inside a body, each is the store's same-thread `Err`.
 pub trait RetirementRepository: Send + Sync {
     /// Retires every binding an [`AbsenceProof`] covers, and returns the rooted ids actually retired.
@@ -120,11 +120,9 @@ pub trait RetirementRepository: Send + Sync {
     /// have already been told is unavailable is doing precisely what they asked to do. An advance is not a proof: one
     /// for an unavailable root is withheld whatever produced it, because it consumes its git range permanently.
     // A `&dyn Fn` rather than a generic parameter keeps the trait object-safe.
-    // hazard 3: `proofs` and `advances` are Kotlin `List`s applied in order, and slices keep the order. `witnessed` and
-    // the set `unavailable_now` returns are only probed for membership (`AbsenceProof::survives`;
-    // SqlDelightRetirementRepository.kt:83, :159), so they are HashSets. Kotlin returns a LinkedHashSet filled in proof
-    // order, then `covers` order (SqlDelightRetirementRepository.kt:61, :111), and callers iterate it
-    // (AnchorPrecompute.kt:60), so the result is an IndexSet.
+    // Apply `proofs` and `advances` in order, as the JVM server does. `witnessed` and the set `unavailable_now`
+    // returns are only probed for membership by `AbsenceProof::survives` and the store, so they are HashSets.
+    // The result preserves proof order, then `covers` order, because anchor precomputation iterates it.
     fn apply_proofs(
         &self,
         proofs: &[AbsenceProof],
@@ -148,9 +146,8 @@ pub trait RetirementRepository: Send + Sync {
 
     /// Snapshot of currently stored observation tokens for reporting and health; unlike
     /// [`observation`](Self::observation), it does not establish missing rows.
-    // hazard 3: Kotlin `associate` builds a LinkedHashMap in row order (SqlDelightRetirementRepository.kt:200), so this
-    // is an IndexMap. No main-code caller iterates it today.
-    // hazard 2: that row order is the scan order of RootObservation.sq `selectAllObservations`, which has no ORDER BY,
+    // Keep row order as the JVM server does. No production caller iterates the map today.
+    // That row order is the scan order of RootObservation.sq `selectAllObservations`, which has no ORDER BY,
     // so the store must not treat it as a contract.
     fn observations(&self) -> Result<IndexMap<RootName, ObservationId>, StoreError>;
 

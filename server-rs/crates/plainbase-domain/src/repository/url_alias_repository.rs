@@ -37,7 +37,7 @@ pub trait UrlAliasRepository: Send + Sync {
     /// by the `IndexBuilder`.
     /// The caller establishes shadowing; the adapter only reads and deletes the alias at this path atomically, with
     /// no check for a live canonical page.
-    // The store reads and deletes in its own transaction (SqlDelightUrlAliasRepository.kt:32). It joins no unit of
+    // The store reads and deletes in its own transaction. It joins no unit of
     // work: from inside a transaction body it is the store's same-thread `Err`.
     fn drop_shadowed(&self, canonical_path: &RootedPath) -> Result<Option<UrlAlias>, StoreError>;
 }

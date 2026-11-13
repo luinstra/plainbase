@@ -10,7 +10,7 @@ use time::OffsetDateTime;
 use crate::kt;
 use crate::root::RootName;
 
-/// WHY a root is not serving (ADR-0011 D5) - a FIXED, enumerable vocabulary, because it reaches the
+/// WHY a root is not serving - a FIXED, enumerable vocabulary, because it reaches the
 /// UNAUTHENTICATED health wire. Free-text detail (paths, exception messages) belongs in the LOG at the
 /// mark site, never here.
 ///
@@ -33,13 +33,13 @@ pub enum UnavailableCause {
     WatcherFailed,
 
     /// The root's tree is THERE and reads as EMPTY, while durable rows say it holds pages - and nothing this
-    /// process has seen says the corpus was ever there to be deleted (the D5 corpus-loss tripwire,
+    /// process has seen says the corpus was ever there to be deleted (the corpus-loss tripwire,
     /// `IndexBuilder`). A volume that is not mounted, a bind mount the container runtime created as an empty
     /// directory, a tree not yet restored: the root is not a corpus, so it is refused delete authority and
     /// serves 503 rather than 404-ing a corpus that still exists everywhere but here.
     CorpusMissing,
 
-    /// WIRE-ONLY: the root's name is gone from `roots {}` but durable rows still name it (ADR-0011 D2/D15).
+    /// WIRE-ONLY: the root's name is gone from `roots {}` but durable rows still name it.
     Detached,
 }
 
@@ -86,12 +86,12 @@ pub struct Unavailable {
 /// MARKED, and a root the registry never heard of (a DETACHED name read back off a durable row) was
 /// never probed, so it has no entry and this answers a vacuous `true`. Every row-sourced root name
 /// must therefore go through `PageRootResolver::status_of`, which checks DETACHED first - never through
-/// here (ADR-0011 D15).
-// hazard 13: Kotlin `Snapshot` is a plain class, so its `==` is identity. Deriving `PartialEq` here would make
+/// here.
+// Kotlin `Snapshot` is a plain class, so its `==` is identity. Deriving `PartialEq` here would make
 // `==` compare values, which no Kotlin caller does; identity callers use `Arc::ptr_eq` on `RootAvailability::current`.
 #[derive(Debug)]
 pub struct Snapshot {
-    // hazard 3: Kotlin `Map + pair` keeps insertion order (a singleton map, then a `LinkedHashMap`), so entries
+    // Kotlin `Map + pair` keeps insertion order (a singleton map, then a `LinkedHashMap`), so entries
     // iterate in the order the marks landed.
     // `IndexMap` keeps that order; its keys reach `RetirementRepository.applyProofs` through `unavailableNow`.
     unavailable: IndexMap<RootName, Unavailable>,
@@ -119,7 +119,7 @@ impl Snapshot {
 ///
 /// Kotlin publishes through an `AtomicReference` (never `@Volatile`, never j.u.c); `ArcSwap` keeps readers lock-free.
 ///
-/// **Monotonic and sticky-until-restart** (the D5 contract): a root is marked at most ONCE - the first
+/// **Monotonic and sticky-until-restart**: a root is marked at most ONCE - the first
 /// writer's [`UnavailableCause`] wins - and NEVER flips back. A root whose path REAPPEARS mid-run stays
 /// Unavailable and is never rescanned until a restart, because a vanished root's scan and identity state
 /// cannot be trusted afterwards. Recovery is an operator restart, and the health/503 surfaces say so.
@@ -129,7 +129,7 @@ impl Snapshot {
 /// publishes no page snapshot still invalidates the cached `available: true`.
 pub struct RootAvailability {
     clock: Arc<dyn kt::Clock>,
-    // hazard 12: Kotlin `AtomicReference<Snapshot>`. `load` is a volatile read and `compareAndSet` an identity CAS,
+    // Kotlin `AtomicReference<Snapshot>`. `load` is a volatile read and `compareAndSet` an identity CAS,
     // so a reader sees a whole snapshot and every mark that completed before the read. `ArcSwap` preserves this.
     holder: ArcSwap<Snapshot>,
 }
@@ -169,8 +169,7 @@ impl RootAvailability {
     /// works only because marks are MONOTONIC and STICKY-until-restart: a late read is guaranteed to see every mark that
     /// landed since the pass began gathering evidence.
     ///
-    /// The moment a mark can be CLEARED - which "recoverable availability" is named as a plan in
-    /// `ObservationEpoch`'s `Unobserved` KDoc - a root that is lost and recovers WITHIN one
+    /// If marks could be cleared during recovery, a root that is lost and recovers WITHIN one
     /// pass becomes invisible again: the late read sees no mark, a bindless on-disk restore moves no `binding_epoch`, and
     /// the mark moved no `observation_id`. That is the exact durable-loss shape the `unavailableNow` gate exists to close,
     /// reborn, and it reaps a page whose file is back on disk plus its `dirty_page` recovery row - real user content.
@@ -185,7 +184,7 @@ impl RootAvailability {
                 return; // first writer's cause wins; no flip-back
             }
             let mut unavailable = current.unavailable.clone();
-            // hazard 12: the clock is read on every attempt, as Kotlin reads it inside its CAS loop, and before
+            // The clock is read on every attempt, as Kotlin reads it inside its CAS loop, and before
             // `compare_and_set`, so `since` is the instant of the attempt that published.
             unavailable.insert(
                 root.clone(),
@@ -203,7 +202,7 @@ impl RootAvailability {
     /// Kotlin `holder.compareAndSet(expectedValue, newValue)`: publishes `next` only if `expected` is still the
     /// published snapshot.
     fn compare_and_set(&self, expected: &Arc<Snapshot>, next: Arc<Snapshot>) -> bool {
-        // hazard 13: Kotlin's `compareAndSet` compares references (`===`), never `equals`.
+        // Kotlin's `compareAndSet` compares references (`===`), never `equals`.
         Arc::ptr_eq(&self.holder.compare_and_swap(expected, next), expected)
     }
 }

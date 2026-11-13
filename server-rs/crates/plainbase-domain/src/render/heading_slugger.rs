@@ -44,7 +44,7 @@ impl HeadingSlugger {
     /// is returned when the transform yields an empty string (`section` for headings, `page`/`folder` for
     /// URLs). Output is always NFC and never contains U+0020.
     pub fn slugify(text: &str, empty_fallback: &str) -> String {
-        // hazard 4: Kotlin's `lowercase()` is the JDK's root-locale lowercase and `Nfc` is
+        // Kotlin's `lowercase()` is the JDK's root-locale lowercase and `Nfc` is
         // `java.text.Normalizer`, both on Unicode 16.0; `kt::lowercase` (final sigma included) and `Nfc`
         // reproduce them.
         let slug: String = Nfc::normalize(&kt::lowercase(text))
@@ -74,8 +74,8 @@ impl HeadingSlugger {
 ///
 /// The explicit frozen set below is the Unicode `White_Space=Yes` code points (`PropList.txt`), the 25 of
 /// them and nothing else. Data-pinned so Unicode-table drift can never move the boundary.
-// hazard 3: Kotlin holds this in a `Set` used for membership only, so its order is never observed.
-// hazard 5: deliberately neither `kt::is_whitespace` nor `char::is_whitespace`.
+// Kotlin holds this in a `Set` used for membership only, so its order is never observed.
+// Deliberately neither `kt::is_whitespace` nor `char::is_whitespace`.
 fn is_white_space(c: char) -> bool {
     matches!(
         c,
@@ -101,7 +101,7 @@ fn is_kept(c: char) -> bool {
     if c == '-' || c == '_' {
         return true;
     }
-    // hazard 4: `Character.getType` on Unicode 16.0, as JDK 25 has it.
+    // `Character.getType` on Unicode 16.0, as JDK 25 has it.
     matches!(
         kt::character_get_type(c),
         GeneralCategory::UppercaseLetter
@@ -125,7 +125,7 @@ fn is_kept(c: char) -> bool {
 /// recorded). Deterministic and order-dependent.
 #[derive(Debug, Clone, Default)]
 pub struct HeadingIdAllocator {
-    // hazard 3: membership only, never iterated, so a `HashSet` keeps Kotlin's behavior.
+    // Membership only, never iterated, so a `HashSet` keeps Kotlin's behavior.
     used: HashSet<String>,
 }
 
@@ -144,7 +144,7 @@ impl HeadingIdAllocator {
         if self.used.insert(candidate.to_owned()) {
             return candidate.to_owned();
         }
-        // hazard 14: Kotlin's `Int` counter would wrap only after 2^31 recorded probes, which no page reaches.
+        // Kotlin's `Int` counter would wrap only after 2^31 recorded probes, which no page reaches.
         (1u64..)
             .map(|n| format!("{candidate}-{n}"))
             .find(|probe| self.used.insert(probe.clone()))
@@ -187,7 +187,7 @@ mod tests {
                 .filter(|d| (1..=6).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_hexdigit()))
             {
                 Some(digits) => {
-                    // hazard 8: the pattern admits only 1 to 6 hex digits, so `from_str_radix` never meets
+                    // The pattern admits only 1 to 6 hex digits, so `from_str_radix` never meets
                     // the sign it would accept and Kotlin's `toInt(16)` never sees one either.
                     let cp = u32::from_str_radix(digits, 16).expect("validated hex digits");
                     out.push(char::from_u32(cp).expect("golden escapes name scalar values"));

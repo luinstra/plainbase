@@ -5,7 +5,7 @@ use indexmap::IndexSet;
 use crate::root::{BindingRef, RootName};
 
 /// **WHERE a root's content actually lives** - the local path, or the `endpoint|bucket|prefix` of its bucket. ONE
-/// mechanism, both backends (C3), because the hole it closes is the same hole on both.
+/// mechanism, both backends, because the hole it closes is the same hole on both.
 ///
 /// A root's NAME is not its identity: `handbook` can point at `/srv/handbook` today and at `/tmp/decoy` tomorrow, and
 /// the durable rows of the first would silently attach to the second. That is the bind-mount attack arriving through
@@ -64,8 +64,8 @@ pub enum AtRisk {
     /// loophole: a proof authorizes only RETIREMENTS, and there is nothing to retire. A wrong binding on a root with
     /// no durable rows produces an EMPTY site, not a LOST one - the real corpus sits untouched in the bucket the
     /// config no longer names.
-    // hazard 3: Kotlin `Set` keeps insertion order; `BindingLatch.protects` hands this set out and
-    // BindingLatch.kt:140 iterates it, so it is an IndexSet. Its equality ignores order, as Kotlin's does.
+    // Kotlin `Set` keeps insertion order; `BindingLatch.protects` hands this set out and
+    // its caller iterates it, so it is an IndexSet. Its equality ignores order, as the JVM server's does.
     Bindings { refs: IndexSet<BindingRef> },
 
     /// The snapshot did not decode. It is not empty and it is not knowable, so **nothing can satisfy it**: the root

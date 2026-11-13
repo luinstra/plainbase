@@ -15,9 +15,8 @@ use crate::repository::{RoleRepository, SessionRepository, SetupTokenRepository,
 /// `Send + Sync` supertraits and a long-lived holder writes `Arc<dyn UserRepository + Send + Sync>`. A
 /// `&dyn UnitOfWork` is not `Send`, so a transaction cannot leave the thread that opened it, and a body cannot keep a
 /// bound repository past its own return.
-// hazard 12: Kotlin joins every statement on the thread through the driver's ThreadLocal connection
-// (BeginImmediateSqliteDriver.kt:197-221). Here only the repositories this scope hands out join; a bare repository
-// called inside a body does not.
+// Unlike the JVM driver's thread-local connection, which joins every statement on the thread, only the
+// repositories this scope hands out join the transaction; a bare repository called inside a body does not.
 pub trait UnitOfWork {
     fn users(&self) -> &dyn UserRepository;
     fn roles(&self) -> &dyn RoleRepository;
@@ -61,7 +60,7 @@ impl dyn TransactionRunner + '_ {
         match (outcome, ended) {
             (Some(Ok(value)), Ok(())) => Ok(value),
             (Some(Err(failure)), Ok(())) => Err(failure),
-            // hazard 11: SQLDelight 2.3.2 `transactionWithWrapper` lets a throwing ROLLBACK escape and replace the
+            // SQLDelight 2.3.2 `transactionWithWrapper` lets a throwing ROLLBACK escape and replace the
             // body's throwable (seen in its bytecode), so when the rollback also fails, a duplicate username reaches
             // the caller as the store failure (a 500), not as `DuplicateUsername`. This arm keeps that.
             (_, Err(failure)) => Err(failure.into()),
@@ -72,9 +71,8 @@ impl dyn TransactionRunner + '_ {
 
 /// An app-database failure that no caller handles as an outcome: a lock still busy after the busy budget, an IO error,
 /// an unreadable row. Kotlin lets these escape as unchecked SQL exceptions.
-// hazard 11: Kotlin throws; frameworks/ktor/KtorServer.kt:605-614 contains it as a 500 `internal_error` (REST),
-// frameworks/mcp/PlainbaseMcpServer.kt:346-356 as an `internal` tool error (MCP), and
-// frameworks/cli/AdminCommand.kt:86-97 as `admin: unexpected failure` (CLI).
+// The HTTP layer answers with 500 `internal_error`, MCP with an `internal` tool error, and the admin CLI
+// with `admin: unexpected failure`, matching the JVM server's handling of unchecked SQL exceptions.
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
 pub struct StoreError {

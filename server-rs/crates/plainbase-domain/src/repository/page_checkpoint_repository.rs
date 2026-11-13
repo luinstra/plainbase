@@ -28,20 +28,19 @@ pub trait PageCheckpointRepository: Send + Sync {
     /// single undecodable row included (the whole load is empty; rows are not skipped one at a time), and logs a
     /// warning. A `Result` here would let a caller turn an advisory read into a failed rebuild, which Kotlin never
     /// does.
-    // hazard 11: Kotlin's adapter catches every Exception (rethrowing only JVM Errors), logs at warn
-    // "page_checkpoint unreadable; continuing without down-time move aliases (advisory, §B3)" and returns emptyMap
-    // (SqlDelightPageCheckpointRepository.kt:23-30). Both callers rely on it: IndexBuilder.kt:169 seeds the first alias
-    // comparison, and `replace_from` merges over it, so an unreadable checkpoint is replaced by the snapshot.
-    // hazard 3: Kotlin `associate` builds a LinkedHashMap in row order, and `replace_from` carries that order into the
+    // As in the JVM server, any read or decode failure produces a warning and an empty map; fatal JVM Errors
+    // were not caught. IndexBuilder seeds its first alias comparison from this map, and `replace_from` merges
+    // over it, so an unreadable checkpoint is replaced by the snapshot.
+    // Kotlin `associate` builds a LinkedHashMap in row order, and `replace_from` carries that order into the
     // next `replace`, so this is an IndexMap.
-    // hazard 2: that row order is PageCheckpoint.sq `selectAll`, which has no ORDER BY. The plan is a full scan of this
+    // That row order is PageCheckpoint.sq `selectAll`, which has no ORDER BY. The query performs a full scan of this
     // rowid table, so the order is the last `replace`'s insert order (checked with the macOS sqlite3 CLI, not the
     // bundled SQLite); it is not a contract.
     fn load(&self) -> IndexMap<RootedPageId, Option<TreePath>>;
 
     /// Replaces the whole checkpoint with `url_paths`, atomically (one transaction per publish), inserting rows in the
     /// map's order. A crash mid-replace leaves the previous complete checkpoint, never a half-written one.
-    // The store deletes and inserts in its own transaction (SqlDelightPageCheckpointRepository.kt:33). It joins no unit
+    // The store deletes and inserts in its own transaction. It joins no unit
     // of work: from inside a transaction body it is the store's same-thread `Err`.
     fn replace(
         &self,
@@ -67,9 +66,9 @@ impl dyn PageCheckpointRepository + '_ {
     /// section supplies the same ids the retained rows do), so it must be idempotent by key.
     // An inherent impl on the plain object type: hold `Arc<dyn PageCheckpointRepository>` (Send + Sync through the
     // supertraits); a `dyn PageCheckpointRepository + Send + Sync` must be coerced to `&dyn PageCheckpointRepository`.
-    // hazard 11: Kotlin throws a store failure out of `replace`; IndexBuilder.kt:663-672 contains it by logging
-    // "publication listener failed; the published snapshot stands" and running the remaining listeners.
-    // hazard 3: `retired` is only probed for membership; it is the IndexSet `RetirementRepository::apply_proofs`
+    // A store failure from `replace` reaches IndexBuilder's publication handler, which logs
+    // "publication listener failed; the published snapshot stands" and runs the remaining listeners.
+    // `retired` is only probed for membership; it is the IndexSet `RetirementRepository::apply_proofs`
     // returns, so the builder hands it over unchanged.
     pub fn replace_from(
         &self,
@@ -83,7 +82,7 @@ impl dyn PageCheckpointRepository + '_ {
         // the snapshot also holds changes nothing.
         let mut merged = self.load();
         merged.retain(|rooted, _| !retired.contains(rooted));
-        // hazard 3: Kotlin's `retained + current` is `LinkedHashMap(retained).putAll(current)`. IndexMap `extend` matches
+        // Kotlin's `retained + current` is `LinkedHashMap(retained).putAll(current)`. IndexMap `extend` matches
         // it: a key already retained keeps its position and takes the snapshot's value, new keys append in page order.
         merged.extend(
             snapshot

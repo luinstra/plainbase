@@ -73,7 +73,7 @@ impl fmt::Display for ThemeLeaf {
     }
 }
 
-// hazard 7: Java `LEAF.matches(raw)`, a whole-string match of
+// Java `LEAF.matches(raw)`, a whole-string match of
 // `(themes/)?[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.(css|yaml|yml)` compiled without flags. Every class is
 // explicit ASCII. The stem class excludes `/` and `.`, so the optional group is the same as stripping
 // the prefix, and the stem ends at the first `.` with no backtracking.
@@ -93,7 +93,7 @@ fn is_leaf(raw: &str) -> bool {
         && matches!(extension, "css" | "yaml" | "yml")
 }
 
-// hazard 4: Kotlin `equals(ignoreCase = true)` is the JDK's `equalsIgnoreCase`,
+// Kotlin `equals(ignoreCase = true)` is the JDK's `equalsIgnoreCase`,
 // which compares equal-length UTF-16 strings unit by unit through `Character.toUpperCase` and
 // `toLowerCase`. Against these all-lowercase ASCII targets the JDK 25 tables match each letter's ASCII
 // case pair and nothing else, except U+017F (long s), which matches `s`. No supplementary character
