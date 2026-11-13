@@ -29,6 +29,13 @@ pub struct SqlDelightIdMapRepository {
     clock: Arc<dyn Clock>,
 }
 
+impl std::fmt::Debug for SqlDelightIdMapRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlDelightIdMapRepository")
+            .finish_non_exhaustive()
+    }
+}
+
 impl SqlDelightIdMapRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self::with_clock(db, Arc::new(SystemClock))
@@ -385,7 +392,9 @@ fn select<T>(
     params: impl Params,
     mut map: impl FnMut(&Row<'_>) -> Result<T, StoreError>,
 ) -> Result<Vec<T>, StoreError> {
-    let mut statement = c.prepare(query(source, label)?).map_err(store_error)?;
+    let mut statement = c
+        .prepare_cached(query(source, label)?)
+        .map_err(store_error)?;
     let mut rows = statement.query(params).map_err(store_error)?;
     let mut result = Vec::new();
     while let Some(row) = rows.next().map_err(store_error)? {
@@ -407,7 +416,9 @@ fn execute(
     label: &str,
     params: impl Params,
 ) -> Result<usize, StoreError> {
-    c.execute(query(source, label)?, params)
+    c.prepare_cached(query(source, label)?)
+        .map_err(store_error)?
+        .execute(params)
         .map_err(store_error)
 }
 
@@ -422,11 +433,9 @@ fn read_bytes(c: &Connection, row: &Row<'_>, name: &str) -> Result<Vec<u8>, Stor
         ValueRef::Blob(bytes) | ValueRef::Text(bytes) => Ok(bytes.to_vec()),
         ValueRef::Null => Err(StoreError::new("Required value was null.")),
         value => c
-            .query_row(
-                "SELECT CAST(?1 AS BLOB)",
-                [ToSqlOutput::Borrowed(value)],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT CAST(?1 AS BLOB)")
+            .map_err(store_error)?
+            .query_row([ToSqlOutput::Borrowed(value)], |r| r.get(0))
             .map_err(store_error),
     }
 }
@@ -440,11 +449,9 @@ fn read_long(c: &Connection, row: &Row<'_>, name: &str) -> Result<i64, StoreErro
         ValueRef::Integer(value) => Ok(value),
         ValueRef::Null => Err(StoreError::new("Required value was null.")),
         value => c
-            .query_row(
-                "SELECT CAST(?1 AS INTEGER)",
-                [ToSqlOutput::Borrowed(value)],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT CAST(?1 AS INTEGER)")
+            .map_err(store_error)?
+            .query_row([ToSqlOutput::Borrowed(value)], |r| r.get(0))
             .map_err(store_error),
     }
 }
@@ -662,6 +669,39 @@ mod tests {
         repo: SqlDelightIdMapRepository,
         // Drop the pool before removing its database file.
         file: DatabaseFile,
+    }
+
+    #[test]
+    fn repeated_bind_reuses_read_and_write_statements() {
+        let f = Fixture::new();
+        let path = rooted_path(&RootName::PRIMARY, "cached.md");
+        let id = uuid("01010101-0101-0101-0101-010101010101");
+        for _ in 0..2 {
+            f.repo
+                .bind(&path, id, false, &Supersession::none())
+                .unwrap();
+        }
+        f.repo
+            .db
+            .read::<_, StoreError>(|c| {
+                for (source, label) in [
+                    ("IdMap", "selectRetiredAt"),
+                    ("IdMap", "selectBindingByRootId"),
+                    ("IdMap", "selectBinding"),
+                    ("IdMap", "unbindStaleInRoot"),
+                    ("IdMap", "upsertBinding"),
+                    ("RootObservation", "incrementBindingEpoch"),
+                ] {
+                    let statement = c.prepare_cached(query(source, label)?).unwrap();
+                    assert_eq!(
+                        statement.get_status(rusqlite::StatementStatus::Run),
+                        2,
+                        "cached {source}.{label}"
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 
     impl Fixture {

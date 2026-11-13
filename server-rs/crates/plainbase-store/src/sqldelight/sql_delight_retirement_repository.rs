@@ -22,6 +22,13 @@ pub struct SqlDelightRetirementRepository {
     clock: Arc<dyn Clock>,
 }
 
+impl std::fmt::Debug for SqlDelightRetirementRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlDelightRetirementRepository")
+            .finish_non_exhaustive()
+    }
+}
+
 impl SqlDelightRetirementRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self::with_clock(db, Arc::new(SystemClock))
@@ -95,8 +102,9 @@ impl SqlDelightRetirementRepository {
     ) -> Result<Option<RootedPageId>, StoreError> {
         // BindingRef has no root; the rooted lookup prevents cross-root replay.
         let found = c
+            .prepare_cached(query("IdMap", "selectBinding")?)
+            .map_err(store_error)?
             .query_row(
-                query("IdMap", "selectBinding")?,
                 named_params! {
                     ":root": proof.root().value(), ":path": binding.path.value(),
                 },
@@ -120,32 +128,32 @@ impl SqlDelightRetirementRepository {
             return Ok(None);
         };
         let bytes = PageIdColumnAdapter::encode(id);
-        c.execute(query("IdMap", "retire")?, named_params! {
-            ":id": bytes.as_slice(), ":root": proof.root().value(), ":path": binding.path.value(),
-            ":materialized": materialized, ":retiredAt": retired_at,
-        }).map_err(store_error)?;
-        c.execute(
-            query("IdMap", "deleteBinding")?,
-            named_params! {
+        c.prepare_cached(query("IdMap", "retire")?)
+            .map_err(store_error)?
+            .execute(named_params! {
+                ":id": bytes.as_slice(), ":root": proof.root().value(), ":path": binding.path.value(),
+                ":materialized": materialized, ":retiredAt": retired_at,
+            })
+            .map_err(store_error)?;
+        c.prepare_cached(query("IdMap", "deleteBinding")?)
+            .map_err(store_error)?
+            .execute(named_params! {
                 ":root": proof.root().value(), ":path": binding.path.value(),
-            },
-        )
-        .map_err(store_error)?;
-        c.execute(
-            query("PageCheckpoint", "deleteRow")?,
-            named_params! {
+            })
+            .map_err(store_error)?;
+        c.prepare_cached(query("PageCheckpoint", "deleteRow")?)
+            .map_err(store_error)?
+            .execute(named_params! {
                 ":root": proof.root().value(), ":id": bytes.as_slice(),
-            },
-        )
-        .map_err(store_error)?;
+            })
+            .map_err(store_error)?;
         // Dirty rows are interrupted-save recovery state, cleared only under the retirement proof.
-        c.execute(
-            query("DirtyPage", "deleteByRootId")?,
-            named_params! {
+        c.prepare_cached(query("DirtyPage", "deleteByRootId")?)
+            .map_err(store_error)?
+            .execute(named_params! {
                 ":root": proof.root().value(), ":id": bytes.as_slice(),
-            },
-        )
-        .map_err(store_error)?;
+            })
+            .map_err(store_error)?;
         Ok(Some(RootedPageId {
             root: proof.root().clone(),
             id: binding.id,
@@ -188,13 +196,12 @@ impl SqlDelightRetirementRepository {
             ));
             return Ok(false);
         }
-        c.execute(
-            query("GitCheckpoint", "upsertHead")?,
-            named_params! {
+        c.prepare_cached(query("GitCheckpoint", "upsertHead")?)
+            .map_err(store_error)?
+            .execute(named_params! {
                 ":root": advance.root.value(), ":head": advance.head,
-            },
-        )
-        .map_err(store_error)?;
+            })
+            .map_err(store_error)?;
         Ok(true)
     }
 }
@@ -252,13 +259,11 @@ impl RetirementRepository for SqlDelightRetirementRepository {
 
     fn git_head(&self, root: &RootName) -> Result<Option<String>, StoreError> {
         self.db.read(|c| {
-            c.query_row(
-                query("GitCheckpoint", "selectHead")?,
-                [root.value()],
-                |row| column_text(c, row, "head"),
-            )
-            .optional()
-            .map_err(store_error)
+            c.prepare_cached(query("GitCheckpoint", "selectHead")?)
+                .map_err(store_error)?
+                .query_row([root.value()], |row| column_text(c, row, "head"))
+                .optional()
+                .map_err(store_error)
         })
     }
 
@@ -284,7 +289,7 @@ impl RetirementRepository for SqlDelightRetirementRepository {
     fn observations(&self) -> Result<IndexMap<RootName, ObservationId>, StoreError> {
         self.db.read(|c| {
             let mut statement = c
-                .prepare(query("RootObservation", "selectAllObservations")?)
+                .prepare_cached(query("RootObservation", "selectAllObservations")?)
                 .map_err(store_error)?;
             let mut rows = statement.query([]).map_err(store_error)?;
             // hazard 2: no ORDER BY in the Kotlin query; retain scan order without promising a sorted result.
@@ -327,41 +332,36 @@ fn epoch_milliseconds(now: time::OffsetDateTime) -> i64 {
 }
 
 fn select_observation(c: &Connection, root: &RootName) -> Result<Option<i64>, StoreError> {
-    c.query_row(
-        query("RootObservation", "selectObservation")?,
-        [root.value()],
-        |row| column_long(c, row, "observation_id"),
-    )
-    .optional()
-    .map_err(store_error)
+    c.prepare_cached(query("RootObservation", "selectObservation")?)
+        .map_err(store_error)?
+        .query_row([root.value()], |row| column_long(c, row, "observation_id"))
+        .optional()
+        .map_err(store_error)
 }
 
 fn observation_and_epoch(
     c: &Connection,
     root: &RootName,
 ) -> Result<Option<(i64, i64)>, StoreError> {
-    c.query_row(
-        query("RootObservation", "selectObservationAndEpoch")?,
-        [root.value()],
-        |row| {
+    c.prepare_cached(query("RootObservation", "selectObservationAndEpoch")?)
+        .map_err(store_error)?
+        .query_row([root.value()], |row| {
             Ok((
                 column_long(c, row, "observation_id")?,
                 column_long(c, row, "binding_epoch")?,
             ))
-        },
-    )
-    .optional()
-    .map_err(store_error)
+        })
+        .optional()
+        .map_err(store_error)
 }
 
 fn upsert_observation(c: &Connection, root: &RootName, observation: i64) -> Result<(), StoreError> {
-    c.execute(
-        query("RootObservation", "upsertObservation")?,
-        named_params! {
+    c.prepare_cached(query("RootObservation", "upsertObservation")?)
+        .map_err(store_error)?
+        .execute(named_params! {
             ":root": root.value(), ":observationId": observation,
-        },
-    )
-    .map_err(store_error)?;
+        })
+        .map_err(store_error)?;
     Ok(())
 }
 
@@ -376,11 +376,11 @@ fn column_bytes(c: &Connection, row: &Row<'_>, name: &str) -> rusqlite::Result<V
             name.into(),
             rusqlite::types::Type::Null,
         )),
-        value => c.query_row(
-            "SELECT CAST(?1 AS BLOB)",
-            [rusqlite::types::ToSqlOutput::Borrowed(value)],
-            |r| r.get(0),
-        ),
+        value => c
+            .prepare_cached("SELECT CAST(?1 AS BLOB)")?
+            .query_row([rusqlite::types::ToSqlOutput::Borrowed(value)], |r| {
+                r.get(0)
+            }),
     }
 }
 
@@ -398,11 +398,11 @@ fn column_long(c: &Connection, row: &Row<'_>, name: &str) -> rusqlite::Result<i6
             name.into(),
             rusqlite::types::Type::Null,
         )),
-        value => c.query_row(
-            "SELECT CAST(?1 AS INTEGER)",
-            [rusqlite::types::ToSqlOutput::Borrowed(value)],
-            |r| r.get(0),
-        ),
+        value => c
+            .prepare_cached("SELECT CAST(?1 AS INTEGER)")?
+            .query_row([rusqlite::types::ToSqlOutput::Borrowed(value)], |r| {
+                r.get(0)
+            }),
     }
 }
 
@@ -1218,6 +1218,50 @@ mod tests {
             c.execute(query("PageCheckpoint", "insertRow")?, named_params! { ":root": root.value(), ":id": binding.id.to_byte_array().as_slice(), ":urlPath": binding.path.value() }).map_err(store_error)?;
             Ok(())
         }).unwrap();
+    }
+
+    #[test]
+    fn retirement_loop_reuses_read_and_write_statements() {
+        let file = DatabaseFile::copy_of_schema();
+        let repo = SqlDelightRetirementRepository::new(db_for(&file));
+        let root = fresh_root(&repo, "cached");
+        let covers = IndexSet::from([binding_ref(1), binding_ref(2)]);
+        for binding in &covers {
+            seed_binding(&repo, &root, binding);
+        }
+        let proof = proof_at(&root, 1, 0, covers);
+        assert_eq!(
+            repo.apply_proofs(
+                &[proof],
+                &HashSet::new(),
+                &HashSet::new,
+                &[advance(&root, "head")]
+            )
+            .unwrap()
+            .len(),
+            2
+        );
+        repo.db
+            .read::<_, StoreError>(|c| {
+                for (source, label, runs) in [
+                    ("RootObservation", "selectObservationAndEpoch", 2),
+                    ("IdMap", "selectBinding", 2),
+                    ("IdMap", "retire", 2),
+                    ("IdMap", "deleteBinding", 2),
+                    ("PageCheckpoint", "deleteRow", 2),
+                    ("DirtyPage", "deleteByRootId", 2),
+                    ("GitCheckpoint", "upsertHead", 1),
+                ] {
+                    let statement = c.prepare_cached(query(source, label)?).unwrap();
+                    assert_eq!(
+                        statement.get_status(rusqlite::StatementStatus::Run),
+                        runs,
+                        "cached {source}.{label}"
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 
     fn count(repo: &SqlDelightRetirementRepository, table: &str) -> i64 {

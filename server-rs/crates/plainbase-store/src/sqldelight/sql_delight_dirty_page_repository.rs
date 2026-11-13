@@ -24,6 +24,13 @@ pub struct SqlDelightDirtyPageRepository {
     db: Arc<AppDb>,
 }
 
+impl std::fmt::Debug for SqlDelightDirtyPageRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlDelightDirtyPageRepository")
+            .finish_non_exhaustive()
+    }
+}
+
 impl SqlDelightDirtyPageRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
@@ -76,8 +83,9 @@ impl DirtyPageRepository for SqlDelightDirtyPageRepository {
         self.db.read(|c| {
             // EXISTS always yields one INTEGER row, 0 or 1, so no storage-class coercion applies here.
             let exists: i64 = c
+                .prepare_cached(query("DirtyPage", "isDirty")?)
+                .map_err(sql_error)?
                 .query_row(
-                    query("DirtyPage", "isDirty")?,
                     named_params! {
                         ":root": RootNameColumnAdapter::encode(&path.root),
                         ":path": TreePathColumnAdapter::encode(&path.path),

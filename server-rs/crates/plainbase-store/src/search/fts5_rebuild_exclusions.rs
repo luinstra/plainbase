@@ -15,6 +15,7 @@ use rusqlite::{Connection, params};
 /// the table; clear runs after carry/publication work, before a successful commit. A rollback
 /// restores the TEMP table to its pre-rebuild state.
 // hazard 12: TEMP state stays on the supplied connection; SearchDb::write serializes its writer.
+#[derive(Debug)]
 pub struct Fts5RebuildExclusions;
 
 impl Fts5RebuildExclusions {
@@ -26,11 +27,12 @@ impl Fts5RebuildExclusions {
         retired: &IndexSet<RootedPageId>,
     ) -> Result<(), StoreError> {
         connection
-            .execute(
+            .prepare_cached(
                 "CREATE TEMP TABLE IF NOT EXISTS rebuild_exclusion(\
                  root TEXT NOT NULL, page_id BLOB NOT NULL, PRIMARY KEY(root, page_id))",
-                [],
             )
+            .map_err(sql_failure)?
+            .execute([])
             .map_err(sql_failure)?;
         Self::clear(connection)?;
         if retired.is_empty() {
@@ -38,7 +40,7 @@ impl Fts5RebuildExclusions {
         }
 
         let mut statement = connection
-            .prepare("INSERT INTO temp.rebuild_exclusion(root, page_id) VALUES (?, ?)")
+            .prepare_cached("INSERT INTO temp.rebuild_exclusion(root, page_id) VALUES (?, ?)")
             .map_err(sql_failure)?;
         // hazard 3: Kotlin iterates the supplied set without sorting; IndexSet retains that order.
         for rooted in retired {
@@ -55,7 +57,9 @@ impl Fts5RebuildExclusions {
     // boundary as stage; the caller's transaction owns rollback, including TEMP-table restoration.
     pub fn clear(connection: &Connection) -> Result<(), StoreError> {
         connection
-            .execute("DELETE FROM temp.rebuild_exclusion", [])
+            .prepare_cached("DELETE FROM temp.rebuild_exclusion")
+            .map_err(sql_failure)?
+            .execute([])
             .map_err(sql_failure)?;
         Ok(())
     }

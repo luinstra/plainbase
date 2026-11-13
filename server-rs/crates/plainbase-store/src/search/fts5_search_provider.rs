@@ -51,6 +51,12 @@ pub struct Fts5SearchProvider {
     db: Arc<SearchDb>,
 }
 
+impl std::fmt::Debug for Fts5SearchProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Fts5SearchProvider").finish_non_exhaustive()
+    }
+}
+
 impl Fts5SearchProvider {
     // bm25 column weights (title, heading, body, tags, aliases, owner): pinned-but-reviewable, tuned against
     // golden/search/bm25-queries.tsv, NOT frozen.
@@ -198,10 +204,11 @@ impl SearchProvider for Fts5SearchProvider {
                     carry_unretired(connection, active, next)?;
                 }
                 connection
-                    .execute(
+                    .prepare_cached(
                         "UPDATE search_meta SET value = ? WHERE key = 'active_generation'",
-                        [next.to_string()],
                     )
+                    .map_err(sql_error)?
+                    .execute([next.to_string()])
                     .map_err(sql_error)?;
                 // A two-step "GC deletes generations < N+1 afterwards" would leave a crash window between the flip and
                 // the GC; folding the GC into the swap transaction keeps its intent (only the active generation
@@ -220,7 +227,7 @@ impl SearchProvider for Fts5SearchProvider {
     fn indexed_state(&self) -> Result<IndexMap<RootedPageId, PageSearchState>, StoreError> {
         self.db.write(|connection| {
             let mut statement = connection
-                .prepare("SELECT page_id, content_hash, root, path FROM search_page WHERE generation = ?")
+                .prepare_cached("SELECT page_id, content_hash, root, path FROM search_page WHERE generation = ?")
                 .map_err(sql_error)?;
             let mut rows = statement
                 .query([active_generation(connection)?])
@@ -270,10 +277,9 @@ fn carry_unretired(connection: &Connection, from: i64, to: i64) -> Result<(), St
              AND next_page.root = {table}.root AND next_page.page_id = {table}.page_id)"
         );
         connection
-            .execute(
-                &format!("UPDATE {table} SET generation = ? WHERE generation = ?{not_retired}{not_superseded}"),
-                params![to, from, to],
-            )
+            .prepare_cached(&format!("UPDATE {table} SET generation = ? WHERE generation = ?{not_retired}{not_superseded}"))
+            .map_err(sql_error)?
+            .execute(params![to, from, to])
             .map_err(sql_error)?;
     }
     Ok(())
@@ -308,7 +314,7 @@ fn run_query(
     // can only tell a stale-root hit from an honest one by comparing it to the snapshot.
     // hazard 2: SQLite orders every tiebreak column (BINARY collation for text) on both sides of the port.
     let mut statement = connection
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT d.page_id, d.heading_id,\n       \
              -bm25({table}, {weights}) AS score,\n       \
              snippet({table}, {body_column}, char(1), char(2), '…', {tokens}) AS snip,\n       \
@@ -339,7 +345,7 @@ fn run_query(
     // Same transaction, same WAL snapshot, same generation subselect: total can never come from a different generation
     // than the hits above.
     let mut statement = connection
-        .prepare(&format!("SELECT count(*) {from}\n{where_clause}"))
+        .prepare_cached(&format!("SELECT count(*) {from}\n{where_clause}"))
         .map_err(sql_error)?;
     bind_predicates(&mut statement, matched, query)?;
     let total = statement
@@ -392,7 +398,7 @@ fn with_body_fallbacks(
     let mut prefixes: HashMap<RootedPageId, String> = HashMap::new();
     // substr and length count code points in SQLite, for the Kotlin server and this one alike.
     let mut statement = connection
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT substr(f.body, 1, {FALLBACK_CHARACTERS}), length(f.body) > {FALLBACK_CHARACTERS}\n\
              FROM section_doc d JOIN {table} f ON f.rowid = d.doc_id\n\
              WHERE d.generation = ? AND d.root = ? AND d.page_id = ?\n  \
@@ -489,11 +495,11 @@ fn bind_predicates(
 fn active_generation(connection: &Connection) -> Result<i64, StoreError> {
     // xerial getLong reads NULL as 0, and Kotlin answers 0 for no row; the CAST leaves only INTEGER or NULL.
     Ok(connection
-        .query_row(
+        .prepare_cached(
             "SELECT CAST(value AS INTEGER) FROM search_meta WHERE key = 'active_generation'",
-            [],
-            |row| row.get::<_, Option<i64>>(0),
         )
+        .map_err(sql_error)?
+        .query_row([], |row| row.get::<_, Option<i64>>(0))
         .optional()
         .map_err(sql_error)?
         .flatten()
@@ -509,19 +515,18 @@ fn insert_page(
     let page_id = page.page_id.to_byte_array();
     let root = page.root.value();
     connection
-        .execute(
-            "INSERT INTO search_page(generation, page_id, content_hash, root, path) VALUES (?, ?, ?, ?, ?)",
-            params![generation, page_id, page.content_hash, root, page.path.value()],
-        )
+        .prepare_cached("INSERT INTO search_page(generation, page_id, content_hash, root, path) VALUES (?, ?, ?, ?, ?)")
+        .map_err(sql_error)?
+        .execute(params![generation, page_id, page.content_hash, root, page.path.value()])
         .map_err(sql_error)?;
     let mut insert_doc = connection
-        .prepare("INSERT INTO section_doc(generation, page_id, root, heading_id, status) VALUES (?, ?, ?, ?, ?)")
+        .prepare_cached("INSERT INTO section_doc(generation, page_id, root, heading_id, status) VALUES (?, ?, ?, ?, ?)")
         .map_err(sql_error)?;
     let mut insert_fts = connection
-        .prepare("INSERT INTO section_fts(rowid, title, heading, body, tags, aliases, owner) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .prepare_cached("INSERT INTO section_fts(rowid, title, heading, body, tags, aliases, owner) VALUES (?, ?, ?, ?, ?, ?, ?)")
         .map_err(sql_error)?;
     let mut insert_trigram = connection
-        .prepare("INSERT INTO section_trigram(rowid, title, body) VALUES (?, ?, ?)")
+        .prepare_cached("INSERT INTO section_trigram(rowid, title, body) VALUES (?, ?, ?)")
         .map_err(sql_error)?;
     for section in &page.sections {
         insert_doc
@@ -571,7 +576,9 @@ fn delete_page(
     ];
     for sql in statements {
         connection
-            .execute(&sql, params![generation, root.value(), id.to_byte_array()])
+            .prepare_cached(&sql)
+            .map_err(sql_error)?
+            .execute(params![generation, root.value(), id.to_byte_array()])
             .map_err(sql_error)?;
     }
     Ok(())
@@ -592,7 +599,11 @@ fn delete_generations(
         format!("DELETE FROM search_page WHERE generation {comparison}"),
     ];
     for sql in statements {
-        connection.execute(&sql, [bound]).map_err(sql_error)?;
+        connection
+            .prepare_cached(&sql)
+            .map_err(sql_error)?
+            .execute([bound])
+            .map_err(sql_error)?;
     }
     Ok(())
 }
@@ -823,6 +834,24 @@ mod tests {
         let db = Arc::new(SearchDb::new(&fixture.0.join("search.db")).unwrap());
         block(&Fts5SearchProvider::new(Arc::clone(&db)), &db);
         db.close().unwrap();
+    }
+
+    #[test]
+    fn repeated_page_inserts_reuse_statements() {
+        with_provider(|provider, db| {
+            provider.index(&[page(1).build(), page(2).build()]).unwrap();
+            db.write::<_, StoreError>(|c| {
+                for sql in [
+                    "INSERT INTO search_page(generation, page_id, content_hash, root, path) VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO section_doc(generation, page_id, root, heading_id, status) VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO section_fts(rowid, title, heading, body, tags, aliases, owner) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO section_trigram(rowid, title, body) VALUES (?, ?, ?)",
+                ] {
+                    assert_eq!(c.prepare_cached(sql).unwrap().get_status(rusqlite::StatementStatus::Run), 2, "cached {sql}");
+                }
+                Ok(())
+            }).unwrap();
+        });
     }
 
     /// Deterministic test ids: canonical-shape UUIDs whose last group carries `n` (byte order == numeric order).

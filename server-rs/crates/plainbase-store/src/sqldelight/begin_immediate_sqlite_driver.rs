@@ -35,6 +35,12 @@ pub struct AppDb {
     idle: Mutex<Vec<Connection>>,
 }
 
+impl std::fmt::Debug for AppDb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppDb").finish_non_exhaustive()
+    }
+}
+
 // hazard 3, hazard 12: Kotlin keeps query listeners in insertion-ordered maps and sets under a monitor
 // (BeginImmediateSqliteDriver.kt:83-107); nothing in Rust subscribes to queries, so there is no order or lock to keep.
 
@@ -122,6 +128,8 @@ impl AppDb {
                     .busy_timeout(self.busy_timeout)
                     .map_err(store_error)?;
                 connection.set_transaction_behavior(TransactionBehavior::Immediate);
+                // Keep all 91 labeled statements and five distinct coercion queries across transactions.
+                connection.set_prepared_statement_cache_capacity(96);
                 // xerial leaves foreign_keys off; never tune journal_mode or other persistent pragmas.
                 connection
                     .pragma_update(None, "foreign_keys", false)

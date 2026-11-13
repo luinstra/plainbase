@@ -23,6 +23,13 @@ pub struct SqlDelightRootTopologyRepository {
     db: Arc<AppDb>,
 }
 
+impl std::fmt::Debug for SqlDelightRootTopologyRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlDelightRootTopologyRepository")
+            .finish_non_exhaustive()
+    }
+}
+
 impl SqlDelightRootTopologyRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
@@ -88,7 +95,7 @@ impl RootTopologyRepository for SqlDelightRootTopologyRepository {
             // First sight and change both claim a tree never verified: durable rows describe somewhere
             // else until witnessed here. Decode ALL rows before filtering, like SQLDelight's adapter.
             let mut statement = connection
-                .prepare(query("IdMap", "selectAllBindings")?)
+                .prepare_cached(query("IdMap", "selectAllBindings")?)
                 .map_err(store_error)?;
             let mut rows = statement.query([]).map_err(store_error)?;
             // hazard 3: mutableSetOf retains the SELECT's insertion order, including first duplicates.
@@ -105,8 +112,9 @@ impl RootTopologyRepository for SqlDelightRootTopologyRepository {
                 }
             }
             connection
+                .prepare_cached(query("RootTopology", "upsertTopology")?)
+                .map_err(store_error)?
                 .execute(
-                    query("RootTopology", "upsertTopology")?,
                     named_params! { ":root": root.value(), ":binding": binding.value(),
                     ":status": BindingStatus::Unresolved.name(), ":atRisk": encode(&refs)? },
                 )
@@ -114,15 +122,16 @@ impl RootTopologyRepository for SqlDelightRootTopologyRepository {
             // A rebind revokes every proof of the old tree in this SAME transaction. The upsert leaves
             // binding_epoch alone, as the retirement repository's revocation does.
             let mut observation = connection
-                .prepare(query("RootObservation", "selectObservation")?)
+                .prepare_cached(query("RootObservation", "selectObservation")?)
                 .map_err(store_error)?;
             let mut observations = observation.query([root.value()]).map_err(store_error)?;
             let revoked = match observations.next().map_err(store_error)? {
                 Some(row) => {
                     // xerial getLong uses SQLite's conversion, even for a malformed storage class.
                     let value: i64 = connection
+                        .prepare_cached("SELECT CAST(?1 AS INTEGER) AS value")
+                        .map_err(store_error)?
                         .query_row(
-                            "SELECT CAST(?1 AS INTEGER) AS value",
                             [ToSqlOutput::Borrowed(
                                 row.get_ref("observation_id").map_err(store_error)?,
                             )],
@@ -136,10 +145,9 @@ impl RootTopologyRepository for SqlDelightRootTopologyRepository {
                 None => 1,
             };
             connection
-                .execute(
-                    query("RootObservation", "upsertObservation")?,
-                    named_params! { ":root": root.value(), ":observationId": revoked },
-                )
+                .prepare_cached(query("RootObservation", "upsertObservation")?)
+                .map_err(store_error)?
+                .execute(named_params! { ":root": root.value(), ":observationId": revoked })
                 .map_err(store_error)?;
             if warn_enabled {
                 rebind = Some(Rebind {
@@ -174,10 +182,11 @@ impl RootTopologyRepository for SqlDelightRootTopologyRepository {
 
     fn trust(&self, root: &RootName) -> Result<(), StoreError> {
         self.db.read(|connection| {
-            connection.execute(
-                query("RootTopology", "updateStatus")?,
-                named_params! { ":status": BindingStatus::Trusted.name(), ":root": root.value() },
-            ).map_err(store_error)?;
+            connection
+                .prepare_cached(query("RootTopology", "updateStatus")?)
+                .map_err(store_error)?
+                .execute(named_params! { ":status": BindingStatus::Trusted.name(), ":root": root.value() })
+                .map_err(store_error)?;
             Ok(())
         })
     }
@@ -195,7 +204,7 @@ fn select_topology(
     root: &RootName,
 ) -> Result<Option<StoredTopology>, StoreError> {
     let mut statement = connection
-        .prepare(query("RootTopology", "selectTopology")?)
+        .prepare_cached(query("RootTopology", "selectTopology")?)
         .map_err(store_error)?;
     let mut rows = statement.query([root.value()]).map_err(store_error)?;
     let Some(row) = rows.next().map_err(store_error)? else {
@@ -215,11 +224,9 @@ fn select_topology(
 fn bytes(connection: &Connection, row: &Row<'_>, column: &str) -> Result<Vec<u8>, StoreError> {
     let value = row.get_ref(column).map_err(store_error)?;
     connection
-        .query_row(
-            "SELECT CAST(?1 AS BLOB) AS value",
-            [ToSqlOutput::Borrowed(value)],
-            |row| row.get("value"),
-        )
+        .prepare_cached("SELECT CAST(?1 AS BLOB) AS value")
+        .map_err(store_error)?
+        .query_row([ToSqlOutput::Borrowed(value)], |row| row.get("value"))
         .map_err(store_error)
 }
 

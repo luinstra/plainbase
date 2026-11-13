@@ -16,6 +16,13 @@ pub struct SqlDelightAuditRepository {
     db: Arc<AppDb>,
 }
 
+impl std::fmt::Debug for SqlDelightAuditRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlDelightAuditRepository")
+            .finish_non_exhaustive()
+    }
+}
+
 impl SqlDelightAuditRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
@@ -27,16 +34,15 @@ impl SqlDelightAuditRepository {
 impl AuditRepository for SqlDelightAuditRepository {
     fn record(&self, entry: AuditEntry) -> Result<(), StoreError> {
         self.db.read(|c| {
-            c.execute(
-                query("AuditLog", "insert")?,
-                named_params! {
+            c.prepare_cached(query("AuditLog", "insert")?)
+                .map_err(sqlite_store_error)?
+                .execute(named_params! {
                     ":id": entry.id, ":ts": epoch_milliseconds(entry.ts),
                     ":principalKind": entry.principal_kind, ":issuer": entry.issuer,
                     ":externalId": entry.external_id, ":action": entry.action,
                     ":resource": entry.resource, ":decision": entry.decision,
-                },
-            )
-            .map_err(sqlite_store_error)?;
+                })
+                .map_err(sqlite_store_error)?;
             Ok(())
         })
     }
@@ -46,7 +52,7 @@ impl AuditRepository for SqlDelightAuditRepository {
             // hazard 8: Kotlin Int.toLong is signed widening; negative limits retain SQLite's unbounded meaning.
             // hazard 2: preserve SQLite ORDER BY ts DESC, id DESC, including its deterministic tie-break.
             let mut statement = c
-                .prepare(query("AuditLog", "selectRecent")?)
+                .prepare_cached(query("AuditLog", "selectRecent")?)
                 .map_err(sqlite_store_error)?;
             let mut rows = statement
                 .query(named_params! {":limit": i64::from(limit)})

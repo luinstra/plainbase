@@ -119,3 +119,5 @@ Rust-only checks in `fts5_search_provider::tests`:
   `i64::MIN` and the new page is searchable.
 - `wrong_storage_classes_decode_as_xerial_coerces_them`: a 16-byte TEXT and a 16-digit INTEGER `page_id` decode from
   their text bytes and a BLOB `root` from its UTF-8, in `indexed_state` and in a search hit.
+- `repeated_page_inserts_reuse_statements`: after indexing two pages, each of the four page insert statements reports
+  two runs on the writer's cached statement, so the second page reused it instead of preparing it again.

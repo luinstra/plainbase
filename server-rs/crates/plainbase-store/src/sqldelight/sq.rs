@@ -1,5 +1,8 @@
 //! Rust-only SQL queries for the app database.
 
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
 use plainbase_domain::repository::StoreError;
 
 /// The SQLDelight sources are authoritative until Kotlin is removed. File names omit the .sq extension.
@@ -105,16 +108,21 @@ pub const SQL_SOURCES: &[(&str, &str)] = &[
     ),
 ];
 
+static QUERIES: LazyLock<HashMap<&'static str, HashMap<&'static str, &'static str>>> =
+    LazyLock::new(|| {
+        SQL_SOURCES
+            .iter()
+            .map(|(source, sql)| (*source, labeled_queries(sql).collect()))
+            .collect()
+    });
+
 /// Looks up one labeled statement, including its terminating semicolon, without copying its SQL.
 pub fn query(source: &str, label: &str) -> Result<&'static str, StoreError> {
-    let sql = SQL_SOURCES
-        .iter()
-        .find(|(name, _)| *name == source)
+    QUERIES
+        .get(source)
         .ok_or_else(|| StoreError::new(format!("unknown SQL source: {source}")))?
-        .1;
-    labeled_queries(sql)
-        .find(|(name, _)| *name == label)
-        .map(|(_, query)| query)
+        .get(label)
+        .copied()
         .ok_or_else(|| StoreError::new(format!("unknown SQL query: {source}.{label}")))
 }
 
@@ -145,6 +153,51 @@ mod tests {
 
     use super::super::begin_immediate_sqlite_driver::tests::DatabaseFile;
     use super::*;
+
+    #[test]
+    fn pooled_connection_keeps_all_app_statements_cached() {
+        let file = DatabaseFile::copy_of_schema();
+        let path = file.path.clone();
+        let db = super::super::AppDb::new(
+            move || rusqlite::Connection::open(&path),
+            std::time::Duration::from_millis(3000),
+        );
+        let casts = [
+            "SELECT CAST(?1 AS BLOB)",
+            "SELECT CAST(?1 AS INTEGER)",
+            "SELECT CAST(?1 AS TEXT)",
+            "SELECT CAST(?1 AS BLOB) AS value",
+            "SELECT CAST(?1 AS INTEGER) AS value",
+        ];
+        db.read::<_, StoreError>(|c| {
+            for sql in casts {
+                c.prepare_cached(sql)
+                    .unwrap()
+                    .query_row([1], |_| Ok(()))
+                    .unwrap();
+            }
+            for (source, sql) in SQL_SOURCES {
+                for (label, _) in labeled_queries(sql) {
+                    c.prepare_cached(query(source, label)?).unwrap();
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        db.read::<_, StoreError>(|c| {
+            for sql in casts {
+                assert_eq!(
+                    c.prepare_cached(sql)
+                        .unwrap()
+                        .get_status(rusqlite::StatementStatus::Run),
+                    1,
+                    "cached {sql}"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn all_91_labeled_queries_prepare_on_a_copy_of_schema_18() {

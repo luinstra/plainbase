@@ -14,6 +14,12 @@ pub struct Bound<'a> {
     pub connection: &'a Connection,
 }
 
+impl std::fmt::Debug for Bound<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Bound").finish_non_exhaustive()
+    }
+}
+
 impl UnitOfWork for Bound<'_> {
     fn users(&self) -> &dyn plainbase_domain::repository::UserRepository {
         self
@@ -67,7 +73,10 @@ pub(crate) fn execute(
     label: &str,
     params: impl Params,
 ) -> Result<usize, StoreError> {
-    c.execute(query(source, label)?, params).map_err(sql_error)
+    c.prepare_cached(query(source, label)?)
+        .map_err(sql_error)?
+        .execute(params)
+        .map_err(sql_error)
 }
 
 pub(crate) fn read_all<T>(
@@ -77,7 +86,7 @@ pub(crate) fn read_all<T>(
     params: impl Params,
     mut decode: impl FnMut(&Row<'_>) -> Result<T, StoreError>,
 ) -> Result<Vec<T>, StoreError> {
-    let mut statement = c.prepare(query(source, label)?).map_err(sql_error)?;
+    let mut statement = c.prepare_cached(query(source, label)?).map_err(sql_error)?;
     let mut rows = statement.query(params).map_err(sql_error)?;
     let mut result = Vec::new();
     // hazard 2: preserve SQLite's ORDER BY and its unspecified order for equal timestamps, without a Rust sort.
@@ -115,11 +124,11 @@ pub(crate) fn text(
         ValueRef::Null => return Ok(None),
         ValueRef::Text(bytes) | ValueRef::Blob(bytes) => bytes.to_vec(),
         _ => c
-            .query_row(
-                "SELECT CAST(?1 AS BLOB)",
-                [rusqlite::types::ToSqlOutput::Borrowed(value)],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT CAST(?1 AS BLOB)")
+            .map_err(sql_error)?
+            .query_row([rusqlite::types::ToSqlOutput::Borrowed(value)], |r| {
+                r.get(0)
+            })
             .map_err(sql_error)?,
     };
     Ok(Some(kt::decode_to_string(&bytes)))
@@ -138,11 +147,11 @@ pub(crate) fn bytes(c: &Connection, row: &Row<'_>, name: &str) -> Result<Vec<u8>
         ValueRef::Text(bytes) | ValueRef::Blob(bytes) => Ok(bytes.to_vec()),
         ValueRef::Null => Err(StoreError::new(format!("NULL {name}"))),
         value => c
-            .query_row(
-                "SELECT CAST(?1 AS BLOB)",
-                [rusqlite::types::ToSqlOutput::Borrowed(value)],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT CAST(?1 AS BLOB)")
+            .map_err(sql_error)?
+            .query_row([rusqlite::types::ToSqlOutput::Borrowed(value)], |r| {
+                r.get(0)
+            })
             .map_err(sql_error),
     }
 }
@@ -153,11 +162,11 @@ pub(crate) fn long(c: &Connection, row: &Row<'_>, name: &str) -> Result<i64, Sto
         ValueRef::Null => Ok(0),
         // hazard 8: xerial getLong uses SQLite coercion, including numeric prefixes and nonnumeric text as zero.
         value => c
-            .query_row(
-                "SELECT CAST(?1 AS INTEGER)",
-                [rusqlite::types::ToSqlOutput::Borrowed(value)],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT CAST(?1 AS INTEGER)")
+            .map_err(sql_error)?
+            .query_row([rusqlite::types::ToSqlOutput::Borrowed(value)], |r| {
+                r.get(0)
+            })
             .map_err(sql_error),
     }
 }

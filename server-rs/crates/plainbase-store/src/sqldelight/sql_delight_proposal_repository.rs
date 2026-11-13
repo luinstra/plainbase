@@ -24,6 +24,13 @@ pub struct SqlDelightProposalRepository {
     db: Arc<AppDb>,
 }
 
+impl std::fmt::Debug for SqlDelightProposalRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlDelightProposalRepository")
+            .finish_non_exhaustive()
+    }
+}
+
 impl SqlDelightProposalRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
@@ -35,7 +42,9 @@ impl SqlDelightProposalRepository {
     fn execute(&self, label: &str, parameters: &[(&str, &dyn ToSql)]) -> Result<usize, StoreError> {
         self.db.read(|connection| {
             connection
-                .execute(query("Proposals", label)?, parameters)
+                .prepare_cached(query("Proposals", label)?)
+                .map_err(store_error)?
+                .execute(parameters)
                 .map_err(store_error)
         })
     }
@@ -48,7 +57,7 @@ impl SqlDelightProposalRepository {
     ) -> Result<Vec<T>, StoreError> {
         self.db.read(|connection| {
             let mut statement = connection
-                .prepare(query("Proposals", label)?)
+                .prepare_cached(query("Proposals", label)?)
                 .map_err(store_error)?;
             let mut rows = statement.query(parameters).map_err(store_error)?;
             let mut result = Vec::new();
@@ -249,11 +258,9 @@ impl ProposalRead<'_> {
             // xerial getString uses SQLite's conversion, including REAL formatting, not Rust's Display.
             _ => self
                 .connection
-                .query_row(
-                    "SELECT CAST(?1 AS TEXT)",
-                    [ToSqlOutput::Borrowed(value)],
-                    |row| row.get(0),
-                )
+                .prepare_cached("SELECT CAST(?1 AS TEXT)")
+                .map_err(store_error)?
+                .query_row([ToSqlOutput::Borrowed(value)], |row| row.get(0))
                 .map_err(store_error),
         }
     }
@@ -268,11 +275,9 @@ impl ProposalRead<'_> {
             ValueRef::Blob(bytes) | ValueRef::Text(bytes) => Ok(bytes.to_vec()),
             value => self
                 .connection
-                .query_row(
-                    "SELECT CAST(?1 AS BLOB)",
-                    [ToSqlOutput::Borrowed(value)],
-                    |row| row.get(0),
-                )
+                .prepare_cached("SELECT CAST(?1 AS BLOB)")
+                .map_err(store_error)?
+                .query_row([ToSqlOutput::Borrowed(value)], |row| row.get(0))
                 .map_err(store_error),
         }
     }
@@ -283,11 +288,9 @@ impl ProposalRead<'_> {
             ValueRef::Integer(millis) => millis,
             value => self
                 .connection
-                .query_row(
-                    "SELECT CAST(?1 AS INTEGER)",
-                    [ToSqlOutput::Borrowed(value)],
-                    |row| row.get(0),
-                )
+                .prepare_cached("SELECT CAST(?1 AS INTEGER)")
+                .map_err(store_error)?
+                .query_row([ToSqlOutput::Borrowed(value)], |row| row.get(0))
                 .map_err(store_error)?,
         };
         Ok(Some(millis))
