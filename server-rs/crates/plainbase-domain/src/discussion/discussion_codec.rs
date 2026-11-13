@@ -1,6 +1,9 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/DiscussionCodec.kt`.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
 
@@ -76,7 +79,6 @@ pub enum DiscussionCodecError {
 
 const DISCUSSION_FORMAT: &str = "plainbase-discussion/1";
 const COMMENT_FORMAT: &str = "plainbase-comment/1";
-const HASH_PREFIX: &str = "sha256:";
 
 // hazard 3: Kotlin builds `stringKeys`, `integerKeys`, `discussionKeys` and `commentKeys` with `setOf`, whose order is
 // insertion order, but the codec only tests membership in them.
@@ -1350,96 +1352,169 @@ fn unreadable(error: DecodeError) -> Unreadable {
     }
 }
 
-// The matchers below replace the Kotlin `Regex` constants. Kotlin's `matches` and `matchEntire` are Java's
-// `Matcher.matches`, which must consume the whole input, so a `$` that would match before a final line terminator
-// still fails there. `find` searches, but a pattern opening with `^` and no MULTILINE flag can only match at the start
-// of the input. Character classes like `[0-9]` and `[a-z_]` are ASCII ranges in Java.
+// hazard 7: whole-input Kotlin matches use \A and \z, ASCII digits stay [0-9], and
+// the heading pattern retains DOT_MATCHES_ALL. Only headPattern is a prefix search.
 
-/// `Regex("^page_id: \"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\"$").matchEntire(line)`,
-/// returning group 1.
-// hazard 7: a whole-input match; the group is 36 lowercase-hex characters with `-` at 8, 13, 18 and 23.
 fn match_page_id_peek(line: &str) -> Option<&str> {
-    let text = line.strip_prefix("page_id: \"")?.strip_suffix('"')?;
-    let shaped = text.len() == 36
-        && text.bytes().enumerate().all(|(index, byte)| {
-            if [8, 13, 18, 23].contains(&index) {
-                byte == b'-'
-            } else {
-                matches!(byte, b'0'..=b'9' | b'a'..=b'f')
-            }
-        });
-    shaped.then_some(text)
+    static PAGE_ID_PEEK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"\Apage_id: "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"\z"#,
+        )
+        .expect("pageIdPeekPattern regex")
+    });
+    PAGE_ID_PEEK
+        .captures(line)?
+        .get(1)
+        .map(|value| value.as_str())
 }
 
-/// `Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$").matches(value)`.
-// hazard 7: a whole-input match of exactly 24 ASCII characters; a trailing line terminator fails.
 fn matches_time_pattern(value: &str) -> bool {
-    const SHAPE: &[u8; 24] = b"0000-00-00T00:00:00.000Z";
-    value.len() == SHAPE.len()
-        && value.bytes().zip(SHAPE).all(|(byte, &shape)| {
-            if shape == b'0' {
-                byte.is_ascii_digit()
-            } else {
-                byte == shape
-            }
-        })
+    static TIME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z\z")
+            .expect("timePattern regex")
+    });
+    TIME.is_match(value)
 }
 
-/// `Regex("^(?:0|[1-9][0-9]{0,9})$").matches(text)`: `0`, or one to ten ASCII digits without a leading zero.
-// hazard 7: a whole-input match.
 fn matches_integer(text: &str) -> bool {
-    match text.as_bytes() {
-        [b'0'] => true,
-        [b'1'..=b'9', rest @ ..] => rest.len() <= 9 && rest.iter().all(u8::is_ascii_digit),
-        _ => false,
-    }
+    static INTEGER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\A(?:0|[1-9][0-9]{0,9})\z").expect("integerPattern regex"));
+    INTEGER.is_match(text)
 }
 
-/// `Regex("^([a-z_]+):").find(line)`, returning group 1.
-// hazard 7: `find` with `^` and no MULTILINE matches only at the start, so this is a prefix test. `[a-z_]+` cannot
-// take the `:`, so the key is the whole leading run of ASCII lowercase letters and underscores, and a `:` must follow
-// it directly.
 fn head_key(line: &str) -> Option<&str> {
-    let run = line
-        .bytes()
-        .take_while(|byte| byte.is_ascii_lowercase() || *byte == b'_')
-        .count();
-    (run > 0 && line.as_bytes().get(run) == Some(&b':')).then(|| &line[..run])
+    static HEAD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\A([a-z_]+):").expect("headPattern regex"));
+    HEAD.captures(line)?.get(1).map(|value| value.as_str())
 }
 
-/// `Regex("^([1-6]) (.*)$", RegexOption.DOT_MATCHES_ALL).matchEntire(raw)`, returning the level and group 2.
-// hazard 7: with DOT_MATCHES_ALL `.*` takes every character, line terminators included, so after the level digit and
-// one space any text matches, even an empty one.
-// hazard 8: Kotlin's `groupValues[1].toInt()` reads one ASCII digit from 1 to 6.
+// hazard 8: Kotlin's groupValues[1].toInt() reads one ASCII digit from 1 to 6.
 fn match_heading(raw: &str) -> Option<(i32, &str)> {
-    match raw.as_bytes() {
-        [level @ b'1'..=b'6', b' ', ..] => Some((i32::from(level - b'0'), &raw[2..])),
-        _ => None,
-    }
+    static HEADING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)\A([1-6]) (.*)\z").expect("headingPattern regex"));
+    let heading = HEADING.captures(raw)?;
+    Some((
+        heading
+            .get(1)?
+            .as_str()
+            .parse()
+            .expect("heading level digit"),
+        heading.get(2)?.as_str(),
+    ))
 }
 
-/// `Regex("^(?:[0-9a-f]{40}|[0-9a-f]{64})$").matches(text)`.
-// hazard 7: a whole-input match of 40 or 64 lowercase-hex characters.
 fn is_comment_hash(text: &str) -> bool {
-    is_lower_hex(text, 40) || is_lower_hex(text, 64)
+    static COMMENT_HASH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z").expect("commentHashPattern regex")
+    });
+    COMMENT_HASH.is_match(text)
 }
 
-/// `Regex("^sha256:[0-9a-f]{64}$").matches(text)`.
-// hazard 7: a whole-input match.
 fn is_sha256(text: &str) -> bool {
-    text.strip_prefix(HASH_PREFIX)
-        .is_some_and(|hex| is_lower_hex(hex, 64))
-}
-
-fn is_lower_hex(text: &str, length: usize) -> bool {
-    text.len() == length
-        && text
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    static SHA256: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\Asha256:[0-9a-f]{64}\z").expect("sha256Pattern regex"));
+    SHA256.is_match(text)
 }
 
 #[cfg(test)]
+use crate::regex_oracle;
+
+#[cfg(test)]
 mod tests {
+    #[test]
+    fn jvm_regex_page_id_peek() {
+        regex_oracle::assert_cases(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/regex/discussion-regex.tsv"
+            )),
+            "pageIdPeekPattern",
+            1119,
+            |text| match_page_id_peek(text).map(|value| vec![Some(value.to_owned())]),
+        );
+    }
+
+    #[test]
+    fn jvm_regex_time() {
+        regex_oracle::assert_cases(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/regex/discussion-regex.tsv"
+            )),
+            "timePattern",
+            1543,
+            |text| matches_time_pattern(text).then(Vec::new),
+        );
+    }
+
+    #[test]
+    fn jvm_regex_integer() {
+        regex_oracle::assert_cases(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/regex/discussion-regex.tsv"
+            )),
+            "integerPattern",
+            2919,
+            |text| matches_integer(text).then(Vec::new),
+        );
+    }
+
+    #[test]
+    fn jvm_regex_head() {
+        regex_oracle::assert_cases(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/regex/discussion-regex.tsv"
+            )),
+            "headPattern",
+            2788,
+            |text| head_key(text).map(|value| vec![Some(value.to_owned())]),
+        );
+    }
+
+    #[test]
+    fn jvm_regex_heading() {
+        regex_oracle::assert_cases(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/regex/discussion-regex.tsv"
+            )),
+            "headingPattern",
+            2793,
+            |text| {
+                match_heading(text)
+                    .map(|(level, value)| vec![Some(level.to_string()), Some(value.to_owned())])
+            },
+        );
+    }
+
+    #[test]
+    fn jvm_regex_comment_hash() {
+        regex_oracle::assert_cases(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/regex/discussion-regex.tsv"
+            )),
+            "commentHashPattern",
+            1955,
+            |text| is_comment_hash(text).then(Vec::new),
+        );
+    }
+
+    #[test]
+    fn jvm_regex_sha256() {
+        regex_oracle::assert_cases(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/regex/discussion-regex.tsv"
+            )),
+            "sha256Pattern",
+            1127,
+            |text| is_sha256(text).then(Vec::new),
+        );
+    }
+
     use std::collections::HashSet;
     use std::fmt::Debug;
 

@@ -225,7 +225,25 @@ Kotlin paths are relative to the repository root. Rust paths are inside `server-
 
 ## Rust-only tests in this unit
 
-These were added to pin the hand-written checks and have no Kotlin row:
+These pin Kotlin behavior and Rust port invariants and have no Kotlin test row.
+
+The Rust-only differential tests below pin private Kotlin regexes in
+`server/src/main/kotlin/com/plainbase/domain/discussion/DiscussionCodec.kt`. Each checks JVM acceptance
+and captures against `tests/fixtures/regex/discussion-regex.tsv` and asserts its exact row count.
+The shared reader and regeneration/reduction instructions are in `src/regex_oracle.rs`; paths are
+relative to `server-rs/crates/plainbase-domain`.
+
+| Rust test in discussion_codec.rs | Kotlin regex | Rows |
+| --- | --- | --- |
+| `jvm_regex_page_id_peek` | top-level `pageIdPeekPattern` (`DiscussionCodecKt`) | 1119 |
+| `jvm_regex_time` | `DiscussionCodec.timePattern` | 1543 |
+| `jvm_regex_integer` | `DiscussionCodec.integerPattern` | 2919 |
+| `jvm_regex_head` | `DiscussionCodec.headPattern` | 2788 |
+| `jvm_regex_heading` | `DiscussionCodec.headingPattern` | 2793 |
+| `jvm_regex_comment_hash` | `DiscussionCodec.commentHashPattern` | 1955 |
+| `jvm_regex_sha256` | `DiscussionCodec.sha256Pattern` | 1127 |
+
+Other Rust-only tests:
 
 - `discussion_ids.rs`: `text_forms_that_uuid_parse_accepts_are_rejected_before_parsing` (simple, braced and URN forms), `version_and_variant_are_read_at_utf16_indexes` (non-ASCII text measured and indexed in UTF-16 units), `require_error_message_matches_kotlin`.
 - `discussion_persistence_failure.rs`: `keeps_the_fixed_message_and_the_cause`.

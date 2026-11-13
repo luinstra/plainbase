@@ -1,5 +1,9 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/service/FrontmatterPatcher.kt`.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 use crate::kt;
 use crate::page::{Detection, FrontmatterBlock, PageId, Present};
 
@@ -91,8 +95,14 @@ const PLAIN_FIRST_EXEMPT: &str = "-?:";
 // hazard 3: membership only, as for INDICATOR_CHARS.
 const YAML_1_1_EXTRA_BREAKS: [char; 3] = ['\u{0085}', '\u{2028}', '\u{2029}'];
 
-/// Java's line terminators: without DOTALL, regex `.` matches any code point but these.
-const JAVA_LINE_TERMINATORS: [char; 5] = ['\n', '\r', '\u{0085}', '\u{2028}', '\u{2029}'];
+// hazard 7: Kotlin matches consumes the whole input; Java dot excludes five line terminators.
+static ID_KEY_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\Aid[ \t]*:[^\n\r\x{0085}\x{2028}\x{2029}]*\z").expect("ID_KEY_LINE regex")
+});
+static ID_VALUE_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\Aid[ \t]*:([ \t][^\n\r\x{0085}\x{2028}\x{2029}]*)?\z")
+        .expect("ID_VALUE_LINE regex")
+});
 
 /// The rule-naming case-9 refusal message: operators must learn what to change.
 // The separator is U+2014 written as an escape: the bytes reach users through the create-proposal refusal and
@@ -470,38 +480,13 @@ fn extract_id(inner_text: &str) -> Option<&str> {
         .map(|line| kt::trim(substring_after_colon(line)))
 }
 
-/// Kotlin `ID_KEY_LINE.matches(line)`, the case-5 and post-check column-0 `id` key: `Regex("^id[ \\t]*:.*")`
-/// under Kotlin `matches`, a whole-string match. `^` is redundant there. Java `.` without DOTALL matches any
-/// code point but `\n`, `\r`, U+0085, U+2028 and U+2029, so `.*` holds iff the rest has none of them.
-// hazard 7: hand-written in place of a regex, since the `regex` crate is not a dependency.
 fn is_id_key_line(line: &str) -> bool {
-    after_id_colon(line).is_some_and(java_dot_star_matches)
+    ID_KEY_LINE.is_match(line)
 }
 
-/// Kotlin `ID_VALUE_LINE.matches(line)`, the stricter form for [`FrontmatterPatcher::read_id_value`]:
-/// `Regex("^id[ \\t]*:([ \\t].*)?")` under Kotlin `matches`, a whole-string match. After the colon comes
-/// nothing, or a space or tab and then a `.*` run with no Java line terminator, so the colon is a MAPPING
-/// colon and `id:value` is never identity.
-// hazard 7: hand-written. The terminator test is reachable here: `read_id_value` runs no mapping check, so
-// `id: a` + U+2028 + `b` is not an id line, as in Java.
+// hazard 7: read_id_value runs no mapping check, so Java line terminators must refuse here too.
 fn is_id_value_line(line: &str) -> bool {
-    after_id_colon(line).is_some_and(|rest| {
-        rest.is_empty() || (rest.starts_with([' ', '\t']) && java_dot_star_matches(rest))
-    })
-}
-
-/// The rest of `line` after a leading `id`, a run of spaces and tabs, and a colon, or `None` when `line` does
-/// not open that way: the prefix both id patterns share. Taking the whole run is what Java's backtracking
-/// settles on: a shorter run would leave a space or tab where the colon must be.
-fn after_id_colon(line: &str) -> Option<&str> {
-    line.strip_prefix("id")?
-        .trim_start_matches([' ', '\t'])
-        .strip_prefix(':')
-}
-
-/// Java `.*` without DOTALL matched against the whole of `text`.
-fn java_dot_star_matches(text: &str) -> bool {
-    !text.contains(JAVA_LINE_TERMINATORS)
+    ID_VALUE_LINE.is_match(line)
 }
 
 /// Kotlin `substringAfter(':')`: the text after the first colon, or the whole text when there is none.
@@ -603,7 +588,46 @@ fn strict_utf8(bytes: &[u8]) -> Option<&str> {
 }
 
 #[cfg(test)]
+use crate::regex_oracle;
+
+#[cfg(test)]
 mod tests {
+    #[test]
+    fn jvm_regex_id_key() {
+        regex_oracle::assert_cases(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/regex/frontmatter-regex.tsv"
+            )),
+            "ID_KEY_LINE",
+            2377,
+            |text| is_id_key_line(text).then(Vec::new),
+        );
+    }
+
+    #[test]
+    fn jvm_regex_id_value() {
+        regex_oracle::assert_cases(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/regex/frontmatter-regex.tsv"
+            )),
+            "ID_VALUE_LINE",
+            2377,
+            |text| {
+                is_id_value_line(text).then(|| {
+                    ID_VALUE_LINE
+                        .captures(text)
+                        .expect("id value captures")
+                        .iter()
+                        .skip(1)
+                        .map(|value| value.map(|value| value.as_str().to_owned()))
+                        .collect()
+                })
+            },
+        );
+    }
+
     use super::*;
     use proptest::prelude::*;
 

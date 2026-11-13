@@ -265,6 +265,17 @@ Fixture-only uses, left out by the rule that only tests asserting about these ty
 
 ## Rust-only tests in this unit
 
+The Rust-only differential tests below pin private Kotlin regexes in
+`server/src/main/kotlin/com/plainbase/domain/service/FrontmatterPatcher.kt`. Each checks JVM acceptance
+and captures against `tests/fixtures/regex/frontmatter-regex.tsv` and asserts its exact row count.
+The shared reader and regeneration/reduction instructions are in `src/regex_oracle.rs`; paths are
+relative to `server-rs/crates/plainbase-domain`.
+
+| Rust test in frontmatter_patcher.rs | Kotlin regex | Rows |
+| --- | --- | --- |
+| `jvm_regex_id_key` | `FrontmatterPatcher.ID_KEY_LINE` | 2377 |
+| `jvm_regex_id_value` | `FrontmatterPatcher.ID_VALUE_LINE` | 2377 |
+
 No Kotlin counterpart. Added in the validator fix round for the decode fix and the hunk-merge boundary:
 
 - `unified_diff::tests::a_surrogate_sequence_decodes_to_one_replacement_so_the_lines_match`

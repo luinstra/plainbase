@@ -246,6 +246,26 @@ source text in `RuntimeCompositionArchitectureTest.kt`; those tests have other s
 
 ## Extra Rust tests
 
+These Rust-only differential tests pin the named private Kotlin regex in
+`server/src/main/kotlin/com/plainbase/domain/theming/TintedScheme.kt` (`TintedSchemes`). Each checks JVM
+acceptance and captures against `tests/fixtures/regex/tinted-regex.tsv` and asserts its exact row count.
+The shared reader and regeneration/reduction instructions are in `src/regex_oracle.rs`; paths are relative
+to `server-rs/crates/plainbase-domain`.
+
+| Rust test in tinted_scheme.rs | Kotlin regex | Rows |
+| --- | --- | --- |
+| `jvm_regex_top_entry` | `TintedSchemes.topEntry` | 1690 |
+| `jvm_regex_palette_entry` | `TintedSchemes.paletteEntry` | 1610 |
+| `jvm_regex_quoted` | `TintedSchemes.quoted` | 2798 |
+| `jvm_regex_trail` | `TintedSchemes.trail` | 1811 |
+| `jvm_regex_empty` | `TintedSchemes.empty` | 1673 |
+| `jvm_regex_canonical_hex` | `TintedSchemes.canonicalHex` | 2382 |
+| `jvm_regex_builder_hex` | `TintedSchemes.builderHex` | 2379 |
+
+The Rust-only `tinted_scheme.rs` test `oracle::fixture_json_preserves_source_order` pins the Kotlin
+`JsonObject` source-key iteration order (`rules`, `hand`, `fuzz`) for `scheme-oracle-cases.json` through
+the Rust fixture reader. It pins no regex.
+
 These pin behavior that the Kotlin tests reach only indirectly. Their expected values were recorded from the JDK
 (25.0.2) or from the compiled Kotlin converter.
 

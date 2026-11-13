@@ -11,6 +11,8 @@ pub mod kt;
 pub mod model;
 pub mod page;
 pub mod principal;
+#[cfg(test)]
+mod regex_oracle;
 pub mod render;
 pub mod repository;
 pub mod root;

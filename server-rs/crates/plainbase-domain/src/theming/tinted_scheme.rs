@@ -1,6 +1,9 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/theming/TintedScheme.kt`.
 
+use std::sync::LazyLock;
+
 use indexmap::IndexMap;
+use regex::Regex;
 
 use super::ThemeMode;
 use crate::kt;
@@ -572,90 +575,66 @@ impl TintedSchemes {
             .any(|word| word.eq_ignore_ascii_case(text))
     }
 
-    // hazard 7: the matchers below replace `java.util.regex` patterns compiled without flags. Every
-    // class is spelled in ASCII ranges, so there is no `\d`, `\w` or `\s` to widen. Java's `.` excludes
-    // `\n`, `\r`, U+0085, U+2028 and U+2029, and its `$` also matches before one final line
-    // terminator. Both are reproduced, although the character check and the line split already keep
-    // every terminator out of a line.
-
-    /// Java `.` without DOTALL or UNIX_LINES.
-    fn is_java_dot(c: char) -> bool {
-        !matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
+    // hazard 7: whole-input Kotlin matches use \A and \z. Java dot excludes all five line
+    // terminators; ASCII ranges stay ASCII. The entry lookaheads are checked after capture.
+    fn entry_key<'a>(line: &'a str, pattern: &Regex) -> Option<&'a str> {
+        let entry = pattern.captures(line)?;
+        let after = &line[entry.get(0)?.end()..];
+        (after.starts_with(' ')
+            || matches!(
+                after,
+                "" | "\n" | "\r\n" | "\r" | "\u{85}" | "\u{2028}" | "\u{2029}"
+            ))
+        .then(|| entry.get(1).expect("entry key capture").as_str())
     }
 
-    /// Java `$` without MULTILINE, tested where `rest` begins: the end of input, or a final line
-    /// terminator. Here it always follows `:`, so the "not between CR and LF" exception cannot apply.
-    fn is_java_end(rest: &str) -> bool {
-        matches!(
-            rest,
-            "" | "\n" | "\r\n" | "\r" | "\u{85}" | "\u{2028}" | "\u{2029}"
-        )
-    }
-
-    /// The shared tail `([A-Za-z0-9_-]+):(?= |$)`, returning group 1. The class excludes `:`, so the
-    /// greedy run must end at the colon and backtracking cannot help.
-    fn entry_key(text: &str) -> Option<&str> {
-        let end = text
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-            .unwrap_or(text.len());
-        let (key, rest) = text.split_at(end);
-        let after = rest.strip_prefix(':')?;
-        (!key.is_empty() && (after.starts_with(' ') || Self::is_java_end(after))).then_some(key)
-    }
-
-    /// `topEntry.find(line)` with `^([A-Za-z][A-Za-z0-9_-]{0,1023}):(?= |$)`, returning group 1. `^`
-    /// without MULTILINE anchors `find` at the start of input.
     fn top_entry(line: &str) -> Option<&str> {
-        // One letter plus at most 1023: the key is ASCII, so its byte length counts characters.
-        Self::entry_key(line)
-            .filter(|key| key.starts_with(|c: char| c.is_ascii_alphabetic()) && key.len() <= 1024)
+        static TOP_ENTRY: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\A([A-Za-z][A-Za-z0-9_-]{0,1023}):").expect("topEntry regex")
+        });
+        Self::entry_key(line, &TOP_ENTRY)
     }
 
-    /// `paletteEntry.find(line)` with `^  ([A-Za-z0-9_-]+):(?= |$)`, returning group 1.
     fn palette_entry(line: &str) -> Option<&str> {
-        Self::entry_key(line.strip_prefix("  ")?)
+        static PALETTE_ENTRY: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\A  ([A-Za-z0-9_-]+):").expect("paletteEntry regex"));
+        Self::entry_key(line, &PALETTE_ENTRY)
     }
 
-    /// `quoted.matchEntire(text)` with `"([^"\\]*)"(?:[ \t]+#.*|[ \t]*)`, returning group 1. The
-    /// content class stops at the first quote or backslash, so the closing quote must be the first
-    /// quote after the opening one.
     fn quoted(text: &str) -> Option<&str> {
-        let body = text.strip_prefix('"')?;
-        let (content, rest) = body.split_at(body.find(['"', '\\'])?);
-        Self::is_trail(rest.strip_prefix('"')?).then_some(content)
+        static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r#"\A"([^"\\]*)"(?:[ \t]+#[^\n\r\x{0085}\x{2028}\x{2029}]*|[ \t]*)\z"#)
+                .expect("quoted regex")
+        });
+        QUOTED.captures(text)?.get(1).map(|value| value.as_str())
     }
 
-    /// `trail.matches(text)` with `(?:[ \t]+#.*|[ \t]*)`: only blanks, or at least one blank and then
-    /// a comment.
     fn is_trail(text: &str) -> bool {
-        let rest = text.trim_start_matches([' ', '\t']);
-        rest.is_empty()
-            || (rest.len() < text.len()
-                && rest
-                    .strip_prefix('#')
-                    .is_some_and(|comment| comment.chars().all(Self::is_java_dot)))
+        static TRAIL: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\A(?:[ \t]+#[^\n\r\x{0085}\x{2028}\x{2029}]*|[ \t]*)\z")
+                .expect("trail regex")
+        });
+        TRAIL.is_match(text)
     }
 
-    /// `empty.matches(text)` with `[ \t]*(?:#.*)?`.
     fn is_empty(text: &str) -> bool {
-        let rest = text.trim_start_matches([' ', '\t']);
-        rest.is_empty()
-            || rest
-                .strip_prefix('#')
-                .is_some_and(|comment| comment.chars().all(Self::is_java_dot))
+        static EMPTY: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\A[ \t]*(?:#[^\n\r\x{0085}\x{2028}\x{2029}]*)?\z").expect("empty regex")
+        });
+        EMPTY.is_match(text)
     }
 
-    /// `canonicalHex.matches(text)` with `#[0-9a-fA-F]{6}`.
     fn is_canonical_hex(text: &str) -> bool {
-        text.strip_prefix('#').is_some_and(|digits| {
-            digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit())
-        })
+        static CANONICAL_HEX: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\A#[0-9a-fA-F]{6}\z").expect("canonicalHex regex"));
+        CANONICAL_HEX.is_match(text)
     }
 
-    /// `builderHex.matches(text)` with `#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})`.
     fn is_builder_hex(text: &str) -> bool {
-        let digits = text.strip_prefix('#').unwrap_or(text);
-        matches!(digits.len(), 3 | 6) && digits.bytes().all(|b| b.is_ascii_hexdigit())
+        static BUILDER_HEX: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\A#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})\z").expect("builderHex regex")
+        });
+        BUILDER_HEX.is_match(text)
     }
 }
 
@@ -797,7 +776,102 @@ impl LineParser {
 }
 
 #[cfg(test)]
+use crate::regex_oracle;
+
+#[cfg(test)]
 mod tests {
+    use oracle::JsonExt;
+    #[test]
+    fn jvm_regex_top_entry() {
+        regex_oracle::assert_cases(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/regex/tinted-regex.tsv"
+            )),
+            "topEntry",
+            1690,
+            |text| TintedSchemes::top_entry(text).map(|value| vec![Some(value.to_owned())]),
+        );
+    }
+
+    #[test]
+    fn jvm_regex_palette_entry() {
+        regex_oracle::assert_cases(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/regex/tinted-regex.tsv"
+            )),
+            "paletteEntry",
+            1610,
+            |text| TintedSchemes::palette_entry(text).map(|value| vec![Some(value.to_owned())]),
+        );
+    }
+
+    #[test]
+    fn jvm_regex_quoted() {
+        regex_oracle::assert_cases(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/regex/tinted-regex.tsv"
+            )),
+            "quoted",
+            2798,
+            |text| TintedSchemes::quoted(text).map(|value| vec![Some(value.to_owned())]),
+        );
+    }
+
+    #[test]
+    fn jvm_regex_trail() {
+        regex_oracle::assert_cases(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/regex/tinted-regex.tsv"
+            )),
+            "trail",
+            1811,
+            |text| TintedSchemes::is_trail(text).then(Vec::new),
+        );
+    }
+
+    #[test]
+    fn jvm_regex_empty() {
+        regex_oracle::assert_cases(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/regex/tinted-regex.tsv"
+            )),
+            "empty",
+            1673,
+            |text| TintedSchemes::is_empty(text).then(Vec::new),
+        );
+    }
+
+    #[test]
+    fn jvm_regex_canonical_hex() {
+        regex_oracle::assert_cases(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/regex/tinted-regex.tsv"
+            )),
+            "canonicalHex",
+            2382,
+            |text| TintedSchemes::is_canonical_hex(text).then(Vec::new),
+        );
+    }
+
+    #[test]
+    fn jvm_regex_builder_hex() {
+        regex_oracle::assert_cases(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/regex/tinted-regex.tsv"
+            )),
+            "builderHex",
+            2379,
+            |text| TintedSchemes::is_builder_hex(text).then(Vec::new),
+        );
+    }
+
     use super::*;
     use ThemeMode::{Dark, Light};
     use TintedRule::*;
@@ -2493,7 +2567,7 @@ mod tests {
     fn accepts_the_measured_crlf_hand_text_without_a_variant() {
         let cases = oracle::resource("scheme-oracle-cases.json");
         let matching: Vec<_> = cases
-            .get("hand")
+            .required("hand")
             .array()
             .iter()
             .filter(|case| case.string("id") == "crlf")
@@ -2616,6 +2690,7 @@ mod tests {
         use std::path::{Path, PathBuf};
 
         use indexmap::IndexMap;
+        use serde_json::Value as Json;
         use sha2::{Digest, Sha256};
 
         use super::super::{ThemeMode, TintedConversion, TintedFailure, TintedRule, TintedSchemes};
@@ -2623,65 +2698,56 @@ mod tests {
         const CORPUS_VARIABLE: &str = "PLAINBASE_TEST_TINTED_CORPUS";
         const NEEDS_CORPUS: &str = "this check needs the pinned Tinted corpus";
 
-        #[derive(Debug, Clone, PartialEq)]
-        pub(super) enum Json {
-            Null,
-            Bool(bool),
-            Number(String),
-            Str(String),
-            Array(Vec<Json>),
-            Object(IndexMap<String, Json>),
+        pub(super) trait JsonExt {
+            fn object(&self) -> &serde_json::Map<String, Json>;
+            fn array(&self) -> &[Json];
+            fn str(&self) -> &str;
+            fn str_or_null(&self) -> Option<&str>;
+            fn int(&self) -> usize;
+            fn required(&self, key: &str) -> &Json;
+            fn string(&self, key: &str) -> &str;
+            fn objects(&self, key: &str) -> &[Json];
+            fn strings(&self) -> Vec<&str>;
+            fn flag(&self, key: &str) -> bool;
         }
 
-        impl Json {
-            fn object(&self) -> &IndexMap<String, Json> {
-                match self {
-                    Json::Object(object) => object,
-                    other => panic!("not a JSON object: {other:?}"),
-                }
+        impl JsonExt for Json {
+            fn object(&self) -> &serde_json::Map<String, Json> {
+                self.as_object().expect("a JSON object")
             }
 
-            pub(super) fn array(&self) -> &[Json] {
-                match self {
-                    Json::Array(array) => array,
-                    other => panic!("not a JSON array: {other:?}"),
-                }
+            fn array(&self) -> &[Json] {
+                self.as_array().expect("a JSON array")
             }
 
             fn str(&self) -> &str {
-                match self {
-                    Json::Str(text) => text,
-                    other => panic!("not a JSON string: {other:?}"),
-                }
+                self.as_str().expect("a JSON string")
             }
 
-            /// Kotlin `jsonPrimitive.contentOrNull`.
+            /// Kotlin jsonPrimitive.contentOrNull, on the string-or-null fixture fields.
             fn str_or_null(&self) -> Option<&str> {
-                match self {
-                    Json::Null => None,
-                    other => Some(other.str()),
-                }
+                (!self.is_null()).then(|| self.str())
             }
 
             fn int(&self) -> usize {
-                match self {
-                    Json::Number(text) => text.parse().expect("a JSON integer"),
-                    other => panic!("not a JSON number: {other:?}"),
-                }
+                self.as_u64()
+                    .expect("a JSON integer")
+                    .try_into()
+                    .expect("a usize")
             }
 
-            pub(super) fn get(&self, key: &str) -> &Json {
+            fn required(&self, key: &str) -> &Json {
                 self.object()
                     .get(key)
                     .unwrap_or_else(|| panic!("Key {key} is missing in the map."))
             }
 
-            pub(super) fn string(&self, key: &str) -> &str {
-                self.get(key).str()
+            fn string(&self, key: &str) -> &str {
+                self.required(key).str()
             }
 
             fn objects(&self, key: &str) -> &[Json] {
-                self.get(key).array()
+                self.required(key).array()
             }
 
             fn strings(&self) -> Vec<&str> {
@@ -2693,153 +2759,6 @@ mod tests {
             }
         }
 
-        struct JsonReader<'a> {
-            text: &'a str,
-            at: usize,
-        }
-
-        impl JsonReader<'_> {
-            fn peek(&self) -> Option<u8> {
-                self.text.as_bytes().get(self.at).copied()
-            }
-
-            fn skip_space(&mut self) {
-                while matches!(self.peek(), Some(b' ' | b'\n' | b'\r' | b'\t')) {
-                    self.at += 1;
-                }
-            }
-
-            fn expect(&mut self, byte: u8) {
-                assert_eq!(self.peek(), Some(byte), "JSON at byte {}", self.at);
-                self.at += 1;
-            }
-
-            fn literal(&mut self, word: &str, value: Json) -> Json {
-                assert!(
-                    self.text[self.at..].starts_with(word),
-                    "JSON at byte {}",
-                    self.at
-                );
-                self.at += word.len();
-                value
-            }
-
-            fn value(&mut self) -> Json {
-                self.skip_space();
-                match self.peek().expect("a JSON value") {
-                    b'{' => {
-                        self.at += 1;
-                        let mut object = IndexMap::new();
-                        self.skip_space();
-                        if self.peek() == Some(b'}') {
-                            self.at += 1;
-                            return Json::Object(object);
-                        }
-                        loop {
-                            self.skip_space();
-                            let key = self.string();
-                            self.skip_space();
-                            self.expect(b':');
-                            let value = self.value();
-                            object.insert(key, value);
-                            self.skip_space();
-                            if self.peek() == Some(b',') {
-                                self.at += 1;
-                            } else {
-                                self.expect(b'}');
-                                return Json::Object(object);
-                            }
-                        }
-                    }
-                    b'[' => {
-                        self.at += 1;
-                        let mut array = Vec::new();
-                        self.skip_space();
-                        if self.peek() == Some(b']') {
-                            self.at += 1;
-                            return Json::Array(array);
-                        }
-                        loop {
-                            array.push(self.value());
-                            self.skip_space();
-                            if self.peek() == Some(b',') {
-                                self.at += 1;
-                            } else {
-                                self.expect(b']');
-                                return Json::Array(array);
-                            }
-                        }
-                    }
-                    b'"' => Json::Str(self.string()),
-                    b't' => self.literal("true", Json::Bool(true)),
-                    b'f' => self.literal("false", Json::Bool(false)),
-                    b'n' => self.literal("null", Json::Null),
-                    _ => {
-                        let start = self.at;
-                        while matches!(
-                            self.peek(),
-                            Some(b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
-                        ) {
-                            self.at += 1;
-                        }
-                        assert!(self.at > start, "JSON at byte {start}");
-                        Json::Number(self.text[start..self.at].to_owned())
-                    }
-                }
-            }
-
-            fn hex4(&mut self) -> u32 {
-                let digits = &self.text[self.at..self.at + 4];
-                self.at += 4;
-                u32::from_str_radix(digits, 16).expect("four hex digits")
-            }
-
-            fn string(&mut self) -> String {
-                self.expect(b'"');
-                let mut out = String::new();
-                loop {
-                    let rest = &self.text[self.at..];
-                    let end = rest.find(['"', '\\']).expect("a terminated JSON string");
-                    out.push_str(&rest[..end]);
-                    self.at += end;
-                    if self.peek() == Some(b'"') {
-                        self.at += 1;
-                        return out;
-                    }
-                    self.at += 1;
-                    let escape = self.peek().expect("an escape");
-                    self.at += 1;
-                    out.push(match escape {
-                        b'"' => '"',
-                        b'\\' => '\\',
-                        b'/' => '/',
-                        b'b' => '\u{8}',
-                        b'f' => '\u{C}',
-                        b'n' => '\n',
-                        b'r' => '\r',
-                        b't' => '\t',
-                        b'u' => {
-                            let unit = self.hex4();
-                            let code = if (0xD800..0xDC00).contains(&unit) {
-                                self.expect(b'\\');
-                                self.expect(b'u');
-                                let low = self.hex4();
-                                assert!(
-                                    (0xDC00..0xE000).contains(&low),
-                                    "a lone surrogate in JSON"
-                                );
-                                0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00)
-                            } else {
-                                unit
-                            };
-                            char::from_u32(code).expect("a lone surrogate in JSON")
-                        }
-                        other => panic!("bad JSON escape {other}"),
-                    });
-                }
-            }
-        }
-
         /// A resource of the Kotlin test tree, read where it lives.
         pub(super) fn resource(name: &str) -> Json {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2847,11 +2766,21 @@ mod tests {
                 .join(name);
             let text = fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-            let mut reader = JsonReader { text: &text, at: 0 };
-            let value = reader.value();
-            reader.skip_space();
-            assert_eq!(reader.at, text.len(), "trailing JSON in {name}");
-            value
+            serde_json::from_str(&text)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        }
+
+        #[test]
+        fn fixture_json_preserves_source_order() {
+            let value = resource("scheme-oracle-cases.json");
+            assert_eq!(
+                value
+                    .object()
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                ["rules", "hand", "fuzz"],
+            );
         }
 
         fn assert_empty(differences: Vec<String>) {
@@ -2925,7 +2854,7 @@ mod tests {
         }
 
         fn builder_verdict(entry: &Json) -> &'static str {
-            let builder = entry.get("builder");
+            let builder = entry.required("builder");
             if builder.flag("accepted") {
                 "accepted"
             } else if builder.flag("filesystem") {
@@ -3001,7 +2930,7 @@ mod tests {
             }
 
             fn inputs(&self) -> Vec<&str> {
-                self.record.get("inputs").strings()
+                self.record.required("inputs").strings()
             }
 
             fn corpus_records(&self) -> &[Json] {
@@ -3035,13 +2964,13 @@ mod tests {
             }
 
             fn classes(&self) -> &[Json] {
-                self.cases.get("rules").objects("classes")
+                self.cases.required("rules").objects("classes")
             }
 
             fn class_rules(&self) -> BTreeSet<&str> {
                 self.classes()
                     .iter()
-                    .flat_map(|group| group.get("rules").strings())
+                    .flat_map(|group| group.required("rules").strings())
                     .collect()
             }
 
@@ -3081,33 +3010,33 @@ mod tests {
                     self.hand().len(),
                     hand_by_id.len(),
                 );
-                let config = self.cases.get("fuzz");
+                let config = self.cases.required("fuzz");
                 checks.equal(
                     "record",
                     None,
                     &format!("{stale} (fuzz configuration)"),
                     config,
-                    self.record.get("fuzzConfig"),
+                    self.record.required("fuzzConfig"),
                 );
                 checks.equal(
                     "record",
                     None,
                     &format!("{stale} (seed)"),
-                    config.get("seed"),
-                    self.record.get("fuzzSeed"),
+                    config.required("seed"),
+                    self.record.required("fuzzSeed"),
                 );
                 checks.equal(
                     "record",
                     None,
                     &format!("{stale} (count)"),
-                    config.get("count"),
-                    self.record.get("fuzzCount"),
+                    config.required("count"),
+                    self.record.required("fuzzCount"),
                 );
                 checks.equal(
                     "record",
                     None,
                     "generated count",
-                    config.get("count").int(),
+                    config.required("count").int(),
                     self.record.objects("fuzz").len(),
                 );
                 checks.equal(
@@ -3214,12 +3143,12 @@ mod tests {
                         record,
                     };
                     let base = entry
-                        .get("base")
+                        .required("base")
                         .str_or_null()
                         .map(|path| corpus_by_path[path]);
                     let expected = entry.string("expect");
                     let filesystem_base = if expected == "filesystem" {
-                        base.map(|base| base.get("builder"))
+                        base.map(|base| base.required("builder"))
                     } else {
                         None
                     };
@@ -3242,7 +3171,7 @@ mod tests {
                                 None,
                                 "filesystem permitted",
                                 false,
-                                record.get("builder").flag("filesystem"),
+                                record.required("builder").flag("filesystem"),
                             );
                         }
                     }
@@ -3276,14 +3205,14 @@ mod tests {
 
             fn partition(&self) -> Vec<String> {
                 let mut checks = Comparisons::default();
-                let rules = self.cases.get("rules");
-                let mut grouped = rules.get("builderRejects").strings();
+                let rules = self.cases.required("rules");
+                let mut grouped = rules.required("builderRejects").strings();
                 grouped.extend(
                     self.classes()
                         .iter()
-                        .flat_map(|group| group.get("rules").strings()),
+                        .flat_map(|group| group.required("rules").strings()),
                 );
-                grouped.extend(rules.get("mode").strings());
+                grouped.extend(rules.required("mode").strings());
                 let names: BTreeSet<&str> =
                     TintedRule::ENTRIES.iter().map(|rule| rule.name()).collect();
                 checks.equal(
@@ -3305,7 +3234,7 @@ mod tests {
                     None,
                     "mode",
                     vec![TintedRule::VariantMismatch.name()],
-                    rules.get("mode").strings(),
+                    rules.required("mode").strings(),
                 );
                 let expected: BTreeSet<&str> = self
                     .hand()
@@ -3335,7 +3264,13 @@ mod tests {
                 let listed: BTreeSet<&str> = self
                     .classes()
                     .iter()
-                    .flat_map(|group| group.get("witnesses").object().keys().map(String::as_str))
+                    .flat_map(|group| {
+                        group
+                            .required("witnesses")
+                            .object()
+                            .keys()
+                            .map(String::as_str)
+                    })
                     .collect();
                 let mut ids: Vec<&str> = listed.iter().copied().collect();
                 ids.extend(actual.keys().filter(|id| !listed.contains(*id)));
@@ -3349,8 +3284,8 @@ mod tests {
                     );
                 }
                 for group in self.classes() {
-                    let rules = group.get("rules").strings();
-                    for (id, phrase) in group.get("witnesses").object() {
+                    let rules = group.required("rules").strings();
+                    for (id, phrase) in group.required("witnesses").object() {
                         checks.equal(
                             id,
                             None,
@@ -3379,7 +3314,7 @@ mod tests {
                 filesystem_base: Option<&Json>,
             ) -> Observation {
                 let observed = Observation::new(&input.text);
-                let builder = input.record.get("builder");
+                let builder = input.record.required("builder");
                 if let Some(failure) = observed.failure {
                     for (mode, result) in &observed.modes {
                         let other = match result {
@@ -3439,9 +3374,9 @@ mod tests {
                 filesystem_base: Option<&Json>,
                 checks: &mut Comparisons,
             ) {
-                let variant = input.record.get("variant");
+                let variant = input.record.required("variant");
                 let present = variant.flag("present");
-                let declared = variant.get("value").str_or_null();
+                let declared = variant.required("value").str_or_null();
                 if present {
                     checks.equal(
                         input.id,
@@ -3485,7 +3420,7 @@ mod tests {
                                 filesystem_base
                             };
                             if let Some(expected) =
-                                values.map(|values| values.get("values").strings())
+                                values.map(|values| values.required("values").strings())
                             {
                                 for (index, name) in inputs.iter().enumerate() {
                                     checks.equal(
@@ -3532,7 +3467,7 @@ mod tests {
                     return text.str().to_owned();
                 }
                 let id = entry.string("id");
-                entry.get("replace").array().iter().fold(
+                entry.required("replace").array().iter().fold(
                     self.corpus_text(entry.string("base")),
                     |text, pair| {
                         let [old, replacement] = pair.strings()[..] else {
@@ -3553,7 +3488,7 @@ mod tests {
                     .corpus_text(entry.string("base"))
                     .encode_utf16()
                     .collect();
-                for edit in entry.get("edits").array() {
+                for edit in entry.required("edits").array() {
                     let triple = edit.array();
                     let (offset, count) = (triple[0].int(), triple[1].int());
                     assert!(offset <= units.len() && count <= units.len() - offset);
