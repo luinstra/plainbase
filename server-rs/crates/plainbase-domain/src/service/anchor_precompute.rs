@@ -153,10 +153,19 @@ impl From<DiscussionSyncStateError> for PrecomputeFailure {
     }
 }
 
+impl From<crate::discussion::PageAttachmentError> for PrecomputeFailure {
+    fn from(failure: crate::discussion::PageAttachmentError) -> Self {
+        match failure {
+            crate::discussion::PageAttachmentError::Read(failure) => failure.into(),
+            crate::discussion::PageAttachmentError::InvalidLimit(failure) => {
+                Self::Other(Box::new(failure))
+            }
+        }
+    }
+}
+
 const PAGE_BATCH_SIZE: i32 = 200;
-// `PageAttachment::rows` panics for a limit outside 1..=200, where Kotlin's `require` throws into the catch-all at
-// AnchorPrecompute.kt:158. This keeps the limit inside the range; were it reached, `run_next` would route the panic to the
-// same retry.
+// Keeps each batch inside the limits `PageAttachment::rows` accepts.
 const _: () = assert!(1 <= PAGE_BATCH_SIZE && PAGE_BATCH_SIZE <= 200);
 const RETRY_BASE_MILLIS: i64 = 1_000;
 const RETRY_CAP_MILLIS: i64 = 300_000;

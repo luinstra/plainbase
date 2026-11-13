@@ -6,6 +6,7 @@ use crate::content::{PercentCoding, TreePath};
 use crate::model::{BrokenReason, LinkOutcome, PageLink};
 use crate::page::{IndexedPage, PageIndex};
 use crate::root::{RootedPageId, RootedPath};
+use crate::service::ServiceError;
 
 /// Whole-tree link and fragment validation over a published [`PageIndex`]: the engine behind the link acceptance gate,
 /// and the one the `validate_links` MCP tool and REST route expose.
@@ -22,18 +23,11 @@ pub struct LinkChecker;
 impl LinkChecker {
     /// Walks every page of `index` and reports each broken link or anchor, in page-then-document order.
     ///
-    /// # Panics
-    ///
-    /// When a page outcome names a page outside `index`, which the snapshot's coherence rules out.
-    // hazard 11: Kotlin throws IllegalArgumentException from `requireNotNull` (LinkChecker.kt:70) out of `check`. Its only
-    // main caller is the request path (GuardedReadFacade.kt:119): REST has no handler for the type, so the StatusPages
-    // catch-all contains it as a 500 `internal_error` (KtorServer.kt:605-614), and the MCP tool wrapper contains it as an
-    // `internal` tool error (PlainbaseMcpServer.kt:346-356). This panics instead, so both the REST handler and the MCP
-    // tool layer must catch the unwind to give those same answers.
-    pub fn check(&self, index: &PageIndex) -> LinkReport {
-        LinkReport {
-            broken: Sweep::new(index).broken(),
-        }
+    /// Returns an internal error when a resolved page target is missing from the snapshot.
+    pub fn check(&self, index: &PageIndex) -> Result<LinkReport, ServiceError> {
+        Ok(LinkReport {
+            broken: Sweep::new(index).broken()?,
+        })
     }
 }
 
@@ -54,26 +48,29 @@ impl<'a> Sweep<'a> {
         }
     }
 
-    fn broken(mut self) -> Vec<BrokenLink> {
+    fn broken(mut self) -> Result<Vec<BrokenLink>, ServiceError> {
         let index = self.index;
         index
             .pages()
             .iter()
             .flat_map(|page| page.links.iter().map(move |link| (page, link)))
-            .filter_map(|(page, link)| self.broken_or_none(page, link))
+            .filter_map(|(page, link)| self.broken_or_none(page, link).transpose())
             .collect()
     }
 
-    fn broken_or_none(&mut self, page: &IndexedPage, link: &PageLink) -> Option<BrokenLink> {
+    fn broken_or_none(
+        &mut self,
+        page: &IndexedPage,
+        link: &PageLink,
+    ) -> Result<Option<BrokenLink>, ServiceError> {
         let reason = match &link.outcome {
             LinkOutcome::Broken { reason } => {
                 Some(BrokenLinkReason::Unresolved { reason: *reason })
             }
-            // Cross-page fragment: validated against the TARGET page's heading ids. The target is looked up before the
-            // fragment is read, as Kotlin evaluates the arguments, so a page outside the snapshot panics even when the
-            // link has no fragment.
+            // Cross-page fragment: validated against the TARGET page's heading ids. The target is looked up first, so
+            // one outside the snapshot fails even when the link has no fragment.
             LinkOutcome::Page { page: target, url } => {
-                let target = self.target_of(page, target);
+                let target = self.target_of(page, target)?;
                 self.broken_anchor_or_none(url, target)
             }
             // Same-page anchor (`#...`): validated against THIS page's heading ids.
@@ -81,7 +78,7 @@ impl<'a> Sweep<'a> {
             // Asset fragments (e.g. SVG views) and external URLs are outside the index's knowledge.
             LinkOutcome::Asset { .. } | LinkOutcome::External { .. } => None,
         };
-        reason.map(|reason| BrokenLink {
+        Ok(reason.map(|reason| BrokenLink {
             page: RootedPath {
                 root: page.root.clone(),
                 path: page.path.clone(),
@@ -89,7 +86,7 @@ impl<'a> Sweep<'a> {
             target: link.target.clone(),
             text: link.text.clone(),
             reason,
-        })
+        }))
     }
 
     fn broken_anchor_or_none(
@@ -126,20 +123,29 @@ impl<'a> Sweep<'a> {
             })
     }
 
-    /// A snapshot outcome can only reference a page of the SAME snapshot ([`PageIndex`] coherence). A render-time
-    /// resolution is within-root, so the SOURCE page's root qualifies the target.
-    fn target_of(&self, source: &IndexedPage, path: &TreePath) -> &'a IndexedPage {
+    /// Resolution is within-root, so the source page's root qualifies the target.
+    fn target_of(
+        &self,
+        source: &IndexedPage,
+        path: &TreePath,
+    ) -> Result<&'a IndexedPage, ServiceError> {
         let key = RootedPath {
             root: source.root.clone(),
             path: path.clone(),
         };
-        match self.index.by_path().get(&key) {
-            Some(target) => target,
-            None => panic!(
-                "link outcome references a page outside the snapshot: {}",
-                path.value()
-            ),
-        }
+        self.index
+            .by_path()
+            .get(&key)
+            .map(AsRef::as_ref)
+            .ok_or_else(|| {
+                ServiceError::Internal(
+                    format!(
+                        "link outcome references a page outside the snapshot: {}",
+                        path.value()
+                    )
+                    .into(),
+                )
+            })
     }
 }
 
@@ -295,7 +301,7 @@ mod tests {
         ])
         .unwrap();
 
-        let broken = LinkChecker.check(&index).broken;
+        let broken = LinkChecker.check(&index).unwrap().broken;
         let pages: Vec<RootedPath> = broken.into_iter().map(|it| it.page).collect();
         assert_eq!(pages, [rooted_path(&extra, "b.md")]);
     }
@@ -312,7 +318,7 @@ mod tests {
         ])
         .unwrap();
 
-        assert!(LinkChecker.check(&index).broken.is_empty());
+        assert!(LinkChecker.check(&index).unwrap().broken.is_empty());
     }
 
     // ---- Behavior read from LinkChecker.kt ----
@@ -342,7 +348,7 @@ mod tests {
         ])
         .unwrap();
 
-        let broken = LinkChecker.check(&index).broken;
+        let broken = LinkChecker.check(&index).unwrap().broken;
         assert_eq!(broken.len(), 1);
         assert_eq!(broken[0].page, rooted_path(&docs, "guides/g.md"));
         assert!(
@@ -461,7 +467,7 @@ mod tests {
         ])
         .unwrap();
 
-        let report = LinkChecker.check(&index);
+        let report = LinkChecker.check(&index).unwrap();
         let rows: Vec<(String, &str, &str, &str)> = report
             .broken
             .iter()
@@ -553,8 +559,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "link outcome references a page outside the snapshot: ghost.md")]
-    fn a_page_outcome_outside_the_snapshot_panics_even_without_a_fragment() {
+    fn a_page_outcome_outside_the_snapshot_returns_internal_error_even_without_a_fragment() {
         let docs = RootName::PRIMARY;
         let ghost = link(
             "ghost.md",
@@ -569,11 +574,15 @@ mod tests {
             vec![indexed(X, &docs, "a.md", &[], vec![ghost])],
         )])
         .unwrap();
-        LinkChecker.check(&index);
+        let error = LinkChecker.check(&index).unwrap_err();
+        assert!(matches!(error, ServiceError::Internal(_)));
+        assert_eq!(
+            error.to_string(),
+            "link outcome references a page outside the snapshot: ghost.md"
+        );
     }
 
     #[test]
-    #[should_panic(expected = "link outcome references a page outside the snapshot: b.md")]
     fn a_page_outcome_resolves_within_the_source_pages_root() {
         let docs = RootName::PRIMARY;
         let extra = RootName::require("extra").unwrap();
@@ -594,6 +603,11 @@ mod tests {
             ),
         ])
         .unwrap();
-        LinkChecker.check(&index);
+        let error = LinkChecker.check(&index).unwrap_err();
+        assert!(matches!(error, ServiceError::Internal(_)));
+        assert_eq!(
+            error.to_string(),
+            "link outcome references a page outside the snapshot: b.md"
+        );
     }
 }

@@ -131,6 +131,12 @@ pub struct AdoptionPass {
     absence: AbsenceClassifier,
 }
 
+impl std::fmt::Debug for AdoptionPass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdoptionPass").finish_non_exhaustive()
+    }
+}
+
 /// One root's tree. Kotlin's nested `AdoptionPass.Source`, renamed: `service::Source` is already the identity
 /// assignment's source.
 // Kotlin's data class compares and prints its fields; a trait object allows neither, so only `Clone` is derived.
@@ -178,6 +184,8 @@ pub enum AdoptionSourceError {
 // other failure is rethrown (:281) and escapes `run` to the process's uncaught handler (Application.kt:117).
 #[derive(Debug, thiserror::Error)]
 pub enum AdoptionPassError {
+    #[error("PREVIEW's contract is zero writes; it is rendered from the plan, never applied")]
+    PreviewPlan,
     /// A root is gone: the store classified itself, a page read answered `RootDown`, the boundary's re-probe failed,
     /// or a root was lost between the phases.
     #[error(transparent)]
@@ -624,13 +632,9 @@ impl AdoptionPass {
         plan: &Plan,
         log_intent: &mut dyn FnMut(&RootedPath, PageId) -> IntentResult,
     ) -> Result<(), AdoptionPassError> {
-        // hazard 11: Kotlin's `check` (:345) throws IllegalStateException; here it is a panic with the same message,
-        // because no containment can reach it: AdoptCommand.kt:244 calls only `run`, which never applies a PREVIEW plan,
-        // so only a caller holding a PREVIEW plan and calling `apply` itself (a bug) fires it, before anything is written.
-        assert!(
-            plan.mode != Mode::Preview,
-            "PREVIEW's contract is zero writes; it is rendered from the plan, never applied"
-        );
+        if plan.mode == Mode::Preview {
+            return Err(AdoptionPassError::PreviewPlan);
+        }
         // One id, one page - checked before the first bind, never after the last (see [`require_distinct_ids`]).
         // PREVIEW renders the same plan and writes nothing, so the check belongs on the arm that makes it durable.
         // hazard 3: Kotlin's `associate` (:348) is a LinkedHashMap in plan order, and the refusal lists its groups in that
@@ -1439,8 +1443,7 @@ mod tests {
             &world.rank(),
             world.ports(Arc::new(Counter(AtomicU64::new(0)))),
         )
-        .err()
-        .expect("a duplicate source root is refused");
+        .expect_err("a duplicate source root is refused");
         assert!(
             failure
                 .to_string()
@@ -2124,14 +2127,17 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(
-        expected = "PREVIEW's contract is zero writes; it is rendered from the plan, never applied"
-    )]
     fn apply_refuses_a_preview_plan() {
         let world = World::new(&[docs()]);
         let pass = world.pass(&[Arc::new(world.store(docs(), FakeContentStore::new()))]);
         let plan = pass.plan(Mode::Preview).unwrap();
-        let _ = pass.apply(&plan, &mut no_intent);
+        let error = pass.apply(&plan, &mut no_intent).unwrap_err();
+        assert!(matches!(error, AdoptionPassError::PreviewPlan));
+        assert_eq!(
+            error.to_string(),
+            "PREVIEW's contract is zero writes; it is rendered from the plan, never applied"
+        );
+        assert!(world.events().is_empty());
     }
 
     // Not in the Kotlin suite. AdoptionPass.kt:349-351: apply re-probes every root before the first bind; a root gone

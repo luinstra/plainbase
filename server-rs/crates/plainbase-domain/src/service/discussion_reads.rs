@@ -14,7 +14,7 @@ use crate::discussion::{
     DiscussionId, DiscussionRead, DiscussionReadUnreadable, DiscussionRow, DiscussionRowData,
     DiscussionRows, DiscussionStore, EntriesRead, EntryListing, EntryName, IdentityDigest,
     PageAttachment, Present, RawEntry, RowDerivation, RowReadError, RowUpdate, Stored,
-    UnreadableReason,
+    UnreadableReason, discussion_limit,
 };
 use crate::kt;
 use crate::page::{IndexedPage, PageId, PageIndex};
@@ -142,6 +142,12 @@ pub struct DiscussionReads {
     availability: Arc<RootAvailability>,
     #[cfg(test)]
     detail_state_failure: Option<&'static str>,
+}
+
+impl std::fmt::Debug for DiscussionReads {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiscussionReads").finish_non_exhaustive()
+    }
 }
 
 impl DiscussionReads {
@@ -316,14 +322,8 @@ impl DiscussionReads {
         after: Option<&DiscussionId>,
         limit: i32,
     ) -> Result<PagedDiscussionSummaries, ServiceError> {
-        // hazard 11: Kotlin's `require` throws IllegalArgumentException("Failed requirement.") outside every try, which
-        // the edge answers 500. Every caller passes a limit DiscussionRequestParser.kt:85-86 and :111 bounded to
-        // 1..PAGE_LIMIT, so this panic marks a bug. The bound also keeps `PageAttachment::rows`, which panics outside
-        // 1..=200 (its RAW_BATCH_SIZE, equal to PAGE_LIMIT), from ever panicking at :162.
-        assert!(
-            (1..=Self::PAGE_LIMIT).contains(&limit),
-            "Failed requirement."
-        );
+        let file_limit = discussion_limit(limit, Self::PAGE_LIMIT)
+            .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
         in_scope(self.sync.current(root));
         self.require_available(root)?;
         if !in_scope(self.sync.is_unsynced(root)) {
@@ -340,7 +340,7 @@ impl DiscussionReads {
                 Err(failure) => in_scope(self.sync.enter(root, &failure.to_string())),
             }
         }
-        self.page_files(root, page, snapshot, after, limit)
+        self.page_files(root, page, snapshot, after, file_limit)
             .map_err(ServiceError::from)
     }
 
@@ -357,11 +357,8 @@ impl DiscussionReads {
         limit: i32,
         accepts: &mut dyn FnMut(&DiscussionSummary) -> Result<bool, ServiceError>,
     ) -> Result<PagedDiscussionSummaries, ServiceError> {
-        // hazard 11: as on `page_discussions`; DiscussionRequestParser.kt:85-86 and :111 bound it to 1..ROOT_LIMIT.
-        assert!(
-            (1..=Self::ROOT_LIMIT).contains(&limit),
-            "Failed requirement."
-        );
+        let limit = discussion_limit(limit, Self::ROOT_LIMIT)
+            .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
         in_scope(self.sync.current(root));
         self.require_available(root)?;
         if !in_scope(self.sync.is_unsynced(root))
@@ -382,11 +379,8 @@ impl DiscussionReads {
         after_comment: Option<&CommentId>,
         limit: i32,
     ) -> Result<DetailPage, ServiceError> {
-        // hazard 11: as on `page_discussions`; DiscussionRequestParser.kt:96-97 and :111 bound it to 1..DETAIL_LIMIT.
-        assert!(
-            (1..=Self::DETAIL_LIMIT).contains(&limit),
-            "Failed requirement."
-        );
+        let limit = discussion_limit(limit, Self::DETAIL_LIMIT)
+            .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
         in_scope(self.sync.current(root));
         self.require_available(root)?;
         // hazard 11: Kotlin's catch (:204-212): `RootUnavailable` and `DiscussionReadFailed` are rethrown, and anything
@@ -402,7 +396,7 @@ impl DiscussionReads {
         root: &RootName,
         id: &DiscussionId,
         after_comment: Option<&CommentId>,
-        limit: i32,
+        limit: usize,
     ) -> Result<DetailPage, ReadFailure> {
         // The store guards currently prevent the summary check from failing; inject it to test detail's catch.
         #[cfg(test)]
@@ -437,7 +431,7 @@ impl DiscussionReads {
         root: &RootName,
         id: &DiscussionId,
         after: Option<&CommentId>,
-        limit: i32,
+        limit: usize,
         indexed: Option<&DiscussionRow>,
     ) -> Result<DetailPage, ReadFailure> {
         // hazard 11: Kotlin throws `DiscussionReadFailed` here (:242, :252) and in `readPresentWindow` (:290); detail's
@@ -489,7 +483,7 @@ impl DiscussionReads {
         root: &RootName,
         id: &DiscussionId,
         after: Option<&CommentId>,
-        limit: i32,
+        limit: usize,
         indexed: Option<&DiscussionRow>,
         before: &Present,
     ) -> Result<Option<Content>, ReadFailure> {
@@ -503,7 +497,6 @@ impl DiscussionReads {
                 })
             })
             .collect();
-        let limit = usize::try_from(limit).expect("detail checks the limit is positive");
         // hazard 1: `take` counts list elements, not text units.
         let window: Vec<Comment> = names.iter().take(limit).map(|&it| it.clone()).collect();
         // hazard 3: Kotlin's `setOf(Marker) + window` keeps insertion order; the store only tests membership.
@@ -621,9 +614,8 @@ impl DiscussionReads {
         page: &IndexedPage,
         snapshot: &PageIndex,
         after: Option<&DiscussionId>,
-        limit: i32,
+        limit: usize,
     ) -> Result<PagedDiscussionSummaries, ReadFailure> {
-        let limit = usize::try_from(limit).expect("page_discussions checks the limit is positive");
         // hazard 2: Kotlin's `PriorityQueue(limit + 1, compareByDescending { it.id.value })` keeps the largest id text
         // at its head; `ById` orders by that text in UTF-16 order, and `BinaryHeap`, a max-heap, keeps the same head.
         let mut selected: BinaryHeap<ById<DiscussionSummary>> =
@@ -744,10 +736,9 @@ impl DiscussionReads {
         &self,
         root: &RootName,
         after: Option<&DiscussionId>,
-        limit: i32,
+        limit: usize,
         accepts: &mut dyn FnMut(&DiscussionSummary) -> Result<bool, ServiceError>,
     ) -> Result<PagedDiscussionSummaries, ServiceError> {
-        let limit = usize::try_from(limit).expect("root_discussions checks the limit is positive");
         // hazard 14: Kotlin `Int` arithmetic; `limit` is at most ROOT_LIMIT, so `4 * limit + 1` cannot overflow.
         let cap = 4 * limit + 1;
         // hazard 2: Kotlin's `PriorityQueue(cap, compareByDescending { it.value })`, as in `page_files`.
@@ -800,10 +791,9 @@ impl DiscussionReads {
         &self,
         root: &RootName,
         after: Option<&DiscussionId>,
-        limit: i32,
+        limit: usize,
         accepts: &mut dyn FnMut(&DiscussionSummary) -> Result<bool, ServiceError>,
     ) -> Result<Option<PagedDiscussionSummaries>, ServiceError> {
-        let limit = usize::try_from(limit).expect("root_discussions checks the limit is positive");
         let mut output = Vec::with_capacity(limit);
         let mut cursor = after.cloned();
         let mut inspected = 0_usize;
@@ -811,7 +801,8 @@ impl DiscussionReads {
         let budget = 4 * limit;
         while inspected < budget && output.len() < limit {
             let batch_limit = (limit - output.len()).min(budget - inspected);
-            let rows_limit = i32::try_from(batch_limit).expect("a batch is at most 4 * ROOT_LIMIT");
+            // `root_discussions` bounds limit to ROOT_LIMIT, so each batch fits in i32.
+            let rows_limit = batch_limit as i32;
             let Some(batch) = self.query_rows(root, || {
                 self.rows.rows_after(root, cursor.as_ref(), rows_limit)
             }) else {
@@ -3194,29 +3185,54 @@ mod tests {
     // --- refusals outside every try ---
 
     #[test]
-    #[should_panic(expected = "Failed requirement.")]
-    fn a_page_limit_above_page_limit_panics_with_the_kotlin_require_message() {
+    fn invalid_limits_return_internal_errors_before_reading() {
         let world = world(FakeRows::default(), FakeStore::default(), false);
-        let _ = page_list(&world, None, DiscussionReads::PAGE_LIMIT + 1);
+        for limit in [i32::MIN, -1, 0, i32::MAX] {
+            for error in [
+                page_list(&world, None, limit).unwrap_err(),
+                root_list(&world, None, limit).unwrap_err(),
+                world
+                    .reads
+                    .detail(&root(), &discussion(1), None, limit)
+                    .unwrap_err(),
+            ] {
+                assert!(matches!(error, ServiceError::Internal(_)));
+                assert_eq!(error.to_string(), "Failed requirement.");
+            }
+        }
+        assert_eq!(world.rows.reads.load(Count::SeqCst), 0);
     }
 
     #[test]
-    #[should_panic(expected = "Failed requirement.")]
-    fn a_root_limit_of_zero_panics_with_the_kotlin_require_message() {
+    fn a_page_limit_above_page_limit_returns_internal_error() {
         let world = world(FakeRows::default(), FakeStore::default(), false);
-        let _ = root_list(&world, None, 0);
+        let error = page_list(&world, None, DiscussionReads::PAGE_LIMIT + 1).unwrap_err();
+        assert!(matches!(error, ServiceError::Internal(_)));
+        assert_eq!(error.to_string(), "Failed requirement.");
     }
 
     #[test]
-    #[should_panic(expected = "Failed requirement.")]
-    fn a_detail_limit_above_detail_limit_panics_with_the_kotlin_require_message() {
+    fn a_root_limit_of_zero_returns_internal_error() {
         let world = world(FakeRows::default(), FakeStore::default(), false);
-        let _ = world.reads.detail(
-            &root(),
-            &discussion(1),
-            None,
-            DiscussionReads::DETAIL_LIMIT + 1,
-        );
+        let error = root_list(&world, None, 0).unwrap_err();
+        assert!(matches!(error, ServiceError::Internal(_)));
+        assert_eq!(error.to_string(), "Failed requirement.");
+    }
+
+    #[test]
+    fn a_detail_limit_above_detail_limit_returns_internal_error() {
+        let world = world(FakeRows::default(), FakeStore::default(), false);
+        let error = world
+            .reads
+            .detail(
+                &root(),
+                &discussion(1),
+                None,
+                DiscussionReads::DETAIL_LIMIT + 1,
+            )
+            .unwrap_err();
+        assert!(matches!(error, ServiceError::Internal(_)));
+        assert_eq!(error.to_string(), "Failed requirement.");
     }
 
     #[test]

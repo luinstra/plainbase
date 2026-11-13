@@ -12,7 +12,27 @@ pub struct PagedDiscussionRows {
 }
 
 /// Kotlin `object PageAttachment`: the discussions attached to one page, read in keyset pages.
+#[derive(Debug)]
 pub struct PageAttachment;
+
+#[derive(Debug, thiserror::Error)]
+#[error("Failed requirement.")]
+pub struct InvalidDiscussionLimit;
+
+pub(crate) fn discussion_limit(limit: i32, max: i32) -> Result<usize, InvalidDiscussionLimit> {
+    if !(1..=max).contains(&limit) {
+        return Err(InvalidDiscussionLimit);
+    }
+    usize::try_from(limit).map_err(|_| InvalidDiscussionLimit)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PageAttachmentError {
+    #[error(transparent)]
+    InvalidLimit(#[from] InvalidDiscussionLimit),
+    #[error(transparent)]
+    Read(#[from] RowReadError),
+}
 
 impl PageAttachment {
     /// Kotlin `RAW_BATCH_SIZE`: the most rows one store read returns.
@@ -23,16 +43,6 @@ impl PageAttachment {
     /// A row belongs to the page when its page id is the page's, or when its path is the page's and its page id
     /// names no page in `snapshot` (a page that was deleted, or one the snapshot never had). A row whose page id
     /// is a live page of another path is left to that page.
-    // hazard 11: Kotlin throws IllegalArgumentException("Failed requirement.") here. No caller reaches it: DiscussionReads.kt:157
-    // requires `limit in 1..PAGE_LIMIT` (PAGE_LIMIT is 200, DiscussionReads.kt:637) before its call at :162, and
-    // AnchorPrecompute.kt:220 passes PAGE_BATCH_SIZE (200, AnchorPrecompute.kt:338). So a panic marks a bug, not an outcome.
-    // Were a caller to pass another value, its Kotlin catch-all (DiscussionReads.kt:169, AnchorPrecompute.kt:158) would
-    // contain it, and a Rust caller must check the range itself.
-    //
-    // hazard 11: a failure of `on_page_raw` comes back as the `Err` Kotlin throws. Its callers contain it, so the service
-    // ports must not `expect` it. DiscussionReads.kt:169 enters the unsynced state through `sync.enter` for either
-    // variant. AnchorPrecompute.kt:156 does so for `RowReadError::Persistence` only; a `Decode` failure falls to its
-    // retry at :158-159.
     pub fn rows(
         rows: &dyn DiscussionRows,
         root: &RootName,
@@ -40,13 +50,8 @@ impl PageAttachment {
         snapshot: &PageIndex,
         after: Option<&DiscussionId>,
         limit: i32,
-    ) -> Result<PagedDiscussionRows, RowReadError> {
-        assert!(
-            (1..=Self::RAW_BATCH_SIZE).contains(&limit),
-            "Failed requirement."
-        );
-        // The range check above makes this conversion infallible.
-        let limit = usize::try_from(limit).expect("limit is checked to be positive");
+    ) -> Result<PagedDiscussionRows, PageAttachmentError> {
+        let limit = discussion_limit(limit, Self::RAW_BATCH_SIZE)?;
         let mut kept: Vec<DiscussionRow> = Vec::with_capacity(limit);
         let mut cursor = after.cloned();
         while kept.len() < limit {
@@ -448,32 +453,36 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Failed requirement.")]
-    fn a_limit_of_zero_panics_with_the_kotlin_require_message() {
+    fn a_limit_of_zero_returns_a_typed_error() {
         let page = indexed_page(page_id_of(1), "guide.md");
         let index = snapshot(vec![page.clone()]);
-        let _ = PageAttachment::rows(
+        let error = PageAttachment::rows(
             &fake(Vec::new()),
             &RootName::PRIMARY,
             &page,
             &index,
             None,
             0,
-        );
+        )
+        .unwrap_err();
+        assert!(matches!(error, PageAttachmentError::InvalidLimit(_)));
+        assert_eq!(error.to_string(), "Failed requirement.");
     }
 
     #[test]
-    #[should_panic(expected = "Failed requirement.")]
-    fn a_limit_above_the_raw_batch_panics_with_the_kotlin_require_message() {
+    fn a_limit_above_the_raw_batch_returns_a_typed_error() {
         let page = indexed_page(page_id_of(1), "guide.md");
         let index = snapshot(vec![page.clone()]);
-        let _ = PageAttachment::rows(
+        let error = PageAttachment::rows(
             &fake(Vec::new()),
             &RootName::PRIMARY,
             &page,
             &index,
             None,
             201,
-        );
+        )
+        .unwrap_err();
+        assert!(matches!(error, PageAttachmentError::InvalidLimit(_)));
+        assert_eq!(error.to_string(), "Failed requirement.");
     }
 }

@@ -287,19 +287,18 @@ fn is_block_mapping(inner_text: &str) -> bool {
         .filter(|line| !line.trim_start_matches(' ').starts_with('#'))
         .collect();
     let key_indices: Vec<usize> = (0..lines.len())
-        .filter(|&i| first_char(lines[i]) != ' ')
+        .filter(|&i| !lines[i].starts_with(' '))
         .collect();
     // The order of these checks is Kotlin's `when` order: a comment-only block holding a YAML 1.1 break, or a
     // block whose only content is a tab-led line, must refuse before the empty block accepts.
-    if inner_text.contains(YAML_1_1_EXTRA_BREAKS)
-        || lines.iter().any(|line| first_char(line) == '\t')
+    if inner_text.contains(YAML_1_1_EXTRA_BREAKS) || lines.iter().any(|line| line.starts_with('\t'))
     {
         return false;
     }
     let Some(first) = lines.first() else {
         return true;
     };
-    if first_char(first) == ' ' || !key_indices.iter().all(|&i| is_simple_key_line(lines[i])) {
+    if first.starts_with(' ') || !key_indices.iter().all(|&i| is_simple_key_line(lines[i])) {
         return false;
     }
     key_indices.iter().enumerate().all(|(ordinal, &key_index)| {
@@ -356,8 +355,7 @@ fn continuation_shape(content: &str) -> Option<ContinuationShape> {
     if is_sequence_entry(content) {
         return Some(ContinuationShape::SequenceEntry);
     }
-    let first = first_char(content);
-    // hazard 5: Kotlin `isWhitespace`, the JDK set.
+    let first = content.chars().next()?;
     let plain = !kt::is_whitespace(first)
         && !is_indicator(first)
         && has_no_mapping_colon(before_inline_comment(content));
@@ -395,8 +393,9 @@ fn is_sequence_entry(content: &str) -> bool {
 /// does not model, so only a PLAIN value proves a mapping entry. `url: http://x` (extra colons never
 /// whitespace-terminated) and `order: -1` stay accepted.
 fn is_simple_key_line(line: &str) -> bool {
-    let first = first_char(line);
-    // hazard 5: Kotlin `isWhitespace`, the JDK set.
+    let Some(first) = line.chars().next() else {
+        return false;
+    };
     if kt::is_whitespace(first) || is_indicator(first) {
         return false;
     }
@@ -494,19 +493,6 @@ fn substring_after_colon(text: &str) -> &str {
     text.split_once(':').map_or(text, |(_, after)| after)
 }
 
-/// Kotlin `line[0]`, on a line every caller has already shown to be non-empty: the mapping check filters
-/// out blank lines, a continuation keeps a non-space character after its indent, and a sequence item reaches
-/// the key test only when it is not empty. Kotlin would throw `StringIndexOutOfBoundsException` on an empty
-/// line; none reaches here.
-// hazard 1: Kotlin reads the first UTF-16 unit, a lone high surrogate when the line opens with a
-// supplementary character. Every test applied to it (space, tab, the ASCII indicator set, `isWhitespace`) is
-// false for a surrogate and for every supplementary character alike, so the first `char` answers the same.
-fn first_char(line: &str) -> char {
-    line.chars()
-        .next()
-        .expect("the caller passes a non-empty line")
-}
-
 fn is_indicator(c: char) -> bool {
     INDICATOR_CHARS.contains(c)
 }
@@ -592,6 +578,14 @@ use crate::regex_oracle;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn empty_lines_have_no_mapping_or_continuation_shape() {
+        assert!(!is_simple_key_line(""));
+        assert_eq!(continuation_shape(""), None);
+        assert!(is_block_mapping("\n \n\t\n  # comment\n"));
+        assert!(is_sequence_entry("- "));
+    }
+
     #[test]
     fn jvm_regex_id_key() {
         regex_oracle::assert_cases(
