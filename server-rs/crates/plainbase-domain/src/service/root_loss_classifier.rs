@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/RootLossClassifier.kt`.
+//! Backend failure classification against root availability.
 //!
 //! Besides the classifier, the Rust-only [`RootLossCandidate`] trait says which port failures the classifier
 //! re-probes; Kotlin decides that by exception type in its catch arms.
@@ -11,7 +11,7 @@ use crate::root::{RootAvailability, RootName, UnavailableCause};
 use crate::service::{RootStoreError, RootUnavailable};
 
 /// Whether a failed call against a root's backend may mean the root went away, so the classifier re-probes the root
-/// before answering (RootLossClassifier.kt:63-69).
+/// before answering.
 ///
 /// **Which failures are even candidates** is derived from what a ROOTED call can collaborate with, never from a blanket
 /// catch (which is exactly what would launder a bug into "the disk is gone"):
@@ -37,8 +37,8 @@ impl RootLossCandidate for HistoryError {
     }
 }
 
-/// The ONE root-loss exit boundary (ADR-0011 D5, and the root-loss rules made shareable): when a call against a root's
-/// BACKEND fails, decide whether the root went away, and if it did, MARK it before anyone answers.
+/// The shared root-loss exit boundary (ADR-0011): when a call against a root's backend fails, decide whether
+/// the root went away and mark it before anyone answers.
 ///
 /// **Two-sided, and both sides matter.** A failure whose re-probe FAILS is a disappearance: mark it, so every later read
 /// serves an honest 503 instead of the carried-forward section's stale bytes, and answer [`RootUnavailable`]. A failure
@@ -69,12 +69,8 @@ impl RootLossClassifier {
     /// nothing, so a mark is true by construction. The callers that must still produce their own outcome (the write
     /// pipeline's post-write catches: bytes ARE on disk, the dirty mark IS retained) use this directly: marking and
     /// answering are separate obligations.
-    // hazard 11: Kotlin lets a throwing `available()` out of here (RootLossClassifier.kt:45); see the note on
-    // `ContentStore::available` for what it throws. That failure is the `Err`, and nothing is marked. Callers pass it on:
-    // `guarding` below; IndexSourceReader.kt:40, :46 and :72, where it fails the rebuild pass; WritePipeline.kt:493,
-    // called from inside the post-write catches at :266 and :513 (the throw escapes them and replaces
-    // WrittenButUnindexed) and the reconcile loop's catch at :395 (it ends the loop); and AdoptionPass.kt:350, where
-    // it aborts the run.
+    // A probe error propagates and marks nothing. It fails source-reader rebuilds and adoption, replaces
+    // WrittenButUnindexed in post-write handling, and ends the write pipeline's reconcile loop.
     pub fn mark_if_gone(
         &self,
         root: &RootName,
@@ -113,17 +109,13 @@ impl RootLossClassifier {
             Ok(value) => return Ok(value),
             Err(failure) => failure,
         };
-        // hazard 11: Kotlin's arms (RootLossClassifier.kt:63-68) rethrow a `RootUnavailable` as the carrier the store
-        // already marked, and re-probe an IOException or a HistoryCommandException. A non-candidate, the
-        // already-classified `RootStoreError::Unavailable` included, skips the probe and is returned as itself; the
-        // edge funnels answer it (RouteSupport.kt:401 for RootUnavailable, the catch-all 500 for the rest).
+        // Already-classified RootUnavailable and other non-candidates pass through without a probe. The HTTP layer
+        // answers root loss with 503 and other failures with its catch-all 500.
         if !failure.is_root_loss_candidate() {
             return Err(failure.into());
         }
-        // hazard 11: `rootGone` (RootLossClassifier.kt:72-73): a live root returns the failure unchanged, a gone one
-        // answers RootUnavailable. GuardedReadFacade.kt:247 and :253 let both reach the edge (503 or 500), and
-        // IndexBuilder.kt:626 lets them out of `reindex` into WritePipeline's containment (:262-269 on create,
-        // :509-516 on save).
+        // A live root preserves the failure; a gone root becomes RootUnavailable. Guarded reads let both reach
+        // the HTTP layer (503 or 500). Reindex passes them to the write pipeline's create/save containment.
         if !self.mark_if_gone(root, store)? {
             return Err(failure.into());
         }
@@ -259,7 +251,7 @@ mod tests {
         assert!(!HistoryError::Other("startup gate refused".into()).is_root_loss_candidate());
     }
 
-    // Not in the Kotlin suite. RootLossClassifier.kt:44-51: a live probe marks nothing; a failed one marks VANISHED once.
+    // A live probe marks nothing; an unavailable probe marks Vanished once.
     #[test]
     fn mark_if_gone_marks_only_a_root_whose_probe_fails() {
         let availability = holder();
@@ -276,7 +268,7 @@ mod tests {
         assert!(snapshot.is_available(&RootName::PRIMARY));
     }
 
-    // Not in the Kotlin suite. RootLossClassifier.kt:45: a throwing probe leaves `markIfGone`, and nothing is marked.
+    // A probe error leaves mark_if_gone without marking anything.
     #[test]
     fn mark_if_gone_returns_the_probes_failure_and_marks_nothing() {
         let availability = holder();
@@ -290,8 +282,7 @@ mod tests {
         assert!(availability.current().unavailable().is_empty());
     }
 
-    // Not in the Kotlin suite. RootLossClassifier.kt:65-66 and :71-74: a store reporting unavailable turns `Io` into
-    // RootUnavailable (marked), and one reporting available returns the `Io` unchanged (unmarked).
+    // An unavailable store turns Io into a marked RootUnavailable; a live store preserves Io without marking.
     #[test]
     fn guarding_turns_io_into_root_unavailable_only_when_the_store_reports_unavailable() {
         let availability = holder();
@@ -319,8 +310,8 @@ mod tests {
         assert!(fresh.current().unavailable().is_empty());
     }
 
-    // Not in the Kotlin suite. RootLossClassifier.kt:67: a HistoryCommandException is re-probed too, and lifts into
-    // `ServiceError::RootUnavailable` on a gone root; on a live one it stays the history failure, as `Internal`.
+    // History command failures are also re-probed: a gone root becomes ServiceError::RootUnavailable;
+    // a live root preserves the history failure as Internal.
     #[test]
     fn guarding_reprobes_a_history_command_failure_and_lifts_into_service_error() {
         let command = || {
@@ -340,8 +331,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. RootLossClassifier.kt:63-64 and :65-69: an already-classified RootUnavailable and every
-    // non-candidate pass through without a probe, so a failing probe is never reached.
+    // Already-classified root loss and other non-candidates pass through without probing, even if a probe would fail.
     #[test]
     fn guarding_passes_a_non_candidate_through_without_probing() {
         let store = FailingProbe::new();
@@ -372,7 +362,7 @@ mod tests {
         assert_eq!(store.probes.load(Ordering::SeqCst), 0);
     }
 
-    // Not in the Kotlin suite. RootLossClassifier.kt:72: a throwing probe inside `rootGone` replaces the call's failure.
+    // A probe error replaces the guarded call's failure.
     #[test]
     fn guarding_returns_the_probes_failure_in_place_of_the_calls() {
         let store = FailingProbe::new();

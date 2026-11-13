@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/ApiTokenService.kt`.
+//! Agent API token minting, authentication and revocation.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -58,9 +58,8 @@ impl ApiTokenService {
     ) -> Result<MintedToken, StoreError> {
         let minted = self.minter.mint();
         let now = self.clock.now();
-        // hazard 11: Kotlin lets a repository exception escape `mint`, `revoke` and `list`. AdminCommand.kt:86-97
-        // contains it as `admin: unexpected failure` (CLI), and KtorServer.kt:605-614 as a 500 `internal_error`
-        // (the admin routes through GuardedAdminFacade).
+        // Repository failures from mint, revoke and list reach the CLI as "admin: unexpected failure" or the admin
+        // HTTP routes through the guarded facade as 500 internal_error.
         self.tokens.insert(ApiTokenRow {
             id: minted.id.clone(),
             secret_hash: minted.secret_hash.to_vec(),
@@ -70,10 +69,9 @@ impl ApiTokenService {
             mode,
             created_at: now,
             last_used_at: None,
-            // hazard 14: Kotlin `Instant + Duration` does not throw here: a sum past year 9999 is still an `Instant`,
-            // and `Duration.INFINITE` clamps to `Instant.MAX` (kotlin-stdlib 2.4.20 on the JVM). This sum panics past
-            // year 9999, so it does not match. No production caller passes a TTL (GuardedAdminFacade.kt:127,
-            // AdminCommand.kt:165, NativeSpike.kt:530). A negative Kotlin `Duration` cannot be a std `Duration`.
+            // Unlike the JVM server, this addition panics past year 9999. JVM Instant can exceed that year and an
+            // infinite duration clamps to Instant.MAX (stdlib 2.4.20). Admin HTTP, CLI and native spike callers pass no
+            // TTL. std::time::Duration cannot represent the JVM's negative durations.
             expires_at: ttl.map(|ttl| now + ttl),
             revoked_at: None,
         })?;
@@ -94,9 +92,8 @@ impl ApiTokenService {
         let Some(parsed) = parse_token(raw_bearer) else {
             return Ok(Principal::Anonymous);
         };
-        // hazard 11: Kotlin lets a repository exception escape `authenticate`. The bearer seam does not catch it
-        // (PrincipalExtraction.kt:201), and KtorServer.kt:605-614 contains it as a 500 `internal_error`, so the
-        // seam's port must not turn this `Err` into `Anonymous`.
+        // Repository errors propagate through bearer extraction to the HTTP layer's 500 internal_error response.
+        // The extraction port must not convert this error into Anonymous.
         let row = self.tokens.find_by_id(&parsed.id)?;
         // Always compare, with a dummy hash when the row is absent, so unknown-id and wrong-secret do equal work.
         let secret_matches = self.hasher.verify(
@@ -120,8 +117,8 @@ impl ApiTokenService {
     }
 
     /// Every token's metadata, without the secret hash: the list and CLI surface.
-    // hazard 2: no sort here. The order is the store's `ORDER BY created_at` (`ApiTokens.sq`). Rows with equal
-    // `created_at` have no defined order in that query, so the store unit must keep the query as written.
+    // Preserve the store's ORDER BY created_at query order. Equal timestamps have no defined relative order;
+    // do not add a tie-breaker.
     pub fn list(&self) -> Result<Vec<ApiTokenMeta>, StoreError> {
         self.tokens.all()
     }

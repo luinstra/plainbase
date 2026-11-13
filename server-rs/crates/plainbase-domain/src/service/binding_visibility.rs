@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/BindingVisibility.kt`.
+//! Identity ownership from scan witnesses and durable bindings.
 
 use std::collections::HashSet;
 
@@ -7,16 +7,16 @@ use indexmap::IndexMap;
 use crate::repository::{IdBinding, Supersession};
 use crate::root::{RootName, RootedPath, Witness};
 
-/// The ADR-0011 D16 ownership rule for a partial-visibility pass, shared by `IndexBuilder` and `AdoptionPass` so
-/// the two cannot drift apart. Since C0 it is **WITNESS-granular, not root-granular**: "the root was scanned" is
+/// The partial-visibility ownership rule shared by IndexBuilder and AdoptionPass so the two cannot drift.
+/// Ownership uses per-page witnesses: "the root was scanned" is
 /// not "this page was read", and the gap between those two sentences is where a corpus goes missing.
 ///
 /// [`is_live`](BindingVisibility::is_live) - may the pass treat this binding as a live claim at all (does it enter the duplicate contest)?
 ///  - an ineligible binding remains a live identity owner. Configuration hides content; it does not free the page's
 ///    durable id for an included copy to take;
 ///  - a binding whose path this pass **WITNESSED** is live, whatever the file turned out to carry;
-///  - a binding under a root ABSENT from a KNOWN registry is detached (D2; the boot detached-root WARN is
-///    its visibility) and is not an owner at all. An EMPTY registry knows nothing and detaches nothing,
+///  - a binding under a root ABSENT from a KNOWN registry is detached, reported by the boot detached-root
+///    warning, and is not an owner. An EMPTY registry knows nothing and detaches nothing,
 ///    the same guard [`Supersession`](crate::repository::Supersession)'s detached arm carries;
 ///  - a binding under a root the pass could NOT LOOK AT is ALWAYS a live owner. The pass knows precisely
 ///    nothing about it, so treating its rows as detached would be an absence claim it has no evidence for.
@@ -29,7 +29,7 @@ use crate::root::{RootName, RootedPath, Witness};
 ///    same no-drift discipline the [`Supersession`](crate::repository::Supersession) paragraph below describes. Whether it is REACHED at all is
 ///    caller-specific: `IndexBuilder` counts only COMPLETE scans, so a page's own root can be missing from
 ///    the set, while `AdoptionPass` fixes that set to every source root at construction;
-///  - and the case C0 exists for: a binding under a SCANNED root whose path the scan **did not find**. See
+///  - a binding under a SCANNED root whose path the scan did not find. See
 ///    [`Supersession`](crate::repository::Supersession) - the answer turns on whether that id was ever IN THE FILE, and it is the only place left
 ///    in this codebase where "a scan did not see it" is allowed to mean anything at all.
 ///
@@ -40,8 +40,8 @@ use crate::root::{RootName, RootedPath, Witness};
 /// transaction consult: the repository cannot be talked into a supersession the domain would refuse, and the
 /// domain cannot resolve one the repository would.
 ///
-/// The outcomes compose: witnessed owner -> contestable within its OWN root, where §5.2 decides it (the
-/// previously-bound path keeps the id; see [`IdMapRepository`](crate::repository::IdMapRepository)); unscanned-root
+/// The outcomes compose: witnessed owner -> contestable within its OWN root, where the previously-bound path
+/// keeps the id (see [`IdMapRepository`](crate::repository::IdMapRepository)); unscanned-root
 /// owner -> untouchable, the claimant always reassigns; unwitnessed MATERIALIZED owner -> the accepted move
 /// residue, the id travels with the file;
 /// unwitnessed UNMATERIALIZED owner -> untouchable, because that row is the ONLY record its id ever existed;
@@ -50,9 +50,8 @@ use crate::root::{RootName, RootedPath, Witness};
 pub struct BindingVisibility;
 
 impl BindingVisibility {
-    // hazard 3: the sets and the map are only probed (`contains`, `contains_key`, `get`, `is_empty`), never iterated,
-    // so HashSet loses nothing Kotlin could observe. The witness map is an IndexMap only so the pass can hand
-    // `BindingLatch::proven` and `is_owner` the same map without a conversion; neither iterates it. Kotlin's `witnessed.keys` view is the same membership.
+    // Sets and the witness map are only probed, never iterated, so ordering does not affect ownership. IndexMap
+    // lets BindingLatch::proven and is_owner share the same witness map without conversion.
     /// Kotlin defaults `eligible` to always-true. Rust has no default arguments, so callers pass `&|_| true` for that
     /// default.
     pub fn is_live(
@@ -81,9 +80,9 @@ impl BindingVisibility {
     /// A MATERIALIZED binding asserts the id is in the file. If the file carries none, that assertion is false and
     /// the only explanation is that the path was REUSED - a different page sits there now. Nothing else a witness
     /// can show proves anything about ownership:
-    ///  - UNMATERIALIZED and no `id:` - the page witnessing itself. Pre-materialized identity is path-keyed (§5.2),
+    ///  - UNMATERIALIZED and no `id:` - the page witnessing itself. Pre-materialized identity is path-keyed,
     ///    so the id_map row IS its identity and the file was never expected to carry the id. A pasted copy
-    ///    claiming it in frontmatter reassigns instead (master plan line 194).
+    ///    claiming it in frontmatter reassigns instead.
     ///  - a DIFFERENT id in the file - the page is re-identifying itself. That TOMBSTONES the old id at this path
     ///    (`bind`'s displacement arm); it does not free it for a new claimant, and the tombstone reservation
     ///    refuses one. Treating it as freeing the id made the resolver promise an id the bind then refused, which
@@ -95,7 +94,7 @@ impl BindingVisibility {
     /// them goes red.
     ///
     /// An UNWITNESSED owner is unchanged and fail-closed: absence is not evidence, so it stays an owner and
-    /// [`is_live`](Self::is_live)/[`Supersession`](crate::repository::Supersession) decide it on the D16 rule alone.
+    /// [`is_live`](Self::is_live)/[`Supersession`](crate::repository::Supersession) decide ownership without a path-reuse override.
     pub fn is_owner(
         owner: &IdBinding,
         witnessed: &IndexMap<RootedPath, Witness>,
@@ -157,7 +156,7 @@ impl BindingVisibility {
     }
 }
 
-// The D16 classification table and the C0 supersession gate, tested DIRECTLY: this is where the truth table lives;
+// The ownership classification table and supersession gate, tested DIRECTLY: this is where the truth table lives;
 // the pass-level cases in IndexBuilderMultiRootTest and AdoptionPassTest prove each pass actually routes through it.
 // `scanned_roots` says which roots the pass WALKED and `witnessed` says which PAGES it actually READ; every bug in the
 // data-loss class lives in the gap between those two sentences.
@@ -375,7 +374,7 @@ mod tests {
         assert!(is_owner(&binding(main(), page(), false), &seen));
     }
 
-    // Absence is not evidence: an unwitnessed owner never reaches the gate, so the D16/Supersession answer stands
+    // Absence is not evidence: an unwitnessed owner never reaches the gate, so the visibility/Supersession answer stands
     // exactly as it did before `is_owner` existed.
     #[test]
     fn is_owner_an_unwitnessed_owner_short_circuits_to_the_d16_rule_unchanged_by_the_gate() {

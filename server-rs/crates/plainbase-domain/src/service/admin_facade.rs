@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/AdminFacade.kt`.
+//! Guarded administrative reads and mutations.
 
 use std::fmt;
 
@@ -12,8 +12,8 @@ use crate::service::ServiceError;
 /// session repository: it reaches a mutator only through this facade. The implementation holds those raw dependencies
 /// as private fields and maps the refusal to 401 or 403 at the route.
 ///
-/// hazard 11: Kotlin throws `AccessDenied` from the manage check, here `ServiceError::Denied`, which `guarded`
-/// (RouteSupport.kt:375-400) contains as 401 or 403. A store failure is `ServiceError::Internal`, the catch-all 500.
+/// The HTTP guard maps ServiceError::Denied from the manage check to 401 or 403, and store failures
+/// (ServiceError::Internal) to the catch-all 500.
 pub trait AdminFacade: Send + Sync {
     /// Creates a user with `role` and mints a one-time reset token that the admin conveys out of band (no password in
     /// the create). Returns [`CreateUserOutcome::UsernameExists`] if the handle is taken, else

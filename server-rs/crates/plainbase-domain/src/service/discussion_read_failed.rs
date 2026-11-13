@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/DiscussionReadFailed.kt`.
+//! Errors for discussion content that could not be read.
 
 use std::error::Error;
 
@@ -7,11 +7,9 @@ use crate::root::RootName;
 /// A discussion read could not complete for `root`. `reason` is the operator-facing cause; `cause` is the underlying
 /// failure, if there was one. Kotlin's `failure.message` is the full display text, which is `to_string()` here, not
 /// `reason`: callers that re-wrap the message must use `to_string()`, or the prefix is lost.
-// hazard 11: Kotlin throws this from SyncedDiscussionIndex.kt:32 and :41, AnchorPrecompute.kt:273 and :276,
-// AnchorMatches.kt:112, :122 and :128, DiscussionReadProjection.kt:260, and DiscussionReads.kt.
-// DiscussionReads.kt:206, :505 and :541 rethrow the same instance; the catch-all arms at :211-212 and :546-547 wrap
-// other exceptions. The route catch-all (RouteSupport.kt:453) answers 503 CONTENT_UNREADABLE, and
-// PlainbaseMcpServer.kt:223 maps it to CONTENT_UNREADABLE.
+// Synced indexing, anchor precomputation, anchor matching, read projection and discussion reads produce this
+// error. Discussion reads preserve existing read failures and wrap other errors. HTTP and MCP both map it
+// to CONTENT_UNREADABLE (HTTP 503).
 #[derive(Debug, thiserror::Error)]
 #[error("discussion read failed for root {root}: {reason}")]
 pub struct DiscussionReadFailed {

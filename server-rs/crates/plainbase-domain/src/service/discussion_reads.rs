@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/DiscussionReads.kt`.
+//! Indexed and file-backed discussion reads.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
@@ -84,8 +84,7 @@ pub struct Content {
     pub summary: DiscussionSummary,
 }
 
-/// What can fail inside a `DiscussionReads` body before its Kotlin catch routes it: the two lifted conditions, the
-/// discussion store's other failures, and the one translated check (DiscussionReads.kt:371).
+/// Failures inside a discussion read: root loss, unreadable content, other store failures, and invalid read state.
 #[derive(Debug)]
 enum ReadFailure {
     Unavailable(RootUnavailable),
@@ -193,12 +192,9 @@ impl DiscussionReads {
         if !in_scope(self.sync.is_unsynced(root)) {
             match self.indexed_claim(root, id, comment) {
                 Ok(claim) => return claim,
-                // hazard 11: Kotlin's catch-all (:102-104): a persistence failure and a decode failure (the
-                // IllegalArgumentException of a stored id) both mark the root unsynced with their text and fall through
-                // to the files. Kotlin's `RootUnavailable` arm (:97-98) answers `Unknown`, but no rows read can raise
-                // one: the rows port fails only with `RowReadError`, and JdbcDiscussionRows never throws
-                // `RootUnavailable`. Kotlin's fallback text "discussion facts query failed" is for a failure without a
-                // message; a `RowReadError` always has one.
+                // Persistence failures and stored-id decode failures mark the root unsynced with their text, then fall back
+                // to files. The rows port exposes only RowReadError, so it cannot report RootUnavailable. Every such error
+                // has a message; the JVM server's fallback "discussion facts query failed" is unnecessary here.
                 Err(failure) => in_scope(self.sync.enter(root, &failure.to_string())),
             }
         }
@@ -207,13 +203,11 @@ impl DiscussionReads {
         }
         match self.files_claim(root, id, comment) {
             Ok(claim) => claim,
-            // hazard 11: Kotlin answers `Unknown` from its `RootUnavailable` arm (:140-141) and from its catch-all
-            // (:145-146), so this wildcard absorbs the lifted `Unavailable` as well as `Io` and `Other` (D3 rule 3).
+            // Root loss, I/O failures and other store errors all leave the claim unknown.
             Err(_) => DiscussionClaim::Unknown,
         }
     }
 
-    /// Kotlin's try body at DiscussionReads.kt:92-96.
     fn indexed_claim(
         &self,
         root: &RootName,
@@ -246,15 +240,13 @@ impl DiscussionReads {
         }))
     }
 
-    /// Kotlin's try body at DiscussionReads.kt:108-139.
     fn files_claim(
         &self,
         root: &RootName,
         id: &DiscussionId,
         comment: Option<&CommentId>,
     ) -> Result<DiscussionClaim, RootStoreError> {
-        // hazard 3: Kotlin's `buildSet` keeps insertion order. The store only tests membership; `IndexSet` keeps the
-        // order anyway.
+        // Keep insertion order as on the JVM server, although the store only tests membership.
         let mut only = IndexSet::from([EntryName::Marker]);
         if let Some(comment) = comment {
             only.insert(comment_entry(comment));
@@ -305,10 +297,8 @@ impl DiscussionReads {
     }
 
     /// Kotlin defaults `after` to null and `limit` to `PAGE_LIMIT`; callers pass both.
-    // hazard 11: Kotlin throws `RootUnavailable` and `DiscussionReadFailed` out of this method; through
-    // DiscussionReadProjection.kt:74 and GuardedDiscussionFacade the REST funnel answers them 503 `root_unavailable`
-    // (RouteSupport.kt:401) and 503 `content_unreadable` (RouteSupport.kt:453), and MCP's `catchingDiscussionErrors`
-    // (PlainbaseMcpServer.kt:219-226) maps them too. Here they are the matching `ServiceError` variants.
+    // RootUnavailable and DiscussionReadFailed propagate through the projection and guarded facade. The HTTP
+    // layer maps them to 503 root_unavailable and 503 content_unreadable; MCP maps the same conditions.
     pub fn page_discussions(
         &self,
         root: &RootName,
@@ -330,12 +320,9 @@ impl DiscussionReads {
             .map_err(ServiceError::from)
     }
 
-    /// Kotlin defaults `after` to null, `limit` to `ROOT_LIMIT` and `accepts` to accept every summary; callers pass all
-    /// three. Kotlin's `accepts` may throw (DiscussionReadProjection.kt:88-92 projects inside it, and the projection
-    /// can throw `DiscussionReadFailed` at :260), so here it returns `Err`, which this method returns unchanged: Kotlin
-    /// calls it outside every try (:465, :489).
-    // hazard 11: Kotlin throws `RootUnavailable` and `DiscussionReadFailed` out of this method; contained as on
-    // `page_discussions`, through DiscussionReadProjection.kt:88.
+    /// Callers supply all three options; the JVM defaults are no cursor, ROOT_LIMIT and accepting every summary.
+    /// The acceptance callback may fail while projecting a summary, including with DiscussionReadFailed. Its error
+    /// propagates unchanged. Root loss and read failures reach the same HTTP and MCP handlers as page_discussions.
     pub fn root_discussions(
         &self,
         root: &RootName,
@@ -356,8 +343,7 @@ impl DiscussionReads {
     }
 
     /// Kotlin defaults `after_comment` to null and `limit` to `DETAIL_LIMIT`; callers pass both.
-    // hazard 11: Kotlin throws `RootUnavailable` and `DiscussionReadFailed` out of this method; contained as on
-    // `page_discussions`, through DiscussionReadProjection.kt:103.
+    // Root loss and read failures reach the same HTTP and MCP handlers as page_discussions.
     pub fn detail(
         &self,
         root: &RootName,
@@ -372,7 +358,6 @@ impl DiscussionReads {
         detail_result(root, || self.detail_body(root, id, after_comment, limit))
     }
 
-    /// Kotlin's try body at DiscussionReads.kt:201-203.
     fn detail_body(
         &self,
         root: &RootName,
@@ -394,8 +379,7 @@ impl DiscussionReads {
         }
         match self.rows.row(root, id) {
             Ok(row) => row,
-            // hazard 11: Kotlin's catch-all (:224-226): a persistence failure and a decode failure both mark the root
-            // unsynced with their text, and detail reads the files.
+            // Persistence and decode failures mark the root unsynced with their text, then detail reads the files.
             Err(failure) => {
                 in_scope(self.sync.enter(root, &failure.to_string()));
                 None
@@ -411,8 +395,7 @@ impl DiscussionReads {
         limit: usize,
         indexed: Option<&DiscussionRow>,
     ) -> Result<DetailPage, ReadFailure> {
-        // hazard 11: Kotlin throws `DiscussionReadFailed` here (:242, :252) and in `readPresentWindow` (:290); detail's
-        // catch (:206-207) rethrows it to the caller, so each is an `Err` that `detail` returns as it is.
+        // Listing and read_present_window failures propagate unchanged through detail to its caller.
         for _ in 0..2 {
             match self.store.list_entries(root, id)? {
                 EntryListing::Absent => return Ok(DetailPage::Absent),
@@ -470,9 +453,8 @@ impl DiscussionReads {
             .iter()
             .filter(|it| after.is_none_or(|after| it.id.as_uuid() > after.as_uuid()))
             .collect();
-        // hazard 1: `take` counts list elements, not text units.
         let window: Vec<Comment> = names.iter().take(limit).map(|&it| it.clone()).collect();
-        // hazard 3: Kotlin's `setOf(Marker) + window` keeps insertion order; the store only tests membership.
+        // Keep insertion order as on the JVM server; the store only tests membership.
         let mut selected = IndexSet::from([EntryName::Marker]);
         selected.extend(window.iter().cloned().map(EntryName::Comment));
         let (raw, streamed_latest) = if indexed.is_some_and(|row| row.state == "ok") {
@@ -503,7 +485,7 @@ impl DiscussionReads {
             .get(limit)
             .and(window.last())
             .map(|last| last.id.clone());
-        // hazard 2: `maxOrNull` over epoch milliseconds compares `Long`s, which `max` on `i64` does too.
+        // Compare epoch milliseconds as signed 64-bit integers, as the JVM server does.
         let selected_latest = match &raw {
             DiscussionRead::Ok { files } => files
                 .comments
@@ -520,7 +502,7 @@ impl DiscussionReads {
         .into_iter()
         .flatten()
         .max();
-        // The present-discussion check (:371) is reached from here (:300); detail's catch turns it into
+        // An invalid present-discussion state reaches detail's error handler, which turns it into
         // `DiscussionReadFailed`.
         let fresh = file_summary(id, &raw, before.comment_count, latest)?;
         let projected = if matches!(raw, DiscussionRead::Unreadable(_)) {
@@ -546,7 +528,6 @@ impl DiscussionReads {
         listing: &Present,
         window: &[Comment],
     ) -> Result<(Option<DiscussionRead>, Option<i64>), ReadFailure> {
-        // hazard 3: Kotlin's `setOf(EntryName.Marker)` and `setOf(name)` hold one element, so order cannot matter.
         let marker_only = IndexSet::from([EntryName::Marker]);
         let mut marker_read = self.store.read_known_entry(root, id, &EntryName::Marker)?;
         let Some(marker_entries) =
@@ -554,11 +535,11 @@ impl DiscussionReads {
         else {
             return Ok((None, None));
         };
-        // hazard 3: Kotlin's `toSet` is only tested for membership.
+        // Only membership matters for this set.
         let chosen: HashSet<&Comment> = window.iter().collect();
         let retain = |it: &Comment| chosen.contains(it);
         let mut latest: Option<i64> = None;
-        // hazard 2: `maxOrNull` over epoch milliseconds compares `Long`s, which `max` on `i64` does too.
+        // Compare epoch milliseconds as signed 64-bit integers, as the JVM server does.
         let mut on_comment = |stored: &Stored<CommentRecord>| {
             latest = latest.into_iter().chain(comment_times(&stored.value)).max();
         };
@@ -589,8 +570,7 @@ impl DiscussionReads {
         after: Option<&DiscussionId>,
         limit: usize,
     ) -> Result<PagedDiscussionSummaries, ReadFailure> {
-        // hazard 2: Kotlin's `PriorityQueue(limit + 1, compareByDescending { it.id.value })` keeps the largest id text
-        // at its head; `ById` orders by that text in UTF-16 order, and `BinaryHeap`, a max-heap, keeps the same head.
+        // Keep the largest id text at the heap head in UTF-16 order, matching the JVM server's bounded queue.
         let mut selected: BinaryHeap<ById<DiscussionSummary>> =
             BinaryHeap::with_capacity(limit + 1);
         let mut survivors = 0_usize;
@@ -628,7 +608,7 @@ impl DiscussionReads {
             }
             Ok(())
         })?;
-        // hazard 2: Kotlin's `sortedBy { it.id.value }`; `into_sorted_vec` sorts ascending in the same order.
+        // Return ids in ascending UTF-16 text order, as the JVM server does.
         let candidates: Vec<DiscussionSummary> = selected
             .into_sorted_vec()
             .into_iter()
@@ -675,22 +655,20 @@ impl DiscussionReads {
         })
     }
 
-    /// Kotlin's narrowed read inside the page visit (DiscussionReads.kt:385-402).
+    /// Reads only the marker while visiting a page's discussions.
     fn marker_update(
         &self,
         root: &RootName,
         id: &DiscussionId,
     ) -> Result<Option<RowUpdate>, ReadFailure> {
-        // hazard 3: Kotlin's `setOf(EntryName.Marker)` holds one element, so order cannot matter.
         let only = IndexSet::from([EntryName::Marker]);
-        // hazard 11: Kotlin's try (:386-395): `RootUnavailable` is rethrown, and any other store failure becomes
-        // `DiscussionReadFailed` with its text, which stops the visit (:539-542 rethrows it).
+        // RootUnavailable propagates unchanged; other store failures become DiscussionReadFailed with their text
+        // and stop the visit.
         let mut marker = self
             .store
             .read(root, id, Some(&only))
             .map_err(|failure| rethrow_lifted(root, failure.into()))?;
-        // hazard 11: Kotlin throws `DiscussionReadFailed` out of the visitor for a failed or symlinked marker
-        // (:397-398); `visit` (:541-542) rethrows it, so `page_discussions` returns it.
+        // A failed or symlinked marker stops the visitor with DiscussionReadFailed; page_discussions returns it.
         match &marker {
             EntriesRead::Failed { cause } => {
                 Err(DiscussionReadFailed::new(root.clone(), cause.clone()).into())
@@ -712,9 +690,9 @@ impl DiscussionReads {
         limit: usize,
         accepts: &mut dyn FnMut(&DiscussionSummary) -> Result<bool, ServiceError>,
     ) -> Result<PagedDiscussionSummaries, ServiceError> {
-        // hazard 14: Kotlin `Int` arithmetic; `limit` is at most ROOT_LIMIT, so `4 * limit + 1` cannot overflow.
+        // The limit is at most ROOT_LIMIT, so 4 * limit + 1 cannot overflow.
         let cap = 4 * limit + 1;
-        // hazard 2: Kotlin's `PriorityQueue(cap, compareByDescending { it.value })`, as in `page_files`.
+        // Keep the largest id text at the heap head, as in page_files.
         let mut selected: BinaryHeap<ById<DiscussionId>> = BinaryHeap::with_capacity(cap);
         let mut count = 0_usize;
         self.visit(root, &mut |id, _| {
@@ -734,7 +712,7 @@ impl DiscussionReads {
             }
             Ok(())
         })?;
-        // hazard 2: Kotlin's `sortedBy { it.value }`; `into_sorted_vec` sorts ascending in the same order.
+        // Return ids in ascending UTF-16 text order, as the JVM server does.
         let ids: Vec<DiscussionId> = selected
             .into_sorted_vec()
             .into_iter()
@@ -796,7 +774,7 @@ impl DiscussionReads {
         let mut output = Vec::with_capacity(limit);
         let mut cursor = after.cloned();
         let mut inspected = 0_usize;
-        // hazard 14: Kotlin `Int` arithmetic; `limit` is at most ROOT_LIMIT, so nothing here can overflow.
+        // The limit is at most ROOT_LIMIT, so these calculations cannot overflow.
         let budget = 4 * limit;
         while inspected < budget && output.len() < limit {
             let batch_limit = (limit - output.len()).min(budget - inspected);
@@ -853,9 +831,8 @@ impl DiscussionReads {
     ) -> Option<T> {
         match query() {
             Ok(value) => Some(value),
-            // hazard 11: Kotlin's catch-all (:512-514): a persistence failure and a decode failure both mark the root
-            // unsynced with their text, and the files answer. Its rethrows of `RootUnavailable`, `DiscussionReadFailed`
-            // and `AbsenceUnverified` (:503-508) have nothing to rethrow: no rows query can raise them.
+            // Persistence and decode failures mark the root unsynced with their text, then fall back to files. Rows
+            // queries cannot report RootUnavailable, DiscussionReadFailed or AbsenceUnverified.
             Err(failure) => {
                 in_scope(self.sync.enter(root, &failure.to_string()));
                 None
@@ -863,7 +840,7 @@ impl DiscussionReads {
         }
     }
 
-    // hazard 11: Kotlin rethrows `RootUnavailable` (:527-528) out of the lists; contained as on `page_discussions`.
+    // RootUnavailable propagates to the same HTTP and MCP handlers as page_discussions.
     fn full_summary(
         &self,
         root: &RootName,
@@ -881,9 +858,8 @@ impl DiscussionReads {
         match summary {
             Ok(summary) => Ok(summary),
             Err(RootStoreError::Unavailable(unavailable)) => Err(unavailable),
-            // hazard 11: Kotlin's catch-all (:532-533): a store `Io` or `Other` failure becomes a failed summary with
-            // its text. Kotlin's fallback text "discussion read failed" is for a failure without a message; a Rust
-            // error always has one.
+            // Store I/O and other failures produce a failed summary with their text. Every Rust error has a message,
+            // so the JVM server's fallback "discussion read failed" is unnecessary here.
             Err(failure) => Ok(Some(failed_summary(id, failure.to_string()))),
         }
     }
@@ -905,13 +881,12 @@ impl DiscussionReads {
                     ControlFlow::Break(())
                 }
             });
-        // hazard 11: Kotlin's catch (:539-547): `RootUnavailable` and `DiscussionReadFailed`, from the visitor or the
-        // store, are rethrown, and any other failure becomes `DiscussionReadFailed` with its text.
+        // Preserve RootUnavailable and DiscussionReadFailed from the visitor or store; wrap other failures as
+        // DiscussionReadFailed with their text.
         if let Some(failure) = kept {
             return Err(rethrow_lifted(root, failure));
         }
-        // hazard 11: Kotlin throws `DiscussionReadFailed` for a symlinked or failed walk (:553-554), outside every try
-        // in the lists; contained as on `page_discussions`.
+        // A symlinked or failed walk becomes DiscussionReadFailed and reaches the page_discussions error handlers.
         match visited.map_err(|failure| rethrow_lifted(root, failure.into()))? {
             CollectionVisit::Visited { .. } | CollectionVisit::Absent => Ok(()),
             CollectionVisit::Symlinked => {
@@ -927,7 +902,7 @@ impl DiscussionReads {
         self.availability.current().is_available(root)
     }
 
-    // hazard 11: Kotlin throws `RootUnavailable` outside every try; contained as on `page_discussions`.
+    // RootUnavailable reaches the same HTTP and MCP handlers as page_discussions.
     fn require_available(&self, root: &RootName) -> Result<(), RootUnavailable> {
         match self.availability.current().unavailable().get(root) {
             None => Ok(()),
@@ -960,11 +935,10 @@ fn rethrow_lifted(root: &RootName, failure: ReadFailure) -> ReadFailure {
 }
 
 /// A sync-state answer for a root that must be in the scope.
-// hazard 11: Kotlin's refusal is an IllegalArgumentException from `DiscussionSyncState`, raised first by the `current`
-// call at :89, :158, :183 and :198, outside every try. GuardedDiscussionFacade and the routes do not catch it, so it
-// reaches the StatusPages catch-all 500 (KtorServer.kt:605), and MCP's `catchingDiscussionErrors` answers it
-// `internal`, as each edge answers a panic. It marks a bug, so this panics with the same message. The later
-// `isUnsynced` and `enter` calls cannot refuse: the scope never changes and `current` already passed for the same root.
+// An out-of-scope root is a programming error. The initial current call checks it before any read; the
+// guarded facade and routes let the panic reach the HTTP catch-all 500 or MCP internal response. Keep the
+// refusal message. Later is_unsynced and enter calls cannot refuse: the scope is fixed and current already
+// accepted the same root.
 fn in_scope<T>(answer: Result<T, DiscussionSyncStateError>) -> T {
     answer.unwrap_or_else(|refused| panic!("{refused}"))
 }
@@ -1029,9 +1003,8 @@ fn metadata_unreadable(
     })))
 }
 
-/// Kotlin's `hasSelected`, returning the entries: those of `read` when it is present and holds exactly the `selected`
-/// names, the marker only when `marker_present`. Returning them replaces Kotlin's later `as EntriesRead.Present` casts.
-// hazard 3: Kotlin compares two sets with `==`, which ignores order; `HashSet` equality does too.
+/// Returns entries only when read is present and holds exactly the selected names, with the marker present
+/// only when requested. Returning entries avoids a later cast; name-set equality ignores order.
 fn selected_entries<'a>(
     read: &'a mut EntriesRead,
     selected: &IndexSet<EntryName>,
@@ -1057,7 +1030,7 @@ fn file_summary(
     match read {
         DiscussionRead::Ok { files } => {
             let marker = files.marker.value.fields();
-            // hazard 2: `maxOrNull` over epoch milliseconds compares `Long`s, which `max` on `i64` does too.
+            // Compare epoch milliseconds as signed 64-bit integers, as the JVM server does.
             let updated = [
                 Some(epoch_millis(marker.created)),
                 marker
@@ -1109,8 +1082,7 @@ fn file_summary(
             unreadable.page_id,
             count,
         )),
-        // hazard 11: the Kotlin `IllegalStateException` (:371). It sits inside detail's try, which answers it as
-        // `DiscussionReadFailed` (a 503), so it is an `Err`, not a panic.
+        // Invalid read state is contained by detail as DiscussionReadFailed (HTTP 503), so return an error.
         DiscussionRead::Absent | DiscussionRead::Failed { .. } => Err(ReadFailure::State(
             "detail summary requires a present discussion",
         )),
@@ -1187,9 +1159,7 @@ fn summary(row: &DiscussionRow) -> DiscussionSummary {
     }
 }
 
-/// Kotlin's `RowUpdate.toDiscussionRow`.
-// hazard 11: Kotlin throws `DiscussionReadFailed` (:585-586) inside the page visitor; `visit` (:541-542) rethrows it,
-// so `page_discussions` returns it.
+// A row conversion failure stops the page visitor with DiscussionReadFailed; page_discussions returns it.
 fn to_discussion_row(
     update: RowUpdate,
     root: &RootName,
@@ -1307,9 +1277,8 @@ impl<T> Ord for ById<T> {
     }
 }
 
-// Every Kotlin test of `DiscussionReads` needs the real adapters (`LocalDiscussionStore`, `JdbcDiscussionRows`) or
-// `DiscussionWorld` (`ledger/domain/service.md`, "Round 6 U2 DiscussionReads"). The tests below are Rust-only, over
-// fakes of the two ports; one that names a Kotlin test makes that test's assertions over the fakes.
+// These tests use fakes of the store and rows ports. The JVM tests use real LocalDiscussionStore and
+// JdbcDiscussionRows adapters or DiscussionWorld; a test named after one repeats its assertions over fakes.
 #[cfg(test)]
 mod tests {
     use std::error::Error;
@@ -1949,7 +1918,7 @@ mod tests {
             .root_discussions(&root(), after, limit, &mut every)
     }
 
-    // --- facts and claim: the synced try (DiscussionReads.kt:91-104) and the files try (:107-147) ---
+    // Facts and claims from indexed rows and fallback files.
 
     #[test]
     fn a_synced_claim_answers_from_the_row_and_its_comment_entry() {
@@ -2107,7 +2076,7 @@ mod tests {
         assert_eq!(world.rows.reads.load(Count::SeqCst), 0);
     }
 
-    // The wildcard at DiscussionReads.kt:140-146 answers `Unknown` for the lifted `Unavailable` and for a store error.
+    // Both root unavailability and other store failures leave the claim unknown.
     #[test]
     fn a_files_claim_answers_unknown_for_a_lost_root_and_a_store_error() {
         let failures: [fn() -> RootStoreError; 3] = [
@@ -2204,7 +2173,7 @@ mod tests {
         );
     }
 
-    // --- page lists: the synced try (:161-171), the page visit and its marker read (:383-417, :386-395) ---
+    // Page lists from indexed rows and marker reads during visits.
 
     #[test]
     fn a_synced_page_list_answers_from_the_rows_without_the_files() {
@@ -2353,7 +2322,7 @@ mod tests {
         assert_eq!(all.len(), 250);
     }
 
-    // hazard 2: the bounded queues keep the smallest ids by their text, whatever order the walk finds them in.
+    // Bounded queues keep the smallest ids by text regardless of walk order.
     #[test]
     fn the_file_lists_keep_the_smallest_ids_in_text_order_whatever_the_visit_order() {
         let order = [7, 4, 1, 6, 5, 3, 2];
@@ -2414,9 +2383,8 @@ mod tests {
         assert_eq!(world.store.full_reads.load(Count::SeqCst), 0);
     }
 
-    // DiscussionUnsyncedTest: a symlinked marker is rejected during a page listing (the symlink row). The try at
-    // DiscussionReads.kt:386-395 rethrows `RootUnavailable` and turns another store failure into
-    // `DiscussionReadFailed`.
+    // A symlinked marker is rejected during page listing. RootUnavailable propagates unchanged; other store
+    // failures become DiscussionReadFailed.
     #[test]
     fn a_marker_read_error_inside_a_page_visit_is_a_read_failure_or_a_lost_root() {
         type Answer = fn() -> Result<EntriesRead, RootStoreError>;
@@ -2511,9 +2479,8 @@ mod tests {
         );
     }
 
-    // DiscussionUnsyncedTest: a degraded root listing shows a failed id as failed. The full read's catch-all
-    // (DiscussionReads.kt:532-533) makes a store error a failed summary too; its `RootUnavailable` arm (:527-528)
-    // rethrows.
+    // A degraded root listing shows a failed id as failed. Other store errors also produce failed summaries;
+    // RootUnavailable propagates unchanged.
     #[test]
     fn a_failed_full_read_is_a_failed_summary_and_a_lost_root_fails_the_list() {
         type Answer = fn() -> Result<EntriesRead, RootStoreError>;
@@ -2581,8 +2548,7 @@ mod tests {
         )));
     }
 
-    // DiscussionUnsyncedTest: a failed or partial visit is never served (the failed answer). The catch at
-    // DiscussionReads.kt:539-547 and the result check at :549-555.
+    // A failed or partial visit is never served.
     #[test]
     fn a_failed_symlinked_or_lost_visit_is_never_served() {
         type Answer = fn() -> Result<CollectionVisit, RootStoreError>;
@@ -2624,7 +2590,7 @@ mod tests {
         }
     }
 
-    // Kotlin's catch at :545-547 wraps a visitor exception other than the two lifted ones.
+    // Wrap visitor failures other than root loss and discussion read failures.
     #[test]
     fn a_visitor_failure_stops_the_walk_and_wins_over_the_store_answer() {
         let store = FakeStore {
@@ -2645,7 +2611,7 @@ mod tests {
         assert_eq!(world.store.visited.load(Count::SeqCst), 1);
     }
 
-    // --- root lists: the rows queries (:471-515) ---
+    // Root lists from indexed rows.
 
     // DiscussionReadsTest: a rows query failure still enters file fallback.
     #[test]
@@ -2752,7 +2718,7 @@ mod tests {
         assert_eq!(world.store.full_reads.load(Count::SeqCst), 1);
     }
 
-    // --- detail: its try (:200-213) and the row read inside it (:219-227) ---
+    // Detail reads and indexed-row fallback.
 
     // DiscussionUnsyncedTest: a failed detail read throws.
     #[test]
@@ -2777,7 +2743,7 @@ mod tests {
         assert_eq!(failed.reason, "disk failed");
     }
 
-    // DiscussionUnsyncedTest: a root lost mid read propagates; and the catch-all (:211-212) for a store error.
+    // Root loss during a read propagates; other store errors are wrapped as read failures.
     #[test]
     fn a_lost_root_in_detail_propagates_and_a_store_error_is_a_read_failure_with_its_text() {
         type Answer = fn() -> RootStoreError;
@@ -3112,7 +3078,7 @@ mod tests {
         assert_eq!(failed.root, root());
     }
 
-    // --- the split enum and its conversions (D3 rule 4) ---
+    // Failure variants and conversions.
 
     #[test]
     fn a_store_failure_lifts_unavailable_and_keeps_io_and_other_as_store() {

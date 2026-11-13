@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/LoginService.kt`.
+//! Credential verification and session creation.
 
 use std::sync::Arc;
 
@@ -59,8 +59,8 @@ impl LoginService {
     /// success mints a fresh session ([`SessionService::create_in`]) inside ONE transaction that re-reads the user
     /// first, so a disable racing the verify window cannot leave a surviving session. The `password` buffer is the
     /// caller's to zero.
-    // hazard 11: Kotlin lets a repository exception escape. AuthRoutes.kt:74-78 only zeroes the password in a
-    // `finally`; KtorServer.kt:605-614 contains it as a 500 `internal_error`.
+    // Repository failures propagate to the HTTP layer's 500 internal_error response. The route still zeroes
+    // the password buffer when login fails.
     pub fn login(&self, username: &str, password: &[u16]) -> Result<LoginOutcome, StoreError> {
         let user = match self.users.find_by_username(username)? {
             Some(user) if !user.disabled => user,
@@ -76,8 +76,8 @@ impl LoginService {
         if !self.password_hasher.verify(password, &user.password_hash) {
             return Ok(LoginOutcome::InvalidCredentials);
         }
-        // hazard 12: Kotlin's `users` and `sessions` join this transaction through the driver's ThreadLocal connection;
-        // here only `uow`'s repositories join; a held repository called inside does not.
+        // Only uow repositories join this transaction; held repositories do not. The JVM server instead joins
+        // repositories through the driver's thread-local connection.
         self.transactions.in_transaction(|uow| {
             // Re-read inside the transaction: a disable that commits before this read aborts the login (no session
             // minted); one that commits after the insert is covered by its revoke-all. A user vanished mid-login is
@@ -139,7 +139,7 @@ mod tests {
         setup_service_fixture, units,
     };
 
-    // LoginServiceTest.kt
+    // Credential verification.
 
     const DUMMY: &str = "$argon2id$v=19$m=65536,t=3,p=1$ZHVtbXk$ZHVtbXloYXNo";
     const REAL: &str = "$argon2id$real";
@@ -344,7 +344,7 @@ mod tests {
         Ok(())
     }
 
-    // LoginRaceDisableTest.kt
+    // Concurrent login and account changes.
 
     /// Wraps the fake argon2 hasher; the first `verify` call parks on `entered` and `release` (the open verify window).
     struct BlockingVerifyHasher {

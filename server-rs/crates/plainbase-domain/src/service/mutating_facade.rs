@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/MutatingFacade.kt`.
+//! Guarded page, asset and index mutations.
 
 use std::sync::Arc;
 
@@ -18,7 +18,7 @@ use crate::root::RootName;
 /// always EDIT on the page id, `create` always CREATE on "page", `write_asset` EDIT on the asset path, `rescan` and
 /// `reindex` MANAGE on "admin"). The route never passes an action.
 ///
-/// The impl (`frameworks/ktor/GuardedMutatingFacade.kt`) holds the raw `WritePipeline`, `ContentStore` and
+/// The guarded implementation holds the raw `WritePipeline`, `ContentStore` and
 /// `IndexBuilder`, and `PolicyService`, as PRIVATE deps, and owns the `AccessDenied` to 401/403 mapping. No route can
 /// reach the raw mutators.
 ///
@@ -34,9 +34,8 @@ pub trait MutatingFacade: Send + Sync {
     /// # Errors
     /// `Denied` from `checkEdit`. `AmbiguousPageId`, `RootUnavailable` and `AbsenceUnverified` from the root and absence
     /// gates. `Internal` for a pipeline or proposal failure.
-    // hazard 11: Kotlin throws these out of GuardedMutatingFacade.save. The REST route (PageWriteRoutes.kt:110) runs
-    // inside `guarded` (RouteSupport.kt:372-456), which maps `Denied` to 401/403, `AmbiguousPageId` to 409, and the rest
-    // to their edge answers. Anything else reaches the catch-all 500 (KtorServer.kt:593-614).
+    // The HTTP guard maps Denied to 401/403 and AmbiguousPageId to 409, with root and absence errors using their
+    // dedicated responses. Other failures reach the catch-all 500.
     fn save(&self, principal: &Principal, request: SaveRequest)
     -> Result<SaveResult, ServiceError>;
 
@@ -49,9 +48,7 @@ pub trait MutatingFacade: Send + Sync {
     /// # Errors
     /// `Denied` from `checkCreate`, `RootUnavailable` from the availability gate, `Internal` for a pipeline or proposal
     /// failure.
-    // hazard 11: Kotlin throws these out of GuardedMutatingFacade.create. The route (PageCreateRoutes.kt:189) runs
-    // inside `guarded` (RouteSupport.kt:372-456), which maps `Denied` to 401/403 and `RootUnavailable` to 503. Anything
-    // else reaches the catch-all 500 (KtorServer.kt:593-614).
+    // The HTTP guard maps Denied to 401/403 and RootUnavailable to 503; other failures reach the catch-all 500.
     fn create(
         &self,
         principal: &Principal,
@@ -77,9 +74,8 @@ pub trait MutatingFacade: Send + Sync {
     /// # Errors
     /// `Denied` from `checkEdit`. `AmbiguousPageId`, `RootUnavailable` and `AbsenceUnverified` from the gates and the
     /// on-disk recheck. `Internal` for a write or rebuild failure that is not contained as an outcome.
-    // hazard 11: Kotlin throws these out of GuardedMutatingFacade.writeAsset. The route (PageWriteRoutes.kt:172) runs
-    // inside `guarded` (RouteSupport.kt:372-456), which answers as for `save`. The rebuild's own failure is contained
-    // one level down as `WrittenButUnindexed` (GuardedMutatingFacade.kt:561-567).
+    // The HTTP guard maps errors as for save. Rebuild failures after the asset write are contained inside the
+    // facade as WrittenButUnindexed.
     fn write_asset(
         &self,
         principal: &Principal,
@@ -94,8 +90,7 @@ pub trait MutatingFacade: Send + Sync {
     ///
     /// # Errors
     /// `Denied` from `checkManage`, and whatever the rebuild fails with.
-    // hazard 11: Kotlin throws these out of GuardedMutatingFacade.rescan. The admin route (AdminRoute.kt:31) runs inside
-    // `guarded` (RouteSupport.kt:372-456).
+    // The admin route's HTTP guard maps these failures to their response envelopes.
     fn rescan(&self, principal: &Principal) -> Result<Arc<PageIndex>, ServiceError>;
 
     /// MANAGE: `PolicyService.checkManage` (fails with `AccessDenied` on deny), then the single-flighted
@@ -105,8 +100,8 @@ pub trait MutatingFacade: Send + Sync {
     ///
     /// # Errors
     /// `Denied` from `checkManage`, and whatever `rebuild_search_index` fails with.
-    // hazard 11: Kotlin throws these out of GuardedMutatingFacade.reindex. The admin route (AdminRoute.kt:41) runs inside
-    // `guarded` (RouteSupport.kt:372-456). The single-flight flag is released in a finally (GuardedMutatingFacade.kt:629-633).
+    // The admin route's HTTP guard maps these failures. The implementation releases the single-flight flag
+    // even when rebuilding fails.
     fn reindex(&self, principal: &Principal) -> Result<ReindexResult, ServiceError>;
 }
 

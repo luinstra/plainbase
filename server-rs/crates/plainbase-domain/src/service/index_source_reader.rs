@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/IndexSourceReader.kt`.
+//! Root content reads for indexing.
 
 use std::error::Error;
 use std::sync::Arc;
@@ -38,7 +38,7 @@ impl std::fmt::Debug for IndexSourceReader {
     }
 }
 
-/// The scan body's failures, split the way the catch at IndexSourceReader.kt:51-63 tells them apart.
+/// Scan failures separated by whether they indicate root loss or must propagate unchanged.
 enum ScanFailure {
     /// `RootUnavailable`: the store classified itself on the way out, or a page read answered `RootDown`.
     Unavailable(RootUnavailable),
@@ -46,7 +46,7 @@ enum ScanFailure {
     Io(std::io::Error),
     /// A history command failure: a root-loss candidate.
     Command(HistoryCommandException),
-    /// Everything else, which Kotlin rethrows (:62).
+    /// Other failures propagate unchanged.
     Rest(RootStoreError),
 }
 
@@ -106,8 +106,7 @@ impl IndexSourceReader {
             );
             return Ok(None);
         }
-        // A failing probe is outside the scan's catch in Kotlin (:40), so it fails this pass; so are the exit probe
-        // (:46) and the one in `classify_scan_failure` (:72).
+        // Entry, exit and failure-classification probe errors fail this pass rather than becoming skipped scans.
         if self.root_loss.mark_if_gone(root_name, store)? {
             return Ok(skip_and_carry(
                 root_name,
@@ -115,9 +114,8 @@ impl IndexSourceReader {
                 None,
             ));
         }
-        // hazard 11: Kotlin's `runCatching` (:43) catches everything `scan` throws. Here the body returns the split
-        // below, and a panic is not caught: Kotlin's `else` arm rethrows every unexpected failure (:62), so nothing a
-        // panic stands for was ever contained here. No Kotlin check sits in the body, so none becomes an `Err`.
+        // Classify returned scan failures below. Unexpected panics propagate, as unexpected exceptions do on the
+        // JVM server; this body has no validation checks requiring conversion to errors.
         match self.scan(root, store, history) {
             Ok(scan) => {
                 if self.root_loss.mark_if_gone(root_name, store)? {
@@ -141,10 +139,8 @@ impl IndexSourceReader {
             }
             Err(ScanFailure::Io(failure)) => self.classify_scan_failure(root, store, &failure),
             Err(ScanFailure::Command(failure)) => self.classify_scan_failure(root, store, &failure),
-            // hazard 11: Kotlin rethrows (:62). IndexBuilder.kt:186 does not catch it, so the pass fails before
-            // anything is recorded or published; RebuildScheduler.kt:84-89 logs a watcher rebuild's failure,
-            // WritePipeline.kt:234-269 (create) and GuardedMutatingFacade.kt:561-567 (asset) contain a write's as
-            // WrittenButUnindexed, and the admin rescan (GuardedMutatingFacade.kt:621) lets it out to the edge.
+            // Fail before recording or publishing. The rebuild scheduler logs watcher failures; create and asset-write
+            // callers contain post-write failures as WrittenButUnindexed, while admin rescan lets them reach the edge.
             Err(ScanFailure::Rest(failure)) => Err(failure),
         }
     }
@@ -177,7 +173,7 @@ impl IndexSourceReader {
         let scan = store.scan()?;
 
         let mut page_reads_complete = true;
-        // hazard 3: insertion-ordered, as the Kotlin `mutableSetOf()` (a LinkedHashSet).
+        // Preserve insertion order, as the JVM server does.
         let mut unread = IndexSet::new();
         let mut pages: Vec<(String, &ContentFile)> = scan
             .files
@@ -185,7 +181,7 @@ impl IndexSourceReader {
             .filter(|file| file.path.name().ends_with(".md"))
             .map(|file| (file.path.value(), file))
             .collect();
-        // hazard 2: Kotlin `sortedBy { it.path.value }` is a stable sort by `String.compareTo`, UTF-16 code units.
+        // Sort stably by UTF-16 path units, as the JVM server does.
         pages.sort_by(|(a, _), (b, _)| kt::cmp_utf16(a, b));
         let mut drafts = Vec::with_capacity(pages.len());
         for (value, file) in pages {
@@ -197,8 +193,7 @@ impl IndexSourceReader {
             };
             let bytes = match self.absence.read(store, &target)? {
                 ContentRead::Bytes(bytes) => bytes,
-                // hazard 11: Kotlin throws RootUnavailable (:115) into its own scan catch, whose arm (:53-59) marks the
-                // root and skips it.
+                // The scan error handler marks the root unavailable and skips it.
                 ContentRead::RootDown => {
                     return Err(ScanFailure::Unavailable(RootUnavailable {
                         root: root_name.clone(),
@@ -231,7 +226,7 @@ impl IndexSourceReader {
                 frontmatter,
             });
         }
-        // hazard 3: insertion-ordered, as the Kotlin `toSet()` (a LinkedHashSet).
+        // Preserve insertion order, as the JVM server does.
         let assets: IndexSet<TreePath> = scan
             .files
             .iter()
@@ -631,7 +626,7 @@ mod tests {
             .map(|down| down.cause)
     }
 
-    // Not in the Kotlin suite. IndexSourceReader.kt:35-38: a root already marked is skipped before any probe.
+    // An already-marked root is skipped before probing.
     #[test]
     fn read_skips_a_root_already_marked_unavailable_without_probing_it() {
         let (reader, availability) = reader();
@@ -643,7 +638,7 @@ mod tests {
         assert!(history.calls.lock().unwrap().is_empty());
     }
 
-    // Not in the Kotlin suite. IndexSourceReader.kt:40-41: a root gone at the entry probe is marked and skipped unread.
+    // A root gone at the entry probe is marked and skipped unread.
     #[test]
     fn read_marks_and_skips_a_root_gone_at_the_entry_probe() {
         let (reader, availability) = reader();
@@ -659,8 +654,8 @@ mod tests {
         assert!(history.calls.lock().unwrap().is_empty());
     }
 
-    // Not in the Kotlin suite. IndexSourceReader.kt:101-157: Markdown pages in UTF-16 path order, other files as assets
-    // in scan order, one batched history read, scan issues then URL issues, and the walk's completeness carried.
+    // Markdown pages follow UTF-16 path order; assets follow scan order. Read history once in a batch, retain
+    // scan issues before URL issues and carry the walk's completeness.
     #[test]
     fn read_materializes_pages_in_utf16_path_order_with_assets_commits_and_buffered_issues() {
         let (reader, availability) = reader();
@@ -723,8 +718,8 @@ mod tests {
         assert!(availability.current().unavailable().is_empty());
     }
 
-    // Not in the Kotlin suite. IndexSourceReader.kt:116-131: a page the walk listed but the read could not produce is
-    // left out; a bound one is buffered as unread, and both clear `page_reads_complete`.
+    // A listed page without readable bytes is omitted; a bound one is buffered as unread. Both cases clear
+    // page_reads_complete.
     #[test]
     fn read_buffers_an_unread_bound_page_and_drops_a_confirmed_absent_one() {
         let id_map = Arc::new(MemIdMap::default());
@@ -759,8 +754,8 @@ mod tests {
         assert_eq!(*history.calls.lock().unwrap(), vec![vec![path("kept.md")]]);
     }
 
-    // Not in the Kotlin suite. IndexSourceReader.kt:53-59: a store that classified itself marks the root and reason it
-    // NAMED, not the scanned root with VANISHED, and the root is skipped.
+    // A store-classified failure marks the root and reason named by the store, rather than the scanned root
+    // with Vanished, and skips the root.
     #[test]
     fn read_marks_the_root_and_reason_a_classified_scan_failure_names() {
         let (reader, availability) = reader();
@@ -785,8 +780,7 @@ mod tests {
         assert_eq!(store.calls(), 1);
     }
 
-    // Not in the Kotlin suite. IndexSourceReader.kt:115: a `RootDown` page read on a live probe marks the root VANISHED
-    // and skips it, with no further probe and no history read.
+    // A RootDown page read on a live probe marks the root Vanished and skips it without another probe or history read.
     #[test]
     fn read_marks_and_skips_a_root_whose_page_read_is_root_down() {
         let (reader, availability) = reader();
@@ -806,7 +800,7 @@ mod tests {
         assert!(history.calls.lock().unwrap().is_empty());
     }
 
-    // Not in the Kotlin suite. IndexSourceReader.kt:46-47: a root gone at the exit probe discards its finished scan.
+    // A root gone at the exit probe discards its finished scan.
     #[test]
     fn read_discards_a_finished_scan_when_the_exit_probe_finds_the_root_gone() {
         let (reader, availability) = reader();
@@ -821,8 +815,8 @@ mod tests {
         assert_eq!(history.calls.lock().unwrap().len(), 1);
     }
 
-    // Not in the Kotlin suite. IndexSourceReader.kt:60 and :69-76: a store IO failure is re-probed; a gone root is
-    // marked, a live one is only skipped, so the next pass retries it. Either way the pass goes on.
+    // Re-probe store I/O failures: mark a gone root, but only skip a live root so the next pass retries it.
+    // Either way, continue the pass.
     #[test]
     fn read_reprobes_a_store_io_failure_and_marks_only_a_gone_root() {
         for (exit_probe, marked) in [(false, Some(UnavailableCause::Vanished)), (true, None)] {
@@ -846,9 +840,8 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. IndexSourceReader.kt:60-61: a history command failure AND a history IO failure are both
-    // re-probed. Kotlin's `is IOException` arm matches by type, whatever threw; its git adapter raises no IOException
-    // from `lastCommits` (GitExecutor.kt:360-365 turns a failed start into exit -1, a command failure).
+    // Re-probe both history command and I/O failures, regardless of which operation raised them. The JVM git
+    // adapter turns a failed process start into exit -1, a command failure, rather than an I/O failure.
     #[test]
     fn read_reprobes_a_history_command_or_io_failure_and_marks_only_a_gone_root() {
         let failures = || {
@@ -871,9 +864,8 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. IndexSourceReader.kt:62: any other failure propagates unchanged and marks nothing: a
-    // store `Other`, an id map failure under the page read, and a history `Other` (as `Other`, keeping the history
-    // error as its source).
+    // Other failures propagate without marking: store Other, id-map errors during page reads and history Other.
+    // History errors retain the original error as their source.
     #[test]
     fn read_returns_every_other_failure_without_probing_again_or_marking() {
         let (reader, availability) = reader();
@@ -911,8 +903,7 @@ mod tests {
         assert!(availability.current().unavailable().is_empty());
     }
 
-    // Not in the Kotlin suite. IndexSourceReader.kt:40, :46 and :72 sit outside the scan's catch: a failing probe at
-    // each fails the read with the probe's own failure and marks nothing.
+    // Entry, exit and failure-classification probe errors fail the read with the probe's error and mark nothing.
     #[test]
     fn read_returns_a_failing_probe_at_the_entry_the_exit_and_the_reprobe() {
         let probe_failure = || Err(RootStoreError::Other("epoch revoke failed".into()));

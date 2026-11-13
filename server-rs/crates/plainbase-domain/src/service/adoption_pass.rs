@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/AdoptionPass.kt`.
+//! Page identity resolution, recording and optional id materialization.
 
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -21,12 +21,12 @@ use crate::service::{
     RootLossClassifier, RootStoreError, RootUnavailable, Source, require_distinct_ids,
 };
 
-/// The adoption pass (§5.2, chunk 4b): scan the content trees, resolve every page's identity through the 4a
-/// precedence/duplicate logic ([`PageIdentityService`]), persist the resulting id_map bindings and issues, and, in
-/// [`Mode::Materialize`] only, write `id:` lines into accepted pages through the surgical patcher and the
+/// Scans the content trees, resolves every page's identity through the precedence and duplicate logic
+/// ([`PageIdentityService`]), persists the resulting id_map bindings and issues, and, in
+/// [`Mode::Materialize`] only, writes `id:` lines into accepted pages through the surgical patcher and the
 /// ContentStore's atomic write.
 ///
-/// **TWO PHASES, and the split is the whole design (D19).** [`plan`](Self::plan) resolves the WHOLE corpus - every
+/// **Two phases protect identity and atomicity.** [`plan`](Self::plan) resolves the WHOLE corpus - every
 /// configured root - and writes NOTHING: no file, no row. [`apply`](Self::apply) then materializes exactly that plan.
 /// Both of the bugs the split closes were faces of one sequential per-root loop:
 ///  - **Identity.** The split's ORIGINAL motivation was a cross-root rank contest, which per-root identity
@@ -47,20 +47,20 @@ use crate::service::{
 ///
 /// The plan is also what the DRY RUN prints. [`Mode::Preview`] renders the very same [`Plan`] object - down
 /// to the patched BYTES - that a [`Mode::Materialize`] run would put on disk, so a preview that disagrees
-/// with the write it previews is not merely unlikely, it is unconstructible.
+/// with the write it previews cannot be constructed.
 ///
-/// **Rooted keys, per-root identity (D16, ADR-0012):** adopt covers every configured root or refuses to
-/// run at all (the caller's precondition), so its scanned set IS the registry and the D16 middle arm -
-/// configured-but-unscanned, hence non-supersedable - is structurally empty. What remains is the rule's
-/// other two arms: a scanned root's binding is live iff its path is on disk, and a DETACHED root's
-/// binding (a root absent from the registry) is not an owner for any OTHER root's resolution. It is not
+/// **Rooted keys, per-root identity (ADR-0012):** adopt covers every configured root or refuses to
+/// run at all (the caller's precondition), so its scanned set IS the registry. A configured but
+/// unscanned root, whose bindings could not be superseded, cannot occur here. A scanned root's binding
+/// is live iff its path is on disk. A detached root's binding (a root absent from the registry) is not
+/// an owner for any OTHER root's resolution. It is not
 /// swept either: the bind is root-scoped, so the detached row SURVIVES untouched and its `/p/{root}/{id}`
 /// keeps its meaning if that root is ever re-added. Every contest adopt settles is within ONE root.
 ///
 /// **Read-only first index (frozen policy):** [`Mode::Record`] performs ZERO ContentStore writes:
 /// unidentified pages get id_map rows only. [`Mode::Preview`] writes nothing at all, file or row: it
 /// reports exactly what a MATERIALIZE run would do, including every would-refuse page with its
-/// rule-naming reason, the §A3 asymmetric-freeze measurement input.
+/// rule-naming reason so refusal behavior can be measured.
 ///
 /// **Materialization (frozen order):** patcher output is written via the ContentStore's atomic
 /// compare-and-swap, THEN the binding is marked materialized: an interruption between the two
@@ -93,7 +93,7 @@ use crate::service::{
 /// (adopt deletes nothing and is idempotent). So: if a root disappears mid-run, adopt aborts; restore
 /// the root and re-run.
 ///
-/// **Write durability (debate item 9):** every ContentStore write is announced through the
+/// **Write durability:** every ContentStore write is announced through the
 /// `log_intent` callback (path + id) BEFORE it is performed, so an interrupted run leaves a log from
 /// which the completed/pending split is reconstructable; idempotence (a second MATERIALIZE run
 /// performs zero writes) makes re-running safe. On NFS/SMB the underlying atomic rename falls back
@@ -103,15 +103,13 @@ use crate::service::{
 /// disk aborts the run as a classified [`RootUnavailable`] the CLI can report, while a genuine fault (a
 /// corrupt file, a bug) still propagates as itself instead of being laundered into "the disk is gone".
 ///
-/// Git-mode single batched commit for `adopt --write-ids` is Phase 3 (no Git layer exists yet): a
-/// deferred hook, not a dropped requirement.
+/// Git-mode single batched commit for `adopt --write-ids` is deferred until a Git layer exists.
 ///
-/// Pure domain orchestration over ports; roots are resolved in registry (D7) rank order and, within each
+/// Pure domain orchestration over ports; roots are resolved in registry rank order and, within each
 /// root, frontmatter-carrying pages before the rest and then by path, so duplicate resolution and the
 /// intent log are deterministic.
 pub struct AdoptionPass {
-    // Sorted by the shared D7 rank, never trusted from the caller: the plan must be DETERMINISTIC, and the same corpus
-    // must produce the same report and the same patched bytes on every run.
+    // Sort by registry rank rather than caller order so the same corpus produces the same report and patched bytes.
     sources: Vec<AdoptionPassSource>,
     id_map: Arc<dyn IdMapRepository>,
     identity: Arc<PageIdentityService>,
@@ -120,14 +118,12 @@ pub struct AdoptionPass {
     citations: CitationFactory,
     registered_roots: HashSet<RootName>,
     policies: IndexMap<RootName, Arc<ContentPathPolicy>>,
-    // hazard 3: Kotlin's `associate` (AdoptionPass.kt:145) builds a LinkedHashMap that is only looked up
-    // (`getValue`, :389), so a HashMap loses nothing Kotlin could observe.
+    // Only lookups use this map, so iteration order is irrelevant.
     store_of: HashMap<RootName, Arc<dyn ContentStore>>,
     /// The roots this pass can see. Adopt covers every configured root or refuses, so this IS the registry.
-    // hazard 3: Kotlin's `mutableSetOf()` (:148) is only probed, here and by the visibility rule and the gate, which take
-    // a HashSet.
+    // Only membership is tested here and by the visibility rule and gate.
     scanned_roots: HashSet<RootName>,
-    /// The ONE 404-vs-503 rule (C1), over the SAME durable index this pass binds into. Never re-derived here.
+    /// The ONE 404-vs-503 rule, over the SAME durable index this pass binds into. Never re-derived here.
     absence: AbsenceClassifier,
 }
 
@@ -165,7 +161,7 @@ pub struct AdoptionPassPorts {
     // so the value adopt compares against must be bit-for-bit the one the write pipeline and the citations use, never
     // a second definition that could drift from it.
     pub citations: CitationFactory,
-    // hazard 3: Kotlin's `Set` is only probed, and handed to the visibility rule and the gate as a set.
+    // The visibility rule and gate only test membership.
     pub registered_roots: HashSet<RootName>,
     pub policies: IndexMap<RootName, Arc<ContentPathPolicy>>,
 }
@@ -177,9 +173,8 @@ impl std::fmt::Debug for AdoptionPassPorts {
 }
 
 /// Why [`AdoptionPass::new`] refused its sources. The messages are the Kotlin `require` messages.
-// hazard 11: Kotlin's `init` throws IllegalArgumentException (AdoptionPass.kt:131, :137). AdoptCommand.kt:191 builds the
-// pass outside any catch, so it would escape `run` to the process's uncaught handler; it cannot fire there, because the
-// sources are the registry's own roots, each named once and ranked.
+// Source validation errors would escape the CLI to its uncaught handler. The CLI supplies the registry's own
+// roots, each named once and ranked, so these refusals cannot occur there.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AdoptionSourceError {
     /// The duplicated names, in first-occurrence order, joined by ", ".
@@ -192,10 +187,9 @@ pub enum AdoptionSourceError {
 /// Why a [`AdoptionPass::plan`], [`AdoptionPass::apply`] or [`AdoptionPass::run`] stopped. Each condition the CLI
 /// answers differently is its own variant, and an `Io` stays apart from every other store failure, because the
 /// root-loss boundary re-probes only an IO failure.
-// hazard 11: Kotlin throws each of these. AdoptCommand.kt:255-283 catches by type: `RootUnavailable` (:259) prints the
-// "became unavailable mid-run" abort, `PlanStale` (:260) and `AdoptWriteFailed` (:261-275) the stale-page abort, the
-// intent callback's own `CommandEventPublicationFailed` (:276-280) the unpublished-intent error, each with exit 1; every
-// other failure is rethrown (:281) and escapes `run` to the process's uncaught handler (Application.kt:117).
+// The CLI reports RootUnavailable as "became unavailable mid-run", PlanStale and AdoptWriteFailed as stale-page
+// aborts, and the intent callback's CommandEventPublicationFailed as an unpublished-intent error, all with exit 1.
+// Other failures propagate to the process's uncaught handler.
 #[derive(Debug, thiserror::Error)]
 pub enum AdoptionPassError {
     #[error("PREVIEW's contract is zero writes; it is rendered from the plan, never applied")]
@@ -242,8 +236,8 @@ impl From<RootStoreError> for AdoptionPassError {
     }
 }
 
-/// The scan runs under `guarding` with this enum as both the call's failure and the answer (AdoptionPass.kt:405), so
-/// it says which of its failures the boundary re-probes: an IO failure, as Kotlin's `catch (e: IOException)` does.
+/// The scan uses this enum for both the guarded call's failure and its result, so the root-loss boundary can
+/// re-probe I/O failures while preserving all other failures.
 impl RootLossCandidate for AdoptionPassError {
     fn is_root_loss_candidate(&self) -> bool {
         matches!(self, Self::Io(_))
@@ -268,8 +262,7 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// The Kotlin constant name, which the pass's log lines print.
-    // hazard 13: Kotlin interpolates the enum (AdoptionPass.kt:324, :371), whose `toString` is its generated `name`.
+    /// The JVM server's enum constant name, preserved in the pass's log lines.
     pub const fn name(self) -> &'static str {
         match self {
             Mode::Record => "RECORD",
@@ -355,10 +348,10 @@ pub struct Plan {
     pub mode: Mode,
     /// Every page, in rank-then-frontmatter-then-path order (the bind order [`AdoptionPass::apply`] must keep).
     pub pages: Vec<PageReport>,
-    // hazard 3: Kotlin's HashMap (AdoptionPass.kt:283), unordered on both sides and only looked up.
+    // Only lookups use this map, so iteration order is irrelevant.
     patched: HashMap<RootedPath, PlannedWrite>,
     /// The authority the plan was RESOLVED under, carried so [`AdoptionPass::apply`] binds under exactly the same
-    /// rule (C0). Re-deriving it here would let the two drift, and the drift would be silent: the resolve would refuse
+    /// rule. Re-deriving it here would let the two drift, and the drift would be silent: the resolve would refuse
     /// to take an id and the bind would take it anyway.
     pub supersession: Supersession,
 }
@@ -428,9 +421,7 @@ impl AdoptionPass {
         root_rank: &dyn Fn(&RootName) -> i32,
         ports: AdoptionPassPorts,
     ) -> Result<AdoptionPass, AdoptionSourceError> {
-        // hazard 3: Kotlin compares `names.size` with `names.toSet().size` (AdoptionPass.kt:131) and lists the
-        // duplicates from `groupingBy { it }.eachCount()`, a LinkedHashMap in first-occurrence order; the IndexMap
-        // counts in the same order.
+        // List duplicate source names once each in first-occurrence order, as the JVM server does.
         let mut counts: IndexMap<&RootName, usize> = IndexMap::new();
         for source in &sources {
             *counts.entry(&source.root).or_default() += 1;
@@ -441,19 +432,15 @@ impl AdoptionPass {
                 .filter(|(_, count)| **count > 1)
                 .map(|(name, _)| name.to_string())
                 .collect();
-            // hazard 11: Kotlin's `require` throws (:131); see AdoptionSourceError.
             return Err(AdoptionSourceError::DuplicateRoots(duplicated.join(", ")));
         }
         // A root the rank source does not know comes back -1, which would otherwise silently sort it FIRST - i.e.
         // silently seat an unknown root as the top-rank winner (the `IndexBuilder` guard).
         if let Some(unknown) = sources.iter().find(|source| root_rank(&source.root) < 0) {
-            // hazard 11: Kotlin's `require` throws (:137); see AdoptionSourceError.
             return Err(AdoptionSourceError::UnknownRoot(unknown.root.clone()));
         }
         let mut sources = sources;
-        // Sorted by the shared D7 rank, never trusted from the caller: the plan must be DETERMINISTIC, and the same
-        // corpus must produce the same report and the same patched bytes on every run.
-        // hazard 2: Kotlin's `sortedBy` (:143) is a stable sort on the `Int` rank; so is `sort_by_key`.
+        // Sort stably by registry rank rather than caller order so reports and patched bytes are deterministic.
         sources.sort_by_key(|source| root_rank(&source.root));
         let store_of = sources
             .iter()
@@ -514,8 +501,8 @@ impl AdoptionPass {
     /// rule is weaker than the one enforced: a root must be scanned FULLY before any of ITS OWN pages resolve
     /// (`owner_of` is root-scoped, so other roots cannot matter). Scanning everything up front is simply the
     /// cheapest way to guarantee that. Break it and, for an owner whose binding is MATERIALIZED, the unwitnessed
-    /// owner sits under a root that IS scanned, the visibility gate falls through to `materialized`,
-    /// it stops counting as an owner, and a claimant resolved first takes its id - inverting §5.2. The damage is
+    /// owner sits under a scanned root and the visibility gate falls through to materialized. It stops counting
+    /// as an owner, and a claimant resolved first takes its id instead of the bound path keeping it. The damage is
     /// the BINDING: `/p/{root}/{id}` moves to the claimant, the beaten owner is minted a fresh id, and the
     /// `DuplicateId` is recorded the wrong way round. Its FILE survives, and not by luck - a materialized owner's
     /// `id:` is already in the file, so the patcher answers `AlreadyPresent` and the page plans as MAPPED. An
@@ -546,7 +533,7 @@ impl AdoptionPass {
         // gate below, an id-less newcomer at a VACATED path can otherwise resolve first, claim the id off the
         // stale binding at its own path, and leave the page whose file still carries that id reassigned. The
         // primary key keeps roots in rank order; the sort is stable, so path order survives inside each tier.
-        // hazard 3: Kotlin's `associate` (:274) is only looked up.
+        // Only lookups use this map, so iteration order is irrelevant.
         let root_order: HashMap<&RootName, usize> = self
             .sources
             .iter()
@@ -560,10 +547,10 @@ impl AdoptionPass {
                 observed[&draft.page].is_none(),
             )
         });
-        // hazard 3: Kotlin's HashMaps (:282, :283), only looked up (and counted, for `patched`).
+        // These maps are only looked up, and patched is counted; iteration order is irrelevant.
         let mut claimed: HashMap<RootedPageId, RootedPath> = HashMap::new();
         let mut patched: HashMap<RootedPath, PlannedWrite> = HashMap::new();
-        // The SAME supersession rule `IndexBuilder` resolves and binds under (C0) - one object, so the two passes
+        // The SAME supersession rule `IndexBuilder` resolves and binds under - one object, so the two passes
         // cannot drift into disagreeing about whose id is whose. This pass mints no proofs either.
         let eligible_policies = self.policies.clone();
         let supersession = Supersession::new(
@@ -578,14 +565,13 @@ impl AdoptionPass {
         // Consuming each draft releases its input bytes as soon as its planned output is ready.
         for draft in drafts {
             let root = &draft.page.root;
-            // hazard 7: not a regex match; `find` is the id map lookup (:297).
             let mapped_id = self.id_map.find(&draft.page)?.map(|binding| binding.id);
             let assignment = self.identity.resolve(
                 &draft.page,
                 observed_raw[&draft.page].as_deref(),
                 mapped_id,
-                // Duplicate-detection seam, ROOT-SCOPED to this draft's own root (per-root identity, C5): within-run
-                // claims first, then id_map bindings classified by the shared D16 rule, then the TOMBSTONES - a
+                // Duplicate-detection seam, ROOT-SCOPED to this draft's own root (per-root identity): within-run
+                // claims first, then id_map bindings classified by the shared ownership rule, then the TOMBSTONES - a
                 // retired id is reserved forever WITHIN its root. A cross-root duplicate is legal, so `owner_of` never
                 // returns an owner in another root.
                 |id| {
@@ -658,12 +644,8 @@ impl AdoptionPass {
         if plan.mode == Mode::Preview {
             return Err(AdoptionPassError::PreviewPlan);
         }
-        // One id, one page - checked before the first bind, never after the last (see [`require_distinct_ids`]).
-        // PREVIEW renders the same plan and writes nothing, so the check belongs on the arm that makes it durable.
-        // hazard 3: Kotlin's `associate` (:348) is a LinkedHashMap in plan order, and the refusal lists its groups in that
-        // order; the IndexMap keeps it.
-        // hazard 11: `require_distinct_ids` returns the Kotlin `check` failure as `DuplicateIds`; AdoptCommand.kt:281
-        // rethrows it.
+        // Check one id per page before the first bind. Preview writes nothing, so enforce this when making it durable.
+        // Keep plan order in the duplicate groups listed by the refusal. DuplicateIds propagates through the CLI.
         require_distinct_ids(
             &plan
                 .pages
@@ -678,8 +660,7 @@ impl AdoptionPass {
                 .collect(),
         )?;
         for source in &self.sources {
-            // hazard 11: Kotlin throws RootUnavailable (:350), and a failing probe from inside `markIfGone`; AdoptCommand.kt:259
-            // prints the first as the mid-run abort and dispatches the second by its own type (here by `From<RootStoreError>`).
+            // The CLI reports RootUnavailable as a mid-run abort; probe failures are dispatched by their own type.
             if self.root_loss.mark_if_gone(&source.root, &*source.store)? {
                 return Err(RootUnavailable {
                     root: source.root.clone(),
@@ -699,9 +680,8 @@ impl AdoptionPass {
                 .id_map
                 .bind(&target, page.id, id_in_file, &plan.supersession)?;
             if let BindOutcome::Refused { held_by, .. } = outcome {
-                // hazard 11: Kotlin's `check` (:357) throws IllegalStateException inside the try body of the CLI's
-                // catch (AdoptCommand.kt:243-284), so it is an `Err` with the same message; :281 rethrows it.
-                // hazard 13: Kotlin prints `heldBy`, a data class, with its generated `toString`.
+                // A conflicting binding returns an error with the JVM server's message; the CLI lets it propagate.
+                // Format heldBy as the JVM server's data-class display text.
                 return Err(AdoptionPassError::BindRefused(format!(
                     "adoption resolved {} for {} in '{}', and the bind REFUSED it (RootedPath(root={}, path={}) still \
                      holds it). The resolver and the bind gate disagree about who owns that id; adopt aborts rather \
@@ -714,9 +694,8 @@ impl AdoptionPass {
                 )));
             }
             if let Some(planned) = plan.write_for(&target) {
-                // Intent BEFORE write (durability policy), write, THEN mark materialized.
-                // hazard 11: a throwing Kotlin callback escapes here (:364); AdoptCommand.kt:276-280 contains its own
-                // `CommandEventPublicationFailed`.
+                // Log intent before writing, then mark materialized. The callback's failure propagates to the CLI, which
+                // handles CommandEventPublicationFailed.
                 log_intent(&target, page.id).map_err(AdoptionPassError::IntentFailed)?;
                 self.materialize(&target, planned)?;
                 self.id_map.mark_materialized(&target)?;
@@ -767,8 +746,7 @@ impl AdoptionPass {
                     &|bytes: &[u8]| self.citations.content_hash(bytes),
                 )
             })?;
-        // hazard 11: Kotlin throws PlanStale (:395, :396) and AdoptWriteFailed (:397); AdoptCommand.kt:260 and
-        // :261-275 print each as the stale-page abort.
+        // The CLI reports PlanStale and AdoptWriteFailed as stale-page aborts.
         match result {
             CasResult::Written { .. } => Ok(()),
             CasResult::Deleted => Err(AdoptionPassError::PlanStale(PlanStale {
@@ -806,8 +784,7 @@ impl AdoptionPass {
                         .filter(|path| path.name().ends_with(".md"))
                         .map(|path| (path.value(), path))
                         .collect();
-                    // hazard 2: Kotlin's `sortedBy { it.value }` (:409) is a stable sort by `String.compareTo`, UTF-16 code
-                    // units.
+                    // Sort stably by UTF-16 path units, as the JVM server does.
                     pages.sort_by(|(a, _), (b, _)| kt::cmp_utf16(a, b));
                     let mut drafts = Vec::with_capacity(pages.len());
                     for (_, path) in pages {
@@ -817,7 +794,7 @@ impl AdoptionPass {
                         // bypassing the classifier, leaving the root unmarked, and handing the CLI a stack trace where it
                         // had an actionable "restore the path and re-run" to print.
                         //
-                        // **Adopt ABORTS on an unverified absence (C1), where the indexer merely carries on.** It is the
+                        // **Adopt ABORTS on an unverified absence, where the indexer merely carries on.** It is the
                         // asymmetry between reading and WRITING: this pass materializes ids into the operator's own files
                         // and binds permalinks off a resolve that ran over every root at once, so a page it could not read
                         // - whose row the index still holds - means the corpus it is resolving against is not the corpus.
@@ -828,8 +805,7 @@ impl AdoptionPass {
                         };
                         let bytes = match self.absence.read(&*source.store, &target)? {
                             ContentRead::Bytes(bytes) => bytes,
-                            // hazard 11: Kotlin throws RootUnavailable (:425) inside `guarding`, whose rethrow arm passes it
-                            // out unprobed and unmarked (RootLossClassifier.kt:63-64); AdoptCommand.kt:259 prints it.
+                            // An already-classified RootUnavailable passes through without a probe or mark; the CLI reports it.
                             ContentRead::RootDown => {
                                 return Err(RootUnavailable {
                                     root: source.root.clone(),
@@ -837,8 +813,7 @@ impl AdoptionPass {
                                 }
                                 .into());
                             }
-                            // hazard 11: Kotlin throws AbsenceUnverified (:426); `guarding` does not catch it, and
-                            // AdoptCommand.kt:281 rethrows it.
+                            // AbsenceUnverified passes through the root-loss boundary and CLI unchanged.
                             ContentRead::AbsenceUnknown => {
                                 return Err(AdoptionPassError::AbsenceUnverified(
                                     AbsenceUnverified::at(&target),
@@ -1555,8 +1530,7 @@ mod tests {
 
     // ---- Rust-only: the constructor ----
 
-    // Not in the Kotlin suite. AdoptionPass.kt:131-138: each duplicated name is listed once, in first-occurrence order,
-    // and a source the rank does not know is refused rather than sorted first.
+    // Each duplicated name is listed once in first-occurrence order; an unranked source is refused.
     #[test]
     fn the_constructor_lists_each_duplicate_once_in_first_occurrence_order_and_refuses_an_unranked_root()
      {
@@ -1597,9 +1571,9 @@ mod tests {
 
     // ---- Rust-only: the plan ----
 
-    // Not in the Kotlin suite. AdoptionPass.kt:143 (roots by rank, whatever order the caller passes), :409 (pages by
-    // UTF-16 path order, assets never read) and :275-276 (frontmatter-carrying pages first within each root). U+FF41
-    // sorts before U+10400 by UTF-8 bytes and after it by UTF-16 units.
+    // Roots follow registry rank regardless of caller order; pages follow UTF-16 path order, with frontmatter
+    // carriers first within each root. Assets are never read. U+FF41 sorts before U+10400 by UTF-8 bytes and
+    // after it by UTF-16 units.
     #[test]
     fn record_binds_in_rank_then_frontmatter_then_utf16_path_order_and_writes_no_file() {
         let world = World::new(&[docs(), notes()]);
@@ -1677,9 +1651,8 @@ mod tests {
         assert_eq!(Mode::Preview.name(), "PREVIEW");
     }
 
-    // Not in the Kotlin suite. AdoptionPass.kt:241-242 and :442-470: PREVIEW resolves and patches in memory and binds,
-    // marks, records, probes and writes nothing; its planned bytes are the patcher's own output over the bytes the plan
-    // read, and its base hash is taken from those same bytes.
+    // Preview resolves and patches in memory without binding, marking, recording, probing or writing. Its patched
+    // bytes and base hash derive from the same read bytes.
     #[test]
     fn preview_persists_nothing_and_plans_the_patchers_exact_bytes() {
         let world = World::new(&[docs()]);
@@ -1758,8 +1731,8 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite (AdoptionPassTest's duplicate-id case runs over the demo-docs fixture tree). AdoptionPass.kt
-    // :302-319 and :462-463: two pages in one root carry one frontmatter id; the first in path order keeps it, the copy
+    // The JVM duplicate-id test uses the demo-docs fixture tree; this test uses fakes.
+    // Two pages in one root carry one frontmatter id; the first in path order keeps it, the copy
     // is minted fresh with the duplicate recorded, and because its file still carries the other page's `id:` the patcher
     // answers AlreadyPresent: it plans as MAPPED and is never written.
     #[test]
@@ -1805,8 +1778,8 @@ mod tests {
         assert!(store.writes().is_empty());
     }
 
-    // Not in the Kotlin suite (AdoptionPassTest's moved-page case runs over the demo-docs fixture tree). AdoptionPass.kt
-    // :275-277 and :302-317: the page carrying X resolves first although its path sorts after the vacated one, and the
+    // The JVM moved-page test uses the demo-docs fixture tree; this test uses fakes.
+    // The page carrying X resolves first although its path sorts after the vacated one, and the
     // stale MATERIALIZED binding at the vacated path, whose file now carries no id, is not an owner, so the carrier keeps
     // X; the id-less newcomer at the vacated path, whose own row names X, loses it and is minted. Path order alone
     // would invert both.
@@ -1855,9 +1828,8 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. AdoptionPass.kt:316: a tombstone reserves its id within its own root, so a page there
-    // carrying it is minted fresh with the duplicate naming the tombstone's last path; the same id in another root is
-    // legal and keeps it.
+    // A tombstone reserves its id within its own root. A page carrying it there gets a fresh id and a duplicate
+    // issue naming the tombstone's last path; a page in another root may keep the same id.
     #[test]
     fn a_tombstoned_id_is_reserved_within_its_own_root_only() {
         let world = World::with(&[docs(), notes()], |id_map| IdMap {
@@ -1902,10 +1874,9 @@ mod tests {
         assert!(elsewhere.issues.is_empty());
     }
 
-    // Not in the Kotlin suite (AdoptionPassTest's cross-root cases run over two real trees and the SQLDelight id map).
-    // AdoptionPass.kt:302-317: `owner_of` is root-scoped, so the same id in two roots is no contest in either rank
-    // order: a frontmatter claim in one root and the other root's frontmatter or id_map-only claim both keep it, and
-    // no issue is raised.
+    // The JVM cross-root tests use two real trees and the SQLDelight id map; this test uses fakes. owner_of is
+    // root-scoped, so a frontmatter claim in one root and a frontmatter or id_map-only claim in another both keep
+    // the id without an issue, regardless of rank order.
     #[test]
     fn a_cross_root_duplicate_is_no_contest_in_either_rank_order() {
         for (ranks, id_map_only) in [
@@ -1966,9 +1937,8 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. AdoptionPass.kt:423-430 under RootLossClassifier.kt:63-64: a page read answering RootDown
-    // aborts as RootUnavailable without a probe or a mark; a listed page without bytes that the index never bound is
-    // skipped, minting and binding nothing.
+    // RootDown aborts as RootUnavailable without a probe or mark. A listed page without bytes or an existing
+    // binding is skipped without minting or binding an id.
     #[test]
     fn a_downed_page_read_aborts_unprobed_and_a_never_indexed_vanished_page_is_skipped() {
         let world = World::new(&[docs()]);
@@ -2004,10 +1974,9 @@ mod tests {
         assert_eq!(world.events(), ["probe:docs", "bind:docs:kept.md:false"]);
     }
 
-    // Not in the Kotlin suite. AdoptionPass.kt:405-433 under RootLossClassifier.kt:65-73: an IO failure from the walk or
-    // from a page read is re-probed (gone: RootUnavailable, marked; live: the IO failure, unmarked); a failing re-probe
-    // replaces the failure with its own; a store's other failure and an id map failure under the classified read are
-    // `Other`, returned without a probe.
+    // Walk and page-read I/O failures are re-probed: a gone root becomes RootUnavailable and is marked; a live
+    // root keeps the I/O failure and stays unmarked. A failing probe replaces the original error. Other store
+    // errors and id-map errors under the classified read return as Other without a probe.
     #[test]
     fn a_scan_io_failure_is_reprobed_and_every_other_scan_failure_is_returned_unprobed() {
         for live in [false, true] {
@@ -2083,9 +2052,9 @@ mod tests {
 
     // ---- Rust-only: the apply ----
 
-    // Not in the Kotlin suite. AdoptionPass.kt:344-372: the re-probe of every root, then per page the bind, then for a
-    // patched page the intent, the CAS of the planned bytes over the planned base hash, and the mark, then the page's
-    // issues. A refused page is bound unmaterialized and its issue recorded, and nothing else is written.
+    // Probe every root, then bind each page; for patched pages, log intent, CAS the planned bytes against the
+    // planned base hash, then mark materialized. Record issues last. A refused page is bound unmaterialized and
+    // its issue recorded without a file write.
     #[test]
     fn materialize_announces_each_write_then_writes_the_planned_bytes_then_marks_the_binding() {
         let world = World::new(&[docs()]);
@@ -2163,8 +2132,8 @@ mod tests {
         assert!(world.events().is_empty());
     }
 
-    // Not in the Kotlin suite. AdoptionPass.kt:349-351: apply re-probes every root before the first bind; a root gone
-    // since the plan aborts the run with nothing bound (and is marked), and a failing probe aborts with its own failure.
+    // Apply probes every root before binding. A root lost since planning aborts and is marked with nothing bound;
+    // a probe failure aborts with its own error.
     #[test]
     fn a_root_gone_or_unprobeable_at_apply_aborts_before_the_first_bind() {
         let world = World::new(&[docs(), notes()]);
@@ -2204,8 +2173,8 @@ mod tests {
         assert_eq!(world.marked(&docs()), None);
     }
 
-    // Not in the Kotlin suite (AdoptionPassTest's refusal case runs over the demo-docs fixture tree). AdoptionPass.kt
-    // :357-361: a refused bind aborts with the Kotlin `check` text, naming the holder as its data-class `toString` does,
+    // The JVM bind-refusal test uses the demo-docs fixture tree; this test uses fakes.
+    // A refused bind aborts with the JVM server's message, naming the holder with its data-class display text,
     // before anything for that page is announced or written.
     #[test]
     fn a_refused_bind_aborts_with_the_check_text_before_the_page_is_written() {
@@ -2239,9 +2208,8 @@ mod tests {
         assert!(store.writes().is_empty());
     }
 
-    // Not in the Kotlin suite (AdoptCommandTest's "a failed intent publication prevents the following page write"
-    // drives the CLI). AdoptionPass.kt:362-366: the intent callback's failure ends the run after that page's bind and
-    // before its write.
+    // The JVM CLI test covers failed intent publication. Here a callback failure ends the run after binding the
+    // page and before writing it.
     #[test]
     fn a_failed_intent_ends_the_run_after_the_bind_and_before_the_write() {
         let world = World::new(&[docs()]);
@@ -2268,8 +2236,7 @@ mod tests {
         assert!(store.writes().is_empty());
     }
 
-    // Not in the Kotlin suite. AdoptionPass.kt:393-398 and the two exception texts (:488-489, :502-505): every CAS arm
-    // but `Written` aborts after the intent and the write attempt and before the mark.
+    // Every CAS result except Written aborts after the intent and write attempt, before marking materialized.
     #[test]
     fn each_cas_arm_but_written_aborts_before_the_mark_with_the_kotlin_text() {
         let cases = [
@@ -2343,9 +2310,8 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite (AdoptionPassTest's mid-batch abort runs over the demo-docs fixture tree).
-    // AdoptionPass.kt:390-392 under RootLossClassifier.kt:65-73: an IO failure from the CAS is re-probed; a gone root
-    // becomes RootUnavailable and is marked, a live one keeps the IO failure and stays unmarked.
+    // The JVM mid-batch abort test uses the demo-docs tree; this test uses fakes. A CAS I/O failure is re-probed:
+    // a gone root becomes RootUnavailable and is marked; a live root keeps the I/O failure and stays unmarked.
     #[test]
     fn a_cas_io_failure_is_root_unavailable_only_when_the_reprobe_finds_the_root_gone() {
         for live in [false, true] {
@@ -2387,8 +2353,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. RootLossClassifier.kt:63-64: a CAS failure the store already classified, and any other
-    // non-IO store failure, pass through the boundary without a re-probe.
+    // An already-classified CAS failure and other non-I/O store failures pass through without a re-probe.
     #[test]
     fn a_classified_or_other_cas_failure_passes_through_without_a_reprobe() {
         let answers = [
@@ -2426,8 +2391,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. AdoptionPass.kt:297, :304, :316, :356, :366 and :368: each id map call's failure ends the
-    // pass as `Store`, at the first call that makes it.
+    // The first failing id-map call ends the pass as Store.
     #[test]
     fn each_id_map_failure_ends_the_pass_as_the_stores_failure() {
         let cases: [(&'static str, &[&str]); 6] = [
@@ -2482,7 +2446,7 @@ mod tests {
 
     // ---- Rust-only: the failure enum ----
 
-    // Not in the Kotlin suite. D3 rule 4: each `From` lifts its condition into that condition's own variant.
+    // Each conversion preserves the condition's distinct failure variant.
     #[test]
     fn each_from_lifts_its_condition_into_its_own_variant() {
         let watcher = RootUnavailable {
@@ -2520,7 +2484,7 @@ mod tests {
         ));
     }
 
-    // Not in the Kotlin suite. RootLossClassifier.kt:65: only an IO failure is re-probed.
+    // Only an I/O failure is re-probed.
     #[test]
     fn only_an_io_failure_is_a_root_loss_candidate() {
         let target = rooted(docs(), "a.md");

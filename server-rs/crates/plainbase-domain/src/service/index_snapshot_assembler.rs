@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/IndexSnapshotAssembler.kt`.
+//! Rendered index snapshot assembly from resolved source scans.
 
 use std::sync::Arc;
 
@@ -19,11 +19,9 @@ pub type RendererFactory =
     Arc<dyn for<'v> Fn(&'v dyn PageIndexView) -> Box<dyn MarkdownRenderer + 'v> + Send + Sync>;
 
 /// Why [`IndexSnapshotAssembler::assemble`] could not build a snapshot. Every variant marks a broken builder.
-// hazard 11: Kotlin throws both. `PageIndex`'s checks become `Err` for the reason its constructor gives, and the two
-// `getValue` misses (IndexSnapshotAssembler.kt:30, :67) for the same one: they run only on the full rebuild
-// (IndexBuilder.kt:242). RebuildScheduler.kt:84-89, WritePipeline.kt:234-269 (create) and
-// GuardedMutatingFacade.kt:561-567 (asset) contain the throw and keep serving; the admin rescan
-// (GuardedMutatingFacade.kt:621) lets it out to the edge.
+// Invalid PageIndex construction and missing resolved identity or URL assignment are rebuild errors. The
+// scheduler logs watcher rebuild failures; create and asset-write callers contain post-write failures and
+// keep serving. Admin rescan lets the error reach the HTTP layer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SnapshotAssemblyError {
     #[error(transparent)]
@@ -75,7 +73,7 @@ impl IndexSnapshotAssembler {
                             path: draft.file.path.clone(),
                         };
                         let identity = identities.get(&key).ok_or_else(|| {
-                            // hazard 13: Kotlin prints the data class `RootedPath` with its generated `toString`.
+                            // Preserve the JVM server's data-class display text for RootedPath.
                             SnapshotAssemblyError::MissingKey(format!(
                                 "RootedPath(root={}, path={})",
                                 key.root, key.path
@@ -390,9 +388,8 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. IndexSnapshotAssembler.kt:25-53: each root renders through its own URL-complete view,
-    // with a renderer that borrows the view, and the single render's output is what the page keeps; the title falls
-    // back from frontmatter to the first H1 to the file stem; the payload is the lossy decode of the read bytes.
+    // Render each root through its own URL-complete borrowed view and retain that render's output. Titles fall
+    // back from frontmatter to first H1 to file stem; payloads use lossy decoding of the read bytes.
     #[test]
     fn each_root_renders_from_its_own_url_complete_view_and_keeps_that_render() {
         let renders = Renders::default();
@@ -473,9 +470,8 @@ mod tests {
         assert_eq!(section.assets, IndexSet::from([path("img.png")]));
     }
 
-    // Not in the Kotlin suite. IndexSnapshotAssembler.kt:55-60: a root with no scanned section carries the previous
-    // snapshot's section, page instances and all; a scanned section wins even when its scan is incomplete and empty;
-    // a root in neither is left out; sections follow `roots`, not scan order. The factory still runs for an empty scan.
+    // Unscanned roots carry their previous section and page instances. A scanned section wins even if incomplete
+    // and empty, and still calls the renderer factory. Omit roots in neither; section order follows roots.
     #[test]
     fn a_skipped_root_carries_its_previous_section_and_a_scan_always_wins() {
         let renders = Renders::default();
@@ -522,8 +518,8 @@ mod tests {
         assert!(renders.lock().unwrap().is_empty());
     }
 
-    // Not in the Kotlin suite. IndexSnapshotAssembler.kt:30 and :67: a draft with no resolved identity, or no URL
-    // assignment, is the stdlib `getValue` failure, returned as `Err` with its message, before anything renders.
+    // Missing resolved identity or URL assignment returns an error with the JVM server's missing-key message
+    // before rendering anything.
     #[test]
     fn a_missing_identity_or_url_assignment_is_the_get_value_failure() {
         let renders = Renders::default();
@@ -557,7 +553,7 @@ mod tests {
         assert!(renders.lock().unwrap().is_empty());
     }
 
-    // Not in the Kotlin suite. IndexSnapshotAssembler.kt:36: a skeleton `PageIndex` refuses is returned as its `Err`.
+    // A rejected PageIndex skeleton returns its construction error.
     #[test]
     fn a_skeleton_the_page_index_refuses_is_returned_as_its_error() {
         let renders = Renders::default();

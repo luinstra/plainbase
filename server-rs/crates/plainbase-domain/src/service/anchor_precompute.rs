@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/AnchorPrecompute.kt`.
+//! Background precomputation of discussion-anchor matches.
 
 use std::error::Error;
 use std::panic::{self, AssertUnwindSafe};
@@ -76,11 +76,10 @@ impl std::fmt::Debug for AnchorPrecompute {
 
 /// Everything Kotlin guards with `synchronized(lock)`.
 struct State {
-    // hazard 3: Kotlin's `LinkedHashMap` (AnchorPrecompute.kt:48). `take_targeted_locked` takes the first eligible entry,
-    // so the order is observable; removals use `shift_remove` and `retain`, which keep it.
+    // Preserve insertion order: take_targeted_locked takes the first eligible entry. shift_remove and retain
+    // keep the remaining entries in order.
     targeted: IndexMap<RootedPageId, Arc<IndexedPage>>,
-    // hazard 3: Kotlin's `mutableMapOf` is a LinkedHashMap (:49), and `take_ready_retry_locked` takes the first ready
-    // entry; kept the same way.
+    // Preserve insertion order: take_ready_retry_locked takes the first ready entry.
     retries: IndexMap<RootedPageId, Retry>,
     full_pass: Option<FullPass>,
     full_pass_generation: u64,
@@ -121,7 +120,7 @@ struct Work {
     failures: i32,
 }
 
-/// What one precompute run can fail with, split as Kotlin's catch arms route it (AnchorPrecompute.kt:150-159).
+/// Failures of a precompute run, separated by whether to drop, defer or retry the work.
 #[derive(Debug, thiserror::Error)]
 enum PrecomputeFailure {
     /// `catch (RootUnavailable)`: the root is marked unavailable and its queued pages dropped.
@@ -204,7 +203,6 @@ impl AnchorPrecompute {
     }
 
     pub fn published(&self, snapshot: &Arc<PageIndex>, retired: &IndexSet<RootedPageId>) {
-        // hazard 12: Kotlin `synchronized(lock)` (AnchorPrecompute.kt:58); see `lock`.
         let mut state = self.lock();
         self.drop_unavailable_locked(&mut state);
         for key in retired {
@@ -220,7 +218,6 @@ impl AnchorPrecompute {
     }
 
     pub fn reindexed(&self, root: &RootName, page: &Arc<IndexedPage>) {
-        // hazard 12: Kotlin `synchronized(lock)` (AnchorPrecompute.kt:70).
         let mut state = self.lock();
         self.drop_unavailable_locked(&mut state);
         if state.closed || !self.accepts(root) {
@@ -257,22 +254,20 @@ impl AnchorPrecompute {
         self.arm_locked(&mut state, 0);
     }
 
-    // hazard 11: Kotlin's `close` throws whatever the alarm's `close` throws, after the state is cleared.
+    // Clear state before propagating any alarm-close failure.
     pub fn close(&self) -> Result<(), Box<dyn Error + Send + Sync>> {
         {
-            // hazard 12: Kotlin `synchronized(lock)` (AnchorPrecompute.kt:92).
             let mut state = self.lock();
             state.closed = true;
             state.targeted.clear();
             state.retries.clear();
             state.full_pass = None;
             state.wake_delay = None;
-            // hazard 14: Kotlin `Long` increment wraps.
+            // Preserve the JVM server's wrapping 64-bit generation counter.
             state.wake_token = state.wake_token.wrapping_add(1);
         }
-        // hazard 13: Kotlin's `(alarm as? AutoCloseable)?.close()` is a type test; `Alarm::close` defaults to doing
-        // nothing. It runs after the lock is released, as in Kotlin: an owned alarm thread's close waits for a running
-        // action, which may be waiting for the lock.
+        // Alarm::close defaults to a no-op. Release the lock first: closing an owned alarm thread waits for its
+        // running action, which may itself be waiting for this lock.
         self.ports.alarm.close()
     }
 
@@ -294,7 +289,7 @@ impl AnchorPrecompute {
         {
             return;
         }
-        // hazard 14: Kotlin `Long` increment wraps.
+        // Preserve the JVM server's wrapping 64-bit generation counter.
         state.wake_token = state.wake_token.wrapping_add(1);
         let token = state.wake_token;
         state.wake_delay = Some(safe_delay);
@@ -304,8 +299,8 @@ impl AnchorPrecompute {
                 this.run_next(token);
             }
         });
-        // hazard 11: Kotlin's `catch (Exception)` (:116) clears the wake slot and logs (:118), so a later signal can arm
-        // again. A panicking alarm takes the same arm (`schedule_on`), since a stuck `wake_delay` would stop every arm.
+        // Clear the wake slot and log scheduling failures, including alarm panics, so a later signal can arm again.
+        // A stuck wake_delay would prevent every later arm.
         if let Err(failure) = schedule_on(&*self.ports.alarm, safe_delay, action) {
             if state.wake_token == token {
                 state.wake_delay = None;
@@ -327,8 +322,7 @@ impl AnchorPrecompute {
 
     fn run_next(&self, token: i64) {
         let work = {
-            // hazard 12: Kotlin `synchronized(lock)` (AnchorPrecompute.kt:128). The guard is dropped before the page
-            // work: `reindexed` is called from inside it (:143) and locks again.
+            // Drop the guard before page work: reindexed may be called from that work and takes the lock again.
             let mut state = self.lock();
             if state.closed || token != state.wake_token {
                 return;
@@ -340,40 +334,33 @@ impl AnchorPrecompute {
             state.running = true;
             next
         };
-        // hazard 11: the try (AnchorPrecompute.kt:136-146) runs under `catch_unwind`, because `running` is a liveness
-        // flag: a panic stands for a Kotlin RuntimeException, which `catch (Exception)` (:158) retries.
+        // Catch panics as retryable failures, as the JVM server does for runtime exceptions. running must never
+        // remain set after work fails.
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| self.precompute(&work)))
             .unwrap_or_else(|payload| Err(PrecomputeFailure::Other(panic_message(payload))));
-        // hazard 11: Kotlin's `finally` (:160) also runs after a catch arm throws, so the arms run under `catch_unwind`;
-        // a panic from one (the sync state's callback) is resumed after the reset, as Kotlin's exception leaves after its
-        // `finally`.
+        // Reset running even if an error handler or sync callback panics, then resume that panic.
         let arms = panic::catch_unwind(AssertUnwindSafe(|| match outcome {
             Ok(()) => {}
-            // hazard 11: `catch (RootUnavailable)` (:150).
             Err(PrecomputeFailure::Unavailable(failure)) => {
                 self.ports
                     .availability
                     .mark_unavailable(&work.key.root, failure.reason);
-                // hazard 12: Kotlin `synchronized(lock)` (:152).
                 let mut state = self.lock();
                 state.targeted.retain(|key, _| key.root != work.key.root);
                 state.retries.retain(|key, _| key.root != work.key.root);
             }
-            // hazard 11: `catch (DiscussionPersistenceFailure)` (:156). Kotlin stores `failure.message`, which is always
-            // "discussion persistence failed", so its fallback text is unreachable; this stores the same `to_string()`.
+            // Store the failure's own display text, always "discussion persistence failed"; no fallback is needed.
             Err(PrecomputeFailure::Persistence(failure)) => {
                 // The run started for a scope root, so `enter` cannot refuse it.
                 if let Err(refused) = self.ports.sync.enter(&work.key.root, &failure.to_string()) {
                     panic!("{refused}");
                 }
             }
-            // hazard 11: `catch (Exception)` (:158).
             Err(failure @ (PrecomputeFailure::ReadFailed(_) | PrecomputeFailure::Other(_))) => {
                 self.retry(work, &failure);
             }
         }));
         {
-            // hazard 12: Kotlin `synchronized(lock)` in the `finally` (:161).
             let mut state = self.lock();
             state.running = false;
             // Rust threads cannot be interrupted, so re-arm unless the scheduler is closed.
@@ -384,7 +371,7 @@ impl AnchorPrecompute {
         }
     }
 
-    /// The try body of Kotlin's `runNext` (AnchorPrecompute.kt:137-146).
+    /// Computes work only while its root and page still qualify; a changed page is queued again.
     fn precompute(&self, work: &Work) -> Result<(), PrecomputeFailure> {
         let root = &work.key.root;
         if !self.can_precompute(root) {
@@ -627,7 +614,6 @@ impl AnchorPrecompute {
         bytes: &PageBytes,
     ) -> Result<(), PrecomputeFailure> {
         let assembled = self.ports.full_reads.with_narrowed(|| {
-            // hazard 3: Kotlin's `setOf(EntryName.Marker)` (AnchorPrecompute.kt:269); one element, so no order to keep.
             let only = IndexSet::from([EntryName::Marker]);
             self.ports
                 .discussions
@@ -638,8 +624,7 @@ impl AnchorPrecompute {
         })?;
         let marker = match assembled {
             DiscussionRead::Ok { files } => files.marker,
-            // hazard 11: Kotlin throws `DiscussionReadFailed` (AnchorPrecompute.kt:273), which `catch (Exception)` (:158)
-            // retries.
+            // The run retries DiscussionReadFailed.
             DiscussionRead::Failed { cause } => {
                 return Err(DiscussionReadFailed::new(root.clone(), cause).into());
             }
@@ -647,7 +632,7 @@ impl AnchorPrecompute {
                 if unreadable.reason == UnreadableReason::Symlink
                     && unreadable.entry == EntryName::Marker.file_name()
                 {
-                    // hazard 11: thrown at :276 and retried like :273.
+                    // A symlinked marker is also a read failure that the run retries.
                     return Err(DiscussionReadFailed::new(
                         root.clone(),
                         format!("anchor marker unavailable for {}", row.id.value()),
@@ -706,12 +691,11 @@ impl AnchorPrecompute {
             key.root.value(),
             page.id.value()
         );
-        // hazard 14: Kotlin `Int` addition wraps.
+        // Preserve the JVM server's wrapping 32-bit failure count.
         let failures = prior_failures.wrapping_add(1);
         let token = {
-            // hazard 12: Kotlin `synchronized(lock)` (AnchorPrecompute.kt:296).
             let mut state = self.lock();
-            // hazard 14: Kotlin `Long` increment wraps.
+            // Preserve the JVM server's wrapping 64-bit retry token.
             state.retry_token = state.retry_token.wrapping_add(1);
             let token = state.retry_token;
             state.retries.insert(
@@ -732,11 +716,10 @@ impl AnchorPrecompute {
                 this.retry_ready(&ready_key, token);
             }
         });
-        // hazard 11: Kotlin's `catch (Exception)` (:310) makes the slot ready at once, so the page runs again on the next
-        // arm instead of waiting for an alarm that will never fire, and logs (:316). A panicking alarm takes the same arm.
+        // Log scheduling failures, including alarm panics, and make the slot ready immediately so the next arm
+        // retries the page instead of waiting for an alarm that will never fire.
         if let Err(schedule_failure) = schedule_on(&*self.ports.alarm, delay, action) {
             {
-                // hazard 12: Kotlin `synchronized(lock)` (:311).
                 let mut state = self.lock();
                 if !state.closed
                     && state
@@ -763,7 +746,6 @@ impl AnchorPrecompute {
     }
 
     fn retry_ready(&self, key: &RootedPageId, token: i64) {
-        // hazard 12: Kotlin `synchronized(lock)` (AnchorPrecompute.kt:321).
         let mut guard = self.lock();
         self.drop_unavailable_locked(&mut guard);
         let state = &mut *guard;
@@ -798,7 +780,7 @@ fn schedule_on(
 /// One second, doubled per further failure, capped at five minutes.
 fn retry_delay(failures: i32) -> i64 {
     let mut delay = RETRY_BASE_MILLIS;
-    // hazard 14: Kotlin `Int` subtraction wraps; `repeat` runs no times for a negative count, as an empty range does.
+    // Preserve wrapping 32-bit subtraction and skip repetitions when the result is negative, as on the JVM.
     for _ in 0..failures.wrapping_sub(1).min(30) {
         delay = (delay * 2).min(RETRY_CAP_MILLIS);
     }
@@ -1469,7 +1451,7 @@ mod tests {
         assert_eq!(world.alarm.delays(), [0, 0]);
     }
 
-    // AnchorPrecompute.kt:156-157: the stored cause is the failure's own text, never a wrapper's.
+    // Store the failure's own text rather than a wrapper's.
     #[test]
     fn a_persistence_failure_reading_the_match_cache_unsyncs_the_root_with_its_text() {
         let id = discussion_id(144);
@@ -1505,8 +1487,7 @@ mod tests {
         assert_eq!(world.alarm.delays(), [0]);
     }
 
-    // AnchorPrecompute.kt:160: Kotlin's `finally` also runs when a catch arm throws. Here the sync state's callback panics
-    // inside the persistence arm: `running` is still reset, and the panic then leaves the run.
+    // Even when the sync callback panics in the persistence handler, reset running before resuming the panic.
     #[test]
     fn a_panicking_unsynced_callback_still_resets_running_and_then_leaves_the_run() {
         let id = discussion_id(145);
@@ -1559,8 +1540,7 @@ mod tests {
         assert_eq!(world.alarm.delays(), [0, 1_000]);
     }
 
-    // AnchorPrecompute.kt:273 into :158, then the retry: the same flow as Kotlin's "a failed pre-compute page is retried
-    // with backoff".
+    // A failed precompute page is retried with backoff, as on the JVM server.
     #[test]
     fn a_failed_marker_read_is_retried_with_backoff_and_then_stores_the_match() {
         let id = discussion_id(103);
@@ -1578,7 +1558,7 @@ mod tests {
         assert_eq!(world.rows.stored(), [stored_match(id)]);
     }
 
-    // AnchorPrecompute.kt:274-277: a symlinked marker is a read failure, retried.
+    // A symlinked marker is a read failure and is retried.
     #[test]
     fn a_symlinked_marker_fails_the_page_into_a_retry() {
         let id = discussion_id(142);
@@ -1596,7 +1576,7 @@ mod tests {
         assert_eq!(world.unsynced_cause(), None);
     }
 
-    // AnchorPrecompute.kt:278-280: an absent, incomplete or otherwise unreadable marker skips its row only.
+    // An absent, incomplete or otherwise unreadable marker skips only its row.
     #[test]
     fn skipped_markers_leave_the_later_rows_of_the_page_to_run() {
         let ids = [140, 141, 142, 143].map(discussion_id);
@@ -1623,7 +1603,7 @@ mod tests {
         assert_eq!(world.alarm.delays(), [0]);
     }
 
-    // AnchorPrecompute.kt:150-155: the root is marked unavailable, and nothing retries or re-queues it.
+    // Mark the root unavailable without retrying or re-queuing it.
     #[test]
     fn an_unavailable_root_is_marked_and_its_page_is_not_retried() {
         let world = World::new(FakeRows::of(vec![quote_row(discussion_id(113))]));
@@ -1697,7 +1677,7 @@ mod tests {
         assert_eq!(world.alarm.delays(), [0, 1_000, 0]);
     }
 
-    // AnchorPrecompute.kt:116-119: a failed wake alarm clears the wake slot, so the next signal arms again.
+    // A failed wake alarm clears the wake slot so the next signal arms again.
     #[test]
     fn a_failed_wake_alarm_lets_the_next_signal_arm_again() {
         let world = World::new(FakeRows::default());
@@ -1724,7 +1704,7 @@ mod tests {
         assert_eq!((world.alarm.calls(), world.alarm.delays()), (2, vec![0]));
     }
 
-    // AnchorPrecompute.kt:310-316: the same flow as Kotlin's "a failed retry alarm leaves the page eligible again".
+    // A failed retry alarm leaves the page eligible again, as on the JVM server.
     #[test]
     fn a_failed_retry_alarm_makes_the_page_ready_at_once() {
         let id = discussion_id(126);
@@ -1754,7 +1734,7 @@ mod tests {
         assert_eq!(world.alarm.delays(), [0, 1_000, 0, 2_000]);
     }
 
-    // AnchorPrecompute.kt:142-144: a page that changed is re-queued from inside the run, which takes the lock again.
+    // Re-queuing a changed page from inside the run takes the lock again.
     #[test]
     fn a_changed_page_is_requeued_from_inside_the_run() {
         let id = discussion_id(102);
@@ -1771,7 +1751,7 @@ mod tests {
         assert_eq!(world.rows.stored(), [stored_match(discussion_id(102))]);
     }
 
-    // AnchorPrecompute.kt:80-89: an unsynced root defers its pages, and `root_synced` runs a fresh full pass.
+    // An unsynced root defers its pages; root_synced starts a fresh full pass.
     #[test]
     fn an_unsynced_root_defers_its_pages_until_root_synced() {
         let id = discussion_id(126);
@@ -1818,7 +1798,7 @@ mod tests {
         assert!(world.rows.stored().is_empty());
     }
 
-    // `close` clears the queue, makes a pending wake stale, and closes the alarm (hazard 13).
+    // Close clears the queue, invalidates a pending wake and closes the alarm.
     #[test]
     fn close_drops_pending_work_and_closes_the_alarm() {
         let world = World::new(FakeRows::of(vec![quote_row(discussion_id(130))]));

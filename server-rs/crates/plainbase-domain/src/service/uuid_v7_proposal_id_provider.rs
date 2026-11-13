@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/UuidV7ProposalIdProvider.kt`.
+//! Proposal UUIDv7 identities from the shared production generator.
 
 use super::uuid_v7_id_provider::uuid_generate_v7;
 use crate::page::ProposalId;
@@ -11,13 +11,12 @@ use crate::service::ProposalIdProvider;
 ///
 /// Test determinism comes from injecting a fake [`ProposalIdProvider`], not from parameterizing this, so the
 /// production path takes no clock or random source.
-// hazard 13: Kotlin's `@file:OptIn(ExperimentalUuidApi::class)` has no counterpart; `uuid::Uuid` is stable API.
+// uuid::Uuid needs no experimental API opt-in.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UuidV7ProposalIdProvider;
 
 impl ProposalIdProvider for UuidV7ProposalIdProvider {
-    // hazard 9: Kotlin calls the `ProposalId.of(uuid: Uuid)` overload, which wraps the value and parses no text,
-    // as `of_uuid` does.
+    // Wrap the UUID value directly without parsing text, as the JVM server does.
     fn next(&self) -> ProposalId {
         ProposalId::of_uuid(uuid_generate_v7())
     }
