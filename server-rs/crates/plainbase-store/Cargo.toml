@@ -21,6 +21,7 @@ thiserror.workspace = true
 time.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 plainbase-domain = { workspace = true, features = ["test-mint"] }

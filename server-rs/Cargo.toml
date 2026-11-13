@@ -11,8 +11,8 @@ publish = false
 [workspace.lints.rust]
 unsafe_code = "deny"
 
-# Decision D3: containment points catch unwinds, as Kotlin's catch-alls contain a RuntimeException.
-# An aborting profile would turn every one of them into a process exit.
+# Request handlers, teardown phases and the watcher catch unwinds so a bug in one step does not end the process.
+# An aborting profile would turn every such bug into a process exit.
 [profile.dev]
 panic = "unwind"
 

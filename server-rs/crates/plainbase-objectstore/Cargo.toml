@@ -17,6 +17,7 @@ roxmltree.workspace = true
 sha2.workspace = true
 hmac.workspace = true
 thiserror.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

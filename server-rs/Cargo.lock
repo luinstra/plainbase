@@ -903,6 +903,7 @@ dependencies = [
  "roxmltree",
  "sha2",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -952,6 +953,7 @@ dependencies = [
  "time",
  "tracing",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
