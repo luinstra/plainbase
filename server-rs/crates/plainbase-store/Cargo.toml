@@ -11,3 +11,18 @@ workspace = true
 [dependencies]
 plainbase-domain.workspace = true
 plainbase-fs.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+indexmap.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+plainbase-domain = { workspace = true, features = ["test-mint"] }
+proptest.workspace = true
+rusqlite = { workspace = true, features = ["limits"] }
