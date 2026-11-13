@@ -1,7 +1,8 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/SelectionResolver.kt`.
 
 use super::{
-    AnchorLimits, AnchorSelection, KmpMatcher, QuoteCapture, QuoteCaptureError, strict_utf8,
+    AnchorLimits, AnchorSelection, KmpMatcher, KmpMatcherError, QuoteCapture, QuoteCaptureError,
+    strict_utf8,
 };
 use crate::page::{FrontmatterBlock, Heading};
 use crate::render::SourceBlock;
@@ -68,6 +69,8 @@ pub enum SelectionResult {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SelectionError {
     #[error(transparent)]
+    Matcher(#[from] KmpMatcherError),
+    #[error(transparent)]
     Capture(#[from] QuoteCaptureError),
     #[error("List is empty.")]
     EmptyOccurrences,
@@ -85,7 +88,7 @@ impl SelectionResolver {
     /// precondition. When there are no blocks, a strict UTF-8 body can still resolve Agent quotes; SPA requests
     /// and non-strict bodies return `SelectionRefusal::InvalidAnchor`.
     ///
-    /// An `Err` is a `QuoteCapture::at` failure, or a match list that disagrees with its count.
+    /// An `Err` is a quote capture or matcher failure, or a match list that disagrees with its count.
     pub fn resolve(
         raw: &[u8],
         blocks: &[SourceBlock],
@@ -126,13 +129,8 @@ fn resolve_agent(
     if selected.len() > AnchorLimits::MAX_QUOTE_BYTES {
         return refused(SelectionRefusal::AnchorTooLarge);
     }
-    let occurrences = KmpMatcher::scan(
-        raw,
-        body_start,
-        raw.len(),
-        selected,
-        AnchorLimits::MAX_CANDIDATES,
-    );
+    let matcher = KmpMatcher::new(selected);
+    let occurrences = matcher.scan(raw, body_start, raw.len(), AnchorLimits::MAX_CANDIDATES)?;
     if occurrences.count == 0 {
         return refused(SelectionRefusal::AnchorNotFound);
     }
@@ -141,10 +139,14 @@ fn resolve_agent(
     }
     let start = single(&occurrences.first)?;
     let end = start + selected.len();
-    // hazard 11: Kotlin throws from `QuoteCapture.at` here (SelectionResolver.kt:82). GuardedDiscussionFacade.kt:359
-    // has no catch around it, so KtorServer.kt:605-614 answers it as a 500 `internal_error` (REST), and
-    // PlainbaseMcpServer.kt:219-226 as an internal tool error (MCP). Returning it keeps a caller from `expect`ing it.
-    let capture = QuoteCapture::at(raw, start, end, headings, AnchorSelection::Narrowed)?;
+    let capture = QuoteCapture::at_body_start(
+        raw,
+        body_start,
+        start,
+        end,
+        headings,
+        AnchorSelection::Narrowed,
+    )?;
     Ok(SelectionResult::Resolved(capture))
 }
 
@@ -182,7 +184,8 @@ fn resolve_spa(
     let (start, end, selection) = if selected.is_empty() {
         (start, end, AnchorSelection::Snapped)
     } else {
-        let occurrences = KmpMatcher::scan(raw, start, end, selected, AnchorLimits::MAX_CANDIDATES);
+        let matcher = KmpMatcher::new(selected);
+        let occurrences = matcher.scan(raw, start, end, AnchorLimits::MAX_CANDIDATES)?;
         if occurrences.count == 1 {
             let found = single(&occurrences.first)?;
             (found, found + selected.len(), AnchorSelection::Narrowed)
@@ -193,9 +196,7 @@ fn resolve_spa(
     if end - start > AnchorLimits::MAX_QUOTE_BYTES {
         return refused(SelectionRefusal::AnchorTooLarge);
     }
-    // hazard 11: Kotlin throws from `QuoteCapture.at` here (SelectionResolver.kt:122). It reaches the callers as the
-    // same throw as at SelectionResolver.kt:82: KtorServer.kt:605-614 (REST) and PlainbaseMcpServer.kt:219-226 (MCP).
-    let capture = QuoteCapture::at(raw, start, end, headings, selection)?;
+    let capture = QuoteCapture::at_body_start(raw, body_start, start, end, headings, selection)?;
     Ok(SelectionResult::Resolved(capture))
 }
 
@@ -569,5 +570,63 @@ mod tests {
         assert_eq!(single(&[7]), Ok(7));
         assert_eq!(single(&[]), Err(SelectionError::EmptyOccurrences));
         assert_eq!(single(&[7, 9]), Err(SelectionError::MultipleOccurrences));
+        assert_eq!(single(&[]).unwrap_err().to_string(), "List is empty.");
+        assert_eq!(
+            single(&[7, 9]).unwrap_err().to_string(),
+            "List has more than one element."
+        );
+    }
+
+    #[test]
+    fn invalid_heading_levels_propagate_as_capture_errors() {
+        for level in [0, 7] {
+            let headings = [Heading {
+                id: "bad".to_owned(),
+                level,
+                text: "Bad".to_owned(),
+                byte_start: Some(0),
+                byte_end: Some(1),
+            }];
+            assert_eq!(
+                SelectionResolver::resolve(b"target", &[], &headings, &agent("target")),
+                Err(SelectionError::Capture(QuoteCaptureError::Heading(
+                    super::super::EntryError::Level
+                )))
+            );
+            assert_eq!(
+                super::super::HeadingPath::paths_of(&headings),
+                Err(super::super::EntryError::Level)
+            );
+        }
+    }
+
+    #[test]
+    fn shared_body_boundary_preserves_agent_and_spa_capture_context() {
+        let raw = b"\xEF\xBB\xBF---\r\ntitle: x\r\n...\r\ntarget\n";
+        let body_start = FrontmatterBlock::detect(raw).body_start();
+        let blocks = [block(
+            int(body_start),
+            int(raw.len()),
+            SourceBlockKind::Paragraph,
+        )];
+        for request in [
+            agent("target"),
+            spa(body_start as i64, raw.len() as i64, "target"),
+        ] {
+            let capture = resolved(SelectionResolver::resolve(raw, &blocks, &[], &request));
+            assert_eq!(
+                capture,
+                QuoteCapture::at(
+                    raw,
+                    body_start,
+                    body_start + 6,
+                    &[],
+                    AnchorSelection::Narrowed
+                )
+                .unwrap()
+            );
+            assert_eq!(capture.fields().body_start, body_start as i64);
+            assert_eq!(capture.fields().prefix, "");
+        }
     }
 }

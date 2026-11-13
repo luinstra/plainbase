@@ -5,7 +5,7 @@ use super::{
     EntryName, EntryVersion, MARKER_NAME, RawEntry, Unreadable, UnreadableReason,
 };
 use crate::kt;
-use crate::page::PageId;
+use crate::page::{FrontmatterBlock, PageId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DiscussionRead {
@@ -72,9 +72,12 @@ impl DiscussionAssembly {
     fn too_many(id: &DiscussionId, marker: Option<&mut RawEntry>) -> DiscussionRead {
         let page_id = marker.and_then(|marker| {
             let marker_bytes = marker.take();
-            match DiscussionCodec::decode_discussion(&marker_bytes) {
+            let detection = FrontmatterBlock::detect(&marker_bytes);
+            match DiscussionCodec::decode_discussion_detected(&marker_bytes, detection) {
                 Decoded::Ok(record) => Some(record.fields().page.page_id),
-                Decoded::Unreadable(_) => DiscussionCodec::peek_page_id(&marker_bytes),
+                Decoded::Unreadable(_) => {
+                    DiscussionCodec::peek_page_id_detected(&marker_bytes, detection)
+                }
             }
         });
         unreadable(
@@ -163,13 +166,14 @@ impl<'a> Accumulator<'a> {
         });
         match &entry.name {
             EntryName::Marker => {
+                let detection = FrontmatterBlock::detect(&bytes);
                 let decoded = match incomplete {
                     Some(failure) => Decoded::Unreadable(failure),
-                    None => DiscussionCodec::decode_discussion(&bytes),
+                    None => DiscussionCodec::decode_discussion_detected(&bytes, detection),
                 };
                 match decoded {
                     Decoded::Unreadable(failure) => {
-                        self.page_id = DiscussionCodec::peek_page_id(&bytes);
+                        self.page_id = DiscussionCodec::peek_page_id_detected(&bytes, detection);
                         self.unreadable(&entry.name, failure);
                     }
                     Decoded::Ok(record) => {
@@ -559,6 +563,19 @@ mod tests {
         assert_eq!(result.reason, UnreadableReason::TooManyComments);
         assert_eq!(result.entry, format!("{DISCUSSION_TEXT}/"));
         assert_eq!(result.page_id, Some(page_id()));
+    }
+
+    #[test]
+    fn unreadable_marker_reuses_detection_for_page_id_fallback() {
+        for ending in ["\n", "\r\n", "\r"] {
+            let text = format!(
+                "\u{feff}---{ending}page_id: \"{}\"{ending}...{ending}",
+                page_id().value()
+            );
+            let mut read = present(vec![raw(EntryName::Marker, text.into_bytes())], 0);
+            let failure = unreadable_of(assemble(&discussion_id(), &mut read));
+            assert_eq!(failure.page_id, Some(page_id()));
+        }
     }
 
     #[test]

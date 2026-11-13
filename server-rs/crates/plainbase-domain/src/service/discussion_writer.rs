@@ -356,7 +356,7 @@ impl DiscussionWriter {
         let id = self.ports.ids.next_discussion();
         let comment_id = self.ports.ids.next_comment();
         let comment_name = comment_entry(&comment_id);
-        let now = self.now();
+        let now = self.now()?;
         let page_bytes = match self.ports.pages.read(&command.root, &command.page)? {
             ContentRead::Bytes(bytes) => bytes,
             other => return page_failure(&command.root, other),
@@ -451,7 +451,7 @@ impl DiscussionWriter {
             id: comment_id.clone(),
             discussion_id: id.clone(),
             author: command.actor.clone(),
-            created: self.now(),
+            created: self.now()?,
             edited_at: None,
             retraction: None,
             body: command.body.clone(),
@@ -509,7 +509,7 @@ impl DiscussionWriter {
         // stays a panic with the same message.
         let prior_bytes =
             prior_bytes.expect("the narrowed read did not retain the target comment's bytes");
-        let bytes = encode_comment_record(&rewrite(&comment.value, self.now()))?;
+        let bytes = encode_comment_record(&rewrite(&comment.value, self.now()?))?;
         if bytes.len() > MAX_COMMENT_BYTES {
             return Ok(refused(422, "discussion_too_large"));
         }
@@ -566,7 +566,7 @@ impl DiscussionWriter {
             status: command.target,
             status_change: Some(StatusChange {
                 by: command.actor.actor.clone(),
-                at: self.now(),
+                at: self.now()?,
             }),
             ..marker.value.fields().clone()
         })?;
@@ -619,7 +619,7 @@ impl DiscussionWriter {
         let next = record(DiscussionRecordFields {
             reattachment: Some(Reattachment {
                 by: command.actor.actor.clone(),
-                at: self.now(),
+                at: self.now()?,
                 anchor: command.anchor.clone(),
             }),
             ..fields.clone()
@@ -1055,7 +1055,7 @@ impl DiscussionWriter {
 
     /// The clock's instant in whole milliseconds, as Kotlin's `Instant.fromEpochMilliseconds(toEpochMilliseconds())`.
     /// The codec writes milliseconds, so a finer instant would fail the read-back check in `encode_*`.
-    fn now(&self) -> OffsetDateTime {
+    fn now(&self) -> Result<OffsetDateTime, ServiceError> {
         // Kotlin's `toEpochMilliseconds` floors: an instant's nanoseconds of the second are never negative.
         let millis = self
             .ports
@@ -1064,7 +1064,7 @@ impl DiscussionWriter {
             .unix_timestamp_nanos()
             .div_euclid(1_000_000);
         OffsetDateTime::from_unix_timestamp_nanos(millis * 1_000_000)
-            .expect("a whole millisecond of the clock's instant is inside the `time` range")
+            .map_err(|failure| ServiceError::Internal(Box::new(failure)))
     }
 }
 
@@ -1964,6 +1964,36 @@ mod tests {
     ) -> Result<DiscussionWriteOutcome, ServiceError> {
         let grant = discussion_grant_for_tests(command.root().clone(), command.action(), relied_on);
         writer.write(&grant, command)
+    }
+
+    #[test]
+    fn out_of_range_clock_returns_internal_error_before_writing() {
+        for now in [
+            time::PrimitiveDateTime::MIN.assume_offset(time::UtcOffset::from_hms(1, 0, 0).unwrap()),
+            time::PrimitiveDateTime::MAX
+                .assume_offset(time::UtcOffset::from_hms(-1, 0, 0).unwrap()),
+        ] {
+            let fixture = Fixture {
+                now,
+                ..Fixture::new()
+            };
+            let failure = write(
+                &fixture.writer(),
+                start(page_anchor(), "body"),
+                ReliedOn::default(),
+            )
+            .unwrap_err();
+            let ServiceError::Internal(cause) = failure else {
+                panic!("expected an internal clock error");
+            };
+            assert!(
+                cause
+                    .downcast_ref::<time::error::ComponentRange>()
+                    .is_some()
+            );
+            assert_eq!(fixture.requests(), 0);
+            assert!(fixture.store.files.lock().unwrap().is_empty());
+        }
     }
 
     fn start(anchor: Anchor, body: &str) -> DiscussionCommand {

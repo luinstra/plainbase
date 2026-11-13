@@ -32,6 +32,7 @@ pub struct Ambiguous {
 }
 
 /// A page snapshot and derived location metadata used to re-anchor quote targets.
+#[derive(Debug)]
 pub struct ReanchorPage {
     /// The source bytes, which callers treat as immutable for the lifetime of this page view.
     raw: Vec<u8>,
@@ -93,6 +94,7 @@ impl ReanchorPage {
     }
 }
 
+#[derive(Debug)]
 pub struct Reanchor;
 
 impl Reanchor {
@@ -116,13 +118,18 @@ impl Reanchor {
         // hazard 8: Kotlin widens with `Int.toLong()` here and in both `start` comparisons below; a slice index is at
         // most `isize::MAX`, so `as i64` is exact too.
         let expected = (page.body_start as i64).saturating_add(relative_offset);
-        let contextual = KmpMatcher::scan(
-            &page.raw,
-            page.body_start,
-            page.raw.len(),
-            &[prefix, quote, suffix].concat(),
-            AnchorLimits::MAX_CANDIDATES,
-        );
+        let pattern = [prefix, quote, suffix].concat();
+        let contextual_matcher = KmpMatcher::new(&pattern);
+        // QuoteCapture bounds the quote to 1..=MAX_QUOTE_BYTES and each context to MAX_CONTEXT_BYTES, so the pattern is
+        // nonempty and small enough to build, and ReanchorPage detects its body start inside its own bytes.
+        let contextual = contextual_matcher
+            .scan(
+                &page.raw,
+                page.body_start,
+                page.raw.len(),
+                AnchorLimits::MAX_CANDIDATES,
+            )
+            .expect("a nonempty capture and page boundary form a valid scan");
         if contextual.count > 1 {
             return AnchorMatch::Ambiguous(Self::to_ambiguous(
                 &contextual,
@@ -144,13 +151,20 @@ impl Reanchor {
             };
         }
 
-        let bare = KmpMatcher::scan(
-            &page.raw,
-            page.body_start,
-            page.raw.len(),
-            quote,
-            AnchorLimits::MAX_CANDIDATES,
-        );
+        let bare_matcher =
+            (!prefix.is_empty() || !suffix.is_empty()).then(|| KmpMatcher::new(quote));
+        // QuoteCapture bounds the quote to 1..=MAX_QUOTE_BYTES and each context to MAX_CONTEXT_BYTES, so the pattern is
+        // nonempty and small enough to build, and ReanchorPage detects its body start inside its own bytes.
+        let bare = bare_matcher
+            .as_ref()
+            .unwrap_or(&contextual_matcher)
+            .scan(
+                &page.raw,
+                page.body_start,
+                page.raw.len(),
+                AnchorLimits::MAX_CANDIDATES,
+            )
+            .expect("a nonempty capture and page boundary form a valid scan");
         if bare.count > 1 {
             return AnchorMatch::Ambiguous(Self::to_ambiguous(&bare, 0, quote.len()));
         }

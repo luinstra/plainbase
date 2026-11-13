@@ -93,6 +93,8 @@ pub struct QuoteCaptureFields {
 /// The failures of `QuoteCapture`'s `init` and of `QuoteCapture.at`. Each `require` keeps Kotlin's message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum QuoteCaptureError {
+    #[error(transparent)]
+    Heading(#[from] super::EntryError),
     /// The quote is empty or longer than `AnchorLimits::MAX_QUOTE_BYTES`.
     #[error("Failed requirement.")]
     QuoteSize,
@@ -164,14 +166,26 @@ impl QuoteCapture {
 
     /// Captures `raw[start..end]` with up to `AnchorLimits::MAX_CONTEXT_BYTES` of context on each side, trimmed inward
     /// to UTF-8 character boundaries. The prefix never reaches before the body start.
-    // hazard 11: Kotlin throws IllegalArgumentException for the `require`s and the `init` rules and
-    // CharacterCodingException for malformed UTF-8; nothing in the discussion domain catches either. The Kotlin
-    // caller, SelectionResolver.kt:82 and :122, returns through GuardedDiscussionFacade.kt:359, so the throw reaches
-    // KtorServer.kt:605-614 as a 500 `internal_error` (REST) or PlainbaseMcpServer.kt:219-226 as an internal tool
-    // error (MCP). SelectionResolver passes in-bounds body ranges of at most MAX_QUOTE_BYTES, so only malformed UTF-8
-    // inside the captured slices can reach it. The port of SelectionResolver must not `.expect()` this.
     pub fn at(
         raw: &[u8],
+        start: usize,
+        end: usize,
+        headings: &[Heading],
+        selection: AnchorSelection,
+    ) -> Result<QuoteCapture, QuoteCaptureError> {
+        Self::at_body_start(
+            raw,
+            FrontmatterBlock::detect(raw).body_start(),
+            start,
+            end,
+            headings,
+            selection,
+        )
+    }
+
+    pub(super) fn at_body_start(
+        raw: &[u8],
+        body_start: usize,
         start: usize,
         end: usize,
         headings: &[Heading],
@@ -180,7 +194,6 @@ impl QuoteCapture {
         if !(start < end && end <= raw.len()) {
             return Err(QuoteCaptureError::Range);
         }
-        let body_start = FrontmatterBlock::detect(raw).body_start();
         if start < body_start {
             return Err(QuoteCaptureError::BeforeBody);
         }
@@ -205,7 +218,7 @@ impl QuoteCapture {
             body_start: body_start as i64,
             line: SourceLines::line_of(raw, start),
             selection,
-            heading_path: HeadingPath::capture(headings, start),
+            heading_path: HeadingPath::capture(headings, start)?,
         })
     }
 }

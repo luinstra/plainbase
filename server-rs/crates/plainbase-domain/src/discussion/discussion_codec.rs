@@ -347,11 +347,18 @@ impl DiscussionCodec {
     }
 
     pub fn decode_discussion(bytes: &[u8]) -> Decoded<DiscussionRecord> {
-        let (values, extras) = match parse_document(bytes, MAX_MARKER_BYTES, DISCUSSION_KEYS, false)
-        {
-            ParseResult::Error(error) => return unreadable(error).into(),
-            ParseResult::Document { values, extras, .. } => (values, extras),
-        };
+        Self::decode_discussion_detected(bytes, FrontmatterBlock::detect(bytes))
+    }
+
+    pub(super) fn decode_discussion_detected(
+        bytes: &[u8],
+        detection: Detection,
+    ) -> Decoded<DiscussionRecord> {
+        let (values, extras) =
+            match parse_document(bytes, detection, MAX_MARKER_BYTES, DISCUSSION_KEYS, false) {
+                ParseResult::Error(error) => return unreadable(error).into(),
+                ParseResult::Document { values, extras, .. } => (values, extras),
+            };
         if let Some(error) = discussion_envelope_error(&values) {
             return error.into();
         }
@@ -385,15 +392,20 @@ impl DiscussionCodec {
     }
 
     pub fn decode_comment(bytes: &[u8]) -> Decoded<CommentRecord> {
-        let (values, extras, body) =
-            match parse_document(bytes, MAX_COMMENT_BYTES, COMMENT_KEYS, true) {
-                ParseResult::Error(error) => return unreadable(error).into(),
-                ParseResult::Document {
-                    values,
-                    extras,
-                    body,
-                } => (values, extras, body),
-            };
+        let (values, extras, body) = match parse_document(
+            bytes,
+            FrontmatterBlock::detect(bytes),
+            MAX_COMMENT_BYTES,
+            COMMENT_KEYS,
+            true,
+        ) {
+            ParseResult::Error(error) => return unreadable(error).into(),
+            ParseResult::Document {
+                values,
+                extras,
+                body,
+            } => (values, extras, body),
+        };
         if let Some(key) = first_missing(COMMENT_BASE_REQUIRED, &values) {
             return missing(key).into();
         }
@@ -454,7 +466,14 @@ impl DiscussionCodec {
     /// Reads the page id of a marker that may not decode, from the first line that is exactly
     /// `page_id: "<lowercase canonical uuid>"`.
     pub fn peek_page_id(marker_bytes: &[u8]) -> Option<PageId> {
-        let Detection::Present(detection) = FrontmatterBlock::detect(marker_bytes) else {
+        Self::peek_page_id_detected(marker_bytes, FrontmatterBlock::detect(marker_bytes))
+    }
+
+    pub(super) fn peek_page_id_detected(
+        marker_bytes: &[u8],
+        detection: Detection,
+    ) -> Option<PageId> {
+        let Detection::Present(detection) = detection else {
             return None;
         };
         // hazard 6: Kotlin scans bytes and ends a line at either a CR or an LF, then skips the whole run of CR and LF
@@ -656,6 +675,7 @@ fn discussion_anchors(values: &Values) -> Decoded<DiscussionAnchors> {
 
 fn parse_document(
     bytes: &[u8],
+    detection: Detection,
     cap: usize,
     document_keys: &[&str],
     include_body: bool,
@@ -669,7 +689,7 @@ fn parse_document(
     if bytes.len() > cap {
         return error(&format!("entry exceeds {cap} bytes"));
     }
-    let Detection::Present(detection) = FrontmatterBlock::detect(bytes) else {
+    let Detection::Present(detection) = detection else {
         return error("frontmatter is absent");
     };
     if !valid_eols(bytes, detection.bom_length, detection.body_start) {

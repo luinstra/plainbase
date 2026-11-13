@@ -27,10 +27,6 @@ pub enum EntryError {
 }
 
 impl Entry {
-    /// Kotlin throws `IllegalArgumentException` from `init`; this returns the error instead.
-    // hazard 11: Kotlin throws; no main-code caller reaches it. DiscussionCodec.kt:486-489 builds entries only from
-    // `headingPattern` (`^([1-6]) `, DiscussionCodec.kt:42), and `paths_of` below and `ReanchorPage::unique_heading_id`
-    // build them from rendered headings, which are h1 to h6.
     pub fn new(level: i32, text: impl Into<String>) -> Result<Self, EntryError> {
         if !(MIN_HEADING_LEVEL..=MAX_HEADING_LEVEL).contains(&level) {
             return Err(EntryError::Level);
@@ -55,38 +51,51 @@ impl HeadingPath {
         entries: Vec::new(),
     };
 
-    pub fn capture(headings: &[Heading], byte_start: usize) -> HeadingPath {
+    pub fn capture(headings: &[Heading], byte_start: usize) -> Result<HeadingPath, EntryError> {
         let started = headings
             .iter()
             .filter(|heading| heading.byte_start.is_some_and(|it| it <= byte_start));
-        Self::paths_of(started)
-            .pop()
-            .map_or(Self::EMPTY, |(path, _)| path)
+        let mut stack = Vec::new();
+        for heading in started {
+            push_heading(&mut stack, heading)?;
+        }
+        Ok(path_of(&stack))
     }
 
     pub fn paths_of<'a>(
         headings: impl IntoIterator<Item = &'a Heading>,
-    ) -> Vec<(HeadingPath, String)> {
-        let mut stack: Vec<Entry> = Vec::new();
+    ) -> Result<Vec<(HeadingPath, String)>, EntryError> {
+        let mut stack = Vec::new();
         headings
             .into_iter()
             .map(|heading| {
-                while stack.last().is_some_and(|it| it.level >= heading.level) {
-                    stack.pop();
-                }
-                // hazard 11: Kotlin's `Entry` throws for a level outside 1 to 6 and no caller catches it. Rendered
-                // headings are h1 to h6, so a failure here is a renderer bug.
-                let entry = Entry::new(heading.level, heading.text.clone())
-                    .expect("a rendered heading level is 1 to 6");
-                stack.push(entry);
-                (
-                    HeadingPath {
-                        entries: stack.clone(),
-                    },
-                    heading.id.clone(),
-                )
+                push_heading(&mut stack, heading)?;
+                Ok((path_of(&stack), heading.id.clone()))
             })
             .collect()
+    }
+}
+
+fn push_heading<'a>(stack: &mut Vec<&'a Heading>, heading: &'a Heading) -> Result<(), EntryError> {
+    if !(MIN_HEADING_LEVEL..=MAX_HEADING_LEVEL).contains(&heading.level) {
+        return Err(EntryError::Level);
+    }
+    while stack.last().is_some_and(|it| it.level >= heading.level) {
+        stack.pop();
+    }
+    stack.push(heading);
+    Ok(())
+}
+
+fn path_of(stack: &[&Heading]) -> HeadingPath {
+    HeadingPath {
+        entries: stack
+            .iter()
+            .map(|heading| Entry {
+                level: heading.level,
+                text: heading.text.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -128,7 +137,7 @@ mod tests {
     #[test]
     fn nested_headings_form_the_path() {
         assert_eq!(
-            HeadingPath::capture(&headings(), RAW.find("text").unwrap()),
+            HeadingPath::capture(&headings(), RAW.find("text").unwrap()).unwrap(),
             HeadingPath {
                 entries: vec![entry(1, "A"), entry(2, "B"), entry(3, "C")]
             }
@@ -138,7 +147,7 @@ mod tests {
     #[test]
     fn a_sibling_heading_pops_deeper_levels() {
         assert_eq!(
-            HeadingPath::capture(&headings(), RAW.find("more").unwrap()),
+            HeadingPath::capture(&headings(), RAW.find("more").unwrap()).unwrap(),
             HeadingPath {
                 entries: vec![entry(1, "A"), entry(2, "D")]
             }
@@ -149,7 +158,7 @@ mod tests {
     fn a_quote_starting_on_a_heading_includes_it() {
         let headings = headings();
         assert_eq!(
-            HeadingPath::capture(&headings, headings[1].byte_start.unwrap()),
+            HeadingPath::capture(&headings, headings[1].byte_start.unwrap()).unwrap(),
             HeadingPath {
                 entries: vec![entry(1, "A"), entry(2, "B")]
             }
@@ -159,7 +168,7 @@ mod tests {
     #[test]
     fn a_heading_after_the_quote_is_excluded() {
         assert_eq!(
-            HeadingPath::capture(&headings(), 3),
+            HeadingPath::capture(&headings(), 3).unwrap(),
             HeadingPath {
                 entries: vec![entry(1, "A")]
             }
@@ -172,7 +181,7 @@ mod tests {
             heading("a", 1, "A", None, None),
             heading("a-1", 1, "A", None, None),
         ];
-        let paths = HeadingPath::paths_of(&duplicates);
+        let paths = HeadingPath::paths_of(&duplicates).unwrap();
         assert_eq!(
             paths.iter().map(|(_, id)| id.as_str()).collect::<Vec<_>>(),
             ["a", "a-1"]
