@@ -1,0 +1,13 @@
+text-id	'abcdefghijklmnop'	6162636465666768696a6b6c6d6e6f70	6162636465666768696a6b6c6d6e6f70	0	false
+blob-text	x'646f6373'	646f6373	646f6373	0	false
+integer	123	313233	313233	123	true
+real	1.5	312e35	312e35	1	true
+numeric-prefix	'2rest'	3272657374	3272657374	2	true
+blob-number	x'2d33'	2d33	2d33	-3	true
+non-number	'no'	6e6f	6e6f	0	false
+zero	0	30	30	0	false
+int-wrap	4294967296	34323934393637323936	34323934393637323936	4294967296	false
+negative	-2	2d32	2d32	-2	true
+empty-blob	x''			0	false
+malformed-utf8	x'eda080'	eda080	efbfbd	0	false
+null	NULL	NULL	NULL	0	false
