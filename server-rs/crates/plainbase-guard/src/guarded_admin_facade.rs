@@ -229,8 +229,9 @@ impl AdminFacade for GuardedAdminFacade {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::time::Duration;
 
     use plainbase_domain::kt::SystemClock;
@@ -239,8 +240,16 @@ mod tests {
         ApiTokenRepository, ApiTokenRow, SessionRepository, SessionRow, SetupTokenRepository,
         SetupTokenRow, StoreError, TransactionBody, UnitOfWork,
     };
-    use plainbase_domain::service::{SetupServicePorts, UuidV7IdProvider};
-    use plainbase_security::{ApiTokenMinter, SessionTokenMinter, SetupTokenMinter, TokenHasher};
+    use plainbase_domain::service::{BootstrapOutcome, SetupServicePorts, UuidV7IdProvider};
+    use plainbase_security::{
+        ApiTokenMinter, Argon2PasswordHasher, SessionTokenMinter, SetupTokenMinter, TokenHasher,
+    };
+    use plainbase_store::sqldelight::{
+        AppDb, SQL_SOURCES, SqlDelightApiTokenRepository, SqlDelightAuditRepository,
+        SqlDelightRoleRepository, SqlDelightSessionRepository, SqlDelightSetupTokenRepository,
+        SqlDelightUserRepository,
+    };
+    use rusqlite::Connection;
     use time::OffsetDateTime;
 
     use super::*;
@@ -723,5 +732,284 @@ mod tests {
         assert_eq!(db.begins.load(Ordering::SeqCst), 0);
         assert!(db.decisions.lock().unwrap().is_empty());
         assert_eq!(recording.calls.load(Ordering::SeqCst), 0);
+    }
+
+    static NEXT_DATABASE: AtomicU64 = AtomicU64::new(0);
+
+    /// A temp directory holding one real app database file, removed on drop without panicking.
+    struct DatabaseDir(PathBuf);
+
+    impl DatabaseDir {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "plainbase-guard-test-appdb-{}-{}",
+                std::process::id(),
+                NEXT_DATABASE.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for DatabaseDir {
+        fn drop(&mut self) {
+            // A leftover temp directory must not turn a finished test into a panic.
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A real app database in `dir`. Its tables come from the DDL that opens each auth `.sq` source (the text before
+    /// its first labeled query); the other sources carry SQLDelight imports and `AS <Type>` column annotations that
+    /// SQLite refuses, and these tests touch none of their tables.
+    fn app_db(dir: &DatabaseDir) -> Arc<AppDb> {
+        let path = dir.0.join("plainbase.db");
+        Arc::new(AppDb::new(
+            move || {
+                let connection = Connection::open(&path)?;
+                // The pool runs the opener for every new connection; only the first finds the file empty.
+                let tables: i64 =
+                    connection
+                        .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))?;
+                if tables == 0 {
+                    for (name, first_label) in [
+                        ("Users", "insert"),
+                        ("SubjectRole", "selectByIdentity"),
+                        ("SetupTokens", "insert"),
+                        ("Sessions", "insert"),
+                        ("ApiTokens", "insert"),
+                        ("AuditLog", "insert"),
+                    ] {
+                        let source = SQL_SOURCES.iter().find(|(n, _)| *n == name).unwrap().1;
+                        connection.execute_batch(
+                            source.split(&format!("\n{first_label}:")).next().unwrap(),
+                        )?;
+                    }
+                }
+                connection.execute_batch("PRAGMA foreign_keys = OFF")?;
+                Ok(connection)
+            },
+            Duration::from_millis(3000),
+        ))
+    }
+
+    fn sqlite_session_service(db: &Arc<AppDb>) -> SessionService {
+        SessionService::new(
+            Arc::new(SessionTokenMinter::default()),
+            Arc::new(TokenHasher),
+            Arc::new(SqlDelightSessionRepository::new(Arc::clone(db))),
+            Arc::new(SystemClock),
+        )
+    }
+
+    /// Kotlin's fast test parameters (m=256 KiB, t=1); the rest are the production defaults.
+    fn fast_argon2() -> Arc<dyn PasswordHasher> {
+        Arc::new(Argon2PasswordHasher::with_params(256, 1, 1, 16, 32).unwrap())
+    }
+
+    /// Kotlin's `setupServiceFixture`: the real setup service over the store.
+    fn setup_service_fixture(db: &Arc<AppDb>) -> Arc<SetupService> {
+        let transactions: Arc<dyn TransactionRunner> = db.clone();
+        Arc::new(SetupService::new(SetupServicePorts {
+            minter: Arc::new(SetupTokenMinter::default()),
+            hasher: Arc::new(TokenHasher),
+            setup_tokens: Arc::new(SqlDelightSetupTokenRepository::new(Arc::clone(db))),
+            users: Arc::new(SqlDelightUserRepository::new(Arc::clone(db))),
+            sessions: Arc::new(sqlite_session_service(db)),
+            password_hasher: fast_argon2(),
+            id_provider: Arc::new(UuidV7IdProvider),
+            transactions,
+            clock: Arc::new(SystemClock),
+        }))
+    }
+
+    /// Kotlin's `facade(db, sessionService)` over the real store. Kotlin mocks the policy, roles, tokens and audit; here an
+    /// auth-off policy runs the real gate over the store's role, token and audit repositories.
+    fn sqlite_facade(
+        db: &Arc<AppDb>,
+        sessions: Arc<SessionService>,
+        transactions: Arc<dyn TransactionRunner>,
+    ) -> GuardedAdminFacade {
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let id_provider: Arc<dyn IdProvider> = Arc::new(UuidV7IdProvider);
+        let roles = Arc::new(SqlDelightRoleRepository::new(Arc::clone(db)));
+        let api_tokens = Arc::new(SqlDelightApiTokenRepository::new(Arc::clone(db)));
+        let audit = Arc::new(SqlDelightAuditRepository::new(Arc::clone(db)));
+        GuardedAdminFacade::new(GuardedAdminFacadePorts {
+            policy: Arc::new(PolicyService::new(
+                roles.clone(),
+                api_tokens.clone(),
+                audit.clone(),
+                id_provider.clone(),
+                clock.clone(),
+                false,
+                |_| true,
+            )),
+            users: Arc::new(SqlDelightUserRepository::new(Arc::clone(db))),
+            roles,
+            setup: setup_service_fixture(db),
+            sessions,
+            password_hasher: fast_argon2(),
+            id_provider,
+            transactions,
+            clock: clock.clone(),
+            tokens: Arc::new(ApiTokenService::new(
+                Arc::new(ApiTokenMinter::default()),
+                Arc::new(TokenHasher),
+                api_tokens,
+                clock,
+            )),
+            audit,
+        })
+    }
+
+    /// Creates `alice` through the bootstrap token, as Kotlin's tests do, and returns her id.
+    fn bootstrap_alice(db: &Arc<AppDb>) -> String {
+        let setup = setup_service_fixture(db);
+        let token = setup.mint_bootstrap_token().unwrap();
+        let password: Vec<u16> = "pw".encode_utf16().collect();
+        match setup
+            .consume_bootstrap(&token.plaintext, "alice", &password)
+            .unwrap()
+        {
+            BootstrapOutcome::Created { user_id } => user_id,
+            outcome => panic!("the bootstrap token must create alice, got {outcome:?}"),
+        }
+    }
+
+    /// Runs each body in the store's real transaction, handing it a [`ThrowingRevokeRepo`] over that transaction's unit of
+    /// work.
+    // hazard 12: Kotlin decorates the session service's held repository, which joins the transaction through the
+    // driver's ThreadLocal connection. The facade here revokes through the unit of work's sessions, so the fault sits on
+    // the scope the runner hands the body; a decorated held repository would never be called.
+    struct ThrowingRevokeRunner(Arc<AppDb>);
+
+    impl TransactionRunner for ThrowingRevokeRunner {
+        fn run(&self, body: TransactionBody<'_>) -> Result<(), StoreError> {
+            self.0.run(Box::new(|uow| body(&ThrowingRevokeRepo(uow))))
+        }
+    }
+
+    /// Kotlin's `ThrowingRevokeRepo`: sessions whose `revoke_all_for_user` fails, the failure-after-`set_disabled`
+    /// injection point. Everything else delegates to the transaction's own repositories.
+    struct ThrowingRevokeRepo<'a>(&'a dyn UnitOfWork);
+
+    impl UnitOfWork for ThrowingRevokeRepo<'_> {
+        fn users(&self) -> &dyn UserRepository {
+            self.0.users()
+        }
+        fn roles(&self) -> &dyn RoleRepository {
+            self.0.roles()
+        }
+        fn setup_tokens(&self) -> &dyn SetupTokenRepository {
+            self.0.setup_tokens()
+        }
+        fn sessions(&self) -> &dyn SessionRepository {
+            self
+        }
+    }
+
+    impl SessionRepository for ThrowingRevokeRepo<'_> {
+        fn insert(&self, row: SessionRow) -> Result<(), StoreError> {
+            self.0.sessions().insert(row)
+        }
+        fn find_by_token_hash(&self, hash: &[u8]) -> Result<Option<SessionRow>, StoreError> {
+            self.0.sessions().find_by_token_hash(hash)
+        }
+        fn touch_if_active(
+            &self,
+            hash: &[u8],
+            now: OffsetDateTime,
+            ttl: Duration,
+        ) -> Result<bool, StoreError> {
+            self.0.sessions().touch_if_active(hash, now, ttl)
+        }
+        fn revoke_by_token_hash(&self, hash: &[u8], at: OffsetDateTime) -> Result<(), StoreError> {
+            self.0.sessions().revoke_by_token_hash(hash, at)
+        }
+        fn revoke_all_for_user(&self, _: &str, _: OffsetDateTime) -> Result<(), StoreError> {
+            Err(StoreError::new("injected revoke failure"))
+        }
+        fn prune(&self, now: OffsetDateTime) -> Result<(), StoreError> {
+            self.0.sessions().prune(now)
+        }
+    }
+
+    // `authenticate` does not re-read `disabled` per request (its sole gate is the session-row touch), so revocation is
+    // the only thing that kills a disabled user's live sessions. Driven over a real SQLite app database so the commit
+    // and the rollback are genuine, not faked.
+    #[test]
+    fn success_disable_sets_the_flag_and_every_pre_existing_session_fails_authenticate_no_valid_session_survives()
+     {
+        let dir = DatabaseDir::new();
+        let db = app_db(&dir);
+        let users = SqlDelightUserRepository::new(Arc::clone(&db));
+        let session_service = Arc::new(sqlite_session_service(&db));
+        let user_id = bootstrap_alice(&db);
+        let s1 = session_service.create(&user_id).unwrap();
+        let s2 = session_service.create(&user_id).unwrap();
+        assert!(
+            session_service
+                .authenticate(&s1.plaintext)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            session_service
+                .authenticate(&s2.plaintext)
+                .unwrap()
+                .is_some()
+        );
+
+        let facade = sqlite_facade(&db, Arc::clone(&session_service), db.clone());
+        assert!(facade.disable_user(&admin(), &user_id).unwrap());
+
+        assert!(users.find_by_id(&user_id).unwrap().unwrap().disabled);
+        assert!(
+            session_service
+                .authenticate(&s1.plaintext)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            session_service
+                .authenticate(&s2.plaintext)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn rollback_a_failure_after_set_disabled_leaves_the_user_still_enabled_and_sessions_still_valid_all_or_nothing()
+     {
+        let dir = DatabaseDir::new();
+        let db = app_db(&dir);
+        let users = SqlDelightUserRepository::new(Arc::clone(&db));
+        // The session service that seeds and later verifies is the real one; the facade's runner hands its body a
+        // session view whose revoke fails, so the second write inside the transaction fails after `set_disabled` ran.
+        let real_session_service = Arc::new(sqlite_session_service(&db));
+        let user_id = bootstrap_alice(&db);
+        let s1 = real_session_service.create(&user_id).unwrap();
+        assert!(
+            real_session_service
+                .authenticate(&s1.plaintext)
+                .unwrap()
+                .is_some()
+        );
+
+        let throwing = Arc::new(ThrowingRevokeRunner(Arc::clone(&db)));
+        let failure = sqlite_facade(&db, Arc::clone(&real_session_service), throwing)
+            .disable_user(&admin(), &user_id)
+            .unwrap_err();
+        assert!(matches!(failure, ServiceError::Internal(_)));
+        assert_eq!(failure.to_string(), "injected revoke failure");
+
+        // The transaction rolled back: still enabled, and the pre-existing session still authenticates (intact).
+        assert!(!users.find_by_id(&user_id).unwrap().unwrap().disabled);
+        assert!(
+            real_session_service
+                .authenticate(&s1.plaintext)
+                .unwrap()
+                .is_some()
+        );
     }
 }

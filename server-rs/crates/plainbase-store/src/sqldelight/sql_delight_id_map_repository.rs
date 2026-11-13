@@ -2032,27 +2032,55 @@ mod tests {
     #[test]
     fn claimant_state_reads_live_and_retired_in_one_statement_with_no_transaction_in_image() {
         let f = Fixture::new();
+        // Every connection the repository opens records each statement it starts, Kotlin's counting driver spy.
+        let statements = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let traced = Arc::clone(&statements);
+        let path = f.file.path.clone();
+        let db = Arc::new(AppDb::new(
+            move || {
+                let mut connection = Connection::open(&path)?;
+                let seen = Arc::clone(&traced);
+                connection.trace_v2(
+                    rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+                    Some(move |event: rusqlite::trace::TraceEvent<'_>| {
+                        if let rusqlite::trace::TraceEvent::Stmt(_, sql) = event {
+                            seen.lock().unwrap().push(sql.to_owned());
+                        }
+                    }),
+                )?;
+                Ok(connection)
+            },
+            Duration::from_millis(3000),
+        ));
+        let repo = SqlDelightIdMapRepository::with_clock(db, Arc::new(FixedClock));
         let x = uuid("01010101-0101-0101-0101-010101010101");
         let y = uuid("02020202-0202-0202-0202-020202020202");
         let p = rooted_path(&RootName::PRIMARY, "a.md");
 
-        // Displace X so it carries a tombstone; the combined read returns X's retired row.
-        f.repo.bind(&p, x, false, &Supersession::none()).unwrap();
-        f.repo.bind(&p, y, false, &Supersession::none()).unwrap();
+        // Displace X so it carries a tombstone; the combined read returns X's retired row, and the count still sees
+        // exactly ONE statement whichever side has rows.
+        repo.bind(&p, x, false, &Supersession::none()).unwrap();
+        repo.bind(&p, y, false, &Supersession::none()).unwrap();
 
         // A single SELECT is already a consistent cross-table snapshot, so it keeps a concurrent unbind and
         // retire from tearing the read without issuing a BEGIN.
         // BEGIN IMMEDIATE takes the app DB write lock at transaction start, so a transaction around this read
         // would queue every bare-id read behind any writer and spend the busy budget. Hold that lock from a
         // second AppDb on the same file: a bare read shares it, a transaction waits out the timeout and fails.
-        // Only that transaction back-out turns this test red: a read split into two statements stays green,
-        // because counting statements needs rusqlite's trace or hooks feature.
+        // The statement count reds the other back-out: a read split into two auto-commit SELECTs.
         // hazard 12: Kotlin's driver confines a transaction's connection to its thread; the Rust same-thread
         // guard is per AppDb instance, so this thread can hold one instance's write while the repository reads.
         let holder = open(&f.file);
+        statements.lock().unwrap().clear();
         let state = holder
-            .write::<_, StoreError>(|_| f.repo.claimant_state(x))
+            .write::<_, StoreError>(|_| repo.claimant_state(x))
             .unwrap();
+        let statements = statements.lock().unwrap();
+        assert_eq!(
+            statements.len(),
+            1,
+            "ONE combined statement reads live claimants + tombstones: {statements:?}"
+        );
         // The snapshot itself is coherent: X's tombstone is present (it was displaced by Y).
         assert_eq!(state.retired.iter().filter(|r| r.id == x).count(), 1);
     }
