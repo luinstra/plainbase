@@ -259,11 +259,10 @@ pub(super) mod tests {
     use super::*;
     use crate::content::TreePath;
     use crate::discussion::{
-        Actor, Anchor, AnchorSelection, Author, AuthorKind, CachedMatch, DiscussionCodec,
-        DiscussionPersistenceFailure, DiscussionRecordFields, DiscussionRowWriter,
+        Actor, Anchor, AnchorSelection, ApplicableUpdate, Author, AuthorKind, CachedMatch,
+        DiscussionCodec, DiscussionPersistenceFailure, DiscussionRecordFields, DiscussionRowWriter,
         DiscussionStatus, EntriesRead, EntryRow, EntryVersion, FrontmatterExtras, MatchRange,
-        PageRef, Quote, QuoteCapture, RawEntry, RowReadError, RowUpdate, RowWriterBody, Stamp,
-        Symlinked,
+        PageRef, Quote, QuoteCapture, RawEntry, RowReadError, RowWriterBody, Stamp, Symlinked,
     };
     use crate::principal::SubjectKey;
     use crate::root::UnavailableCause;
@@ -465,7 +464,7 @@ pub(super) mod tests {
             &mut self,
             _: &RootName,
             _: &DiscussionId,
-            _: &RowUpdate,
+            _: ApplicableUpdate<'_>,
             _: Option<&Stamp>,
             _: bool,
         ) -> Result<(), DiscussionPersistenceFailure> {

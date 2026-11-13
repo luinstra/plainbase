@@ -1046,10 +1046,10 @@ mod tests {
     use super::*;
     use crate::content::TreePath;
     use crate::discussion::{
-        AnchorMatch, BootTombstone, CachedMatch, CollectionVisit, DiscussionPersistenceFailure,
-        DiscussionRow, DiscussionRowWriter, DiscussionRows, DiscussionStore, EntriesRead,
-        EntryListing, EntryName, EntryPath, EntryPut, EntryRow, EntryVersion, RowReadError,
-        RowUpdate, RowWriterBody, Stamp, StoreWrite, Tombstone,
+        AnchorMatch, ApplicableUpdate, BootTombstone, CachedMatch, CollectionVisit,
+        DiscussionPersistenceFailure, DiscussionRow, DiscussionRowWriter, DiscussionRows,
+        DiscussionStore, EntriesRead, EntryListing, EntryName, EntryPath, EntryPut, EntryRow,
+        EntryVersion, RowReadError, RowWriterBody, Stamp, StoreWrite, Tombstone,
     };
     use crate::page::PageId;
     use crate::root::UnavailableCause;
@@ -1405,11 +1405,11 @@ mod tests {
             &mut self,
             _: &RootName,
             id: &DiscussionId,
-            update: &RowUpdate,
+            update: ApplicableUpdate<'_>,
             _: Option<&Stamp>,
             _: bool,
         ) -> Result<(), DiscussionPersistenceFailure> {
-            let state = update.state().unwrap_or("absent").to_owned();
+            let state = update.as_update().state().unwrap_or("absent").to_owned();
             self.0.applied.lock().unwrap().push((id.clone(), state));
             Ok(())
         }

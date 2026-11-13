@@ -5,8 +5,8 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
 use crate::discussion::{
-    DiscussionId, DiscussionIndex, DiscussionPersistenceFailure, DiscussionRows, DiscussionStore,
-    EntriesRead, RowDerivation, RowUpdate,
+    ApplicableUpdate, DiscussionId, DiscussionIndex, DiscussionPersistenceFailure, DiscussionRows,
+    DiscussionStore, EntriesRead, RowDerivation,
 };
 use crate::page::PageId;
 use crate::root::RootName;
@@ -112,10 +112,9 @@ impl DiscussionIndex for SyncedDiscussionIndex {
                 let derived = self.full_reads.with_permit(|| {
                     read().map(|mut entries| RowDerivation::derive(id, &mut entries))
                 })?;
-                if let RowUpdate::Unknown { cause } = derived.update {
-                    return Err(PublishFailure::Unknown(cause));
-                }
-                writer.apply(root, id, &derived.update, stamp.as_ref(), marker_changed)?;
+                let update = ApplicableUpdate::try_from(&derived.update)
+                    .map_err(|cause| PublishFailure::Unknown(cause.to_owned()))?;
+                writer.apply(root, id, update, stamp.as_ref(), marker_changed)?;
                 Ok(())
             })
             .map_err(|failure| match failure {
@@ -157,7 +156,7 @@ mod tests {
     use crate::content::TreePath;
     use crate::discussion::{
         AnchorMatch, CachedMatch, DiscussionRow, DiscussionRowWriter, EntryName, EntryRow,
-        RowReadError, RowWriterBody, Stamp,
+        RowReadError, RowUpdate, RowWriterBody, Stamp,
     };
     use crate::root::UnavailableCause;
     use crate::service::discussion_full_reads::tests::{FakeStore, full_permits_available};
@@ -211,7 +210,7 @@ mod tests {
             &mut self,
             root: &RootName,
             id: &DiscussionId,
-            update: &RowUpdate,
+            update: ApplicableUpdate<'_>,
             stamp: Option<&Stamp>,
             drop_match: bool,
         ) -> Result<(), DiscussionPersistenceFailure> {
@@ -221,7 +220,7 @@ mod tests {
             self.0.applied.lock().unwrap().push(Applied {
                 root: root.clone(),
                 id: id.clone(),
-                update: update.clone(),
+                update: update.as_update().clone(),
                 stamp: stamp.cloned(),
                 drop_match,
             });

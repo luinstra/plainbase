@@ -110,6 +110,27 @@ pub enum RowUpdate {
     Upsert(Box<Upsert>),
 }
 
+/// A borrowed row update that is known and can be applied.
+#[derive(Debug)]
+pub struct ApplicableUpdate<'a>(&'a RowUpdate);
+
+impl<'a> TryFrom<&'a RowUpdate> for ApplicableUpdate<'a> {
+    type Error = &'a str;
+
+    fn try_from(update: &'a RowUpdate) -> Result<Self, Self::Error> {
+        match update {
+            RowUpdate::Unknown { cause } => Err(cause),
+            RowUpdate::Delete | RowUpdate::Failed { .. } | RowUpdate::Upsert(_) => Ok(Self(update)),
+        }
+    }
+}
+
+impl<'a> ApplicableUpdate<'a> {
+    pub fn as_update(&self) -> &'a RowUpdate {
+        self.0
+    }
+}
+
 /// Kotlin `RowUpdate.Upsert`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Upsert {
@@ -251,14 +272,13 @@ impl dyn DiscussionRows + '_ {
 pub trait DiscussionRowWriter {
     fn truncate(&mut self) -> Result<(), DiscussionPersistenceFailure>;
 
-    /// Applies `update`. `stamp` is stored only when it is not racy.
-    // Unknown updates are programming errors: SyncedDiscussionIndex and DiscussionReparser both refuse
-    // them before calling apply.
+    /// Applies a known update. `stamp` is stored only when it is not racy.
+    // The conversion refuses unknown observations before they reach the writer.
     fn apply(
         &mut self,
         root: &RootName,
         id: &DiscussionId,
-        update: &RowUpdate,
+        update: ApplicableUpdate<'_>,
         stamp: Option<&Stamp>,
         drop_match: bool,
     ) -> Result<(), DiscussionPersistenceFailure>;
@@ -302,7 +322,7 @@ mod tests {
             &mut self,
             _: &RootName,
             _: &DiscussionId,
-            _: &RowUpdate,
+            _: ApplicableUpdate<'_>,
             _: Option<&Stamp>,
             _: bool,
         ) -> Result<(), DiscussionPersistenceFailure> {
@@ -483,5 +503,31 @@ mod tests {
             entries: Vec::new(),
         }));
         assert_eq!(upsert.state(), Some("incomplete"));
+    }
+
+    #[test]
+    fn applicable_update_refuses_unknown_and_accepts_every_known_variant() {
+        let unknown = RowUpdate::Unknown {
+            cause: "read failed".to_owned(),
+        };
+        assert_eq!(
+            ApplicableUpdate::try_from(&unknown).map(|update| update.as_update()),
+            Err("read failed")
+        );
+        for update in [
+            RowUpdate::Delete,
+            RowUpdate::Failed {
+                reason: "invalid marker".to_owned(),
+            },
+            RowUpdate::Upsert(Box::new(Upsert {
+                row: DiscussionRowData::new("ok"),
+                entries: Vec::new(),
+            })),
+        ] {
+            assert_eq!(
+                ApplicableUpdate::try_from(&update).map(|applicable| applicable.as_update()),
+                Ok(&update)
+            );
+        }
     }
 }

@@ -8,8 +8,9 @@ use indexmap::IndexSet;
 
 use super::support::source_chain;
 use crate::discussion::{
-    CollectionVisit, DiscussionId, DiscussionPersistenceFailure, DiscussionRowWriter,
-    DiscussionRows, DiscussionStore, EntriesRead, RowDerivation, RowReadError, RowUpdate, Stamp,
+    ApplicableUpdate, CollectionVisit, DiscussionId, DiscussionPersistenceFailure,
+    DiscussionRowWriter, DiscussionRows, DiscussionStore, EntriesRead, RowDerivation, RowReadError,
+    RowUpdate, Stamp,
 };
 use crate::root::RootName;
 use crate::service::{DiscussionFullReads, RootStoreError, RootUnavailable, ServiceError};
@@ -227,7 +228,8 @@ impl DiscussionReparser {
                         writer.apply(
                             root,
                             id,
-                            &RowUpdate::Failed { reason: cause },
+                            ApplicableUpdate::try_from(&RowUpdate::Failed { reason: cause })
+                                .map_err(|cause| ReparseFailure::Other(cause.into()))?,
                             None,
                             false,
                         )?;
@@ -361,10 +363,15 @@ impl DiscussionReparser {
                 Ok::<_, ReparseFailure>((stamp, RowDerivation::derive(id, &mut read)))
             })?;
             let update = derived.update;
-            if let RowUpdate::Unknown { cause } = update {
-                return Ok(ReparseOutcome::Failed { cause });
-            }
-            writer.apply(root, id, &update, stamp.as_ref(), false)?;
+            let applicable = match ApplicableUpdate::try_from(&update) {
+                Ok(applicable) => applicable,
+                Err(cause) => {
+                    return Ok(ReparseOutcome::Failed {
+                        cause: cause.to_owned(),
+                    });
+                }
+            };
+            writer.apply(root, id, applicable, stamp.as_ref(), false)?;
             Ok(ReparseOutcome::Applied {
                 state: update.state().unwrap_or("absent").to_owned(),
                 stamp,
@@ -693,7 +700,7 @@ mod tests {
             &mut self,
             _: &RootName,
             id: &DiscussionId,
-            update: &RowUpdate,
+            update: ApplicableUpdate<'_>,
             stamp: Option<&Stamp>,
             drop_match: bool,
         ) -> Result<(), DiscussionPersistenceFailure> {
@@ -706,7 +713,7 @@ mod tests {
             }
             self.0.applied.lock().unwrap().push(Applied {
                 id: id.clone(),
-                update: update.clone(),
+                update: update.as_update().clone(),
                 stamp: stamp.cloned(),
                 drop_match,
             });

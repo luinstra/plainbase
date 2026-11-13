@@ -798,11 +798,11 @@ mod tests {
     use super::*;
     use crate::content::{ContentPathPolicy, TreePath};
     use crate::discussion::{
-        Actor, Anchor, AnchorMatch, AnchorSelection, Author, AuthorKind, CachedMatch,
-        DiscussionCodec, DiscussionRecord, DiscussionRecordFields, DiscussionRowWriter,
-        DiscussionStatus, EntriesRead, EntryRow, EntryVersion, FrontmatterExtras, MatchRange,
-        PageRef, Quote, QuoteCapture, RawEntry, RowUpdate, RowWriterBody, Stamp, Symlinked,
-        TooMany,
+        Actor, Anchor, AnchorMatch, AnchorSelection, ApplicableUpdate, Author, AuthorKind,
+        CachedMatch, DiscussionCodec, DiscussionRecord, DiscussionRecordFields,
+        DiscussionRowWriter, DiscussionStatus, EntriesRead, EntryRow, EntryVersion,
+        FrontmatterExtras, MatchRange, PageRef, Quote, QuoteCapture, RawEntry, RowWriterBody,
+        Stamp, Symlinked, TooMany,
     };
     use crate::page::{Frontmatter, PageId, RootSection};
     use crate::principal::SubjectKey;
@@ -1112,7 +1112,7 @@ mod tests {
             &mut self,
             _: &RootName,
             _: &DiscussionId,
-            _: &RowUpdate,
+            _: ApplicableUpdate<'_>,
             _: Option<&Stamp>,
             _: bool,
         ) -> Result<(), DiscussionPersistenceFailure> {
