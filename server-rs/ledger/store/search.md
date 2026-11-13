@@ -16,6 +16,18 @@ Columns: Kotlin file, Kotlin test name, Rust test (or `deferred` or `not applica
 | frameworks/search/SearchDbTest.kt | schema_version mismatch on open: every table is dropped and recreated, index state gone | deferred | Needs the unported Fts5SearchProvider (`index`, `indexedState`, `search`; `fts5_search_provider.rs` is a stub). Rust-only direct SQL schema reset coverage does not count as this port. |
 | frameworks/search/SearchDbTest.kt | a matching schema_version on open preserves the index (no gratuitous drop) | deferred | Needs the unported Fts5SearchProvider (`index`, `search`; `fts5_search_provider.rs` is a stub). Rust-only direct SQL preservation coverage does not count as this port. |
 | frameworks/search/SearchDbTest.kt | §4 hard rule: search.db is a separate file; deleting it never touches app state | deferred | Needs the unported ConfigLoader, DatabaseFactory and Fts5SearchProvider (`config_loader.rs`, `database_factory.rs` and `fts5_search_provider.rs` are stubs). |
+| frameworks/search/Fts5RebuildExclusionTest.kt | 600 rooted exclusions publish the expected carried and fresh corpus under a 999-variable writer limit | deferred | Needs the unported Fts5SearchProvider for rebuild, indexedState and search. Direct helper coverage does not establish publication behavior. |
+| frameworks/search/Fts5RebuildExclusionTest.kt | all selected exclusion sizes preserve rooted carry, supersession, and primary/trigram search state | deferred | Needs the unported Fts5SearchProvider and its carry/publication/search behavior. |
+| frameworks/search/Fts5RebuildExclusionTest.kt | helper stages exact fixed-shape batches and clears every requested size | deferred | Assigned to the later provider test work; its withOwnedProvider harness needs the unported Fts5SearchProvider. Rust-only direct SearchDb coverage checks all six sizes and two-variable statements; rusqlite executes immediately and has no JDBC batch queue or exact batch-size introspection counterpart. |
+| frameworks/search/Fts5RebuildExclusionTest.kt | null is unrestricted, empty carries, and a later explicit empty set does not reuse exclusions | deferred | Needs the unported Fts5SearchProvider; None versus an explicit empty retirement set belongs to rebuild. |
+| frameworks/search/Fts5RebuildExclusionTest.kt | a failed second population batch restores the sentinel and the same writer retries cleanly | deferred | Needs the unported Fts5SearchProvider to assert the old search corpus survives. Supplemental direct helper coverage injects failure after 256 inserts, checks TEMP rollback and retries. |
+| frameworks/search/Fts5RebuildExclusionTest.kt | a publication failure after carry rolls back the old corpus and a different-set retry commits | deferred | Needs the unported Fts5SearchProvider for carry, generation publication and search assertions. |
+| frameworks/search/Fts5RebuildExclusionTest.kt | the first failed explicit rebuild rolls back TEMP creation and the next explicit rebuild recreates it | deferred | Needs the unported Fts5SearchProvider and its producer failure path. Supplemental direct helper coverage checks transactional TEMP creation rollback and recreation. |
+| frameworks/search/Fts5RebuildExclusionTest.kt | a reader during an explicit rebuild observes the complete old result until the commit | deferred | Needs the unported Fts5SearchProvider and its search/publication concurrency behavior. |
+| frameworks/search/Fts5RebuildExclusionTest.kt | a reader transaction keeps its old WAL snapshot across the writer commit | deferred | Needs the unported Fts5SearchProvider to rebuild generations and inspect page rows. |
+| frameworks/search/Fts5RebuildExclusionTest.kt | TEMP exclusion state is writer-local, transient across reopen, and empty after publication | deferred | Needs the unported Fts5SearchProvider to assert publication/search behavior. Supplemental direct helper coverage checks writer locality, absence from main and transience across reopen. |
+| frameworks/search/Fts5RebuildExclusionNativeTest.kt | 600 rooted exclusions and null-empty distinction work in the native image | deferred | Needs the unported Fts5SearchProvider for rebuild, indexedState and search (`fts5_search_provider.rs` is a stub). Assigned to the exclusion test work after the provider, with its 999-variable `set_limit` (dev-only `limits` feature). |
+| frameworks/search/Fts5RebuildExclusionNativeTest.kt | metadata publication failure rolls back TEMP rows and different-set retries succeed natively | deferred | Needs the unported Fts5SearchProvider for rebuild, the publication trigger path, indexedState and search (`fts5_search_provider.rs` is a stub). |
 
 Rust-only checks in `search_db::tests`:
 
@@ -29,3 +41,19 @@ Rust-only checks in `search_db::tests`:
   with result/error/panic preservation and autocommit restoration.
 - `reader_returns_after_error_and_panic_and_writer_recovers_after_panic`: the finally/monitor release paths.
 - `a_late_schema_creation_failure_rolls_back_and_closes_the_writer`: a failure after partial DDL leaves no tables.
+
+Rust-only checks in `fts5_rebuild_exclusions::tests`:
+
+- `stage_and_clear_every_requested_size_with_only_two_sql_variables`: stages and clears 0, 1, 255, 256, 257 and
+  600 rows on a SearchDb writer under a two-variable limit; every stage first replaces existing rows.
+- `stage_preserves_supplied_order_root_qualification_and_uuid_blob_bytes`: preserves caller insertion order,
+  distinguishes the same UUID across roots, and checks raw stored BLOB bytes against UUID text.
+- `failed_population_restores_the_sentinel_and_the_same_writer_retries`: a trigger fails insertion 257,
+  the caller's transaction restores the prior TEMP rows, the SQL error cause survives and a 600-row retry clears.
+- `temp_state_is_writer_local_non_durable_and_creation_rolls_back`: failed first creation rolls back,
+  retry creates the table, readers and main cannot see it, reopening loses it, and empty stage recreates it.
+- `clear_requires_an_existing_temp_table_and_preserves_the_sql_error`: clear does not silently create state.
+
+The size matrix and rooted UUID cases are loaded from `tests/fixtures/rebuild-exclusions/` and assert six and
+three cases respectively. These are direct SQLite cases, not a JVM oracle corpus. No Kotlin test is claimed
+ported here; all twelve provider-harness rows (ten JVM, two native) remain deferred to the provider test work.
