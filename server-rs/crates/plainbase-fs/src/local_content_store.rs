@@ -13,6 +13,7 @@ use plainbase_domain::content::{
     RawByteOrder, ScanIssue, ScanResult, StoreRead, TreePath,
 };
 use plainbase_domain::kt;
+use plainbase_domain::root::RootName;
 use plainbase_domain::service::RootStoreError;
 
 use crate::{
@@ -35,6 +36,8 @@ pub struct LocalContentStore {
     excluded_dirs: Vec<PathBuf>,
     policy: Arc<ContentPathPolicy>,
     gates: CreateGates,
+    atomics: Arc<dyn crate::FileAtomics>,
+    root_name: RootName,
     probe_root: Option<RootProbe>,
     default_probe_root: RootProbe,
     // Publish loss before answering it, so other readers cannot keep serving a supposedly live root.
@@ -142,11 +145,23 @@ impl LocalContentStore {
             excluded_dirs,
             policy,
             gates,
+            atomics: Arc::new(crate::RealFileAtomics),
+            root_name: RootName::PRIMARY,
             probe_root: None,
             default_probe_root: Box::new(move |path| Ok(probe(path))),
             on_root_unavailable: Box::new(|| Ok(())),
             snapshot: RwLock::new(Arc::new(IndexSnapshot::default())),
         })
+    }
+
+    pub fn with_atomics(mut self, atomics: Arc<dyn crate::FileAtomics>) -> Self {
+        self.atomics = atomics;
+        self
+    }
+
+    pub fn with_root_name(mut self, root_name: RootName) -> Self {
+        self.root_name = root_name;
+        self
     }
 
     /// The probe can report publication failures as well as liveness, without hiding them as IO.

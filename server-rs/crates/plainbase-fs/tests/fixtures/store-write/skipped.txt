@@ -1,0 +1,3 @@
+_folder.yaml
+.secret
+drafts
