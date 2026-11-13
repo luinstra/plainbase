@@ -936,13 +936,15 @@ dependencies = [
  "plainbase-guard",
  "plainbase-http",
  "plainbase-lifecycle",
- "plainbase-local",
  "plainbase-markdown",
  "plainbase-objectstore",
  "plainbase-protocol",
  "plainbase-security",
  "plainbase-store",
+ "serde",
  "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -1065,19 +1067,6 @@ dependencies = [
  "plainbase-domain",
  "signal-hook",
  "tracing",
-]
-
-[[package]]
-name = "plainbase-local"
-version = "0.0.0"
-dependencies = [
- "plainbase-config",
- "plainbase-domain",
- "plainbase-fs",
- "plainbase-http",
- "plainbase-lifecycle",
- "plainbase-protocol",
- "plainbase-store",
 ]
 
 [[package]]

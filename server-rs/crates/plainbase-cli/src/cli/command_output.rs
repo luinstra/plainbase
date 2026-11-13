@@ -5,8 +5,8 @@
 use std::error::Error;
 use std::fmt;
 
+use crate::cli::{CommandStream, PathsByteOutput, StreamPathsByteOutput};
 use plainbase_domain::root::RootedPath;
-use plainbase_local::cli::{CommandStream, PathsByteOutput, StreamPathsByteOutput};
 
 /// Deterministic command results/errors plus the checked pre-write command-event channel.
 pub trait CommandOutput: Send + Sync {

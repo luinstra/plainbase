@@ -33,7 +33,6 @@ plainbase-markdown = { path = "crates/plainbase-markdown" }
 plainbase-protocol = { path = "crates/plainbase-protocol" }
 plainbase-guard = { path = "crates/plainbase-guard" }
 plainbase-http = { path = "crates/plainbase-http" }
-plainbase-local = { path = "crates/plainbase-local" }
 plainbase-cli = { path = "crates/plainbase-cli" }
 
 # External crates carry exact pins, as desktop/Cargo.toml does.
@@ -91,5 +90,5 @@ icu_properties = "=2.0.2"
 icu_casemap_data = "=2.0.0"
 icu_normalizer_data = "=2.0.0"
 icu_properties_data = "=2.0.1"
-uuid = { version = "=1.18.1", features = ["v7"] }
+uuid = { version = "=1.18.1", features = ["v7", "v4"] }
 zeroize = "=1.9.1"
