@@ -1,4 +1,4 @@
-//! One FSEvents stream per canonical root, with ordered event copies and deadline-bounded flush requests.
+//! One FSEvents stream over canonical roots, with ordered event copies and deadline-bounded flush requests.
 
 use std::ffi::{CStr, CString, OsStr, c_char, c_void};
 use std::fmt;
@@ -31,7 +31,7 @@ pub enum StreamEvent {
     Died,
 }
 
-/// A flush failure never establishes that all earlier events were delivered.
+/// No flush result establishes that earlier events were delivered; success only triggers delivery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlushError {
     Busy,
@@ -53,7 +53,7 @@ impl std::error::Error for FlushError {}
 
 /// A stream is created once and never restarted, because restarting would lose observation continuity.
 pub struct EventStream {
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
 }
@@ -61,51 +61,75 @@ pub struct EventStream {
 impl fmt::Debug for EventStream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EventStream")
-            .field("root", &self.root)
+            .field("roots", &self.roots)
             .finish_non_exhaustive()
     }
 }
 
 impl EventStream {
     pub fn new(root: &Path) -> io::Result<(Self, mpsc::Receiver<StreamEvent>)> {
-        Self::start(root, 0.1, true)
+        Self::new_paths(&[root])
+    }
+
+    /// Watches all supplied directories with one native stream, canonicalizing each path once.
+    /// An empty list or any invalid directory is rejected before creating the stream.
+    pub fn new_paths(roots: &[&Path]) -> io::Result<(Self, mpsc::Receiver<StreamEvent>)> {
+        Self::start(roots, 0.1, true)
     }
 
     fn start(
-        root: &Path,
+        roots: &[&Path],
         latency: f64,
         no_defer: bool,
     ) -> io::Result<(Self, mpsc::Receiver<StreamEvent>)> {
-        // Native events use canonical paths, including /private/tmp for /tmp. Resolve the root once,
-        // not each event: removed and renamed paths no longer necessarily exist.
-        let root = root.canonicalize()?;
-        if !root.is_dir() {
+        if roots.is_empty() {
             return Err(io::Error::new(
-                io::ErrorKind::NotADirectory,
-                "watch root is not a directory",
+                io::ErrorKind::InvalidInput,
+                "at least one watch root is required",
             ));
         }
-        let root_bytes = CString::new(root.as_os_str().as_bytes())?;
-        // SAFETY: root_bytes is a live NUL-terminated filesystem path; None selects the default allocator.
-        let path = unsafe { CFString::with_file_system_representation(None, root_bytes.as_ptr()) }
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "watch root cannot be represented as a CFString",
-                )
-            })?;
-        let paths = CFArray::from_objects(&[&*path]);
+        // Native events use canonical paths, including /private/tmp for /tmp. Resolve roots once,
+        // not each event: removed and renamed paths no longer necessarily exist.
+        let roots = roots
+            .iter()
+            .map(|root| {
+                let root = root.canonicalize()?;
+                if !root.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotADirectory,
+                        "watch root is not a directory",
+                    ));
+                }
+                Ok(root)
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let paths = roots
+            .iter()
+            .map(|root| {
+                let bytes = CString::new(root.as_os_str().as_bytes())?;
+                // SAFETY: bytes is a live NUL-terminated path; None selects the default allocator.
+                unsafe { CFString::with_file_system_representation(None, bytes.as_ptr()) }
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "watch root cannot be represented as a CFString",
+                        )
+                    })
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let path_refs: Vec<_> = paths.iter().map(|path| &**path).collect();
+        let paths = CFArray::from_objects(&path_refs);
         let (events, receiver) = mpsc::channel();
-        let mut context = Box::new(CallbackContext {
+        let context = Box::into_raw(Box::new(CallbackContext {
             events,
             closed: AtomicBool::new(false),
             died: AtomicBool::new(false),
             #[cfg(test)]
             panic_next: AtomicBool::new(false),
-        });
+        }));
         let mut native_context = FSEventStreamContext {
             version: 0,
-            info: (&mut *context as *mut CallbackContext).cast(),
+            info: context.cast(),
             retain: None,
             release: None,
             copyDescription: None,
@@ -130,8 +154,11 @@ impl EventStream {
                 flags,
             )
         };
-        let stream = NonNull::new(stream)
-            .ok_or_else(|| io::Error::other("could not create FSEvents stream"))?;
+        let Some(stream) = NonNull::new(stream) else {
+            // SAFETY: creation failed, so no stream retains this Box::into_raw allocation.
+            drop(unsafe { Box::from_raw(context) });
+            return Err(io::Error::other("could not create FSEvents stream"));
+        };
         let queue = DispatchQueue::new("com.plainbase.fsevents", None);
         // SAFETY: this newly created stream is not scheduled elsewhere; queue lives until shutdown drains it.
         unsafe { FSEventStreamSetDispatchQueue(stream.as_ptr(), Some(&queue)) };
@@ -164,7 +191,7 @@ impl EventStream {
             .spawn(move || worker_shared.run())?;
         Ok((
             Self {
-                root,
+                roots,
                 shared,
                 worker: Some(worker),
             },
@@ -172,14 +199,20 @@ impl EventStream {
         ))
     }
 
+    /// The first canonical watched directory, including for a stream created with multiple paths.
     pub fn root(&self) -> &Path {
-        &self.root
+        &self.roots[0]
+    }
+
+    /// Canonical watched directories in the order supplied at construction.
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
     }
 
     /// Waits only until the supplied absolute deadline. A timed-out native flush keeps the worker busy
     /// until it actually returns; another caller never queues behind that potentially stuck flush.
-    /// Success flushes fseventsd's pending events; it does not establish that a just-completed kernel
-    /// write has reached the daemon yet.
+    /// Success only triggers delivery. Already-ingested events may still be absent from the channel
+    /// at return, and a just-completed kernel write may not have reached fseventsd yet.
     pub fn flush_sync(&self, deadline: Instant) -> Result<(), FlushError> {
         if Instant::now() >= deadline {
             return Err(FlushError::TimedOut);
@@ -187,7 +220,7 @@ impl EventStream {
         let (reply, answer) = mpsc::channel();
         {
             let mut control = lock(&self.shared.control);
-            if control.closing || self.shared.native.context.died.load(Ordering::Acquire) {
+            if control.closing || self.shared.native.context().died.load(Ordering::Acquire) {
                 return Err(FlushError::Closed);
             }
             if control.busy {
@@ -312,22 +345,27 @@ unsafe extern "C-unwind" fn callback(
 struct NativeStream {
     stream: FSEventStreamRef,
     queue: DispatchRetained<DispatchQueue>,
-    context: Box<CallbackContext>,
+    context: *mut CallbackContext,
     started: bool,
     active: AtomicBool,
 }
 
-// SAFETY: after construction, only the flusher calls native operations. Its Arc keeps this allocation
-// alive, and the final release follows stop, invalidation and draining the serial callback queue.
+// SAFETY: after construction, the worker owns an Arc through its last native call. Dropping the last
+// Arc on any thread orders release after those calls, stop, invalidation and serial callback drain.
 unsafe impl Send for NativeStream {}
 // SAFETY: shared readers access only atomics and the channel. Native flush and shutdown are serialized
 // by the single worker; the last-owner destructor cannot run concurrently with that worker.
 unsafe impl Sync for NativeStream {}
 
 impl NativeStream {
+    fn context(&self) -> &CallbackContext {
+        // SAFETY: the Box::into_raw allocation remains live until release in this owner's destructor.
+        unsafe { &*self.context }
+    }
+
     fn shutdown(&self) {
         if self.active.swap(false, Ordering::AcqRel) {
-            // SAFETY: the worker has finished every flush (or startup failed before sharing). The stream
+            // SAFETY: the worker has finished every flush, or startup failed before any worker ran. The stream
             // is scheduled, and no future flush can be admitted after this shutdown.
             unsafe {
                 if self.started {
@@ -347,6 +385,8 @@ impl Drop for NativeStream {
         self.shutdown();
         // SAFETY: this is the final owner of the create reference, after all callbacks and flushes ended.
         unsafe { FSEventStreamRelease(self.stream) };
+        // SAFETY: release and queue drain ended C's access; reclaim the Box::into_raw allocation once.
+        drop(unsafe { Box::from_raw(self.context) });
     }
 }
 
@@ -368,14 +408,14 @@ impl Shared {
     fn request_close(&self) {
         let mut control = lock(&self.control);
         control.closing = true;
-        self.native.context.closed.store(true, Ordering::Release);
+        self.native.context().closed.store(true, Ordering::Release);
         self.wake.notify_one();
     }
 
     fn run(&self) {
         let result = catch_unwind(AssertUnwindSafe(|| self.flush_requests()));
         if result.is_err() {
-            self.native.context.died();
+            self.native.context().died();
             self.request_close();
         }
         self.native.shutdown();
@@ -411,7 +451,7 @@ impl Shared {
             // the stream, after the in-flight flush returns; FlushSync is never called on a stopped stream.
             unsafe { FSEventStreamFlushSync(self.native.stream) };
             lock(&self.control).busy = false;
-            let result = if self.native.context.died.load(Ordering::Acquire) {
+            let result = if self.native.context().died.load(Ordering::Acquire) {
                 Err(FlushError::Closed)
             } else {
                 Ok(())
@@ -499,6 +539,45 @@ mod tests {
         }
     }
 
+    fn flush_until_event(
+        stream: &EventStream,
+        receiver: &mpsc::Receiver<StreamEvent>,
+        path: &Path,
+        flag: u32,
+        deadline: Instant,
+    ) -> Vec<Event> {
+        let mut received = Vec::new();
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "the file event missed its deadline"
+            );
+            match stream.flush_sync(deadline) {
+                Ok(()) | Err(FlushError::Busy | FlushError::TimedOut) => {}
+                Err(error) => panic!("could not flush the stream: {error}"),
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match receiver.recv_timeout(remaining.min(Duration::from_millis(10))) {
+                Ok(StreamEvent::Events(events)) => {
+                    let found = events
+                        .iter()
+                        .any(|event| event.path == path && event.flags & flag != 0);
+                    received.extend(events);
+                    if found {
+                        assert!(
+                            Instant::now() < deadline,
+                            "the file event missed its deadline"
+                        );
+                        return received;
+                    }
+                }
+                Ok(StreamEvent::Died) => panic!("the native callback died"),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(error) => panic!("the event channel disconnected: {error}"),
+            }
+        }
+    }
+
     #[test]
     fn create_rename_and_remove_are_delivered_with_canonical_paths() {
         let parent = Root::new();
@@ -537,23 +616,69 @@ mod tests {
     fn flush_sync_delivers_a_just_written_file_before_the_five_second_latency() {
         let root = Root::new();
         // NoDefer would deliver the first event after idle immediately, hiding a broken synchronous flush.
-        let (stream, receiver) = EventStream::start(&root.0, 5.0, false).unwrap();
+        let (stream, receiver) = EventStream::start(&[&root.0], 5.0, false).unwrap();
         stream.flush_sync(Instant::now() + WAIT).unwrap();
         let path = stream.root().join("flush.md");
         fs::write(&path, PAYLOAD).unwrap();
         let began = Instant::now();
-        let deadline = began + Duration::from_secs(1);
-        // Let the kernel change reach fseventsd. Its five-second delivery batching is still pending;
-        // the one-second bound includes this ingestion interval and requires the native flush.
-        thread::sleep(Duration::from_millis(100));
-        stream.flush_sync(deadline).unwrap();
-        event(
+        // Four seconds tolerates slow flushes while staying below the unflushed five-second latency.
+        let deadline = began + Duration::from_secs(4);
+        flush_until_event(
+            &stream,
             &receiver,
             &path,
             kFSEventStreamEventFlagItemCreated,
             deadline,
         );
-        assert!(began.elapsed() < Duration::from_secs(1));
+        stream.close().join().unwrap();
+    }
+
+    #[test]
+    fn two_roots_deliver_canonical_paths_before_a_later_sentinel_in_callback_order() {
+        let first = Root::new();
+        let second = Root::new();
+        let aliases = [first.0.join("alias"), second.0.join("alias")];
+        let actual = [first.0.join("actual"), second.0.join("actual")];
+        for (actual, alias) in actual.iter().zip(&aliases) {
+            fs::create_dir(actual).unwrap();
+            symlink(actual, alias).unwrap();
+        }
+        let (stream, receiver) = EventStream::new_paths(&[&aliases[0], &aliases[1]]).unwrap();
+        let canonical = actual.map(|path| path.canonicalize().unwrap());
+        assert_eq!(stream.roots(), canonical);
+        assert_eq!(stream.root(), canonical[0]);
+        let paths: Vec<_> = (0..5)
+            .map(|index| {
+                let name = format!("page-{index}.md");
+                fs::write(aliases[0].join(&name), PAYLOAD).unwrap();
+                canonical[0].join(name)
+            })
+            .collect();
+        fs::write(aliases[1].join("sentinel"), b"").unwrap();
+        let sentinel = canonical[1].join("sentinel");
+        let received = flush_until_event(
+            &stream,
+            &receiver,
+            &sentinel,
+            kFSEventStreamEventFlagItemCreated,
+            Instant::now() + WAIT,
+        );
+        let position = |path: &Path| {
+            received
+                .iter()
+                .position(|event| {
+                    event.path == path && event.flags & kFSEventStreamEventFlagItemCreated != 0
+                })
+                .unwrap_or_else(|| panic!("no creation event for {}", path.display()))
+        };
+        let sentinel_position = position(&sentinel);
+        for path in paths {
+            assert!(
+                position(&path) < sentinel_position,
+                "{} must arrive before the sentinel",
+                path.display()
+            );
+        }
         stream.close().join().unwrap();
     }
 
@@ -644,7 +769,7 @@ mod tests {
         stream
             .shared
             .native
-            .context
+            .context()
             .panic_next
             .store(true, Ordering::Release);
         fs::write(stream.root().join("panic.md"), PAYLOAD).unwrap();
@@ -724,6 +849,10 @@ mod tests {
     fn construction_refuses_missing_roots_and_regular_files() {
         let root = Root::new();
         assert_eq!(
+            EventStream::new_paths(&[]).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
             EventStream::new(&root.0.join("missing"))
                 .unwrap_err()
                 .kind(),
@@ -733,6 +862,18 @@ mod tests {
         fs::write(&path, PAYLOAD).unwrap();
         assert_eq!(
             EventStream::new(&path).unwrap_err().kind(),
+            io::ErrorKind::NotADirectory
+        );
+        assert_eq!(
+            EventStream::new_paths(&[&root.0, &root.0.join("missing")])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            EventStream::new_paths(&[&root.0, &path])
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::NotADirectory
         );
     }
