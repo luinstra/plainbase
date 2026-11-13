@@ -17,3 +17,95 @@ Rust-only tests:
   identities, nonempty put/delete changes, a supplied negative log limit, and the whole diff value.
 
 No Kotlin test of this provider is deferred or not applicable.
+
+## Git executor
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/git/GitExecutorTest.kt | the assembled argv pins the -c config + the args | `git_executor::tests::the_assembled_argv_pins_the_c_config_the_args` | ported, full ordered argv golden also pins foreground maintenance and fsmonitor |
+| frameworks/git/GitExecutorTest.kt | operation diagnostics use only safe Git categories | `git_executor::tests::operation_diagnostics_use_only_safe_git_categories` | ported, same five argument lists plus an empty-list control |
+| frameworks/git/GitExecutorTest.kt | the environment is hermetic: pinned HOME + nulled config + no-prompt (ambient HOME cannot leak) | `git_executor::tests::the_environment_is_hermetic_pinned_home_nulled_config_no_prompt_ambient_home_cannot_leak` | ported, also pins literal pathspecs and absence of ambient PATH |
+| frameworks/git/GitExecutorTest.kt | parseSha accepts a 64-hex SHA-256 object id and a 40-hex SHA-1, rejects partial/garbage (r6e) | `git_executor::tests::parse_sha_accepts_a_64_hex_sha_256_object_id_and_a_40_hex_sha_1_rejects_partial_garbage_r6e` | ported, same seven cases plus uppercase, bare CR, Java control whitespace, NBSP, NEL, supplementary text and first-valid-line cases; 14-row fixture |
+| frameworks/git/GitExecutorTest.kt | stderr output does not corrupt a parsed SHA (F1) | `git_executor::tests::stderr_output_does_not_corrupt_a_parsed_sha_f1` | ported, same ownership warning and 40-character SHA |
+| frameworks/git/GitExecutorTest.kt | a git that floods stdout AND stderr does not deadlock | `git_executor::tests::a_git_that_floods_stdout_and_stderr_does_not_deadlock` | ported, both 50,000-line emissions and original greater-than-40,000 assertions |
+| frameworks/git/GitExecutorTest.kt | a missing git binary yields a clean GitResult error, not a thrown stack trace | `git_executor::tests::a_missing_git_binary_yields_a_clean_git_result_error_not_a_thrown_stack_trace` | ported, same nonexistent binary; Git initialization omitted because spawn fails before any repository access |
+| frameworks/git/GitExecutorTest.kt | a hung git is force-killed at the timeout and returns a GitResult failure (P1-1) | `git_executor::tests::a_hung_git_is_force_killed_at_the_timeout_and_returns_a_git_result_failure_p1_1` | ported, same sleep 60, two-second budget and fifteen-second bound; exact timeout text also checked |
+| frameworks/git/GitExecutorTest.kt | a large stdin payload to a git that never reads it still force-kills at the timeout (P2) | `git_executor::tests::a_large_stdin_payload_to_a_git_that_never_reads_it_still_force_kills_at_the_timeout_p2` | ported, same exec sleep 60, 256 KiB x payload, two-second budget and fifteen-second bound |
+| frameworks/git/GitExecutorTest.kt | stdout exceeding the byte cap force-kills git and returns an actionable failure, never an OOM (W5) | `git_executor::tests::stdout_exceeding_the_byte_cap_force_kills_git_and_returns_an_actionable_failure_never_an_oom_w5` | ported, same infinite producer, 64 KiB cap and fifteen-second bound |
+| frameworks/git/GitExecutorTest.kt | stderr exceeding its byte cap also force-kills git and fails loud (W5) | `git_executor::tests::stderr_exceeding_its_byte_cap_also_force_kills_git_and_fails_loud_w5` | ported, same infinite producer, 64 KiB stderr cap and fifteen-second bound |
+| frameworks/git/GitExecutorTest.kt | output under the cap is unaffected: a normal-size read returns its full stdout (W5) | `git_executor::tests::output_under_the_cap_is_unaffected_a_normal_size_read_returns_its_full_stdout_w5` | ported, same 1,000 payload lines and 64 KiB cap |
+| frameworks/git/GitExecutorTest.kt | a git that spawns a pipe-holding child and hangs still returns within the bounded timeout (P2-1) | `git_executor::tests::a_git_that_spawns_a_pipe_holding_child_and_hangs_still_returns_within_the_bounded_timeout_p2_1` | ported, same background sleep 60 and wait, two-second budget and ten-second bound; an eight-second receive bound kills only the fixture group on failure so the mutant cannot strand the runner |
+| frameworks/git/GitExecutorTest.kt | interrupting the caller kills the entire git process tree and restores its interrupt flag | deferred | assigned to GitBundleDr's run_stoppable and ShipStop; Rust threads have no interruption flag |
+| frameworks/git/GitExecutorProcessNativeTest.kt | real Git normal result and stdin helper complete under the owner | `git_executor::tests::real_git_normal_result_and_stdin_helper_complete_under_the_owner` | ported, installed Git version probe, init and the same native process owner newline content through hash-object stdin; retains empty-stderr assertion |
+| frameworks/git/GitExecutorProcessNativeTest.kt | synthetic bare Z never waives a multi-thread process | not applicable | Linux stat parser and ProcessHandle observations are replaced by group existence and waitpgid reaping, so synthetic stat records have no production counterpart |
+| frameworks/git/GitExecutorCompletionTest.kt | fake Git PID observation waits for a complete line after '' | deferred | git-executor-tests job triages every GitExecutorCompletionTest row: it ports the fake-Git behavior scenarios against the process-group owner and records the ProcessHandle, stat and observer-seam rows as not applicable |
+| frameworks/git/GitExecutorCompletionTest.kt | fake Git PID observation waits for a complete line after '12' | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | modeled OS identity retains same-PID handles and blocks completion on a later live identity | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | the Linux stat parser uses the final command close and validates identity fields | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | synthetic Linux completion decisions remain pending for live states and sibling zombies | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | modeled Linux observation requires known original liveness around stat reads | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | the first abnormal cause wins in barrier-ordered races | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | an interrupted invocation wins before a later helper setup failure | deferred | git-executor-tests job, as above; its interruption half belongs to GitBundleDr's run_stoppable |
+| frameworks/git/GitExecutorCompletionTest.kt | stdout overflow wins before a later interruption | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | stderr overflow wins before a later interruption | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | helper setup failure wins before a later interruption | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | timeout wins before a later interruption | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | controlled fake Git parent exits before its child and returns zero | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | controlled fake Git parent exits before its child and returns nonzero | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | controlled fake Git parent exit keeps the original deadline for a held child | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | controlled fake Git retains a child that forks after parent exit | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | a child surviving the original deadline produces sticky timeout after confirmation | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | repeated interruption keeps one sticky cause while confirmation continues | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | partial helper setup failure stays inside the acquired process obligation | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | a helper body failure after normal parent exit is not suppressed | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | a nonzero git helper failure retains drained stderr and completed work | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | a genuine helper observation failure keeps the acquired process obligation | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | modeled confirmation keeps the actual caller lock and path until released | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | modeled helper-only pending work retains the caller after the parent is gone | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | a final helper completion after the original deadline remains a timeout | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | a pending caller interruption at final completion becomes the invocation cause | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorCompletionTest.kt | an overflow helper signals while the invocation caller owns process observation | deferred | git-executor-tests job, as above |
+| frameworks/git/GitExecutorZombieNativeTest.kt | reparentedZombieCompletesInvocation | deferred | git-executor-tests job ports the PID-1 reaping scenario as an ignored test run in the Linux gate |
+| frameworks/git/GitForegroundSettingsTest.kt | installed Git honors both detach pins over local true values and performs real primary work | deferred | builds GitCliHistoryProvider through `providerOver`; git_cli_history_provider.rs is still a stub. The ordered argv golden pins that the `-c` values are passed; that installed Git honors them over local `true` values stays deferred with this row |
+| frameworks/git/GitForegroundSettingsTest.kt | forced primary failure delegates fallback to real Git and records automatic pack work | deferred | needs GitCliHistoryProvider (`providerOver`) and `runAutoMaintenance`, both unported |
+| frameworks/git/GitForegroundSettingsTest.kt | provider save and live-index sync preserve adopted bytes while hook and built-in fsmonitor stay disabled | deferred | builds GitCliHistoryProvider through `providerOver`, unported |
+| frameworks/git/GitForegroundSettingsNativeTest.kt | real Git provider save preserves bytes and a clean live index with foreground pins | deferred | constructs GitCliHistoryProvider, unported |
+| frameworks/git/GitObjectBootGateNativeTest.kt | gateCheck() passes over a missing object-mode mirror directory | deferred | runs GitCliHistoryProvider.gateCheck, unported; the executor half (the version probe omits `-C`) is pinned by `version_probe_omits_the_work_tree_and_keeps_all_config_pins` |
+
+The executor returns `GitResult` for spawn, timeout, output-cap and pipe IO failures; no new thrown-error channel crosses
+the capability boundary. The future history adapter still classifies nonzero results in its command-error helpers.
+ProcessHandle retention, Linux stat parsing, observer/listener interfaces, and helper-thread factories are omitted by the
+process-group design. Nonblocking pipe reads/writes and poll replace helper threads while preserving separate output caps
+and completion obligations. The first abnormal cause remains sticky throughout cleanup. The process-wide registry owns
+live groups for early-exit kills; completed groups are removed before their IDs can be signalled by that registry again.
+Completion-pending diagnostics use `processes=group#N` instead of Kotlin's `parent#N,descendant#M`
+because the port kills a process group (plan section 3.7). Pending helper names retain Kotlin's comma-separated
+rendering, with `none` only for an empty list. Non-EINTR child-wait failures become helper failures and proceed
+through group termination and reaping rather than retrying an unrecoverable wait.
+
+Rust-only controls additionally cover probe-without-work-tree, saturating maximum and nonpositive timeouts, explicit
+environment overrides, nonzero exit/output retention, sticky first causes, a failed stdin write with captured stderr,
+inclusive and nonpositive output caps, and an isolated re-execution that exercises emergency group kills and registry retirement.
+Linux test setup makes the harness a child subreaper because Cargo itself can be container PID 1 without reaping
+orphaned fixture children. Production still uses group-scoped waitpgid; the separately assigned PID-1 test is not replaced.
+SHA fixtures include a JVM-server regeneration program. This worktree has no compiled JVM server artifact, so that
+program has not been run here; the seven original cases retain their Kotlin assertions and the additional cases follow
+the already-ported JVM text helpers. Validation replayed parseSha's body (UTF-8 decode, `lineSequence`, `trim`,
+`SHA_LINE.matches`) on kotlin-stdlib 2.4.20 over the fixture: all 14 rows matched. The compiled server class itself was
+not run. Bare executable names resolve once per invocation against the server's PATH before clearing the child
+environment; names containing a slash bypass lookup. Spawn errors retain ProcessBuilder's `Cannot run program`
+prefix and quoted program, followed by Rust's OS error text. Linux and PID-1 execution remain coordinator gates.
+
+Rust-only regression controls cover a fake Git first on a supplied PATH, slash-name bypass, skipped
+non-executable files and directories, missing names, pending helper rendering, structured log error fields,
+and terminal non-EINTR versus retryable EINTR child-wait decisions. The real hung-Git test also checks the
+completion-pending helper list, and the missing-binary test checks the quoted program and OS error text.
+
+Validation mutation: changed group SIGKILL to direct-child SIGKILL. The pipe-holding-child test failed with
+`pipe-holding child survived the invocation timeout: Timeout` after 8.04 seconds, then its cleanup killed the fixture's
+group. Restored group SIGKILL by editing. The macOS real-Git test emitted a DARWIN_USER_TEMP_DIR lookup warning inside
+the sandbox, so its unchanged empty-stderr assertion and the complete test gate run outside that sandbox.
+
+Recorded deviation: with no PATH variable at all, the JDK's default search path is `:/bin:/usr/bin` (the current
+directory first); the port searches `/bin:/usr/bin` only. A server started without any PATH is the only input that
+reaches it, and the port does not search the working directory for an executable.

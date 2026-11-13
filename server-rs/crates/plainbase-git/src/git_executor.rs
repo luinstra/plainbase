@@ -1,1 +1,1347 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/git/GitExecutor.kt`.
+
+use std::error::Error;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use plainbase_domain::kt;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::{Access, OFlags, access, fcntl_getfl, fcntl_setfl};
+use rustix::io::Errno;
+use rustix::process::{
+    Pid, Signal, WaitOptions, kill_process_group, test_kill_process_group, waitpgid,
+};
+
+static LIVE_GROUPS: Mutex<Vec<(Pid, &'static str)>> = Mutex::new(Vec::new());
+
+fn resolve_git_binary(binary: &OsStr, path: Option<&OsStr>) -> io::Result<PathBuf> {
+    if binary.as_encoded_bytes().contains(&b'/') {
+        return Ok(PathBuf::from(binary));
+    }
+    // Resolve against the server environment before clearing the child's environment.
+    // A miss reports the OS text for ENOENT, and a match that cannot run (a directory or a non-executable file)
+    // keeps EACCES, as the JVM's search does.
+    let mut failure: io::Error = rustix::io::Errno::NOENT.into();
+    for directory in std::env::split_paths(path.unwrap_or(OsStr::new("/bin:/usr/bin"))) {
+        let candidate = std::path::absolute(directory.join(binary))?;
+        if candidate.is_file() {
+            match access(&candidate, Access::EXEC_OK) {
+                Ok(()) => return Ok(candidate),
+                Err(error) => failure = error.into(),
+            }
+        } else if candidate.is_dir() {
+            failure = rustix::io::Errno::ACCESS.into();
+        }
+    }
+    Err(failure)
+}
+
+fn pending_helpers(stdout: bool, stderr: bool, stdin: bool) -> String {
+    let helpers = [
+        (stdout, "git-stdout-drain"),
+        (stderr, "git-stderr-drain"),
+        (stdin, "git-stdin-writer"),
+    ]
+    .into_iter()
+    .filter_map(|(pending, name)| pending.then_some(name))
+    .collect::<Vec<_>>()
+    .join(",");
+    if helpers.is_empty() {
+        "none".to_owned()
+    } else {
+        helpers
+    }
+}
+
+/// Kills the currently owned Git groups before an early server exit.
+pub fn kill_live_groups() {
+    let groups = LIVE_GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
+    for &(group, operation) in groups.iter() {
+        terminate_group(group, operation);
+    }
+}
+
+fn terminate_group(group: Pid, operation: &str) {
+    if let Err(failure) = kill_process_group(group, Signal::KILL)
+        && failure != Errno::SRCH
+    {
+        tracing::warn!(error = %FailureChain(&failure), "git {operation} process termination was unavailable");
+    }
+}
+
+/// Returns a fixed diagnostic category without echoing untrusted arguments.
+pub fn git_operation_category(args: &[impl AsRef<OsStr>]) -> &'static str {
+    let index = if args.first().is_some_and(|arg| arg.as_ref() == "-c")
+        && args.get(1).is_some_and(|arg| {
+            matches!(
+                arg.as_ref().to_str(),
+                Some("core.useReplaceRefs=false" | "fetch.fsckObjects=true")
+            )
+        }) {
+        2
+    } else {
+        0
+    };
+    match args.get(index).and_then(|arg| arg.as_ref().to_str()) {
+        Some("bundle") => "bundle",
+        Some("commit-tree") => "commit-tree",
+        Some("diff") => "diff",
+        Some("fetch") => "fetch",
+        Some("gc") => "gc",
+        Some("hash-object") => "hash-object",
+        Some("init") => "init",
+        Some("log") => "log",
+        Some("ls-tree") => "ls-tree",
+        Some("maintenance") => "maintenance",
+        Some("merge-base") => "merge-base",
+        Some("read-tree") => "read-tree",
+        Some("reset") => "reset",
+        Some("rev-parse") => "rev-parse",
+        Some("status") => "status",
+        Some("symbolic-ref") => "symbolic-ref",
+        Some("update-index") => "update-index",
+        Some("update-ref") => "update-ref",
+        Some("write-tree") => "write-tree",
+        _ => "run",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitAbnormalCause {
+    Timeout,
+    OutputOverflow,
+    HelperFailure,
+}
+
+impl GitAbnormalCause {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Timeout => "TIMEOUT",
+            Self::OutputOverflow => "OUTPUT_OVERFLOW",
+            Self::HelperFailure => "HELPER_FAILURE",
+        }
+    }
+}
+
+struct FailureChain<'a>(&'a dyn Error);
+
+impl fmt::Display for FailureChain<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.0)?;
+        let mut source = self.0.source();
+        while let Some(failure) = source {
+            write!(formatter, ": {failure}")?;
+            source = failure.source();
+        }
+        Ok(())
+    }
+}
+
+/// Preserves the first abnormal cause; cleanup fallout cannot replace it.
+#[derive(Debug, Default)]
+pub struct GitAbnormalCauseLatch {
+    first: Mutex<Option<(GitAbnormalCause, Option<io::Error>)>>,
+}
+
+impl GitAbnormalCauseLatch {
+    #[must_use]
+    pub fn latch(&self, cause: GitAbnormalCause, failure: Option<io::Error>) -> bool {
+        let mut first = self.first.lock().unwrap_or_else(PoisonError::into_inner);
+        if first.is_some() {
+            return false;
+        }
+        *first = Some((cause, failure));
+        true
+    }
+
+    #[must_use]
+    pub fn cause(&self) -> Option<GitAbnormalCause> {
+        self.first
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|(cause, _)| *cause)
+    }
+
+    pub fn failure(&self) -> Option<String> {
+        self.first
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|(_, failure)| {
+                failure
+                    .as_ref()
+                    .map(|failure| FailureChain(failure).to_string())
+            })
+    }
+
+    fn helper_failed(&self, failure: io::Error, operation: &str) {
+        // IO failures after escalation are expected cleanup, not a replacement cause.
+        if self.cause().is_some() {
+            tracing::debug!(
+                error = %FailureChain(&failure),
+                "git {operation} helper ended during expected cleanup"
+            );
+        } else {
+            let _ = self.latch(GitAbnormalCause::HelperFailure, Some(failure));
+        }
+    }
+}
+
+/// The single hermetic Git chokepoint: pinned config, isolated environment and no shell.
+/// Each invocation owns a process group until its child, pipes and group have completed.
+/// The deadline bounds normal completion. Escalation can outlive it because releasing a
+/// caller's lock while its processes or pipes remain active would abandon owned work.
+/// A descendant that leaves the group while holding a pipe escapes the group kill and keeps
+/// the invocation pending until something outside terminates it.
+#[derive(Debug, Clone)]
+pub struct GitExecutor {
+    work_tree: PathBuf,
+    home: PathBuf,
+    timeout_seconds: i64,
+    git_binary: OsString,
+    max_stdout_bytes: i64,
+    max_stderr_bytes: i64,
+}
+
+impl GitExecutor {
+    pub const DEFAULT_TIMEOUT_SECONDS: i64 = 30;
+    pub const DEFAULT_MAX_STDOUT_BYTES: i64 = 64 * 1024 * 1024;
+    pub const DEFAULT_MAX_STDERR_BYTES: i64 = 1024 * 1024;
+    pub const PROCESS_OBSERVATION_CADENCE_MILLIS: u64 = 25;
+
+    pub fn new(work_tree: impl Into<PathBuf>, home: impl Into<PathBuf>) -> Self {
+        Self::with_options(
+            work_tree,
+            home,
+            Self::DEFAULT_TIMEOUT_SECONDS,
+            "git",
+            Self::DEFAULT_MAX_STDOUT_BYTES,
+            Self::DEFAULT_MAX_STDERR_BYTES,
+        )
+    }
+
+    pub fn with_options(
+        work_tree: impl Into<PathBuf>,
+        home: impl Into<PathBuf>,
+        timeout_seconds: i64,
+        git_binary: impl Into<OsString>,
+        max_stdout_bytes: i64,
+        max_stderr_bytes: i64,
+    ) -> Self {
+        Self {
+            work_tree: work_tree.into(),
+            home: home.into(),
+            timeout_seconds,
+            git_binary: git_binary.into(),
+            max_stdout_bytes,
+            max_stderr_bytes,
+        }
+    }
+
+    pub fn run(
+        &self,
+        args: &[impl AsRef<OsStr>],
+        env: &[(&str, &str)],
+        stdin: Option<&[u8]>,
+        timeout_seconds_override: Option<i64>,
+    ) -> GitResult {
+        self.run_internal(
+            args,
+            env,
+            stdin,
+            true,
+            timeout_seconds_override.unwrap_or(self.timeout_seconds),
+            git_operation_category(args),
+        )
+    }
+
+    /// Probes the binary independently of whether the work tree exists.
+    pub fn version_probe(&self) -> GitResult {
+        self.run_internal(
+            &["--version"],
+            &[],
+            None,
+            false,
+            self.timeout_seconds,
+            "versionProbe",
+        )
+    }
+
+    #[must_use]
+    pub fn parse_sha(stdout: &[u8]) -> Option<String> {
+        // Decode and split like the JVM server, including bare CR and Java whitespace.
+        // Valid object ids are ASCII, where byte counts and UTF-16 lengths agree.
+        let text = kt::decode_to_string(stdout);
+        kt::lines(&text)
+            .map(kt::trim)
+            .find(|line| {
+                matches!(line.len(), 40 | 64)
+                    && line
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
+            .map(str::to_owned)
+    }
+
+    fn run_internal(
+        &self,
+        args: &[impl AsRef<OsStr>],
+        env: &[(&str, &str)],
+        stdin: Option<&[u8]>,
+        include_work_tree: bool,
+        timeout_seconds: i64,
+        operation: &'static str,
+    ) -> GitResult {
+        // Serialize spawn/registration with emergency kills so no started group is missed.
+        let mut groups = LIVE_GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
+        let spawn = resolve_git_binary(&self.git_binary, std::env::var_os("PATH").as_deref())
+            .and_then(|binary| {
+                let mut command = Command::new(binary);
+                if include_work_tree {
+                    command.arg("-C").arg(&self.work_tree);
+                }
+                // Disable repository-controlled hooks and keep maintenance in the foreground.
+                // Disabling fsmonitor prevents work from escaping invocation completion.
+                command
+                    .args(PINNED_CONFIG)
+                    .args(args)
+                    .env_clear()
+                    .env("HOME", &self.home)
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                    .env("LC_ALL", "C")
+                    .env("GIT_TERMINAL_PROMPT", "0")
+                    .env("GIT_ASKPASS", "true")
+                    .env("GIT_OPTIONAL_LOCKS", "0")
+                    .env("GIT_LITERAL_PATHSPECS", "1")
+                    .envs(env.iter().copied())
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .process_group(0);
+
+                command.spawn()
+            });
+        let mut child = match spawn {
+            Ok(child) => child,
+            Err(failure) => {
+                tracing::warn!(
+                    error = %FailureChain(&failure),
+                    "git {operation} could not be started (is git installed?)"
+                );
+                return GitResult {
+                    exit_code: -1,
+                    stdout: Vec::new(),
+                    stderr: format!(
+                        "Cannot run program \"{}\": {failure}",
+                        self.git_binary.to_string_lossy()
+                    ),
+                };
+            }
+        };
+        // A successfully spawned Unix child always has a positive representable pid.
+        let group = Pid::from_child(&child);
+        groups.push((group, operation));
+        drop(groups);
+        let started = Instant::now();
+        // JVM seconds-to-nanoseconds conversion saturates instead of overflowing.
+        let budget =
+            Duration::from_nanos(timeout_seconds.max(0).saturating_mul(1_000_000_000) as u64);
+        let causes = GitAbnormalCauseLatch::default();
+        let stdout = prepare_pipe(child.stdout.take(), &causes, operation);
+        let stderr = prepare_pipe(child.stderr.take(), &causes, operation);
+        let mut input = prepare_pipe(child.stdin.take(), &causes, operation);
+        let mut remaining_input = stdin.unwrap_or_default();
+        if remaining_input.is_empty() {
+            input = None;
+        }
+        let mut stdout = OutputPipe::new(stdout, self.max_stdout_bytes);
+        let mut stderr = OutputPipe::new(stderr, self.max_stderr_bytes);
+        let mut exit_code = None;
+        let mut pending_logged = false;
+        let mut group_empty = false;
+        // Nothing in the Rust server interrupts threads, so interrupt capture and restoration have no counterpart.
+        loop {
+            if started.elapsed() >= budget {
+                let _ = causes.latch(GitAbnormalCause::Timeout, None);
+            }
+            if causes.cause().is_some() {
+                if !group_empty {
+                    terminate_group(group, operation);
+                }
+                if !pending_logged {
+                    tracing::warn!(
+                        "git {operation} completion pending after {}ms; processes=group#{} helpers={} cause={}",
+                        started.elapsed().as_millis(),
+                        group.as_raw_pid(),
+                        pending_helpers(
+                            stdout.pipe.is_some(),
+                            stderr.pipe.is_some(),
+                            input.is_some()
+                        ),
+                        causes.cause().map(GitAbnormalCause::name).unwrap_or("null")
+                    );
+                    pending_logged = true;
+                }
+            }
+            reap_child(&mut child, &mut exit_code, &causes, operation);
+            stdout.drain(&causes, operation);
+            stderr.drain(&causes, operation);
+            if let Some(pipe) = input.as_mut() {
+                match pipe.write(&remaining_input[..remaining_input.len().min(DRAIN_CHUNK_BYTES)]) {
+                    Ok(0) => {
+                        causes.helper_failed(
+                            io::Error::new(
+                                io::ErrorKind::WriteZero,
+                                "failed to write whole buffer",
+                            ),
+                            operation,
+                        );
+                        input = None;
+                    }
+                    Ok(count) => {
+                        remaining_input = &remaining_input[count..];
+                        if remaining_input.is_empty() {
+                            input = None;
+                        }
+                    }
+                    Err(failure)
+                        if matches!(
+                            failure.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) => {}
+                    Err(failure) => {
+                        causes.helper_failed(failure, operation);
+                        input = None;
+                    }
+                }
+            }
+            if !group_empty && exit_code.is_some() {
+                group_empty = reap_group(group, &causes, operation);
+            }
+            // Check the original deadline again: completion observed after expiry is still a timeout.
+            if started.elapsed() >= budget {
+                let _ = causes.latch(GitAbnormalCause::Timeout, None);
+            }
+            if group_empty && stdout.pipe.is_none() && stderr.pipe.is_none() && input.is_none() {
+                break;
+            }
+            let mut fds = Vec::with_capacity(3);
+            if let Some(pipe) = &stdout.pipe {
+                fds.push(PollFd::new(pipe, PollFlags::IN));
+            }
+            if let Some(pipe) = &stderr.pipe {
+                fds.push(PollFd::new(pipe, PollFlags::IN));
+            }
+            if let Some(pipe) = &input {
+                fds.push(PollFd::new(pipe, PollFlags::OUT));
+            }
+            let cadence = Duration::from_millis(Self::PROCESS_OBSERVATION_CADENCE_MILLIS);
+            let slice = if causes.cause().is_some() {
+                cadence
+            } else {
+                cadence.min(budget.saturating_sub(started.elapsed()))
+            };
+            let timeout = Timespec {
+                tv_sec: 0,
+                tv_nsec: slice.subsec_nanos().into(),
+            };
+            if let Err(failure) = poll(&mut fds, Some(&timeout))
+                && failure != Errno::INTR
+            {
+                causes.helper_failed(failure.into(), operation);
+            }
+        }
+        let captured_stderr = kt::decode_to_string(&stderr.bytes);
+        let Some(cause) = causes.cause() else {
+            return GitResult {
+                exit_code: exit_code.unwrap_or(-1),
+                stdout: stdout.bytes,
+                stderr: captured_stderr,
+            };
+        };
+        let diagnostic = match cause {
+            GitAbnormalCause::Timeout => {
+                format!("git {operation} timed out while completing the invocation")
+            }
+            GitAbnormalCause::OutputOverflow => format!(
+                "git {operation} output exceeded the in-memory read cap ({} MiB stdout / {} MiB stderr) and was force-killed \u{2014} repo history/diff too large for an in-memory read",
+                self.max_stdout_bytes / (1024 * 1024),
+                self.max_stderr_bytes / (1024 * 1024)
+            ),
+            GitAbnormalCause::HelperFailure => {
+                format!("git {operation} helper failed while completing the invocation")
+            }
+        };
+        let stderr = if cause == GitAbnormalCause::HelperFailure && !captured_stderr.is_empty() {
+            format!("{diagnostic}\n{captured_stderr}")
+        } else {
+            diagnostic
+        };
+        if let Some(failure) = causes.failure() {
+            tracing::error!(error = %failure, "{stderr}");
+        } else {
+            tracing::error!("{stderr}");
+        }
+        GitResult {
+            exit_code: -1,
+            stdout: stdout.bytes,
+            stderr,
+        }
+    }
+}
+
+fn prepare_pipe<T: AsFd>(
+    pipe: Option<T>,
+    causes: &GitAbnormalCauseLatch,
+    operation: &str,
+) -> Option<T> {
+    let Some(pipe) = pipe else {
+        causes.helper_failed(io::Error::other("git pipe unavailable"), operation);
+        return None;
+    };
+    match fcntl_getfl(&pipe).and_then(|flags| fcntl_setfl(&pipe, flags | OFlags::NONBLOCK)) {
+        Ok(()) => Some(pipe),
+        Err(failure) => {
+            causes.helper_failed(failure.into(), operation);
+            None
+        }
+    }
+}
+
+struct OutputPipe<T> {
+    pipe: Option<T>,
+    bytes: Vec<u8>,
+    cap: i64,
+}
+
+impl<T: Read> OutputPipe<T> {
+    fn new(pipe: Option<T>, cap: i64) -> Self {
+        Self {
+            pipe,
+            bytes: Vec::new(),
+            cap,
+        }
+    }
+
+    fn drain(&mut self, causes: &GitAbnormalCauseLatch, operation: &str) {
+        let Some(pipe) = self.pipe.as_mut() else {
+            return;
+        };
+        // One bounded read per turn keeps both outputs and stdin progressing under a flood.
+        let mut chunk = [0; DRAIN_CHUNK_BYTES];
+        match pipe.read(&mut chunk) {
+            Ok(0) => self.pipe = None,
+            Ok(count) => {
+                if count as u64 > (self.cap.max(0) as u64).saturating_sub(self.bytes.len() as u64) {
+                    let _ = causes.latch(GitAbnormalCause::OutputOverflow, None);
+                    self.pipe = None;
+                } else {
+                    self.bytes.extend_from_slice(&chunk[..count]);
+                }
+            }
+            Err(failure)
+                if matches!(
+                    failure.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) => {}
+            Err(failure) => {
+                causes.helper_failed(failure, operation);
+                self.pipe = None;
+            }
+        }
+    }
+}
+
+fn reap_child(
+    child: &mut Child,
+    exit_code: &mut Option<i32>,
+    causes: &GitAbnormalCauseLatch,
+    operation: &str,
+) {
+    if exit_code.is_some() {
+        return;
+    }
+    observe_child_exit(child.try_wait(), exit_code, causes, operation);
+}
+
+fn observe_child_exit(
+    result: io::Result<Option<ExitStatus>>,
+    exit_code: &mut Option<i32>,
+    causes: &GitAbnormalCauseLatch,
+    operation: &str,
+) {
+    match result {
+        Ok(Some(status)) => {
+            *exit_code = Some(
+                status
+                    .code()
+                    .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)),
+            )
+        }
+        Ok(None) => {}
+        Err(failure) if failure.kind() == io::ErrorKind::Interrupted => {}
+        Err(failure) => {
+            causes.helper_failed(failure, operation);
+            // A failed wait cannot supply a status; continue through group kill and reaping.
+            *exit_code = Some(-1);
+        }
+    }
+}
+
+#[must_use]
+fn reap_group(group: Pid, causes: &GitAbnormalCauseLatch, operation: &str) -> bool {
+    // As PID 1, orphaned descendants become our children. Reap only this invocation's group,
+    // after std has reaped the direct child, so unrelated invocations keep their exit statuses.
+    loop {
+        match waitpgid(group, WaitOptions::NOHANG) {
+            Ok(Some(_)) => continue,
+            Err(Errno::INTR) => continue,
+            Ok(None) | Err(Errno::CHILD) => break,
+            Err(failure) => {
+                causes.helper_failed(failure.into(), operation);
+                break;
+            }
+        }
+    }
+    let mut groups = LIVE_GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
+    match test_kill_process_group(group) {
+        Err(Errno::SRCH) => {
+            groups.retain(|&(live, _)| live != group);
+            true
+        }
+        Ok(()) => false,
+        Err(failure) => {
+            causes.helper_failed(failure.into(), operation);
+            false
+        }
+    }
+}
+
+const DRAIN_CHUNK_BYTES: usize = 64 * 1024;
+const PINNED_CONFIG: &[&str] = &[
+    "-c",
+    "core.autocrlf=false",
+    "-c",
+    "core.eol=lf",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "init.defaultBranch=main",
+    "-c",
+    "core.quotePath=false",
+    "-c",
+    "core.precomposeUnicode=false",
+    "-c",
+    "log.showSignature=false",
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "maintenance.autoDetach=false",
+    "-c",
+    "gc.autoDetach=false",
+    "-c",
+    "core.fsmonitor=",
+];
+
+/// A nonzero exit is an ordinary invocation result. Output streams remain distinct.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitResult {
+    pub exit_code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+impl GitResult {
+    #[must_use]
+    pub fn ok(&self) -> bool {
+        self.exit_code == 0
+    }
+
+    pub fn stdout_text(&self) -> String {
+        kt::decode_to_string(&self.stdout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc;
+
+    #[derive(Clone, Default)]
+    struct LogCapture(Arc<Mutex<Vec<LogFields>>>);
+
+    #[derive(Default)]
+    struct LogFields(BTreeMap<String, String>);
+
+    impl tracing::field::Visit for LogFields {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
+            self.0.insert(field.name().to_owned(), format!("{value:?}"));
+        }
+    }
+
+    impl tracing::Subscriber for LogCapture {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = LogFields::default();
+            event.record(&mut fields);
+            self.0.lock().unwrap().push(fields);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    macro_rules! fixture {
+        ($name:literal) => {
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/executor/",
+                $name
+            ))
+        };
+    }
+
+    struct FakeGit {
+        root: PathBuf,
+        home: PathBuf,
+        binary: PathBuf,
+    }
+
+    impl FakeGit {
+        fn new(script: &str) -> Self {
+            // Cargo can be container PID 1 without reaping orphans. Adopt fixture descendants
+            // here so each invocation can reap its own group instead of waiting on Cargo.
+            #[cfg(target_os = "linux")]
+            rustix::process::set_child_subreaper(Some(rustix::process::getpid())).unwrap();
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "plainbase-git-executor-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&root).unwrap();
+            let home = root.join("home");
+            fs::create_dir(&home).unwrap();
+            let binary = root.join("fake-git");
+            fs::write(&binary, script).unwrap();
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+            Self { root, home, binary }
+        }
+
+        fn executor(&self) -> GitExecutor {
+            self.options(
+                30,
+                GitExecutor::DEFAULT_MAX_STDOUT_BYTES,
+                GitExecutor::DEFAULT_MAX_STDERR_BYTES,
+            )
+        }
+
+        fn options(&self, timeout: i64, stdout: i64, stderr: i64) -> GitExecutor {
+            GitExecutor::with_options(
+                &self.root,
+                &self.home,
+                timeout,
+                &self.binary,
+                stdout,
+                stderr,
+            )
+        }
+    }
+
+    impl Drop for FakeGit {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn binary_lookup_uses_the_server_path_before_the_child_environment_is_cleared() {
+        let fixture = FakeGit::new("#!/bin/sh\necho FAKE-GIT-FROM-PARENT-PATH\n");
+        let binary = fixture.root.join("git");
+        fs::copy(&fixture.binary, &binary).unwrap();
+        let path = std::env::join_paths([fixture.root.as_path(), std::path::Path::new("/usr/bin")])
+            .unwrap();
+        let resolved = resolve_git_binary(OsStr::new("git"), Some(&path)).unwrap();
+        let output = Command::new(&resolved).env_clear().output().unwrap();
+        assert_eq!(
+            kt::decode_to_string(&output.stdout).trim(),
+            "FAKE-GIT-FROM-PARENT-PATH"
+        );
+        assert_eq!(resolved, binary);
+    }
+
+    #[test]
+    fn binary_lookup_bypasses_path_for_a_name_containing_a_slash() {
+        assert_eq!(
+            resolve_git_binary(OsStr::new("./git"), Some(OsStr::new("/nonexistent"))).unwrap(),
+            PathBuf::from("./git")
+        );
+    }
+
+    #[test]
+    fn binary_lookup_skips_non_executable_files_and_directories_and_fails_when_missing() {
+        let fixture = FakeGit::new("#!/bin/sh\nexit 0\n");
+        let blocked = fixture.root.join("blocked");
+        let directory = fixture.root.join("directory");
+        fs::create_dir(&blocked).unwrap();
+        fs::create_dir(&directory).unwrap();
+        fs::write(blocked.join("git"), "not executable").unwrap();
+        fs::set_permissions(blocked.join("git"), fs::Permissions::from_mode(0o644)).unwrap();
+        fs::create_dir(directory.join("git")).unwrap();
+        fs::copy(&fixture.binary, fixture.root.join("git")).unwrap();
+        let path = std::env::join_paths([&blocked, &directory, &fixture.root]).unwrap();
+        assert_eq!(
+            resolve_git_binary(OsStr::new("git"), Some(&path)).unwrap(),
+            fixture.root.join("git")
+        );
+        let missing = resolve_git_binary(OsStr::new("missing-git"), Some(&path)).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            missing.raw_os_error(),
+            Some(rustix::io::Errno::NOENT.raw_os_error())
+        );
+        let only_directory = std::env::join_paths([&directory]).unwrap();
+        let unrunnable = resolve_git_binary(OsStr::new("git"), Some(&only_directory)).unwrap_err();
+        assert_eq!(unrunnable.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn pending_helpers_lists_only_pending_names_with_no_trailing_separator() {
+        assert_eq!(
+            pending_helpers(true, true, false),
+            "git-stdout-drain,git-stderr-drain"
+        );
+        assert_eq!(pending_helpers(false, false, false), "none");
+        assert_eq!(pending_helpers(false, false, true), "git-stdin-writer");
+        assert_eq!(
+            pending_helpers(true, true, true),
+            "git-stdout-drain,git-stderr-drain,git-stdin-writer"
+        );
+    }
+
+    #[test]
+    fn the_assembled_argv_pins_the_c_config_the_args() {
+        let fixture = FakeGit::new(fixture!("argv.sh"));
+        let result = fixture.executor().run(&["write-tree"], &[], None, None);
+        assert!(result.ok(), "{result:?}");
+        let expected =
+            fixture!("expected-argv.txt").replace("WORK_TREE", fixture.root.to_str().unwrap());
+        assert_eq!(result.stdout_text(), expected);
+    }
+
+    #[test]
+    fn operation_diagnostics_use_only_safe_git_categories() {
+        let cases = fixture!("categories.tsv");
+        assert_eq!(cases.lines().count(), 5);
+        for line in cases.lines() {
+            let mut fields: Vec<_> = line.split('\t').collect();
+            let expected = fields.pop().unwrap();
+            assert_eq!(git_operation_category(&fields), expected);
+        }
+        assert_eq!(git_operation_category(&[] as &[&str]), "run");
+    }
+
+    #[test]
+    fn the_environment_is_hermetic_pinned_home_nulled_config_no_prompt_ambient_home_cannot_leak() {
+        let fixture = FakeGit::new(fixture!("env.sh"));
+        let result = fixture.executor().run(&["write-tree"], &[], None, None);
+        assert!(result.ok(), "{result:?}");
+        let text = result.stdout_text();
+        let vars: std::collections::BTreeMap<_, _> = text
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .collect();
+        assert_eq!(vars.get("HOME"), Some(&fixture.home.to_str().unwrap()));
+        assert_eq!(vars.get("GIT_CONFIG_GLOBAL"), Some(&"/dev/null"));
+        assert_eq!(vars.get("GIT_CONFIG_SYSTEM"), Some(&"/dev/null"));
+        assert_eq!(vars.get("LC_ALL"), Some(&"C"));
+        assert_eq!(vars.get("GIT_TERMINAL_PROMPT"), Some(&"0"));
+        assert_eq!(vars.get("GIT_ASKPASS"), Some(&"true"));
+        assert_eq!(vars.get("GIT_OPTIONAL_LOCKS"), Some(&"0"));
+        assert_eq!(vars.get("GIT_LITERAL_PATHSPECS"), Some(&"1"));
+        assert!(!vars.contains_key("PATH"));
+    }
+
+    #[test]
+    fn parse_sha_accepts_a_64_hex_sha_256_object_id_and_a_40_hex_sha_1_rejects_partial_garbage_r6e()
+    {
+        let cases = fixture!("sha-cases.tsv");
+        assert_eq!(cases.lines().count(), 14);
+        for line in cases.lines() {
+            let fields: Vec<_> = line.split('\t').collect();
+            assert_eq!(fields.len(), 3);
+            let input = fields[1]
+                .replace("\\r", "\r")
+                .replace("\\n", "\n")
+                .replace("\\u001c", "\u{001c}")
+                .replace("\\u001f", "\u{001f}")
+                .replace("\\u00a0", "\u{00a0}")
+                .replace("\\u0085", "\u{0085}");
+            let expected = if fields[2] == "-" {
+                None
+            } else {
+                Some(fields[2])
+            };
+            assert_eq!(
+                GitExecutor::parse_sha(input.as_bytes()).as_deref(),
+                expected,
+                "{}",
+                fields[0]
+            );
+        }
+    }
+
+    #[test]
+    fn stderr_output_does_not_corrupt_a_parsed_sha_f1() {
+        // Ownership warnings must never merge into the bytes used to identify a commit.
+        let fixture = FakeGit::new(fixture!("sha.sh"));
+        let result = fixture
+            .executor()
+            .run(&["rev-parse", "HEAD"], &[], None, None);
+        let sha = "a".repeat(40);
+        assert_eq!(GitExecutor::parse_sha(&result.stdout), Some(sha.clone()));
+        assert!(result.stderr.contains("dubious ownership"));
+        assert_eq!(kt::trim(&result.stdout_text()), sha);
+        assert_ne!(result.stdout_text(), result.stderr);
+    }
+
+    #[test]
+    fn a_git_that_floods_stdout_and_stderr_does_not_deadlock() {
+        // Both emissions exceed pipe capacity, exposing a sequential-drain deadlock.
+        let fixture = FakeGit::new(fixture!("flood-both.sh"));
+        let result = fixture.executor().run(&["log"], &[], None, None);
+        assert!(result.ok(), "{result:?}");
+        assert!(
+            kt::lines(&result.stdout_text())
+                .filter(|&line| line == "stdoutline")
+                .count()
+                > 40_000
+        );
+        assert!(
+            kt::lines(&result.stderr)
+                .filter(|&line| line == "stderrline")
+                .count()
+                > 40_000
+        );
+    }
+
+    #[test]
+    fn a_missing_git_binary_yields_a_clean_git_result_error_not_a_thrown_stack_trace() {
+        let fixture = FakeGit::new(fixture!("argv.sh"));
+        let executor = GitExecutor::with_options(
+            &fixture.root,
+            &fixture.home,
+            30,
+            "/nonexistent/git",
+            1024,
+            1024,
+        );
+        let result = executor.run(&["--version"], &[], None, None);
+        assert!(!result.ok());
+        assert_eq!(result.exit_code, -1);
+        assert!(
+            result
+                .stderr
+                .starts_with("Cannot run program \"/nonexistent/git\": "),
+            "{}",
+            result.stderr
+        );
+        assert!(
+            result
+                .stderr
+                .contains(&io::Error::from_raw_os_error(2).to_string())
+        );
+    }
+
+    #[test]
+    fn a_hung_git_is_force_killed_at_the_timeout_and_returns_a_git_result_failure_p1_1() {
+        let fixture = FakeGit::new(fixture!("sleep.sh"));
+        let start = Instant::now();
+        let logs = LogCapture::default();
+        let result = tracing::subscriber::with_default(logs.clone(), || {
+            fixture
+                .options(2, 64 * 1024 * 1024, 1024 * 1024)
+                .run(&["gc"], &[], None, None)
+        });
+        assert!(!result.ok());
+        assert_eq!(
+            result.stderr,
+            "git gc timed out while completing the invocation"
+        );
+        assert!(start.elapsed() < Duration::from_secs(15));
+        assert!(
+            logs.0.lock().unwrap().iter().any(|fields| fields
+                .0
+                .get("message")
+                .is_some_and(|message| message
+                    .contains("helpers=git-stdout-drain,git-stderr-drain cause=TIMEOUT")))
+        );
+    }
+
+    #[test]
+    fn logging_keeps_kotlin_messages_and_puts_failures_in_the_error_field() {
+        let logs = LogCapture::default();
+        tracing::subscriber::with_default(logs.clone(), || {
+            let fixture = FakeGit::new(fixture!("close-stdin.sh"));
+            let mut executor = fixture.executor();
+            executor.git_binary = "/nonexistent/git".into();
+            assert!(!executor.version_probe().ok());
+            let causes = GitAbnormalCauseLatch::default();
+            assert!(causes.latch(GitAbnormalCause::Timeout, None));
+            causes.helper_failed(io::Error::other("cleanup failure"), "gc");
+            let result =
+                fixture
+                    .executor()
+                    .run(&["hash-object"], &[], Some(&vec![b'x'; 256 * 1024]), None);
+            assert!(!result.ok());
+        });
+        let events = logs.0.lock().unwrap();
+        assert!(
+            events.iter().any(|fields| fields
+                .0
+                .get("message")
+                .is_some_and(|message| message
+                    == "git versionProbe could not be started (is git installed?)")
+                && fields.0.contains_key("error"))
+        );
+        assert!(events.iter().any(|fields| {
+            fields
+                .0
+                .get("message")
+                .is_some_and(|message| message == "git gc helper ended during expected cleanup")
+                && fields
+                    .0
+                    .get("error")
+                    .is_some_and(|error| error == "cleanup failure")
+        }));
+        assert!(events.iter().any(
+            |fields| fields.0.get("message").is_some_and(|message| message
+                == "git hash-object helper failed while completing the invocation\ncaptured\n")
+                && fields.0.contains_key("error")
+        ));
+    }
+
+    #[test]
+    fn a_non_interrupted_wait_error_is_terminal_and_latches_helper_failure() {
+        for failure in [
+            io::Error::from(Errno::CHILD),
+            io::Error::other("wait failed"),
+        ] {
+            let causes = GitAbnormalCauseLatch::default();
+            let mut exit_code = None;
+            observe_child_exit(Err(failure), &mut exit_code, &causes, "gc");
+            assert_eq!(exit_code, Some(-1));
+            assert_eq!(causes.cause(), Some(GitAbnormalCause::HelperFailure));
+        }
+        let causes = GitAbnormalCauseLatch::default();
+        let mut exit_code = None;
+        observe_child_exit(
+            Err(io::Error::from(Errno::INTR)),
+            &mut exit_code,
+            &causes,
+            "gc",
+        );
+        assert_eq!(exit_code, None);
+        assert_eq!(causes.cause(), None);
+    }
+
+    #[test]
+    fn a_large_stdin_payload_to_a_git_that_never_reads_it_still_force_kills_at_the_timeout_p2() {
+        // A payload larger than pipe capacity must not block the deadline observer.
+        let fixture = FakeGit::new(fixture!("no-stdin.sh"));
+        let start = Instant::now();
+        let result = fixture.options(2, 64 * 1024 * 1024, 1024 * 1024).run(
+            &["hash-object", "--stdin"],
+            &[],
+            Some(&vec![b'x'; 256 * 1024]),
+            None,
+        );
+        assert!(!result.ok());
+        assert!(result.stderr.contains("timed out"));
+        assert!(start.elapsed() < Duration::from_secs(15));
+    }
+
+    #[test]
+    fn stdout_exceeding_the_byte_cap_force_kills_git_and_returns_an_actionable_failure_never_an_oom_w5()
+     {
+        // An infinite producer checks that the byte cap acts before the time limit.
+        let fixture = FakeGit::new(fixture!("flood-stdout.sh"));
+        let start = Instant::now();
+        let result = fixture
+            .options(30, 64 * 1024, 1024 * 1024)
+            .run(&["log"], &[], None, None);
+        assert!(!result.ok());
+        assert_eq!(result.exit_code, -1);
+        assert!(result.stderr.contains("exceeded the in-memory read cap"));
+        assert!(result.stdout.len() < 64 * 1024 + 1024 * 1024);
+        assert!(start.elapsed() < Duration::from_secs(15));
+    }
+
+    #[test]
+    fn stderr_exceeding_its_byte_cap_also_force_kills_git_and_fails_loud_w5() {
+        let fixture = FakeGit::new(fixture!("flood-stderr.sh"));
+        let start = Instant::now();
+        let result =
+            fixture
+                .options(30, 64 * 1024 * 1024, 64 * 1024)
+                .run(&["log"], &[], None, None);
+        assert!(!result.ok());
+        assert!(result.stderr.contains("exceeded the in-memory read cap"));
+        assert!(start.elapsed() < Duration::from_secs(15));
+    }
+
+    #[test]
+    fn output_under_the_cap_is_unaffected_a_normal_size_read_returns_its_full_stdout_w5() {
+        // The cap must not truncate ordinary successful reads.
+        let fixture = FakeGit::new(fixture!("under-cap.sh"));
+        let result = fixture
+            .options(30, 64 * 1024, 1024 * 1024)
+            .run(&["log"], &[], None, None);
+        assert!(result.ok(), "{result:?}");
+        assert_eq!(
+            kt::lines(&result.stdout_text())
+                .filter(|&line| line == "payloadline")
+                .count(),
+            1000
+        );
+    }
+
+    #[test]
+    fn a_git_that_spawns_a_pipe_holding_child_and_hangs_still_returns_within_the_bounded_timeout_p2_1()
+     {
+        // Killing only the shell leaves its child holding stdout open indefinitely.
+        let fixture = FakeGit::new(fixture!("pipe-child.sh"));
+        let executor = fixture.options(2, 64 * 1024 * 1024, 1024 * 1024);
+        let start = Instant::now();
+        let (send, receive) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _ = send.send(executor.run(&["gc"], &[], None, None));
+        });
+        let result = receive.recv_timeout(Duration::from_secs(8));
+        if result.is_err() {
+            // Clean up only this fixture's owned group before reporting a failed bounded wait.
+            let pid: i32 = fs::read_to_string(fixture.home.join("group.pid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let _ = kill_process_group(Pid::from_raw(pid).unwrap(), Signal::KILL);
+        }
+        worker.join().unwrap();
+        assert!(
+            !result
+                .expect("pipe-holding child survived the invocation timeout")
+                .ok()
+        );
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn real_git_normal_result_and_stdin_helper_complete_under_the_owner() {
+        let fixture = FakeGit::new(fixture!("argv.sh"));
+        let executor = GitExecutor::new(&fixture.root, &fixture.home);
+        assert!(
+            executor.version_probe().ok(),
+            "installed Git must be runnable"
+        );
+        assert!(
+            executor.run(&["init"], &[], None, None).ok(),
+            "the disposable repository must initialize"
+        );
+        let result = executor.run(
+            &["hash-object", "--no-filters", "--stdin"],
+            &[],
+            Some(b"native process owner\n"),
+            None,
+        );
+        assert_eq!(result.exit_code, 0);
+        assert!(result.stderr.is_empty(), "{}", result.stderr);
+        assert!(GitExecutor::parse_sha(&result.stdout).is_some());
+    }
+
+    #[test]
+    fn version_probe_omits_the_work_tree_and_keeps_all_config_pins() {
+        let fixture = FakeGit::new(fixture!("argv.sh"));
+        let executor = GitExecutor::with_options(
+            fixture.root.join("absent"),
+            &fixture.home,
+            i64::MAX,
+            &fixture.binary,
+            1024 * 1024,
+            1024,
+        );
+        let result = executor.version_probe();
+        assert!(result.ok(), "{result:?}");
+        let expected: Vec<_> = PINNED_CONFIG
+            .iter()
+            .copied()
+            .chain(std::iter::once("--version"))
+            .collect();
+        assert_eq!(
+            kt::lines(&result.stdout_text())
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[test]
+    fn explicit_environment_overrides_pins_and_passes_values_without_a_shell() {
+        let fixture = FakeGit::new(fixture!("env.sh"));
+        let result = fixture.executor().run(
+            &["status"],
+            &[("HOME", "explicit"), ("PAYLOAD", "$(false); spaces")],
+            None,
+            None,
+        );
+        assert!(result.ok(), "{result:?}");
+        assert!(result.stdout_text().contains("HOME=explicit\n"));
+        assert!(result.stdout_text().contains("PAYLOAD=$(false); spaces\n"));
+    }
+
+    #[test]
+    fn zero_and_negative_deadlines_are_timeouts_even_when_the_child_finishes() {
+        let fixture = FakeGit::new(fixture!("exit.sh"));
+        for timeout in -1..=0 {
+            let result = fixture
+                .executor()
+                .run(&["status"], &[], None, Some(timeout));
+            assert_eq!(result.exit_code, -1);
+            assert_eq!(
+                result.stderr,
+                "git status timed out while completing the invocation"
+            );
+        }
+    }
+
+    #[test]
+    fn a_nonzero_exit_keeps_both_streams_and_is_not_a_helper_failure() {
+        let fixture = FakeGit::new(fixture!("exit.sh"));
+        let result = fixture.executor().run(&["status"], &[], None, None);
+        assert_eq!(
+            result,
+            GitResult {
+                exit_code: 23,
+                stdout: b"out".to_vec(),
+                stderr: "err".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn first_abnormal_cause_survives_cleanup_failures() {
+        let causes = GitAbnormalCauseLatch::default();
+        assert!(causes.latch(GitAbnormalCause::Timeout, None));
+        assert!(!causes.latch(GitAbnormalCause::OutputOverflow, None));
+        causes.helper_failed(io::Error::other("cleanup"), "log");
+        assert_eq!(causes.cause(), Some(GitAbnormalCause::Timeout));
+        assert!(causes.failure().is_none());
+    }
+
+    #[test]
+    fn failed_stdin_is_a_helper_failure_and_preserves_captured_stderr() {
+        let fixture = FakeGit::new(fixture!("close-stdin.sh"));
+        let start = Instant::now();
+        let result = fixture.executor().run(
+            &["hash-object", "--stdin"],
+            &[],
+            Some(&vec![b'x'; 256 * 1024]),
+            None,
+        );
+        assert_eq!(result.exit_code, -1);
+        assert_eq!(
+            result.stderr,
+            "git hash-object helper failed while completing the invocation\ncaptured\n"
+        );
+        assert!(start.elapsed() < Duration::from_secs(15));
+    }
+
+    #[test]
+    fn output_caps_are_inclusive_and_negative_caps_refuse_any_output() {
+        let fixture = FakeGit::new(fixture!("exit.sh"));
+        let exact = fixture.options(30, 3, 3).run(&["status"], &[], None, None);
+        assert_eq!(exact.exit_code, 23);
+        assert_eq!(exact.stdout, b"out");
+        assert_eq!(exact.stderr, "err");
+        for cap in -1..=2 {
+            let result = fixture
+                .options(30, cap, 1024)
+                .run(&["status"], &[], None, None);
+            assert_eq!(result.exit_code, -1);
+            assert!(result.stderr.contains("exceeded the in-memory read cap"));
+        }
+    }
+
+    #[test]
+    fn the_live_group_registry_kills_and_retires_only_its_owned_invocations() {
+        const CHILD_ENV: &str = "PLAINBASE_GIT_REGISTRY_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            // Re-exec just this test so its process-wide kill cannot affect parallel tests.
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "git_executor::tests::the_live_group_registry_kills_and_retires_only_its_owned_invocations"])
+                .env(CHILD_ENV, "1").output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                kt::decode_to_string(&output.stdout),
+                kt::decode_to_string(&output.stderr)
+            );
+            return;
+        }
+        let fixture = FakeGit::new(fixture!("pipe-child.sh"));
+        let executor = fixture.executor();
+        let (send, receive) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _ = send.send(executor.run(&["gc"], &[], None, None));
+        });
+        let ready_deadline = Instant::now() + Duration::from_secs(5);
+        let pid_file = fixture.home.join("group.pid");
+        while !pid_file.exists() && Instant::now() < ready_deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        kill_live_groups();
+        let result = receive.recv_timeout(Duration::from_secs(5));
+        if result.is_err() {
+            let pid: i32 = fs::read_to_string(&pid_file)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let _ = kill_process_group(Pid::from_raw(pid).unwrap(), Signal::KILL);
+        }
+        worker.join().unwrap();
+        assert!(pid_file.exists(), "fake Git never reached its owned group");
+        assert_eq!(
+            result.expect("registry failed to kill its group").exit_code,
+            137
+        );
+        assert!(
+            LIVE_GROUPS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+        );
+    }
+}
