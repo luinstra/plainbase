@@ -111,9 +111,6 @@ impl AnchorMatches {
                     } else {
                         match self.rows.cached(root, &row.id) {
                             Ok(cached) => cached,
-                            // D5: AnchorMatches.kt:59 interruption arm not ported
-                            // hazard 11 and hazard 12: that arm (:59) restores the thread's interrupt flag (:60) and
-                            // rethrows (:61); Rust threads have none.
                             // hazard 11: Kotlin's catch-all (:62-64) marks the root unsynced with the failure's message
                             // and falls back to a cache miss. Its fallback text "discussion anchor cache query failed" is
                             // for a failure without a message; a persistence failure always has one.
@@ -165,9 +162,6 @@ impl AnchorMatches {
             let stored = self.rows.try_writing(|writer| {
                 writer.store_match(root, &row.id, &marker.version.token, page.hash(), &matched)
             });
-            // D5: AnchorMatches.kt:88 interruption arm not ported
-            // hazard 11 and hazard 12: that arm (:88) restores the thread's interrupt flag (:89) and rethrows (:90); Rust
-            // threads have none.
             // hazard 11: Kotlin's catch-all (:91-95) logs the failure, marks the root unsynced with its message and still
             // serves the computed match. Its fallback text "discussion match cache write failed" is for a failure without
             // a message; a persistence failure always has one.
@@ -195,9 +189,6 @@ impl AnchorMatches {
         root: &RootName,
         id: &DiscussionId,
     ) -> Result<Option<Stored<DiscussionRecord>>, ServiceError> {
-        // D5: AnchorMatches.kt:116 interruption arm not ported
-        // hazard 11 and hazard 12: that arm (:116) catches an interrupted permit wait or read, restores the thread's
-        // interrupt flag (:117) and rethrows (:118); Rust threads have none, and `with_narrowed` cannot be interrupted.
         let assembled = self.full_reads.with_narrowed(|| {
             // hazard 3: Kotlin's `setOf(EntryName.Marker)` (:106) has one element, so no order to keep.
             let only = IndexSet::from([EntryName::Marker]);
@@ -205,7 +196,6 @@ impl AnchorMatches {
                 Ok(read) => read,
                 // hazard 11: Kotlin rethrows `RootUnavailable` (:107-108); contained as on `for_page`.
                 Err(RootStoreError::Unavailable(unavailable)) => return Err(unavailable.into()),
-                // D5: AnchorMatches.kt:109 interruption arm not ported
                 // hazard 11: Kotlin's catch-all (:111-112) throws `DiscussionReadFailed` with the failure's message and
                 // no cause; contained as on `for_page`. Its fallback text "anchor marker read failed" is for a failure
                 // without a message; a Rust error always has one.

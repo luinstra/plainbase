@@ -195,11 +195,7 @@ pub enum HistoryError {
     Command(HistoryCommandException),
     #[error(transparent)]
     Io(std::io::Error),
-    /// Any other failure, such as the git adapter's startup gate refusal or an interruption.
-    // D5: an interruption folds into this variant, and `From<HistoryError> for ServiceError` sends it to
-    // `ServiceError::Internal`. Kotlin lets the git adapter's InterruptedException out of the port: GitExecutor.kt:561
-    // and :589 rethrow it, and `waitFor` (:554) and `Thread.sleep` (:565, :597) raise it. Those sites were checked; the
-    // list is not claimed complete.
+    /// Any other failure, such as the git adapter's startup gate refusal.
     #[error(transparent)]
     Other(Box<dyn Error + Send + Sync + 'static>),
 }

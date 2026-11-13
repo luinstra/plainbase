@@ -75,9 +75,6 @@ impl DiscussionIndex for SyncedDiscussionIndex {
             // answers it 503 `content_unreadable`, as the trait notes.
             return Err(DiscussionReadFailed::new(root.clone(), "unsynced"));
         }
-        // D5: SyncedDiscussionIndex.kt:35-37 interruption arm not ported
-        // hazard 11 and hazard 12: that arm catches `InterruptedException` (:35), sets the thread's interrupt flag again
-        // (:36) and rethrows it (:37). Rust threads cannot be interrupted, so there is no arm here.
         // hazard 11: Kotlin's catch-all (:38-41) takes any exception from `pageCount` and throws `DiscussionReadFailed`
         // (:41), contained as at :32. The port's one failure is a persistence failure; a panic in the adapter is not
         // caught here.
@@ -129,8 +126,9 @@ impl DiscussionIndex for SyncedDiscussionIndex {
 
     fn publish_failed(&self, root: &RootName, cause: &dyn Error) {
         // Kotlin stores `cause.message ?: "discussion publish failed"`. A Rust error always has a text. The Kotlin failures
-        // without a message here are the interruption of DiscussionWriter.kt:598-599, which D5 owns, and a bug-class
-        // exception caught at :601-602, which is a panic here, so the caller's unwind catch chooses the error it passes.
+        // without a message here are the interruption caught at DiscussionWriter.kt:598-599, which no Rust thread can
+        // receive, and bug-class exceptions caught at :601-602, which are panics here, so the caller's unwind catch
+        // chooses the error it passes.
         let cause = cause.to_string();
         // Publication failure reporting must not obscure the write result.
         // hazard 11: Kotlin catches any Throwable from `enter` (SyncedDiscussionIndex.kt:48): its scope refusal, which is

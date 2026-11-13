@@ -1,7 +1,4 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/service/DiscussionReparser.kt`.
-//!
-//! Every Kotlin `catch (failure: InterruptedException)` arm here sets the thread's interrupt flag again and rethrows
-//! (hazard 12). Rust threads cannot be interrupted, so none is ported; each site carries a `// D5:` marker.
 
 use std::error::Error;
 use std::ops::ControlFlow;
@@ -167,7 +164,6 @@ impl DiscussionReparser {
             Ok(result) => Ok(result),
             // hazard 11: Kotlin rethrows `RootUnavailable` (:108-109); contained as `ServiceError::from` says.
             Err(ReparseFailure::Unavailable(unavailable)) => Err(unavailable.into()),
-            // D5: DiscussionReparser.kt:110 interruption arm not ported
             // hazard 11: Kotlin's catch-all (:113-115) logs and makes any other failure an outcome with its message, a
             // persistence failure included. Its fallback text "discussion re-parse failed" is for a failure without a
             // message; a Rust error always has one.
@@ -199,7 +195,6 @@ impl DiscussionReparser {
             Err(rethrown @ (ReparseFailure::Unavailable(_) | ReparseFailure::Persistence(_))) => {
                 Err(rethrown)
             }
-            // D5: DiscussionReparser.kt:41 interruption arm not ported
             // hazard 11: Kotlin's catch-all (:44-45). `reparse_locked` already makes every other failure an outcome, so
             // nothing reaches this arm; it keeps Kotlin's routing. Its fallback text "discussion read or apply failed" is
             // for a failure without a message; a Rust error always has one.
@@ -321,7 +316,6 @@ impl DiscussionReparser {
                 Err(RootStoreError::Unavailable(unavailable)) => {
                     return Err(ReparseFailure::Unavailable(unavailable));
                 }
-                // D5: DiscussionReparser.kt:82 interruption arm not ported
                 // hazard 11: Kotlin's catch-all (:85-86) reads any other stamp failure as no stamp, so the discussion is
                 // settled.
                 Err(_) => None,
@@ -383,7 +377,6 @@ impl DiscussionReparser {
             Err(rethrown @ (ReparseFailure::Unavailable(_) | ReparseFailure::Persistence(_))) => {
                 Err(rethrown)
             }
-            // D5: DiscussionReparser.kt:144 interruption arm not ported
             // hazard 11: Kotlin's catch-all (:147-148) makes any other failure, here a store `Io` or `Other`, an outcome
             // with its message. Its fallback text "discussion read or apply failed" is for a failure without a message;
             // a Rust error always has one.

@@ -825,9 +825,6 @@ impl DiscussionWriter {
                 Err(failure) => CommitOutcome::Unknown { cause: failure },
             },
         };
-        // D5: DiscussionWriter.kt:493 and :524 interruption arm not ported
-        // hazard 12: Kotlin clears the thread's interrupt flag before the undo and the publish and sets it again in
-        // `finally`, so an interrupt during the commit cannot abort the recovery. Rust threads have no interrupt flag.
         // hazard 11: Kotlin's typed `catch (failure: RootUnavailable)` (:517-520) reports it to the index and rethrows
         // it; only the discard and the undo can raise it, and each contains every other failure, a panic included,
         // itself. Kotlin catches nothing else here, so there is no unwind catch around this block.
@@ -1043,9 +1040,6 @@ impl DiscussionWriter {
                 index.publish_failed(root, &unavailable);
                 return Err(unavailable.into());
             }
-            // D5: DiscussionWriter.kt:598-600 interruption arm not ported
-            // hazard 12: Kotlin's arm reports the interruption, sets the thread's interrupt flag again and keeps the
-            // result. A Rust publish cannot be interrupted.
             Ok(Err(failure)) => index.publish_failed(root, &failure),
             Err(failure) => index.publish_failed(root, &*failure),
         }

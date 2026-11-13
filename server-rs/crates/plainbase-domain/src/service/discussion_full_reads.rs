@@ -81,7 +81,7 @@ impl FairSemaphore {
     }
 
     fn acquire(&self) -> Permit<'_> {
-        // D5: DiscussionFullReads.kt:21 interruption arm not ported
+        // Permit waits are uninterruptible because Rust threads have no interrupt flag.
         let mut tickets = self.lock();
         let ticket = tickets.next;
         tickets.next = tickets.next.wrapping_add(1);

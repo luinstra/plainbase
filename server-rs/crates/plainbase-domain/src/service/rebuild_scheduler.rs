@@ -208,8 +208,6 @@ impl RebuildScheduler {
                 "scheduled rebuild failed; the next change schedules another full pass"
             ),
         }
-        // D5: RebuildScheduler.kt:88 interruption arm not ported
-        // hazard 12: Kotlin restores the thread's interrupt flag there (:88); Rust threads have none.
         // hazard 12: Kotlin `synchronized(lock)` (RebuildScheduler.kt:91).
         let mut state = self.lock();
         state.running = false;

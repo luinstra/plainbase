@@ -1,7 +1,4 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/service/DiscussionReads.kt`.
-//!
-//! Every Kotlin `catch (failure: InterruptedException)` arm here sets the thread's interrupt flag again and rethrows
-//! (hazard 12). Rust threads cannot be interrupted, so none is ported; each site carries a `// D5:` marker.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
@@ -195,7 +192,6 @@ impl DiscussionReads {
         if !in_scope(self.sync.is_unsynced(root)) {
             match self.indexed_claim(root, id, comment) {
                 Ok(claim) => return claim,
-                // D5: DiscussionReads.kt:99 interruption arm not ported
                 // hazard 11: Kotlin's catch-all (:102-104): a persistence failure and a decode failure (the
                 // IllegalArgumentException of a stored id) both mark the root unsynced with their text and fall through
                 // to the files. Kotlin's `RootUnavailable` arm (:97-98) answers `Unknown`, but no rows read can raise
@@ -210,7 +206,6 @@ impl DiscussionReads {
         }
         match self.files_claim(root, id, comment) {
             Ok(claim) => claim,
-            // D5: DiscussionReads.kt:142 interruption arm not ported
             // hazard 11: Kotlin answers `Unknown` from its `RootUnavailable` arm (:140-141) and from its catch-all
             // (:145-146), so this wildcard absorbs the lifted `Unavailable` as well as `Io` and `Other` (D3 rule 3).
             Err(_) => DiscussionClaim::Unknown,
@@ -339,7 +334,6 @@ impl DiscussionReads {
                         next: paged.next,
                     });
                 }
-                // D5: DiscussionReads.kt:166 interruption arm not ported
                 // hazard 11: Kotlin's catch-all (:169-171): a persistence failure and a decode failure both mark the
                 // root unsynced with their text, and the files answer. Its `RootUnavailable` rethrow (:164-165) has
                 // nothing to rethrow: no rows read can raise one.
@@ -395,7 +389,6 @@ impl DiscussionReads {
         );
         in_scope(self.sync.current(root));
         self.require_available(root)?;
-        // D5: DiscussionReads.kt:208 interruption arm not ported
         // hazard 11: Kotlin's catch (:204-212): `RootUnavailable` and `DiscussionReadFailed` are rethrown, and anything
         // else, a store `Io` or `Other` or the present-discussion check reached from :300, becomes
         // `DiscussionReadFailed` with its text, a 503 rather than the edge 500.
@@ -430,7 +423,6 @@ impl DiscussionReads {
         }
         match self.rows.row(root, id) {
             Ok(row) => row,
-            // D5: DiscussionReads.kt:221 interruption arm not ported
             // hazard 11: Kotlin's catch-all (:224-226): a persistence failure and a decode failure both mark the root
             // unsynced with their text, and detail reads the files.
             Err(failure) => {
@@ -726,7 +718,6 @@ impl DiscussionReads {
     ) -> Result<Option<RowUpdate>, ReadFailure> {
         // hazard 3: Kotlin's `setOf(EntryName.Marker)` holds one element, so order cannot matter.
         let only = IndexSet::from([EntryName::Marker]);
-        // D5: DiscussionReads.kt:390 interruption arm not ported
         // hazard 11: Kotlin's try (:386-395): `RootUnavailable` is rethrown, and any other store failure becomes
         // `DiscussionReadFailed` with its text, which stops the visit (:539-542 rethrows it).
         let mut marker = self
@@ -872,7 +863,6 @@ impl DiscussionReads {
     ) -> Option<T> {
         match query() {
             Ok(value) => Some(value),
-            // D5: DiscussionReads.kt:509 interruption arm not ported
             // hazard 11: Kotlin's catch-all (:512-514): a persistence failure and a decode failure both mark the root
             // unsynced with their text, and the files answer. Its rethrows of `RootUnavailable`, `DiscussionReadFailed`
             // and `AbsenceUnverified` (:503-508) have nothing to rethrow: no rows query can raise them.
@@ -901,7 +891,6 @@ impl DiscussionReads {
         match summary {
             Ok(summary) => Ok(summary),
             Err(RootStoreError::Unavailable(unavailable)) => Err(unavailable),
-            // D5: DiscussionReads.kt:529 interruption arm not ported
             // hazard 11: Kotlin's catch-all (:532-533): a store `Io` or `Other` failure becomes a failed summary with
             // its text. Kotlin's fallback text "discussion read failed" is for a failure without a message; a Rust
             // error always has one.
@@ -926,7 +915,6 @@ impl DiscussionReads {
                     ControlFlow::Break(())
                 }
             });
-        // D5: DiscussionReads.kt:543 interruption arm not ported
         // hazard 11: Kotlin's catch (:539-547): `RootUnavailable` and `DiscussionReadFailed`, from the visitor or the
         // store, are rethrown, and any other failure becomes `DiscussionReadFailed` with its text.
         if let Some(failure) = kept {

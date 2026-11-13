@@ -1,8 +1,4 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/service/DiscussionReparseExecutor.kt`.
-//!
-//! Every Kotlin `catch (failure: InterruptedException)` arm here restores the thread's interrupt flag, and two
-//! `isInterrupted` checks skip a reschedule (hazard 12). Rust threads cannot be interrupted, so none is ported; each site
-//! carries a `// D5:` marker.
 
 use std::any::Any;
 use std::error::Error;
@@ -448,6 +444,11 @@ impl DiscussionReparseExecutor {
 
     fn drain_batch(&self, root: &RootName, batch: &[QueuedOne]) -> bool {
         for index in 0..batch.len() {
+            // Kotlin's close interrupt stopped this work at its next permit wait, which can be inside the current
+            // discussion; a Rust close stops it between discussions.
+            if self.is_closed() {
+                return false;
+            }
             if self.has_root_work(root) {
                 return false;
             }
@@ -475,9 +476,6 @@ impl DiscussionReparseExecutor {
         });
         match settled {
             Ok(()) => true,
-            // D5: DiscussionReparseExecutor.kt:226 interruption arm not ported
-            // hazard 11 and hazard 12: that arm (:226) restores the thread's interrupt flag (:227) and stops the drain
-            // without restoring the batch (:228); Rust threads have none.
             // hazard 11: `catch (RootUnavailable)` (:222) and `catch (Exception)` (:229) do the same with the failure's
             // message, which a `RootUnavailable` always has; `ServiceError`'s variants are transparent, so `to_string` is
             // that message (D3 rule 8).
@@ -495,8 +493,6 @@ impl DiscussionReparseExecutor {
             // hazard 12: Kotlin `synchronized(lock)` (:237).
             let mut state = self.lock();
             state.draining_ones.shift_remove(root);
-            // D5: DiscussionReparseExecutor.kt:239 interruption arm not ported
-            // hazard 12: Kotlin reschedules only when the thread is not interrupted (:239); a Rust thread never is.
             self.can_schedule_one_drain_locked(&state, root)
                 .then(|| self.reserve_one_drain_locked(&mut state, root))
         };
@@ -608,6 +604,11 @@ impl DiscussionReparseExecutor {
             self.enqueue_root(root);
         } else {
             for id in &due_ids {
+                // Kotlin's close interrupt stopped this work at its next permit wait, which can be inside the current
+                // discussion; a Rust close stops it between discussions.
+                if self.is_closed() {
+                    break;
+                }
                 self.run_one_direct(root, id);
             }
         }
@@ -665,8 +666,6 @@ impl DiscussionReparseExecutor {
             }
             Ok(())
         });
-        // D5: DiscussionReparseExecutor.kt:338 interruption arm not ported
-        // hazard 11 and hazard 12: that arm (:338) restores the thread's interrupt flag (:339); Rust threads have none.
         // hazard 11: `catch (RootUnavailable)` (:336) and `catch (Exception)` (:340) both mark the root unsynced with the
         // failure's message, as at :222-232.
         if let Err(failure) = settled {
@@ -715,8 +714,6 @@ impl DiscussionReparseExecutor {
             }
             Ok(())
         });
-        // D5: DiscussionReparseExecutor.kt:368 interruption arm not ported
-        // hazard 11 and hazard 12: that arm (:368) restores the thread's interrupt flag (:369); Rust threads have none.
         // hazard 11: `catch (RootUnavailable)` (:366) and `catch (Exception)` (:370) mark the root unsynced with the
         // failure's message, as at :222-232. Kotlin's `finally` (:372) also runs after a catch arm throws (the sync state's
         // callback), so the arms run under `catch_unwind`; a panic from one is resumed after the reset.
@@ -734,8 +731,6 @@ impl DiscussionReparseExecutor {
                 .get_mut(root)
                 .unwrap_or_else(|| panic!("Key {} is missing in the map.", root.value()));
             task.running = false;
-            // D5: DiscussionReparseExecutor.kt:376 interruption arm not ported
-            // hazard 12: Kotlin reruns only when the thread is not interrupted (:376); a Rust thread never is.
             if !self.is_closed() && task.dirty {
                 task.dirty = false;
                 task.pending = true;
@@ -854,9 +849,6 @@ impl DiscussionReparseExecutor {
         // hazard 11: the try (:454-470) runs under `catch_unwind` (`contained`), because the recovery slot is a liveness
         // flag: a panic stands for a Kotlin RuntimeException, which `catch (Exception)` (:476) takes.
         let outcome = contained(RECOVERY_FAILED, || self.recover(root, &mut cleared));
-        // D5: DiscussionReparseExecutor.kt:473 interruption arm not ported
-        // hazard 11 and hazard 12: that arm (:473) restores the thread's interrupt flag (:474) and sets `cancelled` (:475),
-        // which stops the reschedule in `finishRecovery` (:487); Rust threads have none, so nothing is ever cancelled.
         // hazard 11: `catch (RootUnavailable)` (:471) and `catch (Exception)` (:476) mark the root unsynced with the
         // failure's message, as at :222-232. The arms run under `catch_unwind` and `finish_recovery` runs after them on
         // every path: Kotlin calls `finishRecovery` after the try, not in a `finally`, so an arm that throws would leave the
@@ -918,6 +910,8 @@ impl DiscussionReparseExecutor {
             // hazard 14: Kotlin `Int` increment wraps.
             slot.failures = slot.failures.wrapping_add(1);
         }
+        // Kotlin's `cancelled` parameter (:482, :487) is set only by its interrupt arm (:473-475); no Rust thread can be
+        // interrupted, so it is dropped.
         !self.is_closed() && self.is_available(root) && matches!(state, RootSync::Unsynced { .. })
     }
 
@@ -1889,6 +1883,72 @@ mod tests {
         assert!(world.alarm.queued_delays().is_empty());
         // The scheduling guard would mask a wrong finish decision.
         assert!(!executor.finish_recovery(&root(), false));
+    }
+
+    #[test]
+    fn close_during_drain_batch_finishes_only_the_current_discussion() {
+        let ids = [discussion_id(1), discussion_id(2), discussion_id(3)];
+        let (entered, release) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let store = {
+            let (entered, release, first) =
+                (Arc::clone(&entered), Arc::clone(&release), ids[0].clone());
+            Store::new().reading(move |id, probe| {
+                if *id == first && !probe {
+                    entered.open();
+                    release.wait();
+                }
+                Ok(EntriesRead::Absent)
+            })
+        };
+        let world = World::new(store);
+        let executor = world.checking(50);
+        for id in &ids {
+            executor.discussion_changed(&root(), id).unwrap();
+        }
+        let runner = {
+            let alarm = Arc::clone(&world.alarm);
+            thread::spawn(move || alarm.run_next(Some(0)))
+        };
+        entered.wait();
+        executor.close();
+        release.open();
+        runner.join().unwrap();
+
+        assert_eq!(world.rows.applied(), [(ids[0].clone(), "absent".into())]);
+        assert_eq!(world.store.reads(), [ids[0].clone()]);
+    }
+
+    #[test]
+    fn close_during_run_checks_finishes_only_the_current_discussion() {
+        let ids = [discussion_id(1), discussion_id(2), discussion_id(3)];
+        let (entered, release) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let store = {
+            let (entered, release, first) =
+                (Arc::clone(&entered), Arc::clone(&release), ids[0].clone());
+            Store::new().reading(move |id, probe| {
+                if *id == first && !probe {
+                    entered.open();
+                    release.wait();
+                }
+                Ok(EntriesRead::Absent)
+            })
+        };
+        let world = World::new(store);
+        let executor = world.checking(50);
+        for id in &ids {
+            executor.discussion_changed(&root(), id).unwrap();
+        }
+        let runner = {
+            let alarm = Arc::clone(&world.alarm);
+            thread::spawn(move || alarm.run_next(Some(50)))
+        };
+        entered.wait();
+        executor.close();
+        release.open();
+        runner.join().unwrap();
+
+        assert_eq!(world.rows.applied(), [(ids[0].clone(), "absent".into())]);
+        assert_eq!(world.store.reads(), [ids[0].clone()]);
     }
 
     fn fail_first() -> TestAlarm {

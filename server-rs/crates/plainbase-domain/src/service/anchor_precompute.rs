@@ -272,9 +272,6 @@ impl AnchorPrecompute {
                 this.run_next(token);
             }
         });
-        // D5: AnchorPrecompute.kt:112 interruption arm not ported
-        // hazard 11 and hazard 12: that arm (:112) clears the wake slot, restores the thread's interrupt flag (:114) and
-        // rethrows (:115); Rust threads have none.
         // hazard 11: Kotlin's `catch (Exception)` (:116) clears the wake slot and logs (:118), so a later signal can arm
         // again. A panicking alarm takes the same arm (`schedule_on`), since a stuck `wake_delay` would stop every arm.
         if let Err(failure) = schedule_on(&*self.ports.alarm, safe_delay, action) {
@@ -315,9 +312,6 @@ impl AnchorPrecompute {
         // flag: a panic stands for a Kotlin RuntimeException, which `catch (Exception)` (:158) retries.
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| self.precompute(&work)))
             .unwrap_or_else(|payload| Err(PrecomputeFailure::Other(panic_message(payload))));
-        // D5: AnchorPrecompute.kt:147 interruption arm not ported
-        // hazard 11 and hazard 12: that arm (:147) restores the thread's interrupt flag (:148) and rethrows (:149); Rust
-        // threads have none.
         // hazard 11: Kotlin's `finally` (:160) also runs after a catch arm throws, so the arms run under `catch_unwind`;
         // a panic from one (the sync state's callback) is resumed after the reset, as Kotlin's exception leaves after its
         // `finally`.
@@ -350,9 +344,7 @@ impl AnchorPrecompute {
             // hazard 12: Kotlin `synchronized(lock)` in the `finally` (:161).
             let mut state = self.lock();
             state.running = false;
-            // D5: AnchorPrecompute.kt:163 interruption arm not ported
-            // hazard 12: Kotlin re-arms only when the thread is not interrupted (:163); a Rust thread never is, so this
-            // always re-arms.
+            // Rust threads cannot be interrupted, so re-arm unless the scheduler is closed.
             self.arm_locked(&mut state, 0);
         }
         if let Err(payload) = arms {
@@ -704,9 +696,6 @@ impl AnchorPrecompute {
                 this.retry_ready(&ready_key, token);
             }
         });
-        // D5: AnchorPrecompute.kt:304 interruption arm not ported
-        // hazard 11 and hazard 12: that arm (:304) drops the retry slot under the lock (:305-307), restores the thread's
-        // interrupt flag (:308) and rethrows (:309); Rust threads have none.
         // hazard 11: Kotlin's `catch (Exception)` (:310) makes the slot ready at once, so the page runs again on the next
         // arm instead of waiting for an alarm that will never fire, and logs (:316). A panicking alarm takes the same arm.
         if let Err(schedule_failure) = schedule_on(&*self.ports.alarm, delay, action) {
