@@ -1,5 +1,7 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/search/Fts5RebuildExclusions.kt`.
 
+use crate::sqldelight::rows::store_error as sql_failure;
+
 use indexmap::IndexSet;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::root::RootedPageId;
@@ -63,10 +65,6 @@ impl Fts5RebuildExclusions {
             .map_err(sql_failure)?;
         Ok(())
     }
-}
-
-fn sql_failure(failure: rusqlite::Error) -> StoreError {
-    StoreError::caused_by(failure.to_string(), failure)
 }
 
 #[cfg(test)]

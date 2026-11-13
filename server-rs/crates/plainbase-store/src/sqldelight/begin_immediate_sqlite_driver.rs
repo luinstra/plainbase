@@ -1,5 +1,7 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/BeginImmediateSqliteDriver.kt`.
 
+use crate::sqldelight::rows::store_error;
+
 use std::cell::RefCell;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -144,10 +146,6 @@ impl AppDb {
             guard: None,
         })
     }
-}
-
-fn store_error(failure: rusqlite::Error) -> StoreError {
-    StoreError::caused_by(failure.to_string(), failure)
 }
 
 struct WriteGuard<'a>(&'a AppDb);

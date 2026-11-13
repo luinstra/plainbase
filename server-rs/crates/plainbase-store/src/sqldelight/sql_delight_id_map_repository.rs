@@ -1,12 +1,11 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightIdMapRepository.kt`.
 
 use std::collections::{HashMap, HashSet};
-use std::error::Error;
 use std::sync::Arc;
 
 use indexmap::IndexSet;
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt::{self, Clock, SystemClock};
+use plainbase_domain::kt::{Clock, SystemClock};
 use plainbase_domain::model::{
     DuplicateId, IdentityIssue, Kind, PatchRefused, PathCollision, PathSlugCollision,
     RedirectConflict,
@@ -16,9 +15,13 @@ use plainbase_domain::repository::{
     BindOutcome, ClaimantState, IdBinding, IdMapRepository, StoreError, Supersession,
 };
 use plainbase_domain::root::{RetiredBinding, RootName, RootedPageId, RootedPath};
-use rusqlite::types::{ToSqlOutput, ValueRef};
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Params, Row, named_params};
 
+use super::rows::{
+    required_long as read_long, store_error, xerial_required_bytes as read_bytes,
+    xerial_required_text as read_text,
+};
 use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAdapter, query};
 
 /// App-DB identity bindings, tombstones and flattened issues. IDs are 16-byte BLOBs through the
@@ -420,40 +423,6 @@ fn execute(
         .map_err(store_error)?
         .execute(params)
         .map_err(store_error)
-}
-
-fn store_error(error: impl Error + Send + Sync + 'static) -> StoreError {
-    StoreError::caused_by(error.to_string(), error)
-}
-
-// xerial getBytes/getString coerce wrong storage classes, unlike rusqlite's typed get. Keep raw
-// TEXT/BLOB bytes, and let SQLite format numbers for both getters rather than using Rust float text.
-fn read_bytes(c: &Connection, row: &Row<'_>, name: &str) -> Result<Vec<u8>, StoreError> {
-    match row.get_ref(name).map_err(store_error)? {
-        ValueRef::Blob(bytes) | ValueRef::Text(bytes) => Ok(bytes.to_vec()),
-        ValueRef::Null => Err(StoreError::new("Required value was null.")),
-        value => c
-            .prepare_cached("SELECT CAST(?1 AS BLOB)")
-            .map_err(store_error)?
-            .query_row([ToSqlOutput::Borrowed(value)], |r| r.get(0))
-            .map_err(store_error),
-    }
-}
-
-fn read_text(c: &Connection, row: &Row<'_>, name: &str) -> Result<String, StoreError> {
-    Ok(kt::decode_to_string(&read_bytes(c, row, name)?))
-}
-
-fn read_long(c: &Connection, row: &Row<'_>, name: &str) -> Result<i64, StoreError> {
-    match row.get_ref(name).map_err(store_error)? {
-        ValueRef::Integer(value) => Ok(value),
-        ValueRef::Null => Err(StoreError::new("Required value was null.")),
-        value => c
-            .prepare_cached("SELECT CAST(?1 AS INTEGER)")
-            .map_err(store_error)?
-            .query_row([ToSqlOutput::Borrowed(value)], |r| r.get(0))
-            .map_err(store_error),
-    }
 }
 
 fn read_root(c: &Connection, row: &Row<'_>) -> Result<RootName, StoreError> {

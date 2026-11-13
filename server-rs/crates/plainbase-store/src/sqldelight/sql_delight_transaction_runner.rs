@@ -1,8 +1,8 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightTransactionRunner.kt`.
 
-use plainbase_domain::kt;
 use plainbase_domain::repository::{StoreError, TransactionBody, TransactionRunner, UnitOfWork};
-use rusqlite::{Connection, Params, Row, types::ValueRef};
+use rusqlite::{Connection, Params, Row};
+#[cfg(test)]
 use time::OffsetDateTime;
 
 use super::{AppDb, query};
@@ -61,11 +61,10 @@ impl TransactionRunner for AppDb {
     }
 }
 
-pub(crate) fn sql_error(error: rusqlite::Error) -> StoreError {
-    // hazard 11: Kotlin throws; KtorServer.kt:605-614, PlainbaseMcpServer.kt:346-356 and
-    // AdminCommand.kt:86-97 contain SQL failures. Keep the capability error and original source until then.
-    StoreError::caused_by(error.to_string(), error)
-}
+pub(crate) use super::rows::{
+    epoch_milliseconds as millis, instant, long, named_bytes as bytes, named_text as required_text,
+    optional_stored_instant as optional_instant, store_error as sql_error, xerial_text as text,
+};
 
 pub(crate) fn execute(
     c: &Connection,
@@ -110,94 +109,6 @@ pub(crate) fn read_one<T>(
         return Err(StoreError::new("ResultSet returned more than 1 row"));
     }
     Ok(result.pop())
-}
-
-// xerial reads through SQLite's column conversions, including wrong storage classes. CAST delegates numeric
-// formatting and integer-prefix parsing to SQLite too, rather than introducing Rust parsing differences.
-pub(crate) fn text(
-    c: &Connection,
-    row: &Row<'_>,
-    name: &str,
-) -> Result<Option<String>, StoreError> {
-    let value = row.get_ref(name).map_err(sql_error)?;
-    let bytes = match value {
-        ValueRef::Null => return Ok(None),
-        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => bytes.to_vec(),
-        _ => c
-            .prepare_cached("SELECT CAST(?1 AS BLOB)")
-            .map_err(sql_error)?
-            .query_row([rusqlite::types::ToSqlOutput::Borrowed(value)], |r| {
-                r.get(0)
-            })
-            .map_err(sql_error)?,
-    };
-    Ok(Some(kt::decode_to_string(&bytes)))
-}
-
-pub(crate) fn required_text(
-    c: &Connection,
-    row: &Row<'_>,
-    name: &str,
-) -> Result<String, StoreError> {
-    text(c, row, name)?.ok_or_else(|| StoreError::new(format!("NULL {name}")))
-}
-
-pub(crate) fn bytes(c: &Connection, row: &Row<'_>, name: &str) -> Result<Vec<u8>, StoreError> {
-    match row.get_ref(name).map_err(sql_error)? {
-        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => Ok(bytes.to_vec()),
-        ValueRef::Null => Err(StoreError::new(format!("NULL {name}"))),
-        value => c
-            .prepare_cached("SELECT CAST(?1 AS BLOB)")
-            .map_err(sql_error)?
-            .query_row([rusqlite::types::ToSqlOutput::Borrowed(value)], |r| {
-                r.get(0)
-            })
-            .map_err(sql_error),
-    }
-}
-
-pub(crate) fn long(c: &Connection, row: &Row<'_>, name: &str) -> Result<i64, StoreError> {
-    match row.get_ref(name).map_err(sql_error)? {
-        ValueRef::Integer(value) => Ok(value),
-        ValueRef::Null => Ok(0),
-        // hazard 8: xerial getLong uses SQLite coercion, including numeric prefixes and nonnumeric text as zero.
-        value => c
-            .prepare_cached("SELECT CAST(?1 AS INTEGER)")
-            .map_err(sql_error)?
-            .query_row([rusqlite::types::ToSqlOutput::Borrowed(value)], |r| {
-                r.get(0)
-            })
-            .map_err(sql_error),
-    }
-}
-
-pub(crate) fn millis(at: OffsetDateTime) -> i64 {
-    // hazard 14: epoch milliseconds floor before the epoch, rather than truncating the signed quotient toward zero.
-    i64::try_from(at.unix_timestamp_nanos().div_euclid(1_000_000))
-        .expect("time range fits epoch milliseconds")
-}
-
-pub(crate) fn instant(
-    c: &Connection,
-    row: &Row<'_>,
-    name: &str,
-) -> Result<OffsetDateTime, StoreError> {
-    // hazard 14: Kotlin Instant.fromEpochMilliseconds reads every Long (Long.MAX_VALUE is year 292278994); time
-    // ends at year 9999, so a wider stored value is a StoreError here. Writes are clock time plus fixed TTLs.
-    OffsetDateTime::from_unix_timestamp_nanos(i128::from(long(c, row, name)?) * 1_000_000)
-        .map_err(|e| StoreError::caused_by(e.to_string(), e))
-}
-
-pub(crate) fn optional_instant(
-    c: &Connection,
-    row: &Row<'_>,
-    name: &str,
-) -> Result<Option<OffsetDateTime>, StoreError> {
-    if row.get_ref(name).map_err(sql_error)? == ValueRef::Null {
-        Ok(None)
-    } else {
-        instant(c, row, name).map(Some)
-    }
 }
 
 #[cfg(test)]

@@ -4,16 +4,18 @@ use std::sync::Arc;
 
 use indexmap::IndexSet;
 use plainbase_domain::content::{RawByteOrder, TreePath};
-use plainbase_domain::kt;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{RootTopologyRepository, StoreError};
 use plainbase_domain::root::{
     AtRisk, BindingRef, BindingStatus, RootBinding, RootName, RootTopology,
 };
-use rusqlite::types::ToSqlOutput;
-use rusqlite::{Connection, Row, named_params};
+use rusqlite::{Connection, named_params};
 use serde::{Deserialize, Serialize};
 
+use super::rows::{
+    column_long, store_error, store_error as decode_error, stored_bytes as bytes,
+    stored_text as text,
+};
 use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAdapter, query};
 
 /// The durable binding latch shares the database with id_map and root_observation. Snapshotting what a
@@ -94,23 +96,27 @@ impl RootTopologyRepository for SqlDelightRootTopologyRepository {
             }
             // First sight and change both claim a tree never verified: durable rows describe somewhere
             // else until witnessed here. Decode ALL rows before filtering, like SQLDelight's adapter.
-            let mut statement = connection
-                .prepare_cached(query("IdMap", "selectAllBindings")?)
-                .map_err(store_error)?;
-            let mut rows = statement.query([]).map_err(store_error)?;
-            // hazard 3: mutableSetOf retains the SELECT's insertion order, including first duplicates.
-            let mut refs = IndexSet::new();
-            while let Some(row) = rows.next().map_err(store_error)? {
-                let stored_root = RootNameColumnAdapter::decode(&text(connection, row, "root")?)
-                    .map_err(decode_error)?;
-                let path = TreePathColumnAdapter::decode(&text(connection, row, "path")?)
-                    .map_err(decode_error)?;
-                let id = PageIdColumnAdapter::decode(&bytes(connection, row, "id")?)
-                    .map_err(decode_error)?;
-                if &stored_root == root {
-                    refs.insert(BindingRef { path, id });
+            let refs = {
+                let mut statement = connection
+                    .prepare_cached(query("IdMap", "selectAllBindings")?)
+                    .map_err(store_error)?;
+                let mut rows = statement.query([]).map_err(store_error)?;
+                // Retain SELECT order, including the first occurrence of duplicate bindings.
+                let mut refs = IndexSet::new();
+                while let Some(row) = rows.next().map_err(store_error)? {
+                    let stored_root =
+                        RootNameColumnAdapter::decode(&text(connection, row, "root")?)
+                            .map_err(decode_error)?;
+                    let path = TreePathColumnAdapter::decode(&text(connection, row, "path")?)
+                        .map_err(decode_error)?;
+                    let id = PageIdColumnAdapter::decode(&bytes(connection, row, "id")?)
+                        .map_err(decode_error)?;
+                    if &stored_root == root {
+                        refs.insert(BindingRef { path, id });
+                    }
                 }
-            }
+                refs
+            };
             connection
                 .prepare_cached(query("RootTopology", "upsertTopology")?)
                 .map_err(store_error)?
@@ -121,33 +127,25 @@ impl RootTopologyRepository for SqlDelightRootTopologyRepository {
                 .map_err(store_error)?;
             // A rebind revokes every proof of the old tree in this SAME transaction. The upsert leaves
             // binding_epoch alone, as the retirement repository's revocation does.
-            let mut observation = connection
-                .prepare_cached(query("RootObservation", "selectObservation")?)
-                .map_err(store_error)?;
-            let mut observations = observation.query([root.value()]).map_err(store_error)?;
-            let revoked = match observations.next().map_err(store_error)? {
-                Some(row) => {
-                    // xerial getLong uses SQLite's conversion, even for a malformed storage class.
-                    let value: i64 = connection
-                        .prepare_cached("SELECT CAST(?1 AS INTEGER) AS value")
+            let next_observation_id = {
+                let mut observation = connection
+                    .prepare_cached(query("RootObservation", "selectObservation")?)
+                    .map_err(store_error)?;
+                let mut observations = observation.query([root.value()]).map_err(store_error)?;
+                match observations.next().map_err(store_error)? {
+                    // Observation stamps wrap at the signed integer boundary.
+                    Some(row) => column_long(connection, row, "observation_id")
                         .map_err(store_error)?
-                        .query_row(
-                            [ToSqlOutput::Borrowed(
-                                row.get_ref("observation_id").map_err(store_error)?,
-                            )],
-                            |row| row.get("value"),
-                        )
-                        .map_err(store_error)?;
-                    // hazard 14: Kotlin Long.plus wraps at MAX_VALUE; wrapping_add keeps that in
-                    // debug builds, where + would panic.
-                    value.wrapping_add(1)
+                        .wrapping_add(1),
+                    None => 1,
                 }
-                None => 1,
             };
             connection
                 .prepare_cached(query("RootObservation", "upsertObservation")?)
                 .map_err(store_error)?
-                .execute(named_params! { ":root": root.value(), ":observationId": revoked })
+                .execute(
+                    named_params! { ":root": root.value(), ":observationId": next_observation_id },
+                )
                 .map_err(store_error)?;
             if warn_enabled {
                 rebind = Some(Rebind {
@@ -217,21 +215,6 @@ fn select_topology(
         status: text(connection, row, "status")?,
         at_risk: text(connection, row, "at_risk")?,
     }))
-}
-
-// xerial getBytes/getString coerce storage classes instead of rejecting a typed read. Let SQLite
-// render numeric values, preserve TEXT/BLOB bytes, then apply the JVM's replacement UTF-8 decoder.
-fn bytes(connection: &Connection, row: &Row<'_>, column: &str) -> Result<Vec<u8>, StoreError> {
-    let value = row.get_ref(column).map_err(store_error)?;
-    connection
-        .prepare_cached("SELECT CAST(?1 AS BLOB) AS value")
-        .map_err(store_error)?
-        .query_row([ToSqlOutput::Borrowed(value)], |row| row.get("value"))
-        .map_err(store_error)
-}
-
-fn text(connection: &Connection, row: &Row<'_>, column: &str) -> Result<String, StoreError> {
-    Ok(kt::decode_to_string(&bytes(connection, row, column)?))
 }
 
 fn status(raw: &str) -> BindingStatus {
@@ -344,14 +327,6 @@ fn log_decode_failure(root: &RootName, failure: DecodeFailure) {
             "root '{root}''s at-risk snapshot names an invalid binding ('{path}'): the root stays UNRESOLVED"
         ),
     }
-}
-
-fn store_error(failure: rusqlite::Error) -> StoreError {
-    StoreError::caused_by(failure.to_string(), failure)
-}
-
-fn decode_error(failure: impl std::error::Error + Send + Sync + 'static) -> StoreError {
-    StoreError::caused_by(failure.to_string(), failure)
 }
 
 #[cfg(test)]
@@ -808,5 +783,76 @@ mod tests {
                 .is_err()
         );
         assert_eq!(repository.topology(&RootName::PRIMARY).unwrap(), None);
+    }
+
+    #[test]
+    fn topology_uses_byte_fast_paths_and_closes_selects_before_writing() {
+        use rusqlite::trace::{TraceEvent, TraceEventCodes};
+
+        let file = DatabaseFile::copy_of_schema();
+        let path = file.path.clone();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&events);
+        let db = Arc::new(AppDb::new(
+            move || {
+                let mut c = Connection::open(&path)?;
+                let recorded = Arc::clone(&recorded);
+                c.trace_v2(
+                    TraceEventCodes::SQLITE_TRACE_STMT | TraceEventCodes::SQLITE_TRACE_PROFILE,
+                    Some(move |event: TraceEvent<'_>| {
+                        let event = match event {
+                            TraceEvent::Stmt(statement, _) => {
+                                Some((true, statement.sql().into_owned()))
+                            }
+                            TraceEvent::Profile(statement, _) => {
+                                Some((false, statement.sql().into_owned()))
+                            }
+                            _ => None,
+                        };
+                        if let Some(event) = event {
+                            recorded.lock().unwrap().push(event);
+                        }
+                    }),
+                )?;
+                Ok(c)
+            },
+            Duration::from_millis(1000),
+        ));
+        execute(
+            &db,
+            "INSERT INTO id_map(root,path,id,materialized) VALUES ('docs','guides/deploy.md',X'019000000000700090000000000000d1',1)",
+        );
+        let repository = SqlDelightRootTopologyRepository::new(db);
+        repository
+            .observe_binding(&RootName::PRIMARY, &binding())
+            .unwrap();
+        repository
+            .observe_binding(&RootName::PRIMARY, &RootBinding::new("/new"))
+            .unwrap();
+        repository.topology(&RootName::PRIMARY).unwrap();
+
+        let events = events.lock().unwrap();
+        assert!(
+            !events.iter().any(|(_, sql)| sql.contains("CAST(")),
+            "TEXT/BLOB rows must not execute CAST queries"
+        );
+        let mut active_selects = HashSet::new();
+        let mut observation_writes = 0;
+        for (started, sql) in events.iter() {
+            if sql.trim_start().starts_with("SELECT") {
+                if *started {
+                    active_selects.insert(sql);
+                } else {
+                    active_selects.remove(sql);
+                }
+            } else if *started && sql.contains("INSERT INTO root_observation") {
+                observation_writes += 1;
+                assert!(
+                    active_selects.is_empty(),
+                    "observation write has an open SELECT cursor: {active_selects:?}"
+                );
+            }
+        }
+        assert_eq!(observation_writes, 2);
     }
 }

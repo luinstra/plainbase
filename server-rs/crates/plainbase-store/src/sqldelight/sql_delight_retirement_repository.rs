@@ -4,15 +4,16 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
-use plainbase_domain::kt::{self, Clock, SystemClock};
+use plainbase_domain::kt::{Clock, SystemClock};
 use plainbase_domain::repository::{RetirementRepository, StoreError};
 use plainbase_domain::root::{
     AbsenceProof, BindingEpoch, BindingRef, GitCheckpointAdvance, ObservationId, ProofSource,
     RootName, RootedPageId,
 };
-use rusqlite::{Connection, OptionalExtension, Row, named_params, types::ValueRef};
+use rusqlite::{Connection, OptionalExtension, named_params};
 use tracing::Level;
 
+use super::rows::{column_bytes, column_long, column_text, epoch_milliseconds, store_error};
 use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAdapter, query};
 
 /// All six tables share the app database: freshness, retirement and checkpoint advance must commit together.
@@ -76,12 +77,15 @@ impl SqlDelightRetirementRepository {
             log.stale(&proof, current);
             return Ok(IndexSet::new());
         }
-        if proof.covers().len() != minted.covers().len() {
-            log.refused_bindings(
-                minted.root(),
-                minted.source(),
-                minted.covers().len() - proof.covers().len(),
-            );
+        let refused = minted
+            .covers()
+            .len()
+            .checked_sub(proof.covers().len())
+            .ok_or_else(|| {
+                StoreError::new("surviving proof has more bindings than its minted proof")
+            })?;
+        if refused != 0 {
+            log.refused_bindings(minted.root(), minted.source(), refused);
         }
         // hazard 3: Kotlin mapNotNullTo(mutableSetOf()) preserves cover order and deduplicates rooted ids.
         let mut applied = IndexSet::new();
@@ -325,12 +329,6 @@ impl RetirementRepository for SqlDelightRetirementRepository {
     }
 }
 
-fn epoch_milliseconds(now: time::OffsetDateTime) -> i64 {
-    // hazard 14: Instant.toEpochMilliseconds floors negative fractional milliseconds, rather than truncating to zero.
-    i64::try_from(now.unix_timestamp_nanos().div_euclid(1_000_000))
-        .expect("clock outside Kotlin Instant range")
-}
-
 fn select_observation(c: &Connection, root: &RootName) -> Result<Option<i64>, StoreError> {
     c.prepare_cached(query("RootObservation", "selectObservation")?)
         .map_err(store_error)?
@@ -365,53 +363,8 @@ fn upsert_observation(c: &Connection, root: &RootName, observation: i64) -> Resu
     Ok(())
 }
 
-// SQLDelight's JDBC cursor uses getBytes/getString/getLong, which coerce storage classes before domain decoding.
-// Read ValueRef first: a typed rusqlite read would reject rows Kotlin accepts. SQLite owns numeric formatting and
-// numeric-prefix parsing; CAST uses the same conversions as xerial's sqlite3_column_blob/text/int64 calls.
-fn column_bytes(c: &Connection, row: &Row<'_>, name: &str) -> rusqlite::Result<Vec<u8>> {
-    match row.get_ref(name)? {
-        ValueRef::Blob(bytes) | ValueRef::Text(bytes) => Ok(bytes.to_vec()),
-        ValueRef::Null => Err(rusqlite::Error::InvalidColumnType(
-            row.as_ref().column_index(name)?,
-            name.into(),
-            rusqlite::types::Type::Null,
-        )),
-        value => c
-            .prepare_cached("SELECT CAST(?1 AS BLOB)")?
-            .query_row([rusqlite::types::ToSqlOutput::Borrowed(value)], |r| {
-                r.get(0)
-            }),
-    }
-}
-
-fn column_text(c: &Connection, row: &Row<'_>, name: &str) -> rusqlite::Result<String> {
-    let bytes = column_bytes(c, row, name)?;
-    // hazard 9: xerial constructs Java UTF-8 text with replacement decoding; kt keeps that acceptance on corrupt rows.
-    Ok(kt::decode_to_string(&bytes))
-}
-
-fn column_long(c: &Connection, row: &Row<'_>, name: &str) -> rusqlite::Result<i64> {
-    match row.get_ref(name)? {
-        ValueRef::Integer(value) => Ok(value),
-        ValueRef::Null => Err(rusqlite::Error::InvalidColumnType(
-            row.as_ref().column_index(name)?,
-            name.into(),
-            rusqlite::types::Type::Null,
-        )),
-        value => c
-            .prepare_cached("SELECT CAST(?1 AS INTEGER)")?
-            .query_row([rusqlite::types::ToSqlOutput::Borrowed(value)], |r| {
-                r.get(0)
-            }),
-    }
-}
-
 fn decode_error(error: impl std::error::Error + Send + Sync + 'static) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Blob, Box::new(error))
-}
-
-fn store_error(error: rusqlite::Error) -> StoreError {
-    StoreError::caused_by(error.to_string(), error)
 }
 
 // One JOINT record budget bounds storage under the write lock, rather than giving each map a separate allowance.

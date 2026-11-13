@@ -2,14 +2,12 @@
 
 use std::sync::Arc;
 
-use plainbase_domain::kt;
 use plainbase_domain::repository::{
     AgentMode, ApiTokenMeta, ApiTokenRepository, ApiTokenRow, StoreError,
 };
-use rusqlite::{
-    Connection, Row, named_params,
-    types::{ToSqlOutput, ValueRef},
-};
+#[cfg(test)]
+use rusqlite::Connection;
+use rusqlite::named_params;
 use time::OffsetDateTime;
 
 use crate::sqldelight::{AppDb, query};
@@ -167,95 +165,11 @@ fn stored_agent_mode(name: &str) -> Result<AgentMode, StoreError> {
     })
 }
 
-pub fn sqlite_store_error(error: rusqlite::Error) -> StoreError {
-    StoreError::caused_by(error.to_string(), error)
-}
-
-/// Kotlin floors fractional negative epoch milliseconds, rather than truncating toward zero.
-pub fn epoch_milliseconds(at: OffsetDateTime) -> i64 {
-    // hazard 14: use i128 before division, so nanosecond arithmetic cannot overflow; all time dates fit i64 millis.
-    i64::try_from(at.unix_timestamp_nanos().div_euclid(1_000_000))
-        .expect("time dates fit epoch milliseconds")
-}
-
-pub fn instant_from_epoch_milliseconds(millis: i64) -> Result<OffsetDateTime, StoreError> {
-    // hazard 14: Kotlin Instant spans more years than time; refuse unsupported stored dates rather than wrapping.
-    OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
-        .map_err(|error| StoreError::caused_by(error.to_string(), error))
-}
-
-pub fn optional_stored_instant(
-    c: &Connection,
-    row: &Row<'_>,
-    name: &str,
-) -> Result<Option<OffsetDateTime>, StoreError> {
-    let value = row.get_ref(name).map_err(sqlite_store_error)?;
-    if value == ValueRef::Null {
-        return Ok(None);
-    }
-    // hazard 8: xerial getLong uses SQLite's numeric coercion, including TEXT/BLOB prefixes, not Rust integer parsing.
-    let millis = match value {
-        ValueRef::Integer(millis) => millis,
-        _ => c
-            .prepare_cached("SELECT CAST(?1 AS INTEGER)")
-            .map_err(sqlite_store_error)?
-            .query_row([ToSqlOutput::Borrowed(value)], |row| row.get(0))
-            .map_err(sqlite_store_error)?,
-    };
-    instant_from_epoch_milliseconds(millis).map(Some)
-}
-
-pub fn required_stored_instant(
-    c: &Connection,
-    row: &Row<'_>,
-    name: &str,
-) -> Result<OffsetDateTime, StoreError> {
-    optional_stored_instant(c, row, name)?
-        .ok_or_else(|| StoreError::new("Required value was null."))
-}
-
-/// Read storage classes as xerial getString does, including BLOB bytes and SQLite's numeric formatting.
-pub fn xerial_text(
-    c: &Connection,
-    row: &Row<'_>,
-    name: &str,
-) -> Result<Option<String>, StoreError> {
-    match row.get_ref(name).map_err(sqlite_store_error)? {
-        ValueRef::Null => Ok(None),
-        // JDBC decodes UTF-8 with Java replacement semantics, including malformed stored BLOB/TEXT bytes.
-        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => Ok(Some(kt::decode_to_string(bytes))),
-        value => c
-            .prepare_cached("SELECT CAST(?1 AS TEXT)")
-            .map_err(sqlite_store_error)?
-            .query_row([ToSqlOutput::Borrowed(value)], |row| row.get(0))
-            .map_err(sqlite_store_error),
-    }
-}
-
-pub fn xerial_required_text(
-    c: &Connection,
-    row: &Row<'_>,
-    name: &str,
-) -> Result<String, StoreError> {
-    xerial_text(c, row, name)?.ok_or_else(|| StoreError::new("Required value was null."))
-}
-
-pub fn xerial_required_bytes(
-    c: &Connection,
-    row: &Row<'_>,
-    name: &str,
-) -> Result<Vec<u8>, StoreError> {
-    match row.get_ref(name).map_err(sqlite_store_error)? {
-        ValueRef::Null => Err(StoreError::new("Required value was null.")),
-        // xerial getBytes accepts TEXT too; a typed Vec<u8> read would incorrectly refuse this storage class.
-        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => Ok(bytes.to_vec()),
-        value => c
-            .prepare_cached("SELECT CAST(?1 AS BLOB)")
-            .map_err(sqlite_store_error)?
-            .query_row([ToSqlOutput::Borrowed(value)], |row| row.get(0))
-            .map_err(sqlite_store_error),
-    }
-}
+pub use super::rows::{
+    epoch_milliseconds, instant_from_epoch_milliseconds, optional_stored_instant,
+    required_stored_instant, store_error as sqlite_store_error, xerial_required_bytes,
+    xerial_required_text, xerial_text,
+};
 
 #[cfg(test)]
 pub fn tokens_audit_test_db() -> Arc<AppDb> {

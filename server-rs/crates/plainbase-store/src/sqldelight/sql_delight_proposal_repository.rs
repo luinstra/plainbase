@@ -3,16 +3,16 @@
 use std::sync::Arc;
 
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt;
 use plainbase_domain::page::ProposalId;
 use plainbase_domain::repository::{
     ProposalOperation, ProposalRepository, ProposalRow, ProposalStatus, ProposalSummaryRow,
     StoreError,
 };
-use rusqlite::types::{ToSqlOutput, ValueRef};
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Row, ToSql, named_params};
 use time::OffsetDateTime;
 
+use super::rows::{self, epoch_milliseconds as epoch_millis, store_error};
 use super::{
     AppDb, PageIdColumnAdapter, ProposalIdColumnAdapter, RootNameColumnAdapter,
     TreePathColumnAdapter, query,
@@ -231,15 +231,6 @@ impl ProposalRepository for SqlDelightProposalRepository {
     }
 }
 
-fn store_error(failure: impl std::error::Error + Send + Sync + 'static) -> StoreError {
-    StoreError::caused_by(failure.to_string(), failure)
-}
-
-fn epoch_millis(at: OffsetDateTime) -> i64 {
-    // hazard 14: Kotlin floors negative fractional milliseconds, rather than truncating toward zero.
-    at.unix_timestamp_nanos().div_euclid(1_000_000) as i64
-}
-
 struct ProposalRead<'a> {
     connection: &'a Connection,
     row: &'a Row<'a>,
@@ -251,58 +242,25 @@ impl ProposalRead<'_> {
     }
 
     fn optional_text(&self, column: &str) -> Result<Option<String>, StoreError> {
-        let value = self.value(column)?;
-        match value {
-            ValueRef::Null => Ok(None),
-            ValueRef::Text(bytes) | ValueRef::Blob(bytes) => Ok(Some(kt::decode_to_string(bytes))),
-            // xerial getString uses SQLite's conversion, including REAL formatting, not Rust's Display.
-            _ => self
-                .connection
-                .prepare_cached("SELECT CAST(?1 AS TEXT)")
-                .map_err(store_error)?
-                .query_row([ToSqlOutput::Borrowed(value)], |row| row.get(0))
-                .map_err(store_error),
-        }
+        rows::xerial_text(self.connection, self.row, column)
     }
 
     fn text(&self, column: &str) -> Result<String, StoreError> {
-        self.optional_text(column)?
-            .ok_or_else(|| StoreError::new(format!("NULL {column}")))
+        rows::named_text(self.connection, self.row, column)
     }
 
     fn bytes(&self, column: &str) -> Result<Vec<u8>, StoreError> {
-        match self.value(column)? {
-            ValueRef::Blob(bytes) | ValueRef::Text(bytes) => Ok(bytes.to_vec()),
-            value => self
-                .connection
-                .prepare_cached("SELECT CAST(?1 AS BLOB)")
-                .map_err(store_error)?
-                .query_row([ToSqlOutput::Borrowed(value)], |row| row.get(0))
-                .map_err(store_error),
-        }
-    }
-
-    fn long(&self, column: &str) -> Result<Option<i64>, StoreError> {
-        let millis = match self.value(column)? {
-            ValueRef::Null => return Ok(None),
-            ValueRef::Integer(millis) => millis,
-            value => self
-                .connection
-                .prepare_cached("SELECT CAST(?1 AS INTEGER)")
-                .map_err(store_error)?
-                .query_row([ToSqlOutput::Borrowed(value)], |row| row.get(0))
-                .map_err(store_error)?,
-        };
-        Ok(Some(millis))
+        rows::stored_bytes(self.connection, self.row, column)
     }
 
     fn instant(&self, column: &str) -> Result<Option<OffsetDateTime>, StoreError> {
         self.long(column)?
-            .map(|millis| {
-                OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
-                    .map_err(store_error)
-            })
+            .map(rows::instant_from_epoch_milliseconds)
             .transpose()
+    }
+
+    fn long(&self, column: &str) -> Result<Option<i64>, StoreError> {
+        rows::optional_long(self.connection, self.row, column).map_err(store_error)
     }
 
     // Read ValueRef before adapting: JDBC coerces wrong storage classes instead of rejecting them.

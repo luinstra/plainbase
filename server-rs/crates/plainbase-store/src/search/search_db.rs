@@ -1,5 +1,7 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/search/SearchDb.kt`.
 
+use crate::sqldelight::rows::store_error as sql_failure;
+
 use std::collections::VecDeque;
 use std::error::Error;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -60,7 +62,7 @@ impl SearchDbCleanupFailure {
     }
 
     fn into_store_error(self) -> StoreError {
-        StoreError::caused_by(self.to_string(), self)
+        sql_failure(self)
     }
 }
 
@@ -262,10 +264,6 @@ impl Drop for ReaderLoan<'_> {
         readers.push_back(self.connection.take().expect("borrowed reader"));
         self.db.reader_returned.notify_one();
     }
-}
-
-fn sql_failure(failure: rusqlite::Error) -> StoreError {
-    StoreError::caused_by(failure.to_string(), failure)
 }
 
 fn collect_close_failure(

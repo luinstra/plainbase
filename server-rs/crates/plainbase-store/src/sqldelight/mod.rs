@@ -5,6 +5,7 @@ mod installation_schema;
 mod page_id_column_adapter;
 mod proposal_id_column_adapter;
 mod root_name_column_adapter;
+pub(crate) mod rows;
 mod sq;
 mod sql_delight_api_token_repository;
 mod sql_delight_audit_repository;
