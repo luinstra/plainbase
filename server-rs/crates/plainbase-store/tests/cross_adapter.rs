@@ -624,6 +624,14 @@ pub struct BlockingLog {
     timed_out: AtomicBool,
 }
 
+impl BlockingLog {
+    fn capture(self: &Arc<Self>, body: impl FnOnce()) {
+        // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
+        let _interest_guard = tracing::Dispatch::new(Arc::clone(self));
+        tracing::subscriber::with_default(Arc::clone(self), body);
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Message(String);
 impl Visit for Message {
@@ -730,7 +738,7 @@ pub fn log_phase(
     let log = Arc::clone(&subscriber);
     let (done, finished) = mpsc::channel();
     let worker = thread::spawn(move || {
-        tracing::subscriber::with_default(log, trigger);
+        log.capture(trigger);
         let _ = done.send(());
     });
     let seeded = entered.recv_timeout(TIMEOUT);
@@ -853,7 +861,7 @@ pub fn a_blocked_log_consumer_does_not_hold_the_write_lock_through_a_corrupt_at_
     assert_messages(&log, &[expected_log("version")]);
     // This second emission pins text only; it makes no additional lock claim.
     rewrite_snapshot(&f, &root, "invalid");
-    tracing::subscriber::with_default(Arc::clone(&log), || {
+    log.capture(|| {
         f.topologies().observe_binding(&root, &binding).unwrap();
     });
     assert_messages(&log, &[expected_log("version"), expected_log("invalid")]);

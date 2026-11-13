@@ -553,6 +553,8 @@ mod tests {
             level,
             events: Arc::default(),
         };
+        // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
+        let _interest_guard = tracing::Dispatch::new(capture.clone());
         tracing::subscriber::with_default(capture.clone(), || body(&capture));
     }
 

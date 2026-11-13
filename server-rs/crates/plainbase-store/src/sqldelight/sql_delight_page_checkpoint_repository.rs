@@ -351,6 +351,8 @@ mod tests {
             one_valid_row(repo);
             sql(repo, "UPDATE page_checkpoint SET root = 'NOT A SLUG'");
             let warnings = Warnings::default();
+            // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
+            let _interest_guard = tracing::Dispatch::new(warnings.clone());
             let loaded = tracing::subscriber::with_default(warnings.clone(), || repo.load());
             assert!(loaded.is_empty());
             let events = warnings.0.lock().unwrap().clone();

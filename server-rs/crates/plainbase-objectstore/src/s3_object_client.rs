@@ -1449,6 +1449,13 @@ mod tests {
         #[derive(Clone, Default)]
         struct Logs(Arc<Mutex<Vec<String>>>);
         impl tracing::Subscriber for Logs {
+            fn register_callsite(
+                &self,
+                _: &'static tracing::Metadata<'static>,
+            ) -> tracing::subscriber::Interest {
+                // Thread-local subscribers must not cache another thread's interest globally.
+                tracing::subscriber::Interest::sometimes()
+            }
             fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
                 *metadata.level() == tracing::Level::DEBUG
                     && metadata.target() == module_path!().trim_end_matches("::tests")
@@ -1485,10 +1492,9 @@ mod tests {
             let io = transport();
             let client = client(config(&peer), &io);
             let logs = Logs::default();
-            let dispatch = tracing::Dispatch::new(logs.clone());
-            // Keep callsite caching compatible with concurrent tests using another default.
-            let _other = tracing::Dispatch::new(logs.clone());
-            tracing::dispatcher::with_default(&dispatch, || {
+            // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
+            let _interest_guard = tracing::Dispatch::new(logs.clone());
+            tracing::subscriber::with_default(logs.clone(), || {
                 assert!(io.run(client.get("throttled.md", None)).is_err());
             });
             assert_eq!(peer.requests.lock().unwrap().len(), 4);

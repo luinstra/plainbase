@@ -700,6 +700,14 @@ mod tests {
     #[derive(Clone, Default)]
     struct LogCapture(Arc<Mutex<Vec<LogFields>>>);
 
+    impl LogCapture {
+        fn capture<T>(&self, body: impl FnOnce() -> T) -> T {
+            // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
+            let _interest_guard = tracing::Dispatch::new(self.clone());
+            tracing::subscriber::with_default(self.clone(), body)
+        }
+    }
+
     #[derive(Default)]
     struct LogFields(BTreeMap<String, String>);
 
@@ -710,6 +718,13 @@ mod tests {
     }
 
     impl tracing::Subscriber for LogCapture {
+        fn register_callsite(
+            &self,
+            _: &'static tracing::Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            // Thread-local subscribers must not cache another thread's interest globally.
+            tracing::subscriber::Interest::sometimes()
+        }
         fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
             true
         }
@@ -994,7 +1009,7 @@ mod tests {
         let fixture = FakeGit::new(fixture!("sleep.sh"));
         let start = Instant::now();
         let logs = LogCapture::default();
-        let result = tracing::subscriber::with_default(logs.clone(), || {
+        let result = logs.capture(|| {
             fixture
                 .options(2, 64 * 1024 * 1024, 1024 * 1024)
                 .run(&["gc"], &[], None, None)
@@ -1017,7 +1032,7 @@ mod tests {
     #[test]
     fn logging_keeps_kotlin_messages_and_puts_failures_in_the_error_field() {
         let logs = LogCapture::default();
-        tracing::subscriber::with_default(logs.clone(), || {
+        logs.capture(|| {
             let fixture = FakeGit::new(fixture!("close-stdin.sh"));
             let mut executor = fixture.executor();
             executor.git_binary = "/nonexistent/git".into();

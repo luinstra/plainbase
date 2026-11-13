@@ -625,14 +625,20 @@ mod tests {
 
     impl Warnings {
         fn capture(&self, operation: impl FnOnce()) {
-            let dispatch = tracing::Dispatch::new(self.clone());
-            // Avoid single-dispatch callsite caching against another test thread's default.
-            let _other = tracing::Dispatch::new(self.clone());
-            tracing::dispatcher::with_default(&dispatch, operation);
+            // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
+            let _interest_guard = tracing::Dispatch::new(self.clone());
+            tracing::subscriber::with_default(self.clone(), operation);
         }
     }
 
     impl Subscriber for Warnings {
+        fn register_callsite(
+            &self,
+            _: &'static Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            // Thread-local subscribers must not cache another thread's interest globally.
+            tracing::subscriber::Interest::sometimes()
+        }
         fn enabled(&self, metadata: &Metadata<'_>) -> bool {
             *metadata.level() == tracing::Level::WARN
         }

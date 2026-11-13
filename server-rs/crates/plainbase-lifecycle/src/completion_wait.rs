@@ -402,6 +402,13 @@ mod tests {
     }
 
     impl Subscriber for Capture {
+        fn register_callsite(
+            &self,
+            _: &'static Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            // Thread-local subscribers must not cache another thread's interest globally.
+            tracing::subscriber::Interest::sometimes()
+        }
         fn enabled(&self, _: &Metadata<'_>) -> bool {
             true
         }
@@ -427,7 +434,10 @@ mod tests {
 
     fn capture_cleanup_logs(block: impl FnOnce()) -> Vec<(Level, String)> {
         let events = Arc::new(Mutex::new(Vec::new()));
+        // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
+        let interest_guard = tracing::Dispatch::new(Capture(Arc::clone(&events)));
         tracing::subscriber::with_default(Capture(Arc::clone(&events)), block);
+        drop(interest_guard);
         Arc::try_unwrap(events).unwrap().into_inner().unwrap()
     }
 

@@ -650,6 +650,13 @@ mod tests {
     }
 
     impl Subscriber for Capture {
+        fn register_callsite(
+            &self,
+            _: &'static Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            // Thread-local subscribers must not cache another thread's interest globally.
+            tracing::subscriber::Interest::sometimes()
+        }
         fn enabled(&self, metadata: &Metadata<'_>) -> bool {
             metadata.target() == module_path!().strip_suffix("::tests").unwrap()
                 && self.enabled.load(Ordering::SeqCst)
@@ -689,7 +696,8 @@ mod tests {
             messages: Mutex::new(Vec::new()),
             contender: db_for(&file),
         });
-        // A scoped subscriber gives every case explicit levels, independent of ambient settings or other tests.
+        // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
+        let _interest_guard = tracing::Dispatch::new(capture.clone());
         tracing::subscriber::with_default(capture.clone(), || body(&repo, &capture));
     }
 

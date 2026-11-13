@@ -482,6 +482,19 @@ mod tests {
     #[derive(Clone, Default)]
     struct Warnings(Arc<Mutex<Vec<String>>>);
 
+    #[test]
+    fn capture_keeps_callsites_registered_by_threads_without_subscribers_enabled() {
+        fn emit() {
+            tracing::warn!("thread-local capture");
+        }
+        let warnings = Warnings::default();
+        warnings.capture(|| {
+            std::thread::spawn(emit).join().unwrap();
+            emit();
+        });
+        assert_eq!(warnings.messages(), ["thread-local capture"]);
+    }
+
     impl Warnings {
         fn messages(&self) -> Vec<String> {
             self.0.lock().unwrap().clone()
@@ -490,11 +503,20 @@ mod tests {
             self.0.lock().unwrap().len()
         }
         fn capture<T>(&self, body: impl FnOnce() -> T) -> T {
+            // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
+            let _interest_guard = tracing::Dispatch::new(self.clone());
             tracing::subscriber::with_default(self.clone(), body)
         }
     }
 
     impl Subscriber for Warnings {
+        fn register_callsite(
+            &self,
+            _: &'static Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            // Thread-local subscribers must not cache another thread's interest globally.
+            tracing::subscriber::Interest::sometimes()
+        }
         fn enabled(&self, metadata: &Metadata<'_>) -> bool {
             *metadata.level() == tracing::Level::WARN
         }
