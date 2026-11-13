@@ -205,14 +205,12 @@ pub(crate) mod tests {
 
     impl DatabaseFile {
         pub(crate) fn copy_of_schema() -> Self {
-            let scratch = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
-            fs::create_dir_all(&scratch).unwrap();
-            let dir = scratch.join(format!(
-                "pb-st-appdb-{}-{}",
+            let dir = std::env::temp_dir().join(format!(
+                "plainbase-store-test-appdb-{}-{}",
                 std::process::id(),
                 NEXT_FILE.fetch_add(1, Ordering::Relaxed)
             ));
-            fs::create_dir(&dir).unwrap();
+            fs::create_dir_all(&dir).unwrap();
             let path = dir.join("plainbase.db");
             fs::copy(
                 concat!(

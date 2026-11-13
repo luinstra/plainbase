@@ -1437,7 +1437,10 @@ mod tests {
     fn classifications_match_jvm_oracle() {
         // Produced from this checkout's unchanged RemoteAddress.kt, compiled directly with Kotlin
         // 2.4.20, on JDK 25.0.2. Hex-encoded UTF-8 keeps empty and control-bearing inputs intact.
-        let fixture = include_str!("remote_address_oracle.tsv");
+        let fixture = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/net/remote_address_oracle.tsv"
+        ));
         let mut count = 0;
         for row in fixture.split('\n').filter(|row| !row.is_empty()) {
             let mut columns: Vec<_> = row.split('\t').collect();

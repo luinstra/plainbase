@@ -356,14 +356,12 @@ mod tests {
         fn new(version: i64) -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let parent = manifest.join("../../target/st-adapters-tests");
-            fs::create_dir_all(&parent).unwrap();
-            let directory = parent.join(format!(
-                "{}-{}",
+            let directory = std::env::temp_dir().join(format!(
+                "plainbase-store-test-schema-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed),
             ));
-            fs::create_dir(&directory).unwrap();
+            fs::create_dir_all(&directory).unwrap();
             let copy = Self { directory };
             fs::copy(
                 manifest.join(format!(

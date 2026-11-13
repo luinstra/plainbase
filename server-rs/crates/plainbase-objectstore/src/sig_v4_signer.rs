@@ -418,7 +418,7 @@ mod tests {
     #[test]
     fn file_hash_streams_multiple_chunks_and_preserves_io_failures() {
         let directory = std::env::temp_dir().join(format!(
-            "pb-os-wire-{}-{}",
+            "plainbase-sigv4-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

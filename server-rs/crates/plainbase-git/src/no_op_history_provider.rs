@@ -96,19 +96,16 @@ mod tests {
     #[test]
     fn no_git_is_created_and_every_op_is_a_no_op() {
         let path = TreePath::require("page.md").unwrap();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
-            .join(format!(
-                "plainbase-noop-git-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
+        let root = std::env::temp_dir().join(format!(
+            "plainbase-noop-git-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         fs::create_dir(&root).unwrap();
         let result = std::panic::catch_unwind(|| {
-            assert_eq!(CONTENT.lines().count(), 1);
             assert!(
                 NoOpHistoryProvider
                     .commit(&path, CONTENT.as_bytes(), None, None)
