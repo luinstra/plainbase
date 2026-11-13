@@ -1,0 +1,18 @@
+# id	globs-hex-comma-list-or-none	name-hex	path-hex	ignored	glob-ignored
+ordinary	none	706167652e6d64	706167652e6d64	false	false
+git-directory	none	2e676974	2e676974	true	false
+dotfile	none	2e44535f53746f7265	2e44535f53746f7265	true	false
+tool-config	none	2e6f6273696469616e	646f63732f2e6f6273696469616e	true	false
+nested-name-only	none	706167652e6d64	2e68696464656e2f706167652e6d64	false	false
+metadata-not-owned-here	none	5f666f6c6465722e79616d6c	5f666f6c6465722e79616d6c	false	false
+configured-directory	647261667473,6472616674732f2a2a	647261667473	647261667473	true	true
+configured-descendant	647261667473,6472616674732f2a2a	7769702e6d64	6472616674732f7769702e6d64	true	true
+keep	647261667473,6472616674732f2a2a	6b6565702e6d64	6b6565702e6d64	false	false
+empty-path	2a	726f6f74	-	true	true
+empty-pattern	-	726f6f74	-	true	true
+separator	2a2e746d70	782e746d70	646f63732f782e746d70	false	false
+second-matcher	2a2e62616b,2a2a2f2a2e746d70	782e746d70	646f63732f782e746d70	true	true
+path-normalization	646f63732f61	61	646f63732f2f612f	true	true
+dot-short-circuits	2a	2e68696464656e	610062	true	path
+nul-without-matcher	none	61	610062	false	false
+nul-with-matcher	2a	61	610062	path	path

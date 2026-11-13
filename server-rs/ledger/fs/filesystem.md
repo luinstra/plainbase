@@ -131,3 +131,60 @@ One row per Kotlin test assigned to or directly exercising this unit. Parameteri
 | ObjectMirrorApplyFailureTest.kt | precondition read-back heal failure - Mismatch still serves the authoritative bucket bytes, entry stays absent | deferred | ObjectContentStore and its mirror/apply harness is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
 | ObjectMirrorApplyFailureTest.kt | hydrate-apply failure - boot does NOT fail on a single-key mirror-write error, the key stays absent | deferred | ObjectContentStore and its mirror/apply harness is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
 | ObjectContentStoreConcurrencyTest.kt | poll-apply failure (JVM FileAtomics fault-injection twin): one key's mirror write throws, is skipped (entry absent), and the batch continues for the other key | deferred | ObjectContentStore and HybridFixture are outside this job and not ported; this test exercises FileAtomics-dependent mirror publication. |
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| test/.../filesystem/LocalContentStoreTest.kt | dot-prefixed entries and .git directories are excluded from the scan | deferred | Requires the unported LocalContentStore scan and policy. Rust-only rule fixtures test the dot-entry decision directly. |
+| test/.../filesystem/LocalContentStoreTest.kt | content.ignore globs exclude matching paths | deferred | Requires the unported LocalContentStore scan. Rust-only rule fixtures use the same drafts and drafts/** patterns and keep.md and drafts/wip.md paths. |
+| test/.../filesystem/LocalContentStoreTest.kt | read/stat/list on a gitignored .git path return null/empty (never the on-disk bytes) | deferred | Requires the unported LocalContentStore read, stat and list paths. |
+| test/.../filesystem/LocalContentStoreTest.kt | createExclusive rejects exactly the segment names scan skips (_folder.yaml, dotfile, ignore glob) | deferred | Requires the unported LocalContentStore and CreateGates. _folder.yaml is not an IgnoreRules responsibility. |
+| test/.../filesystem/LocalContentPolicyTest.kt | file eligibility independently enforces configured and legacy ancestor exclusions | deferred | Requires the unported localContentPathPolicy and its ancestor traversal. |
+| test/.../filesystem/FileWatcherTest.kt | a legacy ignore glob matching the empty relative path does not skip the root registration | deferred | Requires the unported FileWatcher registration harness. The matcher corpus separately pins that * matches the empty path. |
+| nativeTest/.../objectstore/S3WireKeyTreePathTest.kt | a dot-prefixed segment is ineligible - skipped by the funnel, never admitted | deferred | Requires the unported MirrorKeyFunnel adapter to exercise the real funnel. |
+| test/.../objectstore/ObjectListReadCompletenessTest.kt | should retire prior pages while excluding assets and ignored or metadata descendants | deferred | Requires the unported ObjectContentStore poll path and ObjectAbsenceWorld harness. Its `.hidden.md` exclusion from the listed manifest is IgnoreRules.isIgnored's dot rule, reached through MirrorKeyFunnel. |
+| nativeTest/.../filesystem/FileWatcherNativeTest.kt | watching a temp tree sees a touched file and would schedule a rebuild | deferred | Requires the unported LocalContentStore and FileWatcher, as assigned by the implementation plan. |
+| nativeTest/.../filesystem/FileWatcherNativeTest.kt | pre-close service failure stops the real poll worker after a held callback returns | deferred | Requires the unported FileWatcher lifecycle and native watcher harness. IgnoreRules is only a fixture value. |
+| nativeTest/.../filesystem/FileWatcherNativeTest.kt | real partial registration callback failure closes the raw WatchService | deferred | Requires the unported FileWatcher registration and cleanup harness. IgnoreRules is only a fixture value. |
+| nativeTest/.../filesystem/FileWatcherNativeTest.kt | native watcher close joins a held real callback worker | deferred | Requires the unported LocalContentStore and FileWatcher lifecycle harness. |
+| nativeTest/.../filesystem/MultiWatcherNativeTest.kt | a fixed permission returns the tree to WHOLE with NO restart - and the converging pass keeps running meanwhile | not applicable | IgnoreRules is only a fixture value; the assertions concern watcher coverage recovery. |
+
+No standalone Kotlin IgnoreRules tests exist. Rust-only tests load 316 JDK oracle cases and 17 rule cases from
+`plainbase-fs/tests/fixtures/glob/`. The oracle retains both macOS JDK 25 default results and NFC-normalized
+non-CANON_EQ Unix translation results. The 15 combining-mark or ZWJ cases assert NFC/NFD equivalence and the latter
+semantics. Recorded deviation: macOS refuses `*` on q + U+0303 and woman-ZWJ-laptop, `??` on q + U+0303, and `???` on
+woman-ZWJ-laptop; the chosen code-point semantics accept them.
+
+The differential checks 135 cases: 65 true matches, 32 false matches, 37 construction errors and one invalid path.
+Every outcome, including the diagnostic description and index, equals both recorded JDK outcomes. `GlobError`'s
+message follows `PatternSyntaxException.getMessage`: no caret line when the index is at or past the pattern's UTF-16
+length, and tabs before the index pad with tabs. `\]` is quoted in the translated regex as Globs does, so a later
+regex error index (`\][]`, index 13) matches the JDK.
+
+Recorded deviation: every pattern containing `\N{` refuses construction with `GlobError`, even where the JDK would
+quote that spelling. Four cases are explicitly marked `refused-named`, excluded from the differential and counted by
+`named_character_escapes_refuse_the_entire_pattern`: three are JDK-accepted patterns, one is an unknown character name
+that the JDK also refuses. The eager-construction test checks all 316 cases with an always-matching rule first, so a
+later unsupported rule cannot be silently skipped. No Unicode-name table or dependency was added.
+
+Recorded deviation: a glob class range whose end is a backslash refuses construction with `GlobError` ("Backslash class
+range ends are unsupported", indexed at that backslash). Globs appends the range end raw, so the backslash escapes the
+next regex class character: after the backslash Globs puts before another class character, `Pattern` parses `\d \D \s
+\S \w \W \h \H \V`, property families, `\v` as vertical whitespace and `&&` intersections. JDK 25 matches `5` with
+`[ -\\d]` and a newline with `[ -\\v]`, misses `a` with `[ab -\&&]`, and reports "Bad intersection syntax" for
+`[ab -\\\&&]`. The rule also refuses spellings the JDK reads exactly as a range end (`[A-\x5A]`, `[A-\QZ\E]`), so
+no regex escape or quote parser remains. A glob error anywhere in the pattern keeps the JDK's precedence, because
+the refusal replaces regex compilation. 162 cases are marked `refused-backslash-range` and counted by
+`backslash_class_range_ends_refuse_the_entire_pattern`: 68 are JDK-accepted patterns (34 true, 34 false) and 94 are
+JDK construction errors. No production input reaches this family: every main Kotlin `IgnoreRules` construction uses
+the empty default list. A one-time replay of 600,000 JDK 25 fuzz cases (not checked in) found no outcome or message
+difference outside the two refused families.
+
+Mutation verified: making only `Token::Star` accept `/` caused
+`jvm_differential_matches_every_non_combining_non_zwj_case` to fail on `star-separator` (`*.md` against `docs/a.md`,
+actual true, expected false). The production predicate was restored by editing before the final gates.
+
+Mutation verified for the backslash-range and message changes, each restored before the final gates: dropping `]` from
+the glob escape set failed `escaped-close-then-class-error` (index 12, expected 13); refusing at the range end instead
+of after translation failed `backslash-range-missing-bracket`; disabling the refusal failed the refused-family,
+message-layout and eager-construction tests; restoring the always-present caret failed on `[a-`; padding tabs with
+spaces failed on `[!-` TAB `p-h]`.
