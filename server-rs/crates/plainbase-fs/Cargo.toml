@@ -12,6 +12,8 @@ workspace = true
 plainbase-domain.workspace = true
 plainbase-lifecycle.workspace = true
 libc.workspace = true
+rustix.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
