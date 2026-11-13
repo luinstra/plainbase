@@ -1,0 +1,11 @@
+# group	path	content (escaped newline and tab; - creates a directory)
+filtered	.git/config	[core]\n
+filtered	.git/objects	-
+filtered	data/themes	-
+filtered	docs/page.md	# Page\n
+nested	data/themes	-
+nested	docs/page.md	# Page\n
+alias	state	-
+alias	docs	-
+emptyglob	ignored	-
+ancestor	content/page.md	# Page\n

@@ -1,0 +1,16 @@
+# group	path	content (escaped newline and tab)
+filtered	.git/objects/blob-0	git internals 0\n
+filtered	.git/objects/blob-1	git internals 1\n
+filtered	.git/objects/blob-2	git internals 2\n
+filtered	.git/objects/blob-3	git internals 3\n
+filtered	.git/objects/blob-4	git internals 4\n
+filtered	.git/config	[core]\n\tbare = false\n
+filtered	data/search.db	app-owned state\n
+filtered	data/themes/x.yaml	private theme data\n
+filtered	docs/sentinel.md	# Sentinel\n
+nested	data/themes/x.yaml	private theme data\n
+nested	docs/sentinel.md	# Sentinel\n
+alias	state/plainbase.db	private state\n
+alias	docs/sentinel.md	# Sentinel\n
+emptyglob	ignored/touched.md	# Touched\n
+ancestor	content/touched.md	# Touched\n

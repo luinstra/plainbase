@@ -132,14 +132,14 @@ One row per Kotlin test assigned to or directly exercising this unit. Parameteri
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | test/.../filesystem/LocalContentPolicyTest.kt | file eligibility independently enforces configured and legacy ancestor exclusions | `local_content_policy::tests::file_eligibility_independently_enforces_configured_and_legacy_ancestor_exclusions` | Ported with localContentPathPolicy; see the content policy section below. |
-| test/.../filesystem/FileWatcherTest.kt | a legacy ignore glob matching the empty relative path does not skip the root registration | deferred | Requires the unported FileWatcher registration harness. The matcher corpus separately pins that * matches the empty path. |
+| test/.../filesystem/FileWatcherTest.kt | a legacy ignore glob matching the empty relative path does not skip the root registration | `file_watcher::tests::a_legacy_ignore_glob_matching_the_empty_relative_path_does_not_skip_the_root_registration` | Partial port. Same root, ignored directory and * glob, plus a write under the ignored directory; it pins that the ancestor glob check filters that write. It cannot observe the Kotlin assertion (the root is registered): with * every top-level entry is ignored too, so no callback can arrive either way, and the sentinel barrier proves only that the sentinel path is watched. FSEvents adds the root path at stream creation with no ignore decision. The registration-set assertion is deferred to fs-watcher-linux, which owns the per-directory registration walk. |
 | nativeTest/.../objectstore/S3WireKeyTreePathTest.kt | a dot-prefixed segment is ineligible - skipped by the funnel, never admitted | deferred | Requires the unported MirrorKeyFunnel adapter to exercise the real funnel. |
 | test/.../objectstore/ObjectListReadCompletenessTest.kt | should retire prior pages while excluding assets and ignored or metadata descendants | deferred | Requires the unported ObjectContentStore poll path and ObjectAbsenceWorld harness. Its `.hidden.md` exclusion from the listed manifest is IgnoreRules.isIgnored's dot rule, reached through MirrorKeyFunnel. |
-| nativeTest/.../filesystem/FileWatcherNativeTest.kt | watching a temp tree sees a touched file and would schedule a rebuild | deferred | Requires the unported LocalContentStore and FileWatcher, as assigned by the implementation plan. |
-| nativeTest/.../filesystem/FileWatcherNativeTest.kt | pre-close service failure stops the real poll worker after a held callback returns | deferred | Requires the unported FileWatcher lifecycle and native watcher harness. IgnoreRules is only a fixture value. |
-| nativeTest/.../filesystem/FileWatcherNativeTest.kt | real partial registration callback failure closes the raw WatchService | deferred | Requires the unported FileWatcher registration and cleanup harness. IgnoreRules is only a fixture value. |
-| nativeTest/.../filesystem/FileWatcherNativeTest.kt | native watcher close joins a held real callback worker | deferred | Requires the unported LocalContentStore and FileWatcher lifecycle harness. |
-| nativeTest/.../filesystem/MultiWatcherNativeTest.kt | a fixed permission returns the tree to WHOLE with NO restart - and the converging pass keeps running meanwhile | not applicable | IgnoreRules is only a fixture value; the assertions concern watcher coverage recovery. |
+| nativeTest/.../filesystem/FileWatcherNativeTest.kt | watching a temp tree sees a touched file and would schedule a rebuild | deferred | Watches through the unported `LocalContentStore.watch` (fs-store-watch); FileWatcher itself is ported. |
+| nativeTest/.../filesystem/FileWatcherNativeTest.kt | pre-close service failure stops the real poll worker after a held callback returns | not applicable | JDK WatchService fault seam. The Rust consumer and FIFO fence are tested with a held callback and queued break. |
+| nativeTest/.../filesystem/FileWatcherNativeTest.kt | real partial registration callback failure closes the raw WatchService | not applicable | JDK WatchService registration seam. `failed_initial_coverage_callback_closes_the_backend` keeps the backend cleanup invariant. |
+| nativeTest/.../filesystem/FileWatcherNativeTest.kt | native watcher close joins a held real callback worker | not applicable | JDK wrapper and LocalContentStore close harness. `close_joins_a_held_callback_and_repeated_close_waits_for_completion` keeps the Rust close/join invariant. |
+| nativeTest/.../filesystem/MultiWatcherNativeTest.kt | a fixed permission returns the tree to WHOLE with NO restart - and the converging pass keeps running meanwhile | deferred | Requires the Linux per-directory backend in fs-watcher-linux; FSEvents has no per-directory registration failures. |
 
 No standalone Kotlin IgnoreRules tests exist. Rust-only tests load 316 JDK oracle cases and 17 rule cases from
 `plainbase-fs/tests/fixtures/glob/`. The oracle retains both macOS JDK 25 default results and NFC-normalized
@@ -446,3 +446,66 @@ Mutation: temporarily replace the existing target in create_exclusive instead of
 creating_an_existing_target_preserves_its_bytes test went red: Created { new_hash: "13" } versus Exists(page.md).
 The mutation was removed by editing before final gates. Linux compilation/runtime validation belongs to the
 coordinator; the local gate runs on macOS. Permission tests skip uid 0 only, as in the Kotlin tests.
+
+## File watcher
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| FileWatcherTest.kt | .git churn and the excluded nested DATA_DIR never reach the callback; content events do; the exclusion warns | `file_watcher::tests::git_churn_and_the_excluded_nested_data_dir_never_reach_the_callback_content_events_do_the_exclusion_warns` | Same seed directories, five blob writes, config/state/theme writes and positive docs/sentinel.md control. Native two-path barrier drains the stream before negative assertions; construction asserts exactly one WARN containing data, as Kotlin does. |
+| FileWatcherTest.kt | watch registration skips a nested DATA_DIR subdirectory | `file_watcher::tests::watch_registration_skips_a_nested_data_dir_subdirectory` | Same data/themes and docs/page.md seed. FSEvents has one recursive registration, so this checks equivalent subtree filtering with a positive content control instead of JDK directory-registration calls. |
+| FileWatcherTest.kt | watch registration excludes a nested DATA_DIR spelled through a root alias | `file_watcher::tests::watch_registration_excludes_a_nested_data_dir_spelled_through_a_root_alias` | Same real root, alias, state and docs. Checks filtered state writes and delivered docs control; there are no per-directory native registrations to enumerate. |
+| FileWatcherTest.kt | a directory created after watch start is registered on sight: a later edit inside it is seen | deferred | Assigned to fs-watcher-linux, which implements per-directory registration on creation. |
+| FileWatcherTest.kt | configured traversal watches admitted directories and ignores excluded churn | deferred | Assigned to fs-watcher-linux; its assertions enumerate actual directory registrations. Shared consumer applies the existing content policy to files, ancestors, directory deletes and metadata sidecars. |
+| FileWatcherTest.kt | bounded wildcard registration keeps only the root and admitted subtrees | deferred | Assigned to fs-watcher-linux; native recursive FSEvents has no registration set to enumerate. |
+| FileWatcherTest.kt | bounded wildcard registers new depth-one directories but not depth-two directories | deferred | Assigned to fs-watcher-linux; needs the directory registration walk. |
+| FileWatcherTest.kt | an ANCESTOR DATA_DIR (CONTENT_DIR nested inside it) never excludes the tree: the watcher still fires | `file_watcher::tests::an_ancestor_data_dir_content_dir_nested_inside_it_never_excludes_the_tree_the_watcher_still_fires` | Same content/page.md seed, ancestor exclusion and content/touched.md write, with real event delivery. |
+| FileWatcherTest.kt | registration-failure classification: a vanished directory stays quiet; anything else WARNs the consequence | `file_watcher::tests::registration_failure_classification_a_vanished_directory_stays_quiet_anything_else_warns_the_consequence` and `registration_and_exclusion_warning_text_keeps_the_operator_consequence` | Same vanished and huge-tree/sub inputs and refusal text; the second test captures the single warning and operator consequence. |
+| FileWatcherTest.kt | a cancelled key over a DELETED directory is no gap; one over a directory STILL STANDING is (C2) | `file_watcher::tests::a_cancelled_key_over_a_deleted_directory_is_no_gap_one_over_a_directory_still_standing_is_c2` | Same deleted-subdir, still-here and unknown key cases. |
+| FileWatcherTest.kt | an unexpected liveness-probe failure breaks the epoch before reporting the watcher dead | `file_watcher::tests::an_unexpected_liveness_probe_failure_breaks_the_epoch_before_reporting_the_watcher_dead` | Same 10ms heartbeat, probe failed message and break-before-failure ordering. The input returns a typed error; Rust panic containment is tested separately. |
+| FileWatcherTest.kt | a root deleted before registration is reported lost instead of crashing watcher construction | `file_watcher::tests::a_root_deleted_before_registration_is_reported_lost_instead_of_crashing_watcher_construction` | Same absent already-gone path, false liveness probe and 10ms heartbeat; uses the native backend on macOS and the fake backend on Linux pending its backend job. |
+| FileWatcherTest.kt | should close the raw WatchService when real partial registration coverage callback fails | not applicable | JDK WatchService registration seam. Rust-only `failed_initial_coverage_callback_closes_the_backend` checks typed callback failure cleanup. |
+| FileWatcherTest.kt | W2: a service-close failure still joins the real callback worker and preserves the original failure | not applicable | JDK service wrapper and throwable identity seam. Rust close retains its capability error and joins after close failure; held-callback invariant covered by `close_joins_a_held_callback_and_repeated_close_waits_for_completion`. |
+| FileWatcherTest.kt | W2: a callback held beyond the old 10s join keeps real close pending | not applicable | JDK worker/wrapper seam. Rust-only `close_joins_a_held_callback_and_repeated_close_waits_for_completion` asserts both closers remain pending until the callback is released, without a 10s test sleep. |
+| ObservationBreakNativeTest.kt | a tree swapped at the same path ALWAYS breaks the epoch - the probe and the watcher cover each other | deferred | Full assertion also constructs LocalContentStore, which is not ported in this worktree. Rust-only `native_watcher_publishes_a_break_after_root_removal_and_recreation` exercises native root removal/recreation and requires the watcher itself to publish a break. |
+| ObservationBreakNativeTest.kt | watch coverage is reported BEFORE the worker starts, so no report of its can be raced by a stale one | deferred | Permission-fault registration belongs to fs-watcher-linux. Initial coverage is synchronously published before spawning the shared consumer. |
+| acceptance/Phase2AcceptanceTest.kt | criterion 7: a file edited on disk outside Plainbase is searchable within 5 s (watcher, Linux only) | deferred | WatchingRestHarness, store watch composition and HTTP/search harness are not ported. |
+| RootLossWatcherNativeTest.kt | an IDLE root RENAMED away is marked - the shape that raises no event at all, on any platform | deferred | Constructs `FileWatcher` with `rootIsAlive = LocalContentStore(root)::available`; the store's `available` is unported (fs-store-watch). |
+| RootLossWatcherNativeTest.kt | an IDLE root DELETED out from under the watcher is marked too - the other shape, and it must not need a rebuild | deferred | Same `LocalContentStore::available` probe; fs-store-watch. |
+| RootLossWatcherNativeTest.kt | an UNMOUNTED root is MARKED, not treated as a root that was REPLACED and re-registered | deferred | Same `LocalContentStore::available` probe, whose identity half decides this row; fs-store-watch. |
+| RootLossWatcherNativeTest.kt | the watch loop does not wedge when its last key dies - the liveness tick is what wakes it | deferred | Same `LocalContentStore::available` probe; fs-store-watch. |
+| RootLossWatcherNativeTest.kt | a LIVE root is never marked - the tick must not cry wolf on a tree that is simply quiet | deferred | Same `LocalContentStore::available` probe; fs-store-watch. |
+| MultiWatcherNativeTest.kt | events from BOTH roots reach the one scheduler-shaped sink, each tagged with its own root | deferred | Watches through `LocalContentStore.watch`, unported (fs-store-watch). |
+| MultiWatcherNativeTest.kt | a subtree that cannot be registered reports PARTIAL coverage - it never FAILS the root | deferred | Watches through `LocalContentStore.watch` and needs per-directory registration failures (fs-store-watch, on the Linux backend). |
+| MultiWatcherNativeTest.kt | a fully-registerable tree reports NOTHING - silence is WHOLE, and a healthy watcher must not chatter | deferred | Watches through `LocalContentStore.watch`, unported (fs-store-watch). |
+| MultiWatcherNativeTest.kt | closing ONE root's watcher leaves the other live - a lost root must not take its siblings down | deferred | Watches through `LocalContentStore.watch`, unported (fs-store-watch). |
+
+Rust-only tests additionally pin FIFO delivery behind a held callback (the mutation falsifier), callback scan reentry,
+one-deadline timeout and busy flush behavior, sentinel filtering and deletion, unknown native flags and all native gap
+flags, missing-root eligibility, callback panic containment, ordinary event-error recovery, two-level filtering,
+coverage transitions, alias-safe sentinel placement, and filename decoding/NFC normalization. Static cases are loaded
+from `tests/fixtures/watcher/`; each table's case count is asserted.
+
+Error routing: construction and close return `RootStoreError`, preserving IO versus other failures. Kotlin's store
+watch construction propagates to startup ownership cleanup; server resource ownership records close failures. A poll
+or liveness failure publishes WatcherDied before on_failure; an event callback's returned error logs its full source
+chain and continues. Callback panics publish WatcherDied and terminate the consumer. Nothing in the Rust server
+interrupts threads, so there are no interruption arms or interrupt-restoration tests.
+
+Parity limits: native recursive FSEvents has no per-directory registration or partial registration. Its backend computes
+the startup directory count with Kotlin's registration walk, pruning exclusions, ignore globs, policy and symlinks.
+The backend reports that count; a per-directory backend supplies its own registration count.
+Registration-seam tests above are adapted or explicitly inapplicable,
+not claimed as JDK registration execution. A Rust-only root-swap test does not establish the combined store/epoch proof.
+The Linux backend and integrated scan barrier call are owned by the subsequent filesystem jobs.
+
+Additional Rust-only cleanup checks cover a panicking construction callback, backend close errors and panics,
+completion of a repeated close after either failure, and unrepresentable monotonic deadlines returning typed errors
+rather than panicking. Zero watch intervals are rejected as invalid input. Operator logs retain lexical absolute
+normalized paths while event matching uses canonical paths. PARTIAL intervals use Kotlin duration text, including
+`5m`, mixed units and fractional subsecond units; native macOS streams never enter partial coverage.
+The close-join falsifier uses a short held callback rather than reproducing the JDK test's eleven-second hold.
+
+| Recorded watcher deviation | Kotlin behavior | Rust behavior and reason | Rust test |
+| --- | --- | --- | --- |
+| Liveness during event traffic | Probes only when the timed poll is idle. | Probes every liveness interval even with queued events, so traffic cannot postpone root-loss detection and retain stale delete authority. | `file_watcher::tests::event_traffic_does_not_postpone_liveness_probes` |
+| Cancelled-key metadata errors | `Files.exists` treats metadata errors as gone, so the cancellation is no gap. | Only NotFound exonerates the key. Other errors fail closed because an unreadable directory cannot prove its pages were observed disappearing. | `file_watcher::tests::cancellation_metadata_errors_fail_closed_instead_of_exonerating_the_key` |
