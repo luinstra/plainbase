@@ -43,7 +43,6 @@ impl HistoryProvider for NoOpHistoryProvider {
         &self,
         _paths: &[TreePath],
     ) -> Result<IndexMap<TreePath, Commit>, HistoryError> {
-        // hazard 3: IndexMap preserves Kotlin's map iteration contract; the no-op map is always empty.
         Ok(IndexMap::new())
     }
 

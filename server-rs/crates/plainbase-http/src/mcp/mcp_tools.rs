@@ -22,7 +22,7 @@ impl McpTools {
     pub const START_DISCUSSION: &str = "start_discussion";
     pub const ADD_COMMENT: &str = "add_comment";
 
-    // hazard 3: Kotlin's setOf iterates in insertion order; the fixed unique inventory keeps that order.
+    // Preserve the JVM server's insertion order with a fixed, unique tool inventory.
     pub const ALL: [&str; 11] = [
         Self::SEARCH,
         Self::READ_PAGE,
@@ -55,8 +55,8 @@ pub const START_DISCUSSION_DESCRIPTION: &str = "Start a discussion on page_id wi
 pub const ADD_COMMENT_DESCRIPTION: &str =
     "Add a comment to a discussion by id; optional root disambiguates multiple candidates.";
 
-// hazard 3: buildJsonObject keeps author order, including nested properties. serde_json's
-// preserve_order feature keeps each insertion below, rather than sorting JSON object keys.
+// Preserve authored JSON key order, including nested properties, as the JVM server does.
+// serde_json's preserve_order feature keeps each insertion below rather than sorting keys.
 fn string_property(description: &str) -> Value {
     json!({"type": "string", "description": description})
 }
@@ -65,7 +65,7 @@ fn enum_property(values: &[&str], description: &str) -> Value {
     json!({"type": "string", "enum": values, "description": description})
 }
 
-// hazard 14: Kotlin's maximum is Long; i64 preserves the 9_999_999_999 bound without narrowing.
+// The maximum must hold the JVM server's 9_999_999_999 bound without narrowing.
 fn integer_property(minimum: i32, maximum: i64, description: &str) -> Value {
     json!({"type": "integer", "minimum": minimum, "maximum": maximum, "description": description})
 }

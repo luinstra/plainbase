@@ -10,7 +10,7 @@ use crate::{AuthConfig, ConfigSource, GitConfig, RootsConfig, StorageConfig, The
 /// use file loading so their decisions match serve.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlainbaseConfig {
-    // hazard 10: Keep declared paths without observing the filesystem. As in domain RootBackend,
+    // Keep declared paths without observing the filesystem. As in domain RootBackend,
     // PathBuf equality ignores interior '.' components, unlike Java Path equality on unnormalized inputs.
     pub content_dir: PathBuf,
     pub data_dir: PathBuf,
@@ -30,7 +30,7 @@ pub struct PlainbaseConfig {
     pub content_dir_source: ConfigSource,
     /// Parsed topology or legacy synthesis. Defaults run only at construction; clone/struct updates
     /// of content_dir or storage retain the prior topology, as Kotlin copy does.
-    // hazard 13: Kotlin copy retains the identical roots snapshot; Arc cloning retains that identity.
+    // Cloning retains the roots snapshot's identity, as copying does in the JVM server.
     pub roots: Arc<RootsConfig>,
     pub theme: ThemeConfig,
 }

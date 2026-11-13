@@ -27,17 +27,17 @@ impl StorageBackend {
     }
 
     /// Absent and blank values use LOCAL.
-    // hazard 11: Kotlin throws; ConfigLoader.kt:437 contains it as a "<command>: <message>" line, and
-    // ConfigLoader.kt:153 as INVALID_CONFIG during eligibility.
+    // The config loader reports errors as "<command>: <message>" for commands and
+    // INVALID_CONFIG during companion eligibility checks.
     pub fn parse(raw: Option<&str>) -> Result<Self, StorageBackendError> {
-        // hazard 5: Use Kotlin's whitespace set rather than Rust's.
+        // Trim uses the JVM server's whitespace set, which differs from Rust's.
         let token = kt::trim(raw.unwrap_or(""));
         if token.is_empty() {
             return Ok(Self::Local);
         }
         Self::ENTRIES
             .into_iter()
-            // hazard 4: LOCAL and OBJECT have only ASCII case equivalents in the JDK tables.
+            // LOCAL and OBJECT have only ASCII case equivalents in the JDK tables.
             .find(|backend| token.eq_ignore_ascii_case(backend.name()))
             .ok_or_else(|| StorageBackendError::Unknown {
                 token: token.to_owned(),

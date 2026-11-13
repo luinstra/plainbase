@@ -29,8 +29,8 @@ impl FrontmatterReader {
         };
         let inner = kt::decode_to_string(&source[block.inner_start..block.inner_end]);
         // Derive legitimate keys from the block itself, never from the more permissive visitor.
-        // hazard 6: Kotlin splits this scan on LF only and removes trailing CR, not bare-CR lines.
-        // hazard 3: LinkedHashSet preserves key insertion order, as does IndexSet.
+        // Match the JVM scan: split on LF only and remove trailing CR, without splitting bare-CR lines.
+        // Preserve key insertion order, as the JVM server's ordered set does.
         let supported: IndexSet<&str> = inner.split('\n').filter_map(supported_key).collect();
         let mut values = IndexMap::new();
         for (key, raw) in extension_entries(&inner) {
@@ -48,10 +48,10 @@ impl FrontmatterReader {
 
 fn supported_key(line: &str) -> Option<&str> {
     let trimmed_right = line.trim_end_matches('\r');
-    // hazard 1: all offsets are internal byte boundaries at ASCII colons, never UTF-16 wire offsets.
+    // All offsets are internal byte boundaries at ASCII colons, never UTF-16 wire offsets.
     let colon = trimmed_right.find(':')?;
     let after_colon = &trimmed_right[colon + 1..];
-    // hazard 5: Kotlin trim includes U+001C..U+001F and excludes NEL.
+    // Trim uses the JVM server's whitespace set: U+001C to U+001F count, NEL does not.
     let value = kt::trim(after_colon);
     // Indented lines (nested-map members, block-list items) are never keys, so a nested key the
     // visitor leaks, such as `name` under `author:`, is absent here and gets dropped with a warning.
@@ -75,12 +75,12 @@ fn supported_key(line: &str) -> Option<&str> {
 fn extension_entries(inner: &str) -> IndexMap<String, Vec<String>> {
     // flexmark replaces NUL in the parser's sequence, but subset scanning sees the original text.
     let normalized = inner.replace('\0', "\u{FFFD}");
-    // hazard 3: visitor.data and the resulting Frontmatter are LinkedHashMaps. IndexMap replacement
-    // keeps the first insertion position but takes the last duplicate's complete value list.
+    // Match the JVM visitor and frontmatter maps: keep the first insertion position but take
+    // the last duplicate's complete value list.
     let mut entries: IndexMap<String, Vec<String>> = IndexMap::new();
     let mut current = None;
     let mut literal = false;
-    // hazard 6: flexmark splits CRLF, LF and bare CR, unlike the supported-key LF-only scan.
+    // flexmark splits CRLF, LF and bare CR, unlike the supported-key LF-only scan.
     let mut lines = kt::lines(&normalized).peekable();
     while let Some(line) = lines.next() {
         // The rewrapped closer occupies the next line, not a trailing empty continuation.
@@ -132,7 +132,7 @@ fn extension_metadata(line: &str) -> Option<(&str, &str)> {
     }
     let colon = unindented.find(':')?;
     let key = &unindented[..colon];
-    // hazard 7: Java's whole-line metadata regex accepts only this ASCII key alphabet.
+    // Match the JVM server's whole-line metadata regex, which accepts only this ASCII key alphabet.
     if key.is_empty()
         || !key
             .bytes()
@@ -144,7 +144,7 @@ fn extension_metadata(line: &str) -> Option<(&str, &str)> {
 }
 
 fn extension_capture(value: &str) -> Option<&str> {
-    // hazard 7: Java's default \s is ASCII, and dot excludes NEL, LS and PS as well as CR/LF.
+    // The JVM regex uses ASCII whitespace, and dot excludes NEL, LS and PS as well as CR/LF.
     let value = value.trim_start_matches([' ', '\t', '\n', '\u{000B}', '\u{000C}', '\r']);
     (!value.contains(['\n', '\r', '\u{0085}', '\u{2028}', '\u{2029}'])).then_some(value)
 }
@@ -178,7 +178,7 @@ fn scalar(value: String) -> FrontmatterValue {
 fn flow_list(value: &str) -> Option<FrontmatterValue> {
     // The extension hands a flow list back as one raw `[a, b]` string, so the flow syntax is split
     // here, quote-aware so a quoted comma like `["a, b", c]` is not mis-split.
-    // hazard 5: the flow-list boundary and each item use Kotlin's whitespace set.
+    // The flow-list boundary and each item use the JVM server's whitespace set.
     let trimmed = kt::trim(value);
     let inner = kt::trim(trimmed.strip_prefix('[')?.strip_suffix(']')?);
     let values = if inner.is_empty() {
@@ -196,7 +196,7 @@ fn split_top_level(inner: &str) -> Vec<&str> {
     let mut items = Vec::new();
     let mut quote = None;
     let mut start = 0;
-    // hazard 1: ASCII quote/comma decisions are identical over UTF-16 units and Unicode scalars;
+    // ASCII quote/comma decisions are identical over UTF-16 units and Unicode scalars;
     // internal byte boundaries preserve complete supplementary characters without wire offsets.
     for (at, c) in inner.char_indices() {
         if let Some(open) = quote {
@@ -219,7 +219,7 @@ fn split_top_level(inner: &str) -> Vec<&str> {
 }
 
 fn strip_quotes(value: &str) -> String {
-    // hazard 1: only paired ASCII quotes are sliced; an unquoted astral character stays whole.
+    // Only paired ASCII quotes are sliced; an unquoted astral character stays whole.
     if value.len() >= 2 {
         if let Some(inner) = value.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
             // flexmark leaves quotes and escapes literal. Decode the writer's double-quote escapes
@@ -235,7 +235,7 @@ fn strip_quotes(value: &str) -> String {
 }
 
 fn unescape_double_quoted(inner: &str) -> String {
-    // hazard 1: preserve non-ASCII scalars; the only two-unit advances consume ASCII escape pairs.
+    // Preserve non-ASCII scalars; the only two-unit advances consume ASCII escape pairs.
     let mut chars = inner.chars().peekable();
     let mut out = String::with_capacity(inner.len());
     while let Some(c) = chars.next() {

@@ -52,7 +52,7 @@ pub fn invocation_path(path: &Path, cwd: &Path) -> PathBuf {
     normalize_path(&cwd.join(path))
 }
 
-// hazard 10: Java normalize is lexical, never canonicalize: missing paths and symlinks are not observed.
+// Match the JVM server's lexical normalization: missing paths and symlinks are not observed.
 fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
@@ -74,9 +74,9 @@ fn normalize_path(path: &Path) -> PathBuf {
     normalized
 }
 
-// hazard 11: Kotlin throws; ConfigLoader.kt:153 maps invalid paths to INVALID_STATE_PATH in eligibility.
-// InvalidPath stays distinct for DATA_DIR because PathsCommand.kt:33 answers InvalidPathException with its own
-// diagnostic, while HOME's InvalidPathException becomes INVALID_HOME.
+// The config loader maps invalid paths to INVALID_STATE_PATH during companion eligibility checks.
+// InvalidPath stays distinct for DATA_DIR because the paths command gives it a dedicated diagnostic,
+// while an invalid HOME path becomes INVALID_HOME.
 pub fn resolve_state_paths(
     env: &IndexMap<String, String>,
     invocation_cwd: &Path,
@@ -86,11 +86,11 @@ pub fn resolve_state_paths(
     }
     let cwd = normalize_path(invocation_cwd);
     if let Some(explicit) = ConfigInputCatalog::environment(env, Setting::DataDir) {
-        // hazard 5: Whitespace-only DATA_DIR is refused using Kotlin's whitespace set, without trimming paths.
+        // Refuse whitespace-only DATA_DIR using the JVM whitespace set, without trimming paths.
         if kt::is_blank(explicit) {
             return Err(StatePathsError::BlankDataDir);
         }
-        // hazard 9: Unix Path.of rejects NUL even though Rust Path accepts it without filesystem access.
+        // The JVM server's Unix paths reject NUL even though Rust paths accept it without filesystem access.
         if explicit.contains('\0') {
             return Err(StatePathsError::InvalidPath {
                 input: explicit.to_owned(),

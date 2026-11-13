@@ -47,10 +47,9 @@ impl ConfigValuePolicy {
     }
 
     /// Parses the already-validated direct-commit glob strings with their declaring root.
-    // hazard 11: Kotlin throws IllegalArgumentException for a malformed glob. Config decoding refuses such a list first,
-    // but the config fields are public, so a hand-built config can reach this. RestModule.kt:209 calls it while wiring
-    // the route context inside ServerResourceOwner.construct, which rolls the construction back and rethrows the same
-    // exception (ServerResourceOwner.kt:83-86), so the failure aborts startup.
+    // Config decoding rejects malformed globs, but public fields let a hand-built config reach this.
+    // Route-context wiring calls this during resource construction; a failure rolls construction
+    // back and propagates the same error, aborting startup.
     pub fn agent_direct_commit_globs(
         config: &PlainbaseConfig,
     ) -> Result<Vec<CommitGlob>, CommitGlobError> {
@@ -59,7 +58,7 @@ impl ConfigValuePolicy {
             .agent_direct_commit_globs
             .iter()
             .map(|raw| CommitGlob::parse(raw, RootName::PRIMARY));
-        // hazard 3: the by-root map keeps the declared order, as Kotlin's map does.
+        // Keep the declared root order, as the JVM server does.
         let by_root = config
             .auth
             .agent_direct_commit_globs_by_root
@@ -147,7 +146,7 @@ impl ConfigValuePolicy {
 }
 
 /// Kotlin `ConfigSource.name.lowercase()`.
-// hazard 4: the enum names are ASCII, so the JDK's Unicode case mapping reduces to these fixed spellings.
+// The enum names are ASCII, so the JDK's Unicode case mapping reduces to these fixed spellings.
 fn lowercase_name(source: ConfigSource) -> &'static str {
     match source {
         ConfigSource::Env => "env",
@@ -157,7 +156,7 @@ fn lowercase_name(source: ConfigSource) -> &'static str {
 }
 
 /// What `java.net.URI(String)` exposes to the two URL predicates: whether the string parses, its scheme and its host.
-// hazard 9: a hand port of the JDK 25 `java.net.URI.Parser` (RFC 2396 with the JDK's deviations), not a URL crate,
+// A hand port of the JDK 25 `java.net.URI.Parser` (RFC 2396 with the JDK's deviations), not a URL crate,
 // so the accepted set, registry-versus-server authority and a null host match the JDK exactly. A URL crate follows
 // the WHATWG rules: it accepts an underscore in a host, which the JDK reads as a registry authority without a host.
 struct JdkUri {
@@ -168,7 +167,7 @@ struct JdkUri {
 impl JdkUri {
     /// `None` where the JDK throws `URISyntaxException`.
     fn parse(value: &str) -> Option<JdkUri> {
-        // hazard 1: the JDK scans UTF-16 units; an astral character is two visible units, each accepted where
+        // The JDK scans UTF-16 units; an astral character is two visible units, each accepted where
         // unescaped non-ASCII is.
         let input: Vec<u16> = value.encode_utf16().collect();
         let mut parser = UriParser {
@@ -246,7 +245,7 @@ fn mask_matches(unit: u16, low: u64, high: u64) -> bool {
 }
 
 /// `Character.isSpaceChar(char)`: general category Zs, Zl or Zp. A surrogate half is Cs, so it is not a space.
-// hazard 4: the JDK reads its own Unicode tables and this reads ICU4X's Unicode 16; the invisible-units test pins
+// The JDK reads its own Unicode tables and this reads ICU4X's Unicode 16; the invisible-units test pins
 // `is_space_char` or `is_iso_control` against JDK 25 for every unit from U+0080 to U+FFFF.
 fn is_space_char(unit: u16) -> bool {
     char::from_u32(u32::from(unit)).is_some_and(|c| {
@@ -515,7 +514,7 @@ impl UriParser<'_> {
             let q = self.scan_stop(p, n, "/");
             if q > p {
                 self.check_chars(p, q, L_DIGIT, H_DIGIT)?;
-                // hazard 8: `Integer.parseInt` over ASCII digits only (checked above); a value past `Int.MAX_VALUE`
+                // Match JDK integer parsing over ASCII digits (checked above); a value past `Int.MAX_VALUE`
                 // is "Malformed port number". No range check beyond that: port 99999 parses.
                 let fits = self.input[p..q].iter().try_fold(0i32, |value, &unit| {
                     value

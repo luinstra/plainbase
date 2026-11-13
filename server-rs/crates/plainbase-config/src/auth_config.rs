@@ -27,10 +27,10 @@ impl AuthMode {
     }
 
     /// Absent and blank values use OFF.
-    // hazard 11: Kotlin throws; ConfigLoader.kt:437 contains it as a "<command>: <message>" line, and
-    // ConfigLoader.kt:153 as INVALID_CONFIG during eligibility.
+    // The config loader reports errors as "<command>: <message>" for commands and
+    // INVALID_CONFIG during companion eligibility checks.
     pub fn parse(raw: Option<&str>) -> Result<Self, AuthModeError> {
-        // hazard 5: Kotlin trim includes U+001C..U+001F and excludes U+0085.
+        // Trim uses the JVM server's whitespace set: U+001C to U+001F count, U+0085 does not.
         let token = kt::trim(raw.unwrap_or(""));
         if token.is_empty() {
             return Ok(Self::Off);
@@ -38,7 +38,7 @@ impl AuthMode {
         Self::ENTRIES
             .into_iter()
             .find(|mode| {
-                // hazard 4: JDK equals(ignoreCase) also folds dotted/dotless I to ASCII I.
+                // JDK case-insensitive comparison also folds dotted/dotless I to ASCII I.
                 // These enum names have no other non-ASCII case equivalents.
                 token.chars().count() == mode.name().len()
                     && token.chars().zip(mode.name().chars()).all(|(a, b)| {
@@ -71,7 +71,7 @@ pub struct AuthConfig {
     pub trusted_proxy_cidrs: Vec<String>,
     pub insecure_http: bool,
     pub agent_direct_commit_globs: Vec<String>,
-    // hazard 3: Kotlin maps retain insertion order, including per-root policies.
+    // Preserve per-root policy insertion order, as the JVM server does.
     pub agent_direct_commit_globs_by_root: IndexMap<RootName, Vec<String>>,
     pub proxy_secret: Option<String>,
     pub proxy_identity_header: String,

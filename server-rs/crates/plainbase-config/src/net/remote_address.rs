@@ -21,7 +21,7 @@ impl RemoteAddress {
         let Some(host) = strip_port(remote_host) else {
             return false;
         };
-        // hazard 4: Kotlin lowercases with the JDK's root-locale mapping, including non-ASCII text.
+        // Match the JVM server's root-locale lowercasing, including non-ASCII text.
         let host = kt::lowercase(host);
         matches!(host.as_str(), "localhost" | "ip6-localhost")
             || parse_numeric_literal(&host).is_some_and(|address| address.is_loopback())
@@ -49,9 +49,9 @@ impl RemoteAddress {
         !forwarded_proto_values.is_empty()
             && forwarded_proto_values.iter().all(|value| {
                 value.split(',').all(|token| {
-                    // hazard 5: Kotlin trim includes U+001C..U+001F and excludes U+0085.
+                    // Trim uses the JVM whitespace set: U+001C to U+001F count, U+0085 does not.
                     let token = kt::trim(token);
-                    // hazard 4: JDK equals(ignoreCase) also folds long-s to ASCII s. Exhaustively
+                    // JDK case-insensitive comparison also folds long-s to ASCII s. Exhaustively
                     // checked against JDK 25 for each character of the fixed word "https".
                     let mut chars = token.chars();
                     matches!(chars.next(), Some('h' | 'H'))
@@ -72,10 +72,10 @@ impl RemoteAddress {
 }
 
 fn strip_port(host_port: &str) -> Option<&str> {
-    // hazard 5: normalize only Kotlin whitespace, not Rust's different whitespace set.
+    // Use the JVM server's whitespace set, which differs from Rust's.
     let host = kt::trim(host_port);
     if let Some(bracketed) = host.strip_prefix('[') {
-        // hazard 1: offsets stay internal; ASCII delimiters mark UTF-8 boundaries just as UTF-16.
+        // Offsets stay internal; ASCII delimiters mark UTF-8 boundaries just as UTF-16.
         let (content, suffix) = bracketed.split_once(']')?;
         if !content.split('%').next()?.contains(':') {
             return None;
@@ -93,15 +93,15 @@ fn strip_port(host_port: &str) -> Option<&str> {
 }
 
 fn is_valid_port(port: &str) -> bool {
-    // hazard 8: unlike prefixes, ports allow ASCII digits only before Kotlin's integer parser.
-    // hazard 14: checked i32 parsing rejects overflow even for arbitrarily long input.
+    // Unlike prefixes, ports allow only ASCII digits before integer parsing in the JVM server.
+    // Checked i32 parsing rejects overflow even for arbitrarily long input.
     !port.is_empty()
         && port.bytes().all(|b| b.is_ascii_digit())
         && kt::to_int_or_null(port).is_some_and(|value| (0..=65535).contains(&value))
 }
 
 fn parse_numeric_literal(host: &str) -> Option<IpAddr> {
-    // hazard 9: own the no-DNS acceptance set, including strict dotted quads and ignored IPv6
+    // Preserve the no-DNS acceptance set, including strict dotted quads and ignored IPv6
     // scope suffixes; generic address/hostname parsers have different acceptance and identity.
     let literal = host.split('%').next()?;
     if literal.is_empty()
@@ -123,7 +123,7 @@ fn parse_numeric_literal(host: &str) -> Option<IpAddr> {
         parse_ipv4(suffix)?;
     }
     let address = parse_ipv6(literal)?;
-    // hazard 9: Java ofLiteral returns Inet4Address for mapped IPv6, including hex spellings.
+    // The JVM server treats mapped IPv6 as IPv4, including hex spellings.
     // Convert before prefix bounds/containment so mapped networks have at most 32 prefix bits.
     Some(
         address
@@ -138,14 +138,14 @@ fn parse_ipv4(literal: &str) -> Option<Ipv4Addr> {
     let mut parts = literal.split('.');
     for octet in &mut octets {
         let part = parts.next()?;
-        // hazard 1: after the ASCII guard, byte length equals Kotlin's UTF-16 octet length.
+        // After the ASCII guard, byte length equals the JVM server's UTF-16 octet length.
         if !part.bytes().all(|b| b.is_ascii_digit())
             || !(1..=3).contains(&part.len())
             || (part.len() > 1 && part.starts_with('0'))
         {
             return None;
         }
-        // hazard 8: the ASCII guard makes u8 parsing equivalent to the bounded toIntOrNull.
+        // The ASCII guard makes u8 parsing equivalent to the JVM server's bounded integer parsing.
         *octet = part.parse().ok()?;
     }
     parts.next().is_none().then_some(Ipv4Addr::from(octets))
@@ -186,7 +186,7 @@ fn parse_ipv6_words(part: &str) -> Option<Vec<u16>> {
             if word.is_empty() {
                 return None;
             }
-            // hazard 9: Java bounds the numeric hextet, not its width; 00000::1 is valid.
+            // The JVM server bounds the numeric hextet, not its width; 00000::1 is valid.
             words.push(u16::from_str_radix(word, 16).ok()?);
         }
         if words.len() > 8 {
@@ -198,10 +198,10 @@ fn parse_ipv6_words(part: &str) -> Option<Vec<u16>> {
 
 fn parse_cidr(cidr: &str) -> Option<IpNet> {
     let (network, prefix) = cidr.split_once('/')?;
-    // hazard 5: trim network and prefix independently with Kotlin's whitespace predicate.
+    // Trim network and prefix independently with the JVM server's whitespace set.
     let network = parse_numeric_literal(kt::trim(network))?;
-    // hazard 8: Kotlin prefixes accept a sign and BMP decimal digits, unlike generic CIDR parsers.
-    // hazard 14: i32 overflow, negative prefixes and family-specific upper bounds all reject.
+    // The JVM server accepts a sign and BMP decimal digits in prefixes, unlike generic CIDR parsers.
+    // Reject i32 overflow, negative prefixes and values above family-specific upper bounds.
     let prefix = u8::try_from(kt::to_int_or_null(kt::trim(prefix))?).ok()?;
     IpNet::new(network, prefix).ok()
 }

@@ -120,9 +120,9 @@ impl BootRootSignals {
             state.drain_owner = Some(thread::current().id());
         }
 
-        // hazard 12: Kotlin's monitor is reentrant. Only the drain owner may append during delivery;
+        // Match the JVM server's reentrant monitor: only the drain owner may append during delivery;
         // other threads wait until the drain ends. Callbacks run outside Rust's non-reentrant mutex.
-        // hazard 11: Kotlin's catch(Throwable) and finally terminalize and release even on a panic.
+        // Terminalize and release even on a panic, matching the JVM server's catch/finally cleanup.
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
             loop {
                 let Some(event) = self.lock().pending.pop_front() else {
@@ -164,7 +164,7 @@ impl BootRootSignals {
     }
 
     fn wait_for_drain<'a>(&self, mut state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
-        // hazard 12: predicate-loop waits handle spurious wakeups without letting a concurrent event
+        // Predicate-loop waits handle spurious wakeups without letting a concurrent event
         // overtake queued events. Rust threads cannot be interrupted, so no interruption arm is needed.
         while state
             .drain_owner
@@ -280,7 +280,7 @@ mod tests {
                 }
             })
             .unwrap_err();
-        // hazard 13: Kotlin's === checks require the original failure, shared here with Arc.
+        // Preserve the original failure's identity, as the JVM server does, by sharing it with Arc.
         assert!(matches!(actual, BootRootSignalsError::Delivery(_)));
         assert!(Arc::ptr_eq(source_instance(&actual), &failure));
         assert_eq!(*events.lock().unwrap(), expected("startup-prefix"));

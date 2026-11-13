@@ -13,7 +13,7 @@ pub fn invalid_typed_create_field(
     r#type: &[u16],
     body: Option<&[u16]>,
 ) -> Option<&'static str> {
-    // hazard 5: Kotlin blank includes U+001C..U+001F and excludes U+0085; use the shared JDK set.
+    // Blank uses the JVM server's whitespace set: U+001C to U+001F count, U+0085 does not.
     if r#type
         .iter()
         .all(|&unit| char::from_u32(u32::from(unit)).is_some_and(kt::is_whitespace))
@@ -39,6 +39,6 @@ fn has_invalid_header_unicode(value: &[u16]) -> bool {
 }
 
 fn has_unpaired_surrogate(value: &[u16]) -> bool {
-    // hazard 1: Kotlin indexes UTF-16 units; decoding those same units rejects every unpaired surrogate.
+    // Decode the UTF-16 units the JVM server indexes to reject every unpaired surrogate.
     char::decode_utf16(value.iter().copied()).any(|decoded| decoded.is_err())
 }

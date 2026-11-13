@@ -20,7 +20,7 @@ pub struct RootsConfig {
     list: Vec<Root>,
     pub origin: RootsOrigin,
     pub primary_declared: bool,
-    // hazard 3: Kotlin's managed set retains insertion order.
+    // Retain managed-root insertion order, as the JVM server does.
     pub managed: IndexSet<RootName>,
 }
 
@@ -87,7 +87,7 @@ impl RootsConfig {
 
     /// Synthesizes the legacy primary root from normalized content/storage values.
     pub fn synthesized(content_dir: &Path, storage: &StorageConfig) -> Self {
-        // hazard 10: Preserve the declared local path; domain RootBackend owns its PathBuf equality semantics.
+        // Preserve the declared local path; domain RootBackend owns its PathBuf equality semantics.
         let backend = match storage.backend {
             StorageBackend::Local => RootBackend::Local {
                 path: content_dir.to_owned(),

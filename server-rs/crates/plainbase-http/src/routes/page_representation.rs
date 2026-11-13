@@ -23,7 +23,7 @@ impl PageRepresentation {
         }
     }
 
-    // hazard 3: Kotlin's parameter map has stable iteration order; a slice preserves that order.
+    // Preserve the JVM server's stable parameter iteration order with a slice.
     pub fn parameters(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Json => &[],

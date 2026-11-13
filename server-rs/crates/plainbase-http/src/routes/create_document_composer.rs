@@ -14,8 +14,8 @@ pub enum ComposeDocumentError {
 /// Explicit agent proposals instead patch their whole document; create-apply writes stored bytes verbatim,
 /// so neither path composes again. Legacy bytes are frozen; a non-null type opts into an extra type line.
 /// Typed fields validate before quote-always emission. Null type retains legacy Unicode limitations.
-// hazard 11: Kotlin throws; KtorServer.kt:605-614 contains it as 500 internal_error. Keep the error
-// typed here so the HTTP boundary, rather than this composer, decides containment.
+// The HTTP layer answers composition failures with 500 internal_error. Keep the error typed
+// here so the HTTP boundary, rather than this composer, decides containment.
 pub fn compose_document(
     id: &[u16],
     title: &[u16],
@@ -50,7 +50,7 @@ pub fn compose_document(
 }
 
 fn append_utf8(out: &mut String, value: &[u16]) {
-    // hazard 1: Kotlin's UTF-8 encoder replaces each malformed UTF-16 unit with ASCII '?', not U+FFFD.
+    // Match the JVM UTF-8 encoder: replace each malformed UTF-16 unit with ASCII '?', not U+FFFD.
     out.extend(char::decode_utf16(value.iter().copied()).map(|decoded| decoded.unwrap_or('?')));
 }
 
@@ -58,8 +58,8 @@ fn append_utf8(out: &mut String, value: &[u16]) {
 /// Escaping every other C0 control keeps one valid flow line even if upstream validation is bypassed.
 fn yaml_double_quoted(out: &mut String, value: &[u16]) {
     out.push('"');
-    // hazard 1: Kotlin loops over UTF-16 units. Only ASCII controls and quotes are transformed; decoding
-    // intact surrogate pairs together preserves astral UTF-8 while legacy unpaired units become '?'.
+    // The JVM server scans UTF-16 units and transforms only ASCII controls and quotes. Decoding intact
+    // surrogate pairs together preserves astral UTF-8 while legacy unpaired units become '?'.
     for decoded in char::decode_utf16(value.iter().copied()) {
         match decoded.unwrap_or('?') {
             '\\' => out.push_str("\\\\"),

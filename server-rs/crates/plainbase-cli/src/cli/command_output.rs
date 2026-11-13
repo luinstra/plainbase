@@ -27,9 +27,9 @@ pub trait EncodedCommandOutput: CommandOutput {
 }
 
 /// Encoded review frames already include their single LF. The supplied facade owns output.
-// hazard 11: Kotlin's strict decode or result can throw; the call at RootCommand.kt:135 runs under
-// runControlled (:87-98), which contains a non-Error failure as a logged "root failed" and exit 1.
-// Keep them as errors rather than turning them into false or panics.
+// Strict decoding or result publication can fail. The root command's controlled runner logs
+// ordinary failures as "root failed" and exits 1; fatal JVM Errors propagate in the JVM server.
+// Keep these as errors rather than turning them into false or panics.
 pub fn publish_encoded_result(
     output: &dyn CommandOutput,
     frame: &[u8],
@@ -109,8 +109,8 @@ impl CommandOutput for StreamCommandOutput {
         require_healthy(self.stdout.publish(frame.as_bytes()), "command result")
     }
 
-    // hazard 11: Kotlin throws; Application.kt:125 does not contain it, so an unknown command on a
-    // failed stderr leaves main as an uncaught exception with exit 1 instead of the usage exit 2.
+    // In the JVM server, an unknown command with failed stderr propagates out of main as an
+    // uncaught exception with exit 1 instead of the usage exit 2.
     fn error(&self, text: &str) -> Result<(), CommandOutputError> {
         require_healthy(
             self.stderr.publish(format!("{text}\n").as_bytes()),
@@ -128,8 +128,8 @@ impl CommandOutput for StreamCommandOutput {
 }
 
 /// Captures the process streams at the ordinary-command boundary; the caller supplies the mode.
-// hazard 11: Kotlin throws at Application.kt:112 before command dispatch and nothing contains it:
-// the uncaught IllegalArgumentException prints its stack trace and the process exits 1.
+// In the JVM server, an invalid output mode fails before command dispatch with an uncaught
+// IllegalArgumentException, printing its stack trace and exiting 1. Preserve the error for the caller.
 pub fn system_command_output(mode: &str) -> Result<StreamCommandOutput, CommandOutputError> {
     routed_command_output(
         mode,
@@ -194,7 +194,7 @@ impl JsonCommandEventSink {
 
 impl CommandEventSink for JsonCommandEventSink {
     fn publish(&self, event: &WriteIntent) -> Result<(), CommandOutputError> {
-        // hazard 3: Kotlin's JSON object retains insertion order; serde_json has preserve_order.
+        // Preserve the JVM server's JSON field insertion order via serde_json's preserve_order feature.
         let mut value = serde_json::Map::new();
         value.insert("type".into(), "write_intent".into());
         value.insert("pageId".into(), event.page_id.clone().into());
@@ -205,9 +205,9 @@ impl CommandEventSink for JsonCommandEventSink {
     }
 }
 
-// hazard 11: Kotlin throws on unhealthy output. AdoptCommand.kt:246-249 wraps event failures,
-// then :276-279 refuses the write with exit 1. Do not erase this capability error into Internal.
-// AdminCommand.kt:86-97 contains result failures as exit 1; a failing error diagnostic propagates.
+// Unhealthy output is an error. The adopt command wraps event failures and refuses the write
+// with exit 1. Do not erase this capability error into Internal.
+// The admin command handles result failures with exit 1; a failing error diagnostic propagates.
 fn require_healthy(healthy: bool, channel: &'static str) -> Result<(), CommandOutputError> {
     if healthy {
         Ok(())

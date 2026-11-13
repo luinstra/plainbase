@@ -5,7 +5,7 @@ use std::fmt;
 use crate::{ConfigInputProvenance, Setting};
 
 /// An intentional empty candidate never falls back to disk.
-// hazard 13: Kotlin's `Candidate` is a plain class compared by identity, so no `PartialEq` is derived.
+// Candidates use identity equality in the JVM server, so do not derive value equality here.
 pub enum RootsInput {
     ManagedOnDisk,
     Candidate(Option<String>),
@@ -102,7 +102,7 @@ impl EligibilityRefusal {
     }
 }
 
-// hazard 13: Kotlin's `Eligible` compares its provenance, a plain class, by identity, so no `PartialEq` is derived.
+// Eligible provenance uses identity equality in the JVM server, so do not derive value equality here.
 #[derive(Debug)]
 pub enum CompanionEligibility {
     Eligible(ConfigInputProvenance),

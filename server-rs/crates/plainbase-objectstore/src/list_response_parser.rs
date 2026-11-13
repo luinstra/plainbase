@@ -28,7 +28,7 @@ pub struct Entry {
 }
 
 impl ListResponseParser {
-    // hazard 11: Kotlin throws; Application.kt:694-697 contains a hydrate failure as exit(1).
+    // The application handles hydrate failures by exiting with status 1.
     // Keep ObjectStoreException for callers, rather than panicking or erasing the capability error.
     pub fn parse(xml: &str) -> Result<Listing, ObjectStoreException> {
         // The input is already decoded text. A literal BOM is content before the root for the
@@ -36,10 +36,10 @@ impl ListResponseParser {
         if xml.starts_with('\u{FEFF}') {
             return Err(refuse("character data outside the root element"));
         }
-        // hazard 6: XML normalizes literal CRLF and lone CR to LF before parsing, while a `&#xD;`
+        // XML normalizes literal CRLF and lone CR to LF before parsing, while a `&#xD;`
         // reference still decodes to CR. roxmltree leaves a literal CR raw next to a reference.
         let xml = xml.replace("\r\n", "\n").replace('\r', "\n");
-        // hazard 9: a real XML parser intentionally accepts valid comments, CDATA, processing
+        // A real XML parser intentionally accepts valid comments, CDATA, processing
         // instructions, attributes and Unicode names that the literal Kotlin extractor refused.
         // It owns matching tags, one root, unique/quoted attributes, legal names and XML
         // characters in every region, not only the extracted fields.
@@ -52,7 +52,7 @@ impl ListResponseParser {
         // unchecked standalone value or `encoding`-prefixed declaration attribute, no space after
         // a PI target, a reserved xml PI target outside the declaration, a duplicate default xmlns.
         // DTDs stay disabled: response fields need no entity declarations or external resolution.
-        // hazard 4: XML names and hex digits follow XML grammar, without Unicode case folding.
+        // XML names and hex digits follow XML grammar, without Unicode case folding.
         let document =
             Document::parse(&xml).map_err(|failure| refuse(cap(&failure.to_string())))?;
         require_xml_1_0(&xml)?;
@@ -98,7 +98,7 @@ impl ListResponseParser {
         };
         let next_continuation_token = optional_text(top_level(), "NextContinuationToken")?;
         // Without a nonblank token a paging loop would refetch page one forever.
-        // hazard 5: Kotlin's isNullOrBlank uses its Unicode whitespace set, not Rust's trim.
+        // Blank tokens use the JVM server's Unicode whitespace set, which differs from Rust's.
         if is_truncated && next_continuation_token.as_deref().is_none_or(kt::is_blank) {
             return Err(refuse("truncated page carries no continuation token"));
         }
@@ -111,7 +111,7 @@ impl ListResponseParser {
 }
 
 fn require_xml_1_0(xml: &str) -> Result<(), ObjectStoreException> {
-    // hazard 7: roxmltree validates declaration grammar but never the version, and reads `<?xml`
+    // roxmltree validates declaration grammar but never the version, and reads `<?xml`
     // followed by a tab or newline as a processing instruction. Kotlin accepts only version 1.0:
     // 1.1 rules decode different text (U+0085 and U+2028 end lines there).
     let Some(rest) = xml.strip_prefix("<?xml") else {
@@ -157,7 +157,7 @@ fn require_scalar_references(xml: &str) -> Result<(), ObjectStoreException> {
             let (digits, radix) = digits
                 .strip_prefix('x')
                 .map_or((digits, 10), |hex| (hex, 16));
-            // hazard 8: XML grammar validates ASCII digits and lowercase x before conversion;
+            // XML grammar validates ASCII digits and lowercase x before conversion;
             // signs and Unicode digits accepted by Kotlin's general numeric parser are not XML.
             let code_point = u32::from_str_radix(digits, radix)
                 .expect("XML parser validated reference digits and u32 range");
@@ -171,7 +171,7 @@ fn require_scalar_references(xml: &str) -> Result<(), ObjectStoreException> {
 }
 
 fn require_named_prefixes(document: &Document<'_>) -> Result<(), ObjectStoreException> {
-    // hazard 9: roxmltree reads an empty prefix as no prefix, so it accepts `<:Contents>` closed by
+    // roxmltree reads an empty prefix as no prefix, so it accepts `<:Contents>` closed by
     // `</Contents>` (Kotlin refuses the mismatch) and the source-name match would silently leave
     // that block out of the listing. Only element sources are inspected, because comments, CDATA
     // and PIs may hold a raw `<:`. An element source ends with its own end tag, and neither
@@ -236,13 +236,13 @@ fn size_of(block: Node<'_, '_>) -> Option<i64> {
     if sizes.next().is_some() {
         return None;
     }
-    // hazard 1: parser offsets are internal UTF-8 byte boundaries, never Kotlin wire offsets.
+    // Parser offsets are internal UTF-8 byte boundaries, never wire offsets.
     // Retain the plain lexical form: decoded references or child text must not invent a size.
     let raw = &block.document().input_text()[node.range()];
     let digits = raw.strip_prefix("<Size>")?.strip_suffix("</Size>")?;
-    // hazard 8: Kotlin validates ASCII digits before toLongOrNull; signs and Unicode digits refuse
-    // a size even though the general Kotlin numeric parser accepts them.
-    // hazard 14: checked conversion to i64 makes overflow advisory null, never wrap or panic.
+    // The JVM server validates ASCII digits before numeric parsing; signs and Unicode digits
+    // refuse a size even though its general numeric parser accepts them.
+    // Checked conversion to i64 makes overflow advisory null, never wrap or panic.
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
@@ -252,7 +252,7 @@ fn size_of(block: Node<'_, '_>) -> Option<i64> {
 fn cap(value: &str) -> String {
     // Bound hostile wire text in diagnostics. UTF-8 cannot represent half a surrogate pair, so
     // retain only complete scalars within Kotlin's 80 UTF-16-unit limit.
-    // hazard 1: count UTF-16 units rather than UTF-8 bytes when limiting a diagnostic.
+    // Count UTF-16 units rather than UTF-8 bytes when limiting a diagnostic.
     if kt::utf16_len(value) <= 80 {
         return value.to_owned();
     }

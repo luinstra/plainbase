@@ -12,15 +12,15 @@ pub struct S3WireKey;
 impl S3WireKey {
     const MAX_REFUSAL_CHARS: usize = 80;
 
-    // hazard 11: Kotlin throws; ObjectContentStore.kt:548-554 contains it as a failed poll with no
-    // mutation, and :664-666 wraps it as a boot refusal. Keep the capability error until those catches.
+    // The content store handles decode errors as a failed poll without mutation or as a boot refusal.
+    // Keep the capability error until those caller boundaries.
     pub fn decode(encoded: &str) -> Result<String, ObjectStoreException> {
-        // hazard 9: reuse the domain's strict decode-once acceptance set, opting into encoded slashes.
+        // Reuse the domain's strict decode-once acceptance set, opting into encoded slashes.
         match PercentCoding::decode_once(encoded, true) {
             DecodeResult::Success(value) => Ok(value),
             DecodeResult::Failure(error) => {
                 // Cap hostile response text so it cannot bloat logs.
-                // hazard 1: Kotlin take(80) counts UTF-16 units, not bytes or Unicode scalar values.
+                // The JVM server's 80-unit cap counts UTF-16 units, not bytes or Unicode scalar values.
                 // Rust text replaces a lone surrogate if this cap splits a supplementary character.
                 let prefix = String::from_utf16_lossy(
                     &encoded

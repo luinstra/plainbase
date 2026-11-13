@@ -28,9 +28,9 @@ impl CommandStream {
     }
 
     pub fn publish(&self, frame: &[u8]) -> bool {
-        // hazard 12: PrintStream serializes access; cloned facades share one lock and error flag.
+        // Serialize access like the JVM stream; cloned facades share one lock and error flag.
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        // hazard 11: PrintStream suppresses IOExceptions and retains the error for checkError.
+        // Match the JVM stream's suppression of I/O errors, retaining them for the health check.
         // Rust writers report ordinary adapter failures as io::Error; panics, like Kotlin Errors,
         // escape. Nothing in the Rust server interrupts threads, so there is no interruption arm.
         if state.writer.write_all(frame).is_err() {

@@ -116,7 +116,7 @@ pub enum InputValue {
     /// Kotlin compares the values as an ordered list.
     TextList(Vec<String>),
     /// Kotlin compares the values as a map, ignoring order, as `IndexMap` equality does.
-    // hazard 3: Kotlin copies the map into a LinkedHashMap, so iteration keeps insertion order.
+    // Iteration keeps insertion order, matching the JVM server's copied map.
     Labels(IndexMap<String, String>),
 }
 
@@ -132,9 +132,8 @@ pub struct ConfigInputRecord {
 impl ConfigInputRecord {
     /// Refuses a raw value for a secret or endpoint input. Kotlin defaults `path_base` to [`InputPathBase::None`] and
     /// `ignored_reason` to null.
-    // hazard 11: Kotlin's `init` throws IllegalArgumentException. ConfigLoader.kt:153 contains one raised while
-    // decoding for companion eligibility as INVALID_CONFIG, and loadForCommand (ConfigLoader.kt:437) prints one raised
-    // while loading for a command as a "<command>: <message>" line.
+    // Construction errors become INVALID_CONFIG during companion eligibility decoding.
+    // When loading for a command, the config loader prints them as "<command>: <message>".
     pub fn new(
         input: ConfigInput,
         source: InputSource,
@@ -205,7 +204,7 @@ pub enum ConfigInputRecordError {
 
 /// The fields stay private, as Kotlin exposes read-only snapshots: the required environment names are derived from
 /// the records once, at construction.
-// hazard 13: a Kotlin plain class, compared by identity, so no `PartialEq` is derived.
+// The JVM server compares provenance by identity, so do not derive value equality here.
 #[derive(Debug)]
 pub struct ConfigInputProvenance {
     records: Vec<ConfigInputRecord>,
@@ -225,7 +224,7 @@ impl ConfigInputProvenance {
         path_mode: String,
         roots: Vec<ConfigRootProvenance>,
     ) -> Self {
-        // hazard 3: Kotlin collects into a linkedSetOf, so the names keep the order of their first contributing record.
+        // Names keep the order of their first contributing record, as the JVM server does.
         let required_environment_names = records
             .iter()
             .filter(|record| record.contributing() && record.source == InputSource::Environment)
@@ -298,7 +297,7 @@ impl CompanionStartupIntent {
 }
 
 /// Kotlin defaults `companion_startup_intent` to [`CompanionStartupIntent::Unknown`].
-// hazard 13: a Kotlin plain class, compared by identity, so no `PartialEq` is derived.
+// The JVM server compares decoded configurations by identity, so do not derive value equality here.
 pub struct DecodedConfiguration {
     pub config: PlainbaseConfig,
     pub provenance: ConfigInputProvenance,

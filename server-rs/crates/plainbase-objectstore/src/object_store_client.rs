@@ -9,7 +9,7 @@ pub struct ObjectStat {
     pub size: i64,
 }
 
-// hazard 13: Kotlin's ordinary class has identity equality, so do not derive value equality here.
+// Fetched objects use identity equality in the JVM server, so do not derive value equality here.
 #[derive(Debug)]
 pub struct FetchedObject {
     pub bytes: Vec<u8>,
