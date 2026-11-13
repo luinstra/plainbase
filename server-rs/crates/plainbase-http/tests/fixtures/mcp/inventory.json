@@ -1,0 +1,10 @@
+{
+  "names": [
+    "search", "read_page", "get_page_metadata", "validate_links", "propose_change", "list_changes", "get_change",
+    "list_discussions", "get_discussion", "start_discussion", "add_comment"
+  ],
+  "absent": [
+    "read_section", "read_file", "approve", "reject", "rebase", "anchor_preview", "edit_comment",
+    "retract_comment", "resolve_discussion", "reopen_discussion", "reattach_discussion", "purge_comment"
+  ]
+}
