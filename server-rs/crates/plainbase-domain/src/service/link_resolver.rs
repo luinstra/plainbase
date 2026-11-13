@@ -508,24 +508,55 @@ mod tests {
     /// Port of the Kotlin test helper `withTempTree`: seeds a fresh temporary directory, runs `block` on it, and
     /// deletes it afterwards, also when `block` panics (Kotlin's `finally`).
     fn with_temp_tree<T>(seed: impl FnOnce(&Path), block: impl FnOnce(&Path) -> T) -> T {
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
+        let root = tempfile::TempDir::new().expect("temporary directory");
+        seed(root.path());
+        block(root.path())
+    }
+
+    #[test]
+    fn with_temp_tree_keeps_tree_alive_and_cleans_up_after_success() {
+        let root = with_temp_tree(
+            |root| {
+                assert!(root.is_dir());
+                write_page(root, "docs/page.md", "# Page");
+            },
+            |root| {
+                assert_eq!(
+                    std::fs::read_to_string(root.join("docs/page.md")).unwrap(),
+                    "# Page"
+                );
+                root.to_owned()
+            },
+        );
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn with_temp_tree_cleans_up_when_seed_or_block_panics() {
+        for panic_in_seed in [true, false] {
+            let mut root_path = PathBuf::new();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                with_temp_tree::<()>(
+                    |root| {
+                        root_path = root.to_owned();
+                        assert!(root.is_dir());
+                        write_page(root, "docs/page.md", "# Page");
+                        if panic_in_seed {
+                            panic!("fixture panic");
+                        }
+                    },
+                    |root| {
+                        assert!(root.join("docs/page.md").is_file());
+                        panic!("fixture panic");
+                    },
+                );
+            }));
+            assert_eq!(
+                result.unwrap_err().downcast_ref::<&str>(),
+                Some(&"fixture panic")
+            );
+            assert!(!root_path.exists());
         }
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock after the epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "plainbase-index-test-{}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).expect("temporary directory");
-        let cleanup = Cleanup(root);
-        seed(&cleanup.0);
-        block(&cleanup.0)
     }
 
     /// Port of the Kotlin test helper `writePage`: writes a file, creating its parents.

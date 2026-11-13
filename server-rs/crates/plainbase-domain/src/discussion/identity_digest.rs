@@ -18,11 +18,7 @@ impl IdentityDigest {
         digest.update(issuer);
         digest.update(length_prefix(id));
         digest.update(id);
-        let hex: String = digest
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let hex = base16ct::lower::encode_string(&digest.finalize());
         format!("sha256:{hex}")
     }
 }

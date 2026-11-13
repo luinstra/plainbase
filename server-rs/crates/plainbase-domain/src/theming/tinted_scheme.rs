@@ -2943,10 +2943,7 @@ mod tests {
         }
 
         fn sha256(bytes: &[u8]) -> String {
-            Sha256::digest(bytes)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect()
+            base16ct::lower::encode_string(&Sha256::digest(bytes))
         }
 
         fn scheme_files(root: &Path, directory: &Path, paths: &mut BTreeSet<String>) {

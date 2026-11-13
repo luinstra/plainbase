@@ -23,7 +23,7 @@ pub struct ProposalId {
 
 impl ProposalId {
     /// Parses `text` as a [`ProposalId`], or returns `None` when it is not a recognizable UUID string.
-    // hazard 9: Kotlin `Uuid.parseOrNull`, reproduced by hand in `kt::uuid_parse_or_null`.
+    // hazard 9: Kotlin `Uuid.parseOrNull` acceptance is preserved by `kt::uuid_parse_or_null`.
     pub fn of(text: &str) -> Option<Self> {
         kt::uuid_parse_or_null(text).map(Self::of_uuid)
     }

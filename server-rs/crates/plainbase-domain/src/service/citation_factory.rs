@@ -14,10 +14,7 @@ pub struct CitationFactory;
 impl CitationFactory {
     /// The frozen content-hash form over `raw_bytes`: `sha256:` + 64 lowercase hex.
     pub fn content_hash(&self, raw_bytes: &[u8]) -> String {
-        let hex: String = Sha256::digest(raw_bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let hex = base16ct::lower::encode_string(&Sha256::digest(raw_bytes));
         format!("sha256:{hex}")
     }
 

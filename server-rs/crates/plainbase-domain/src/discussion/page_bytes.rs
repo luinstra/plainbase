@@ -14,10 +14,7 @@ pub struct PageBytes {
 impl PageBytes {
     /// Kotlin's `raw` and `page.raw` are one array; here the page view owns the bytes and [`Self::raw`] reads them.
     pub fn of(raw: Vec<u8>, headings: Vec<Heading>) -> PageBytes {
-        let hex: String = Sha256::digest(&raw)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let hex = base16ct::lower::encode_string(&Sha256::digest(&raw));
         PageBytes {
             hash: format!("sha256:{hex}"),
             page: ReanchorPage::of(raw, headings),

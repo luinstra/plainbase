@@ -2,6 +2,14 @@
 
 use std::fmt;
 
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+
+const ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
 /// Strict RFC 3986 percent-coding for path and segment data: the SINGLE percent decoder and encoder for
 /// all path code (no second decoder anywhere).
 ///
@@ -55,11 +63,9 @@ pub enum DecodeResult {
 }
 
 impl PercentCoding {
-    const UNRESERVED: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
     const PERCENT_ESCAPE_LENGTH: usize = 3;
     const BITS_PER_HEX_DIGIT: u32 = 4;
     const HEX_ALPHA_OFFSET: u8 = 10;
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
     /// Decodes `input` EXACTLY ONCE per the frozen rules above.
     ///
@@ -118,23 +124,9 @@ impl PercentCoding {
     /// percent-encoded as uppercase `%XX`; `/` is encoded too (the caller joins already-encoded
     /// segments). UTF-8 byte basis; never emits `+`.
     pub fn encode_segment(value: &str) -> String {
-        let mut out = String::with_capacity(value.len());
         // hazard 9: Kotlin's `toByteArray(UTF_8)` would turn an unpaired surrogate into `?`; `&str` cannot
-        // hold one, so its bytes are the exact UTF-8. hazard 8: a Rust byte is unsigned, as Kotlin's
-        // `and 0xFF` makes it.
-        for &byte in value.as_bytes() {
-            if Self::UNRESERVED.contains(&byte) {
-                out.push(char::from(byte));
-            } else {
-                out.push('%');
-                // hazard 14: Kotlin's `ushr` on the masked 0..=255 value is this unsigned shift; no overflow.
-                out.push(char::from(
-                    Self::HEX[usize::from(byte >> Self::BITS_PER_HEX_DIGIT)],
-                ));
-                out.push(char::from(Self::HEX[usize::from(byte & 0x0F)]));
-            }
-        }
-        out
+        // hold one, so the crate encodes the exact same UTF-8 bytes.
+        utf8_percent_encode(value, ENCODE_SET).to_string()
     }
 
     /// Encodes `value` as a `/`-separated path: each segment is [`PercentCoding::encode_segment`]ed and
@@ -161,6 +153,62 @@ impl PercentCoding {
 mod tests {
     use super::*;
     use crate::content::Nfc;
+
+    // Captured from the hand-written byte loop this encoder replaced.
+    #[test]
+    fn every_byte_matches_the_original_encoder() {
+        const EXPECTED: &str = concat!(
+            "%00 %01 %02 %03 %04 %05 %06 %07 %08 %09 %0A %0B %0C %0D %0E %0F ",
+            "%10 %11 %12 %13 %14 %15 %16 %17 %18 %19 %1A %1B %1C %1D %1E %1F ",
+            "%20 %21 %22 %23 %24 %25 %26 %27 %28 %29 %2A %2B %2C - . %2F ",
+            "0 1 2 3 4 5 6 7 8 9 %3A %3B %3C %3D %3E %3F ",
+            "%40 A B C D E F G H I J K L M N O ",
+            "P Q R S T U V W X Y Z %5B %5C %5D %5E _ ",
+            "%60 a b c d e f g h i j k l m n o ",
+            "p q r s t u v w x y z %7B %7C %7D ~ %7F ",
+            "%80 %81 %82 %83 %84 %85 %86 %87 %88 %89 %8A %8B %8C %8D %8E %8F ",
+            "%90 %91 %92 %93 %94 %95 %96 %97 %98 %99 %9A %9B %9C %9D %9E %9F ",
+            "%A0 %A1 %A2 %A3 %A4 %A5 %A6 %A7 %A8 %A9 %AA %AB %AC %AD %AE %AF ",
+            "%B0 %B1 %B2 %B3 %B4 %B5 %B6 %B7 %B8 %B9 %BA %BB %BC %BD %BE %BF ",
+            "%C0 %C1 %C2 %C3 %C4 %C5 %C6 %C7 %C8 %C9 %CA %CB %CC %CD %CE %CF ",
+            "%D0 %D1 %D2 %D3 %D4 %D5 %D6 %D7 %D8 %D9 %DA %DB %DC %DD %DE %DF ",
+            "%E0 %E1 %E2 %E3 %E4 %E5 %E6 %E7 %E8 %E9 %EA %EB %EC %ED %EE %EF ",
+            "%F0 %F1 %F2 %F3 %F4 %F5 %F6 %F7 %F8 %F9 %FA %FB %FC %FD %FE %FF",
+        );
+        let expected: Vec<&str> = EXPECTED.split_ascii_whitespace().collect();
+        assert_eq!(expected.len(), 256);
+        for byte in 0..=255u8 {
+            assert_eq!(
+                percent_encoding::percent_encode(&[byte], ENCODE_SET).to_string(),
+                expected[usize::from(byte)],
+                "raw byte {byte}"
+            );
+            let input = char::from(byte).to_string();
+            let utf8_expected: String = input.bytes().map(|b| expected[usize::from(b)]).collect();
+            assert_eq!(encode_segment(&input), utf8_expected, "character {byte}");
+        }
+    }
+
+    // Captured from encode_path before replacing encode_segment.
+    #[test]
+    fn unicode_paths_match_the_original_encoder() {
+        let cases = [
+            ("", ""),
+            ("/", "/"),
+            ("//", "//"),
+            (
+                "/caf\u{e9}//e\u{301}/\u{65e5}\u{672c}\u{8a9e}/\u{1f680}/",
+                "/caf%C3%A9//e%CC%81/%E6%97%A5%E6%9C%AC%E8%AA%9E/%F0%9F%9A%80/",
+            ),
+            (
+                "a b/+%?#/\u{0}/\u{7f}/\u{80}/\u{10ffff}",
+                "a%20b/%2B%25%3F%23/%00/%7F/%C2%80/%F4%8F%BF%BF",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(encode_path(input), expected, "{input:?}");
+        }
+    }
 
     // Non-ASCII expectations use \u escapes: a source literal cannot be relied on to stay un-normalized on
     // disk. The NFD-side input is fed as %CC%81 (the UTF-8 of U+0301), which is plain ASCII on disk.

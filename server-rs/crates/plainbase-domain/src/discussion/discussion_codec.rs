@@ -3236,11 +3236,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
             };
             digest.update(oracle_frame(index, generated.is_comment, expected));
         }
-        let hex: String = digest
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let hex = base16ct::lower::encode_string(&digest.finalize());
         assert_eq!(
             hex,
             "5da0d466252f26bfda559d385b4c9cfa82dceb0b11ddacf5f7eee34f96391ed2"
@@ -3467,11 +3463,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         for seed in &seeds {
             digest.update(&seed.bytes);
         }
-        let hex: String = digest
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let hex = base16ct::lower::encode_string(&digest.finalize());
         assert_eq!(
             hex,
             "06c6b8bc81caee429e872ab9c5834fbd87b7ebb881525f8c1c8280a049ddad35"

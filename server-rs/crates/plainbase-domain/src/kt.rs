@@ -499,27 +499,13 @@ fn jdk_decimal_digit(c: char) -> Option<u8> {
 /// or the 32-character hex form, hex digits in either case, and nothing else: no braces, no `urn:uuid:`
 /// prefix, no surrounding whitespace, no sign, no non-ASCII digits. Established against kotlin-stdlib
 /// 2.4.20.
-// hazard 9: hand-written because `uuid::Uuid::parse_str` also accepts the braced and URN forms.
-// The byte-length gate stands in for Kotlin's UTF-16 length gate: every accepted character is ASCII, so
-// non-ASCII input fails either the length check or the digit check.
+// hazard 9: the 32/36-byte gate excludes the braced and URN forms the crate also accepts.
+// Accepted characters are ASCII, so byte length and Kotlin's UTF-16 length select the same forms.
 pub fn uuid_parse_or_null(text: &str) -> Option<uuid::Uuid> {
-    let hyphens: &[usize] = match text.len() {
-        36 => &[8, 13, 18, 23],
-        32 => &[],
-        _ => return None,
-    };
-    let mut value = 0u128;
-    for (index, byte) in text.bytes().enumerate() {
-        if hyphens.contains(&index) {
-            if byte != b'-' {
-                return None;
-            }
-        } else {
-            // hazard 8: one digit at a time, because `u128::from_str_radix` would accept a leading `+`.
-            value = value << 4 | u128::from(char::from(byte).to_digit(16)?);
-        }
+    if !matches!(text.len(), 32 | 36) {
+        return None;
     }
-    Some(uuid::Uuid::from_u128(value))
+    uuid::Uuid::try_parse(text).ok()
 }
 
 /// Kotlin `Uuid.fromByteArray(bytes)`: exactly 16 bytes, most significant first. Any other length is the
