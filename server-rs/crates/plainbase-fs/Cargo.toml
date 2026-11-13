@@ -25,4 +25,5 @@ inotify.workspace = true
 plainbase-fsevents.workspace = true
 
 [dev-dependencies]
+plainbase-domain = { workspace = true, features = ["test-mint"] }
 proptest.workspace = true
