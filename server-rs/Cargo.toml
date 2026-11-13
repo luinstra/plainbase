@@ -17,6 +17,7 @@ unsafe_code = "deny"
 panic = "unwind"
 
 [profile.release]
+panic = "unwind"
 
 [workspace.dependencies]
 plainbase-domain = { path = "crates/plainbase-domain" }
