@@ -64,16 +64,22 @@ fn pending_helpers(stdout: bool, stderr: bool, stdin: bool) -> String {
 pub fn kill_live_groups() {
     let groups = LIVE_GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
     for &(group, operation) in groups.iter() {
-        terminate_group(group, operation);
+        if let Err(failure) = terminate_group(group) {
+            warn_termination_unavailable(operation, failure);
+        }
     }
 }
 
-fn terminate_group(group: Pid, operation: &str) {
-    if let Err(failure) = kill_process_group(group, Signal::KILL)
-        && failure != Errno::SRCH
-    {
-        tracing::warn!(error = %FailureChain(&failure), "git {operation} process termination was unavailable");
+/// Kills the whole group; a group that is already gone counts as terminated.
+fn terminate_group(group: Pid) -> Result<(), Errno> {
+    match kill_process_group(group, Signal::KILL) {
+        Err(Errno::SRCH) => Ok(()),
+        result => result,
     }
+}
+
+fn warn_termination_unavailable(operation: &str, failure: Errno) {
+    tracing::warn!(error = %FailureChain(&failure), "git {operation} process termination was unavailable");
 }
 
 /// Returns a fixed diagnostic category without echoing untrusted arguments.
@@ -368,14 +374,20 @@ impl GitExecutor {
         let mut exit_code = None;
         let mut pending_logged = false;
         let mut group_empty = false;
+        let mut termination_warned = false;
         // Nothing in the Rust server interrupts threads, so interrupt capture and restoration have no counterpart.
         loop {
             if started.elapsed() >= budget {
                 let _ = causes.latch(GitAbnormalCause::Timeout, None);
             }
             if causes.cause().is_some() {
-                if !group_empty {
-                    terminate_group(group, operation);
+                // The kill repeats every poll until the group is empty; a member it cannot reach warns once.
+                if !group_empty
+                    && let Err(failure) = terminate_group(group)
+                    && !termination_warned
+                {
+                    warn_termination_unavailable(operation, failure);
+                    termination_warned = true;
                 }
                 if !pending_logged {
                     tracing::warn!(
@@ -618,7 +630,9 @@ fn reap_group(group: Pid, causes: &GitAbnormalCauseLatch, operation: &str) -> bo
             groups.retain(|&(live, _)| live != group);
             true
         }
-        Ok(()) => false,
+        // macOS reports EPERM, not ESRCH, while the group's last members are zombies awaiting reaping by their new
+        // parent. Keep waiting until they are gone, as the JVM server waited on each retained process handle.
+        Ok(()) | Err(Errno::PERM) => false,
         Err(failure) => {
             causes.helper_failed(failure.into(), operation);
             false
@@ -1343,5 +1357,418 @@ mod tests {
                 .unwrap_or_else(PoisonError::into_inner)
                 .is_empty()
         );
+    }
+
+    struct ControlledInvocation<'a> {
+        fixture: &'a FakeGit,
+        worker: Option<std::thread::JoinHandle<()>>,
+        receive: mpsc::Receiver<GitResult>,
+    }
+
+    impl<'a> ControlledInvocation<'a> {
+        fn start(fixture: &'a FakeGit, timeout: i64, env: &[(&str, &str)], stdin: Vec<u8>) -> Self {
+            let executor = fixture.options(timeout, 64 * 1024, 64 * 1024);
+            let env: Vec<_> = env
+                .iter()
+                .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+                .collect();
+            let (send, receive) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let env: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                let _ = send.send(executor.run(&["status"], &env, Some(&stdin), None));
+            });
+            Self {
+                fixture,
+                worker: Some(worker),
+                receive,
+            }
+        }
+
+        fn release(&self, marker: &str) {
+            fs::write(self.fixture.home.join(marker), b"release\n").unwrap();
+        }
+
+        fn pid(&self, name: &str) -> Pid {
+            let path = self.fixture.home.join(name);
+            let mut pid = None;
+            wait_for_control(name, || {
+                // Publication can be observed between opening the file and writing its complete line.
+                pid = fs::read_to_string(&path).ok().and_then(|text| {
+                    text.strip_suffix('\n')?
+                        .parse()
+                        .ok()
+                        .and_then(Pid::from_raw)
+                });
+                pid.is_some()
+            });
+            pid.unwrap()
+        }
+
+        fn pending(&self) {
+            assert!(
+                matches!(self.receive.try_recv(), Err(mpsc::TryRecvError::Empty)),
+                "invocation completed while owned work was still pending"
+            );
+        }
+
+        fn finish(&mut self) -> GitResult {
+            let result = self
+                .receive
+                .recv_timeout(Duration::from_secs(8))
+                .expect("owned invocation did not complete within eight seconds");
+            self.worker.take().unwrap().join().unwrap();
+            let group = self.pid("group.pid");
+            assert_eq!(test_kill_process_group(group), Err(Errno::SRCH));
+            result
+        }
+    }
+
+    impl Drop for ControlledInvocation<'_> {
+        fn drop(&mut self) {
+            if self.worker.is_none() {
+                return;
+            }
+            // Release every fixture barrier before a scoped kill; never kill another test's groups.
+            for marker in [
+                "release-parent",
+                "release-child",
+                "fork",
+                "release-grandchild",
+                "release-zombie",
+                "release-live",
+                "release-escaped",
+                "start",
+            ] {
+                let _ = fs::write(self.fixture.home.join(marker), b"release\n");
+            }
+            if let Ok(text) = fs::read_to_string(self.fixture.home.join("group.pid"))
+                && let Ok(raw) = text.trim().parse()
+                && let Some(group) = Pid::from_raw(raw)
+            {
+                let _ = kill_process_group(group, Signal::KILL);
+            }
+            // A broken completion predicate must fail a bounded assertion without hanging test cleanup.
+            if self.receive.recv_timeout(Duration::from_secs(3)).is_ok()
+                && let Some(worker) = self.worker.take()
+            {
+                let _ = worker.join();
+            }
+        }
+    }
+
+    fn wait_for_control(description: &str, mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !condition() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {description}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn process_gone(pid: Pid) -> bool {
+        matches!(rustix::process::test_kill_process(pid), Err(Errno::SRCH))
+    }
+
+    fn controlled_parent_exit(expected_exit_code: &str) {
+        let fixture = FakeGit::new(fixture!("controlled-child.sh"));
+        let mut invocation = ControlledInvocation::start(
+            &fixture,
+            30,
+            &[("PARENT_EXIT", expected_exit_code)],
+            Vec::new(),
+        );
+        let parent = invocation.pid("group.pid");
+        let child = invocation.pid("child.pid");
+        invocation.release("release-parent");
+        wait_for_control("direct parent reaping", || process_gone(parent));
+        assert!(!process_gone(child));
+        invocation.pending();
+        invocation.release("release-child");
+        let result = invocation.finish();
+        assert_eq!(
+            result.exit_code,
+            expected_exit_code.parse::<i32>().unwrap(),
+            "{result:?}"
+        );
+        assert!(result.stdout.is_empty());
+        assert!(result.stderr.is_empty());
+        assert!(process_gone(child));
+    }
+
+    #[test]
+    fn controlled_fake_git_parent_exits_before_its_child_and_returns_zero() {
+        controlled_parent_exit("0");
+    }
+
+    #[test]
+    fn controlled_fake_git_parent_exits_before_its_child_and_returns_nonzero() {
+        controlled_parent_exit("23");
+    }
+
+    #[test]
+    fn controlled_fake_git_parent_exit_keeps_the_original_deadline_for_a_held_child() {
+        let fixture = FakeGit::new(fixture!("controlled-child.sh"));
+        let started = Instant::now();
+        let mut invocation = ControlledInvocation::start(&fixture, 2, &[], Vec::new());
+        let parent = invocation.pid("group.pid");
+        let child = invocation.pid("child.pid");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "fixture readiness missed the deadline control window"
+        );
+        std::thread::sleep(Duration::from_secs(1).saturating_sub(started.elapsed()));
+        invocation.release("release-parent");
+        wait_for_control("direct parent reaping", || process_gone(parent));
+        assert!(!process_gone(child));
+        invocation.pending();
+        let result = invocation.finish();
+        assert_eq!(result.exit_code, -1);
+        assert_eq!(
+            result.stderr,
+            "git status timed out while completing the invocation"
+        );
+        assert!(started.elapsed() >= Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_millis(2750));
+        assert!(process_gone(child));
+    }
+
+    #[test]
+    fn controlled_fake_git_retains_a_child_that_forks_after_parent_exit() {
+        let fixture = FakeGit::new(fixture!("late-fork.sh"));
+        let mut invocation = ControlledInvocation::start(&fixture, 30, &[], Vec::new());
+        let parent = invocation.pid("group.pid");
+        let child = invocation.pid("child.pid");
+        invocation.release("release-parent");
+        wait_for_control("direct parent reaping", || process_gone(parent));
+        invocation.pending();
+        invocation.release("fork");
+        let grandchild = invocation.pid("grandchild.pid");
+        invocation.release("release-child");
+        wait_for_control("intermediate child exit", || process_gone(child));
+        assert!(!process_gone(grandchild));
+        // All pipes are already closed; group membership alone must retain the caller.
+        invocation.pending();
+        invocation.release("release-grandchild");
+        assert_eq!(invocation.finish().exit_code, 0);
+        assert!(process_gone(grandchild));
+    }
+
+    #[test]
+    fn a_child_surviving_the_original_deadline_produces_sticky_timeout_after_confirmation() {
+        let fixture = FakeGit::new(fixture!("pipe-child.sh"));
+        let mut invocation = ControlledInvocation::start(&fixture, 1, &[], Vec::new());
+        let result = invocation.finish();
+        assert_eq!(result.exit_code, -1);
+        assert_eq!(
+            result.stderr,
+            "git status timed out while completing the invocation"
+        );
+    }
+
+    #[test]
+    fn a_final_helper_completion_after_the_original_deadline_remains_a_timeout() {
+        const HELPER: &str = "PLAINBASE_TEST_ESCAPED_PIPE_OWNER";
+        if std::env::var_os(HELPER).is_some() {
+            // A separate group can retain the invocation's pipes after its direct parent exits.
+            // Re-execution uses Rust's process-group API on both supported operating systems.
+            let child = Command::new("/bin/sh")
+                .arg(std::env::var_os("ESCAPED_PIPE_SCRIPT").unwrap())
+                .stdin(Stdio::null())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            drop(child);
+            return;
+        }
+        let fixture = FakeGit::new(fixture!("escaped-pipe-parent.sh"));
+        let script = fixture.home.join("escaped-pipe.sh");
+        fs::write(&script, fixture!("escaped-pipe.sh")).unwrap();
+        let executable = std::env::current_exe().unwrap();
+        let mut invocation = ControlledInvocation::start(
+            &fixture,
+            1,
+            &[
+                (HELPER, "1"),
+                ("TEST_EXECUTABLE", executable.to_str().unwrap()),
+                ("ESCAPED_PIPE_SCRIPT", script.to_str().unwrap()),
+            ],
+            Vec::new(),
+        );
+        let escaped = invocation.pid("escaped.pid");
+        let parent = invocation.pid("group.pid");
+        wait_for_control("original group completion", || process_gone(parent));
+        // Wait a full budget after observed readiness, beyond even the latest possible start time.
+        std::thread::sleep(Duration::from_millis(1200));
+        invocation.pending();
+        assert!(!process_gone(escaped));
+        invocation.release("release-escaped");
+        let result = invocation.finish();
+        assert_eq!(result.exit_code, -1);
+        assert_eq!(
+            result.stderr,
+            "git status timed out while completing the invocation"
+        );
+        wait_for_control("escaped fixture reaping", || {
+            // Linux subreapers adopt this deliberately escaped fixture; macOS delegates it to init.
+            let _ = rustix::process::waitpid(Some(escaped), WaitOptions::NOHANG);
+            process_gone(escaped)
+        });
+    }
+
+    fn controlled_helper_failure(parent_exit: &str) -> GitResult {
+        let fixture = FakeGit::new(fixture!("controlled-stdin-failure.sh"));
+        let mut invocation = ControlledInvocation::start(
+            &fixture,
+            30,
+            &[("PARENT_EXIT", parent_exit)],
+            vec![b'x'; 4 * 1024 * 1024],
+        );
+        let parent = invocation.pid("group.pid");
+        invocation.pending();
+        // More bytes than a pipe can hold ensures the writer is still pending when the reader exits.
+        invocation.release("release-parent");
+        let result = invocation.finish();
+        assert!(process_gone(parent));
+        assert_eq!(result.exit_code, -1);
+        assert!(
+            result
+                .stderr
+                .starts_with("git status helper failed while completing the invocation")
+        );
+        result
+    }
+
+    #[test]
+    fn a_helper_body_failure_after_normal_parent_exit_is_not_suppressed() {
+        let result = controlled_helper_failure("0");
+        assert!(!result.stderr.contains("timed out"));
+    }
+
+    #[test]
+    fn a_nonzero_git_helper_failure_retains_drained_stderr_and_completed_work() {
+        let result = controlled_helper_failure("23");
+        assert_eq!(
+            result.stderr,
+            "git status helper failed while completing the invocation\ndistinctive helper failure\n"
+        );
+    }
+
+    #[test]
+    fn an_overflow_helper_signals_while_the_invocation_caller_owns_process_observation() {
+        // Both streams must kill a descendant as well as the producer, before the normal deadline.
+        for stream in ["stdout", "stderr"] {
+            let fixture = FakeGit::new(fixture!("controlled-overflow.sh"));
+            let mut invocation =
+                ControlledInvocation::start(&fixture, 30, &[("OUTPUT_STREAM", stream)], Vec::new());
+            let child = invocation.pid("child.pid");
+            assert!(!process_gone(child));
+            invocation.release("start");
+            let result = invocation.finish();
+            assert_eq!(result.exit_code, -1);
+            assert!(result.stderr.contains("exceeded the in-memory read cap"));
+            assert!(!result.stderr.contains("timed out"));
+            assert!(!result.stderr.contains("helper failed"));
+            assert!(result.stdout.len() <= 64 * 1024);
+            assert!(process_gone(child));
+        }
+    }
+
+    // Nothing in the Rust server interrupts threads, so interrupt flags and restoration have no counterpart.
+    // First-cause ordering still matters when timeout, overflow and pipe failures race during cleanup.
+    #[test]
+    fn the_first_abnormal_cause_wins_in_barrier_ordered_races() {
+        for first in [
+            GitAbnormalCause::Timeout,
+            GitAbnormalCause::OutputOverflow,
+            GitAbnormalCause::HelperFailure,
+        ] {
+            let latch = Arc::new(GitAbnormalCauseLatch::default());
+            let (send, receive) = mpsc::channel();
+            let established = Arc::clone(&latch);
+            let first_worker = std::thread::spawn(move || {
+                assert!(established.latch(first, Some(io::Error::other("first failure"))));
+                send.send(()).unwrap();
+            });
+            let later = Arc::clone(&latch);
+            let second_worker = std::thread::spawn(move || {
+                receive.recv_timeout(Duration::from_secs(2)).unwrap();
+                assert!(!later.latch(
+                    GitAbnormalCause::HelperFailure,
+                    Some(io::Error::other("cleanup failure"))
+                ));
+            });
+            first_worker.join().unwrap();
+            second_worker.join().unwrap();
+            assert_eq!(latch.cause(), Some(first));
+            assert_eq!(latch.failure().as_deref(), Some("first failure"));
+        }
+    }
+
+    fn proc_parent(pid: Pid) -> Option<i32> {
+        // Read only ancestry for fixture topology; completion belongs to the real group reaper.
+        fs::read_to_string(format!("/proc/{}/status", pid.as_raw_pid()))
+            .ok()?
+            .lines()
+            .find_map(|line| line.strip_prefix("PPid:")?.trim().parse().ok())
+    }
+
+    #[test]
+    #[ignore = "runs as PID 1 in the Linux gate"]
+    fn reparented_zombie_completes_invocation() {
+        assert_eq!(
+            std::env::consts::OS,
+            "linux",
+            "requires Linux adoption semantics"
+        );
+        assert_eq!(
+            std::process::id(),
+            1,
+            "the test binary itself must be namespace PID 1"
+        );
+        {
+            let fixture = FakeGit::new(fixture!("reparented-children.sh"));
+            let mut invocation =
+                ControlledInvocation::start(&fixture, 10, &[], b"g3z-input\n".to_vec());
+            let parent = invocation.pid("group.pid");
+            let zombie = invocation.pid("zombie.pid");
+            let live = invocation.pid("live.pid");
+            wait_for_control("stdin receipt and output publication", || {
+                fixture.home.join("ready").exists()
+            });
+            assert_eq!(
+                fs::read(fixture.home.join("stdin.receipt")).unwrap(),
+                b"g3z-input\n"
+            );
+            assert_eq!(proc_parent(zombie), Some(parent.as_raw_pid()));
+            assert_eq!(proc_parent(live), Some(parent.as_raw_pid()));
+            invocation.release("release-parent");
+            wait_for_control("direct parent reaping", || process_gone(parent));
+            wait_for_control("adoption by PID 1", || {
+                proc_parent(zombie) == Some(1) && proc_parent(live) == Some(1)
+            });
+            assert!(!process_gone(zombie));
+            assert!(!process_gone(live));
+            invocation.pending();
+            invocation.release("release-zombie");
+            // The adopted child must be reaped, not merely classified as an inert zombie.
+            // A live sibling keeps the invocation pending while this assertion tests group-scoped waitpid.
+            wait_for_control("adopted zombie reaping", || process_gone(zombie));
+            assert!(!process_gone(live));
+            invocation.pending();
+            invocation.release("release-live");
+            let result = invocation.finish();
+            assert_eq!(result.exit_code, 0);
+            assert_eq!(result.stdout, b"g3z-stdout\n");
+            assert_eq!(result.stderr, "g3z-stderr\n");
+            assert!(process_gone(live));
+            assert!(matches!(
+                waitpgid(parent, WaitOptions::NOHANG),
+                Err(Errno::CHILD)
+            ));
+        }
     }
 }
