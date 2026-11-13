@@ -81,7 +81,7 @@ pub struct NoFollowThemeChannelOpener;
 
 impl ThemeChannelOpener for NoFollowThemeChannelOpener {
     fn open(&self, path: &Path) -> io::Result<Box<dyn ThemeChannel>> {
-        // hazard 10: NOFOLLOW must also apply to open, since the leaf can change after lstat.
+        // NOFOLLOW must also apply to open, since the leaf can change after lstat.
         let fd = rustix::fs::open(
             path,
             rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
@@ -181,9 +181,9 @@ impl LocalThemeStylesheets {
 
     fn try_warn(&self) -> bool {
         let now = (self.nano_time)();
-        // hazard 12: Kotlin AtomicLong CAS elects just one warning across concurrent readers.
+        // Compare-and-exchange elects just one warning across concurrent readers.
         let next = self.next_warning_at.load(Ordering::SeqCst);
-        // hazard 14: JVM Long subtraction/addition wrap, including a nanoTime rollover.
+        // Preserve JVM wrapping subtraction and addition, including a monotonic-clock rollover.
         now.wrapping_sub(next) >= 0
             && self
                 .next_warning_at
@@ -214,7 +214,7 @@ impl LocalThemeStylesheets {
 
     pub(crate) fn read_selected(&self, leaf: &ThemeLeaf) -> ThemeRead {
         if leaf.value().starts_with(&format!("{THEMES_DIRECTORY}/")) {
-            // hazard 10: only the trusted DATA_DIR may be a symlink; themes itself must be a directory.
+            // Only the trusted DATA_DIR may be a symlink; themes itself must be a directory.
             match fs::symlink_metadata(self.data_dir.join(THEMES_DIRECTORY)) {
                 Ok(attributes) if !attributes.is_dir() => {
                     return failure(ThemeReadFailure::NotRegular);
@@ -228,7 +228,7 @@ impl LocalThemeStylesheets {
     }
 
     pub(crate) fn read(&self, leaf_path: &Path) -> ThemeRead {
-        // hazard 10: lstat rejects symlinks (including dangling ones), without resolving the trusted base.
+        // lstat rejects symlinks (including dangling ones), without resolving the trusted base.
         let attributes = match fs::symlink_metadata(leaf_path) {
             Ok(attributes) => attributes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -277,11 +277,11 @@ impl LocalThemeStylesheets {
         } else {
             0
         };
-        // hazard 9: JDK REPORT rejects malformed UTF-8 rather than replacing it; a single BOM is stripped.
+        // Match the JVM server's strict UTF-8 decoding and removal of a single BOM.
         if std::str::from_utf8(&bytes[bom_length..]).is_err() {
             return failure(ThemeReadFailure::InvalidUtf8);
         }
-        // hazard 5: this is exactly CSS's five whitespace bytes, not Kotlin or Unicode trim.
+        // CSS defines exactly these five whitespace bytes, unlike JVM or Unicode trimming.
         if bytes[bom_length..]
             .iter()
             .all(|byte| matches!(byte, 0x09 | 0x0a | 0x0c | 0x0d | 0x20))
@@ -303,7 +303,7 @@ impl ThemeStylesheets for LocalThemeStylesheets {
         let Some(leaf) = self.selection.leaf(mode) else {
             return self.builtins.definition(mode).to_vec();
         };
-        // hazard 4: enum names are ASCII, so their ASCII lowercase is Kotlin's lowercase here.
+        // Enum names are ASCII, so ASCII lowercase matches the JVM server's spelling.
         let subject = format!(
             "theme.{} {}",
             mode.name().to_ascii_lowercase(),

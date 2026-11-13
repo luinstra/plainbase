@@ -139,8 +139,8 @@ impl ErrorCodes {
 }
 
 /// Frozen uniform error envelope: {"error":{"code":...,"message":...}}.
-// hazard 13: serde derives replace the generated kotlinx serializers with the same keys,
-// order and unknown-key refusal. A duplicate key (last wins) and a lone-surrogate escape
+// Serde derives match the JVM serializers' keys, order and unknown-key refusal.
+// A duplicate key (last wins) and a lone-surrogate escape
 // decode in Kotlin and fail here; production only encodes this type.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

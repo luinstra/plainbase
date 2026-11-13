@@ -34,12 +34,11 @@ impl std::fmt::Debug for dyn FileAtomics {
 pub struct RealFileAtomics;
 
 impl FileAtomics for RealFileAtomics {
-    // hazard 11: Kotlin throws; LocalContentStore.kt:895-907 and :935-949 contain
-    // FileAlreadyExistsException (AlreadyExists here) as Exists and any other filesystem failure
-    // as the fail-closed or reserve-then-move fallback; LocalDiscussionStore.kt:589-600 rethrows
-    // FileAlreadyExistsException and records a residual for any other failure before rethrowing,
-    // so keep io::Error and its kind.
-    // hazard 10: Kotlin's Files.createLink is link(2), which on macOS links the target of a
+    // The content store handles AlreadyExists as Exists and other filesystem failures with
+    // the fail-closed or reserve-then-move fallback. The discussion store propagates
+    // AlreadyExists and records a residual before propagating any other failure,
+    // so preserve io::Error and its kind.
+    // The JVM server uses link(2), which on macOS links the target of a
     // symlinked `existing`; linkat with flags 0 links the symlink itself. Callers pass only the
     // temp file they just wrote.
     fn create_link(&self, link: &Path, existing: &Path) -> io::Result<()> {
@@ -47,18 +46,16 @@ impl FileAtomics for RealFileAtomics {
     }
 
     fn atomic_move(&self, source: &Path, target: &Path) -> io::Result<()> {
-        // hazard 10: Kotlin requests ATOMIC_MOVE and REPLACE_EXISTING; rename replaces and
+        // Match the JVM server's atomic replacement: rename replaces and
         // reports cross-device failure instead of silently copying non-atomically.
-        // hazard 11: Kotlin throws AtomicMoveNotSupportedException only for EXDEV, and callers
-        // contain exactly that as the copy fallback (LocalContentStore.kt:603, :740, :972,
-        // ManagedRootsFile.kt:145, MirrorState.kt:87, ObjectMirrorSupport.kt:66) or as a failed
-        // write (LocalDiscussionStore.kt:816). Here it is ErrorKind::CrossesDevices; every other
-        // error stays out of that arm.
+        // Only EXDEV maps to ErrorKind::CrossesDevices. The content store, managed-roots file,
+        // mirror state and object-mirror support use that error for their copy fallback;
+        // the discussion store treats it as a failed write. Other errors must not trigger copying.
         fs::rename(source, target)
     }
 
-    // hazard 11: Kotlin throws IOException; LocalContentStore.kt:742-756 and :977 contain it as
-    // Unreadable, ManagedRootsFile.kt:199-213 restores the backup and MirrorState.kt:94 logs it.
+    // The content store maps I/O failures to Unreadable, the managed-roots file restores
+    // its backup, and mirror state logs the failure.
     fn copy_replace(&self, source: &Path, target: &Path) -> io::Result<()> {
         let metadata = fs::metadata(source)?;
         // JDK checks access(source, R_OK) before it inspects or unlinks the target, so an
@@ -69,8 +66,8 @@ impl FileAtomics for RealFileAtomics {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
-        // hazard 10: Files.copy follows the source but not the target. A same-inode copy is
-        // a no-op; otherwise it unlinks the target, preserving any old hardlink's bytes.
+        // Follow source symlinks but not target symlinks, as the JVM server does. A same-inode
+        // copy is a no-op; otherwise unlink the target, preserving any old hardlink's bytes.
         if let Some(target_metadata) = target_metadata {
             if metadata.dev() == target_metadata.dev() && metadata.ino() == target_metadata.ino() {
                 return Ok(());
@@ -81,8 +78,8 @@ impl FileAtomics for RealFileAtomics {
                 fs::remove_file(target)?;
             }
         }
-        // hazard 10: JDK copies source permissions through the process umask, not the old
-        // target's mode. It copies directories as empty directories, without their children.
+        // Copy source permissions through the process umask, not the old target's mode,
+        // as the JDK does. Copy directories as empty directories, without their children.
         if metadata.is_dir() {
             return fs::DirBuilder::new().mode(metadata.mode()).create(target);
         }

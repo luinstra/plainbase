@@ -101,12 +101,12 @@ impl ProxyCsrf {
 #[must_use]
 fn decode(raw: Option<&str>) -> Option<Vec<u8>> {
     let raw = raw?;
-    // hazard 5: Kotlin blank includes U+001C..U+001F and excludes U+0085; use its whitespace set.
+    // Blank uses the JVM server's whitespace set: U+001C to U+001F count, U+0085 does not.
     if kt::is_blank(raw) {
         return None;
     }
-    // hazard 9: Kotlin URL-safe ABSENT rejects padding, standard-alphabet symbols and nonzero trailing bits.
-    // hazard 11: Kotlin runCatching contains decode errors so malformed tokens fail validation.
+    // Match the JVM server's rejection of padding, standard-alphabet symbols and nonzero trailing bits.
+    // A decode error means the token is invalid, never an error response.
     URL_SAFE_NO_PAD.decode(raw).ok()
 }
 

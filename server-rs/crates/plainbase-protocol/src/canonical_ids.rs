@@ -5,10 +5,9 @@
 pub struct CanonicalIdPattern;
 
 impl CanonicalIdPattern {
-    // hazard 7: Kotlin Regex.matches consumes the whole string, with ASCII hex ranges only.
-    // hazard 9: Do not use the more permissive domain UUID parser at this boundary.
-    // hazard 1: Kotlin counts UTF-16 units; every accepted unit is ASCII, so byte length
-    // and byte positions agree.
+    // Match the JVM boundary's whole-string check over ASCII hex ranges only.
+    // The domain UUID parser is more permissive than this boundary allows.
+    // Every accepted character is ASCII, so byte lengths and positions match JVM UTF-16 units.
     pub fn matches(&self, raw: &str) -> bool {
         raw.len() == 36
             && raw.bytes().enumerate().all(|(index, byte)| {
@@ -23,7 +22,7 @@ impl CanonicalIdPattern {
 
 static CANONICAL_UUID: CanonicalIdPattern = CanonicalIdPattern;
 
-// hazard 13: Kotlin aliases the same Regex instance for page and proposal identity checks.
+// Page and proposal identity checks share one pattern, as in the JVM server.
 pub const CANONICAL_PAGE_ID: &CanonicalIdPattern = &CANONICAL_UUID;
 pub const CANONICAL_PROPOSAL_ID: &CanonicalIdPattern = &CANONICAL_UUID;
 

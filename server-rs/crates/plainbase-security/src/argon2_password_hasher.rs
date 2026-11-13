@@ -180,17 +180,17 @@ struct Phc {
 
 #[must_use]
 fn parse_phc(encoded: &str) -> Option<Phc> {
-    // hazard 1: Kotlin's PHC length limit counts UTF-16 units, not UTF-8 bytes.
+    // The PHC length limit counts UTF-16 units, as the JVM server does, not UTF-8 bytes.
     if kt::utf16_len(encoded) > MAX_PHC_CHARS {
         return None;
     }
     let parts: Vec<_> = encoded.split('$').collect();
-    // hazard 9: Kotlin checks six parts and the algorithm and never checks parts[0]; neither does this.
+    // Match the JVM server's six-part and algorithm checks, leaving parts[0] unchecked.
     if parts.len() != PHC_PART_COUNT || parts[1] != "argon2id" {
         return None;
     }
-    // hazard 8: Kotlin toIntOrNull accepts a leading '+' and BMP Unicode decimal digits.
-    // hazard 9: the literal v= prefix is required; a bare 19 must never pass.
+    // Version numbers accept a leading '+' and BMP Unicode decimal digits for JVM compatibility.
+    // The literal v= prefix is required; a bare 19 must never pass.
     if kt::to_int_or_null(parts[2].strip_prefix("v=")?)? != PHC_VERSION {
         return None;
     }
@@ -232,7 +232,7 @@ fn parse_params(segment: &str) -> Option<[i32; 3]> {
         if params[index].is_some() {
             return None;
         }
-        // hazard 8: reuse Kotlin's bounded signed-integer parser, including Unicode digits and overflow refusal.
+        // Preserve JVM signed-integer parsing, including Unicode digits and overflow refusal.
         params[index] = Some(kt::to_int_or_null(value)?);
     }
     Some([params[0]?, params[1]?, params[2]?])
@@ -240,15 +240,15 @@ fn parse_params(segment: &str) -> Option<[i32; 3]> {
 
 #[must_use]
 fn decode_base64(value: &str) -> Option<Vec<u8>> {
-    // hazard 9: Kotlin ABSENT_OPTIONAL emits unpadded standard base64, accepts complete padding,
+    // The JVM server emits unpadded standard base64, accepts complete padding,
     // and rejects partial padding and nonzero trailing bits. Indifferent padding would accept AQ=.
-    // Kotlin chose that option to match its earlier java.util.Base64 encoder without padding.
+    // This preserves compatibility with its earlier java.util.Base64 encoder without padding.
     let engine = if value.contains('=') {
         &STANDARD
     } else {
         &STANDARD_NO_PAD
     };
-    // hazard 11: Kotlin catches decode's IllegalArgumentException and treats malformed PHC as false.
+    // A decode error makes the PHC invalid, so password verification returns false.
     engine.decode(value).ok()
 }
 

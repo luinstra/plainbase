@@ -14,8 +14,8 @@ use plainbase_domain::service::{DiscussionAnchorRequest, DiscussionReads, Quote}
 use crate::{CANONICAL_PAGE_ID, ErrorCodes, JsonText, JsonTree, JsonTreeError};
 
 /// A typed refusal: the HTTP status, the frozen error code and the message.
-// hazard 11: Kotlin throws this. DiscussionRoutes.kt:143 and :175 contain it as respondError(status, code, message),
-// and catchingDiscussionErrors (PlainbaseMcpServer.kt:222) as errorResult(code, message).
+// HTTP discussion routes answer with the status, code and message;
+// the MCP discussion error handler answers with the code and message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct DiscussionRequestInvalid {
@@ -40,9 +40,9 @@ pub enum McpPreflightError {
     #[error(transparent)]
     Invalid(#[from] DiscussionRequestInvalid),
     /// The tree has no compact encoding: a non-finite number literal, or a literal that is not valid UTF-16.
-    // hazard 11: Kotlin's encodeToString throws JsonEncodingException for a non-finite number, and strictUtf8 throws
-    // IllegalArgumentException for an unpaired surrogate in a literal. Neither is DiscussionRequestInvalid, so
-    // catchingDiscussionErrors (PlainbaseMcpServer.kt:219-225) answers mcpFailureResult's "internal" (:352-355).
+    // The JVM server treats non-finite number encoding and unpaired-surrogate UTF-8 encoding
+    // failures as internal errors, not DiscussionRequestInvalid refusals. Preserve the MCP
+    // discussion error handler's "internal" failure result for both.
     #[error(transparent)]
     Unencodable(JsonTreeError),
 }
@@ -118,7 +118,7 @@ const STATES: [&str; 9] = [
 ];
 
 /// The shared decoded-value grammar for REST bodies and MCP arguments.
-// hazard 3: every query-map check is a lookup or an any/all scan, so Kotlin's insertion order is never observable.
+// Query-map checks use lookups or any/all scans, so insertion order is never observable.
 pub struct DiscussionRequestParser;
 
 impl DiscussionRequestParser {
@@ -126,8 +126,8 @@ impl DiscussionRequestParser {
         let mut depth = 0;
         let mut quoted = false;
         let mut escaped = false;
-        // hazard 1: Kotlin walks UTF-16 units and this walks chars. Every unit tested is ASCII. An escape skips the next
-        // char here and its first unit in Kotlin, whose low surrogate, if any, then matches nothing, so they agree.
+        // Only ASCII characters affect nesting. Skipping an escaped char matches the JVM's
+        // UTF-16 scan: any remaining low surrogate matches none of the structural characters.
         for character in raw.chars() {
             if quoted {
                 if escaped {
@@ -155,7 +155,7 @@ impl DiscussionRequestParser {
     }
 
     pub fn page_id(raw: &str) -> Result<PageId, DiscussionRequestInvalid> {
-        // hazard 9: the canonical hyphenated shape gates PageId's parser, which also takes the 32-hex form.
+        // Require the canonical hyphenated shape because PageId's parser also accepts 32 hex digits.
         Some(raw)
             .filter(|raw| CANONICAL_PAGE_ID.matches(raw))
             .and_then(PageId::of)
@@ -263,7 +263,7 @@ impl DiscussionRequestParser {
     }
 
     pub fn parse_limit(token: &str, maximum: i32) -> Result<i32, DiscussionRequestInvalid> {
-        // hazard 7: Regex("[0-9]+").matches is a whole-string match over ASCII digits.
+        // Match the JVM boundary's whole-string grammar of one or more ASCII digits.
         if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(invalid(
                 400,
@@ -271,7 +271,7 @@ impl DiscussionRequestParser {
                 "Limit must be an unsigned decimal integer",
             ));
         }
-        // hazard 8: toIntOrNull also takes a sign and non-ASCII digits, which the check above already refused, so
+        // The shared parser also accepts signs and non-ASCII digits, already refused above;
         // only its overflow refusal remains.
         let value = kt::to_int_or_null(token)
             .ok_or_else(|| invalid(400, ErrorCodes::INVALID_QUERY, "Limit is out of range"))?;
@@ -295,8 +295,8 @@ impl DiscussionRequestParser {
         let value = element.unwrap_or_else(|| JsonTree::Object(IndexMap::new()));
         Self::valid_unicode(&value)?;
         let cap = max_write_body_bytes.min(DISCUSSION_JSON_ENVELOPE_CAP);
-        // hazard 14: Kotlin measures RestJson's re-encoding, not the request text, so a number is sized as the tree
-        // writer spells it (`1e2` as `100.0`, `-0` as `0`).
+        // Match the JVM server's re-encoded size, not the request text: numbers use the tree
+        // writer's spelling (`1e2` as `100.0`, `-0` as `0`).
         let encoded = value.compact().map_err(McpPreflightError::Unencodable)?;
         if i64::try_from(strict_utf8(&encoded).len()).unwrap_or(i64::MAX) > cap {
             return Err(invalid(
@@ -613,7 +613,7 @@ fn as_quote(anchor: DiscussionAnchorRequest) -> Quote {
     }
 }
 
-// hazard 7: Regex("sha256:[0-9a-f]{64}").matches is a whole-string match over ASCII classes.
+// Match the JVM boundary's whole-string grammar: sha256: followed by 64 lowercase ASCII hex digits.
 fn is_content_hash(value: &str) -> bool {
     value.strip_prefix("sha256:").is_some_and(|hex| {
         hex.len() == 64
@@ -635,11 +635,11 @@ fn offset(element: &JsonTree) -> Result<i64, DiscussionRequestInvalid> {
     if is_string || !is_offset(&content) {
         return Err(invalid_offset());
     }
-    // hazard 8: the grammar admits at most ten ASCII digits, so Kotlin's toLong cannot fail here and neither can this.
+    // The grammar admits at most ten ASCII digits, which always fit in i64.
     Ok(kt::to_long_or_null(&content).expect("an offset is at most ten ASCII digits"))
 }
 
-// hazard 7: Regex("0|[1-9][0-9]{0,9}").matches is a whole-string match over ASCII digits.
+// Match the JVM boundary's whole-string grammar: zero or one to ten ASCII digits without leading zeros.
 fn is_offset(value: &str) -> bool {
     value == "0"
         || (matches!(value.as_bytes().first(), Some(b'1'..=b'9'))
@@ -650,7 +650,7 @@ fn is_offset(value: &str) -> bool {
 fn comment_body(value: &JsonText) -> Result<String, DiscussionRequestInvalid> {
     let value = utf8(value)?;
     let size = strict_utf8(&value).len();
-    // hazard 5: Kotlin isBlank counts U+001C to U+001F as whitespace and U+0085 as not; kt::is_blank matches it.
+    // Blank uses the JVM server's whitespace set: U+001C to U+001F count, U+0085 does not.
     if kt::is_blank(&value) {
         return Err(invalid(
             422,
@@ -724,15 +724,15 @@ fn primitive(element: &JsonTree) -> Option<(bool, String)> {
 }
 
 /// The text of a decoded string for the ASCII-only grammars here: ids, root names, kinds, hashes, states and numbers.
-// hazard 1: a Kotlin string may still hold an unpaired surrogate at these sites, and it fails each grammar because
-// every one accepts only ASCII. U+FFFD fails each at the same check, so the lossy decode cannot change a verdict, and
-// only text a grammar accepted is ever returned. Text that is returned or measured goes through `utf8` instead.
+// Decoded UTF-16 may still hold an unpaired surrogate, which fails every ASCII-only grammar here.
+// U+FFFD fails the same checks, so lossy decoding cannot change a verdict; only accepted text is returned.
+// Text returned or measured without an ASCII grammar check goes through `utf8` instead.
 fn grammar_text(value: &JsonText) -> String {
     String::from_utf16_lossy(&value.0)
 }
 
 /// Kotlin `utf8Bytes`: strict UTF-8, refusing an unpaired surrogate as Kotlin's strictUtf8 does.
-// hazard 1: JSON `\uD800` escapes decode to UTF-16 units, so this is where Kotlin's strictUtf8 refusal now happens;
+// JSON `\uD800` escapes decode to UTF-16 units, so enforce the JVM's strict UTF-8 refusal here;
 // the domain `strict_utf8` takes a `&str` and cannot see a lone surrogate.
 fn utf8(value: &JsonText) -> Result<String, DiscussionRequestInvalid> {
     value.to_utf8().map_err(|_| {

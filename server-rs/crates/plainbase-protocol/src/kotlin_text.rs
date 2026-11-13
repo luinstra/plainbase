@@ -30,7 +30,7 @@ pub fn kotlin_double_text(value: f64) -> String {
     let shortest = format!("{magnitude:e}");
     let (mantissa, _) = shortest.split_once('e').expect("std scientific notation");
     let length = mantissa.bytes().filter(u8::is_ascii_digit).count();
-    // hazard 14: JDK selects the closest shortest decimal, considering lengths 1 and 2 together, ties to even.
+    // JDK selects the closest shortest decimal, considering lengths 1 and 2 together, ties to even.
     // std's shortest mode can break decimal ties upward; its explicit precision rounds ties to even.
     let rounded = format!("{:.*e}", length.max(2) - 1, magnitude);
     // At powers of two the rounding interval is asymmetric; the closest decimal may fall outside it.
@@ -44,7 +44,7 @@ pub fn kotlin_double_text(value: f64) -> String {
     let digits = mantissa.replace('.', "");
     let digits = digits.trim_end_matches('0');
     let mut out = if value.is_sign_negative() { "-" } else { "" }.to_owned();
-    // hazard 14: JDK uses plain notation for decimal exponents -3 through 6 and always a fractional digit.
+    // JDK uses plain notation for decimal exponents -3 through 6 and always a fractional digit.
     if !(-3..7).contains(&exponent) {
         out.push_str(&digits[..1]);
         out.push('.');
@@ -75,12 +75,12 @@ pub fn serialize_kotlin_double<S: Serializer>(
     value: &f64,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    // hazard 14: serde_json's f64 formatting changes wire bytes and maps non-finite values to null.
+    // serde_json's f64 formatting changes wire bytes and maps non-finite values to null.
     // RestJson refuses non-finite values instead; RawValue keeps the JDK number bytes unquoted.
     // Only serde_json's writer keeps them: `serde_json::to_value` re-parses the raw text into a number.
     if !value.is_finite() {
-        // hazard 11: Kotlin throws; KtorServer.kt:605-614 contains it as a 500 internal_error, and
-        // PlainbaseMcpServer.kt:341-356 (search tool, via jsonResult) as the `internal` tool result.
+        // The HTTP layer answers encoding failures with a 500 internal_error;
+        // the MCP search tool's JSON result handler answers with the `internal` tool result.
         return Err(S::Error::custom(format!(
             "Unexpected special floating-point value {}. By default, non-finite floating point values are prohibited because they do not conform JSON specification",
             kotlin_double_text(*value)
@@ -119,7 +119,7 @@ pub enum KotlinInstantTextError {
 
 fn instant_text(seconds: i64, nanoseconds: u32) -> String {
     // Gregorian dates repeat every 400 years, so time can format the calendar within its year range.
-    // hazard 14: Euclidean division keeps pre-epoch dates positive within a cycle, without truncation or overflow.
+    // Euclidean division keeps pre-epoch dates positive within a cycle, without truncation or overflow.
     const CYCLE_SECONDS: i64 = 146_097 * 86_400;
     let date = OffsetDateTime::from_unix_timestamp(seconds.rem_euclid(CYCLE_SECONDS))
         .expect("a Gregorian cycle from 1970 fits time");

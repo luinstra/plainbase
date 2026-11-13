@@ -37,8 +37,8 @@ impl IgnoreRules {
     }
 
     /// The configured legacy glob half, excluding the always-hidden dot-entry rule.
-    // hazard 11: Kotlin Path.of may throw InvalidPathException. FileWatcher.kt:190 closes and
-    // rethrows construction failures; its per-event catch at :393 logs and continues instead.
+    // The JVM watcher closes and propagates invalid-path failures during construction;
+    // during event handling it logs them and continues instead.
     // Preserve a typed path error so each caller can retain its own containment behavior.
     pub fn is_glob_ignored(&self, relative_path: &str) -> Result<bool, GlobPathError> {
         for matcher in &self.matchers {

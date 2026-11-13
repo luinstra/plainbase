@@ -15,7 +15,7 @@ impl WriteConflictReason {
 
     /// Frozen reason set, pinned by the golden suite's reason-enum assertion.
     pub fn all() -> &'static IndexSet<&'static str> {
-        // hazard 3: IndexSet preserves Kotlin setOf's insertion order and set equality.
+        // Preserve the JVM reason set's insertion order and set equality.
         static ALL: LazyLock<IndexSet<&str>> = LazyLock::new(|| {
             IndexSet::from([
                 WriteConflictReason::CONTENT_CHANGED,

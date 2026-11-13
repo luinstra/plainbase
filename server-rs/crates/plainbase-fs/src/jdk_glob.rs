@@ -72,8 +72,8 @@ impl CharacterClass {
 }
 
 impl JdkGlob {
-    // hazard 11: Kotlin throws PatternSyntaxException; ConfigDecoder.kt:665 catches it by type
-    // and reports an invalid configured glob. Keep it typed until that configuration boundary.
+    // The configuration decoder reports syntax errors as invalid configured globs.
+    // Keep the error typed until that configuration boundary.
     pub fn new(pattern: &str) -> Result<Self, GlobError> {
         // shortcut: Unicode character names need a lookup table; refuse the whole rule set until
         // named escapes have a supported implementation, including when Globs would quote them.
@@ -84,7 +84,7 @@ impl JdkGlob {
                 pattern[..index].encode_utf16().count(),
             ));
         }
-        // hazard 4: NFC on both operands preserves canonical equivalence without macOS CANON_EQ's
+        // NFC on both operands preserves canonical equivalence without macOS CANON_EQ's
         // segmentation quirks. The domain helper owns the pinned Unicode normalization data.
         let regex = translate(&Nfc::normalize(pattern))?;
         Ok(Self {
@@ -94,7 +94,7 @@ impl JdkGlob {
 
     /// Matches the whole `Path.of` spelling, including its redundant-slash normalization.
     pub fn matches(&self, path: &str) -> Result<bool, GlobPathError> {
-        // hazard 10: Path.of collapses repeated slashes and drops a trailing slash, but keeps
+        // The JVM path spelling collapses repeated slashes and drops a trailing slash, but keeps
         // dot and parent components. std::path::components would silently remove dot components.
         if path.contains('\0') {
             return Err(GlobPathError::Nul {
@@ -111,7 +111,7 @@ impl JdkGlob {
             normalized.pop();
         }
 
-        // hazard 7: Java Matcher.matches consumes the whole input, and only ** uses regex dot
+        // Match the JVM's whole-input semantics: only ** uses regex dot
         // (which excludes Java's five line terminators). * and ? use the non-slash class instead.
         // Forward epsilon transitions give O(pattern * path) work without backtracking or recursion.
         let mut active = vec![false; self.tokens.len() + 1];
@@ -177,8 +177,8 @@ fn append(output: &mut Vec<u16>, text: &str) {
 
 /// Translate the Unix dialect before compiling, so later glob errors precede regex errors as on the JDK.
 fn translate(pattern: &str) -> Result<Vec<u16>, GlobError> {
-    // hazard 1: sun.nio.fs.Globs scans UTF-16 units, even when validating supplementary range
-    // endpoints, and PatternSyntaxException exposes those indices. Matching itself uses code points.
+    // The JDK glob translator scans UTF-16 units, even when validating supplementary range
+    // endpoints, and syntax errors expose those indices. Matching itself uses code points.
     let input: Vec<u16> = pattern.encode_utf16().collect();
     let mut out = vec![u16::from(b'^')];
     let mut i = 0;
@@ -398,7 +398,7 @@ impl RegexCursor<'_> {
 }
 
 fn compile(regex: &[u16]) -> Result<Vec<Token>, GlobError> {
-    // hazard 9: preserve the JDK translator's class ranges, including a range ending in `[` that
+    // Preserve the JDK translator's class ranges, including a range ending in `[` that
     // opens a nested regex class, rather than accepting a shell glob dialect.
     let mut cursor = RegexCursor {
         input: regex,
