@@ -323,22 +323,13 @@ impl RegexCursor<'_> {
         }
     }
 
-    fn scalar(&mut self) -> char {
-        let unit = self.input[self.pos];
-        self.pos += 1;
-        if (0xd800..=0xdbff).contains(&unit)
-            && self
-                .input
-                .get(self.pos)
-                .is_some_and(|u| (0xdc00..=0xdfff).contains(u))
-        {
-            let low = self.input[self.pos];
-            self.pos += 1;
-            char::from_u32(0x10000 + ((u32::from(unit) - 0xd800) << 10) + u32::from(low) - 0xdc00)
-                .expect("paired surrogate")
-        } else {
-            char::from_u32(u32::from(unit)).expect("glob literals are Unicode scalar values")
-        }
+    fn scalar(&mut self) -> Result<char, GlobError> {
+        let scalar = char::decode_utf16(self.input[self.pos..].iter().copied())
+            .next()
+            .ok_or_else(|| self.error("Missing character"))?
+            .map_err(|_| self.error("Invalid Unicode scalar"))?;
+        self.pos += scalar.len_utf16();
+        Ok(scalar)
     }
 
     fn error(&self, description: &'static str) -> GlobError {
@@ -356,7 +347,7 @@ impl RegexCursor<'_> {
         // With backslash range ends refused, a class backslash is always one Globs added before
         // `\`, `[`, `&` or `^`, so it quotes that character literally.
         self.take("\\");
-        Ok(self.scalar() as u32)
+        Ok(self.scalar()? as u32)
     }
 
     fn class(&mut self) -> Result<CharacterClass, GlobError> {
@@ -420,12 +411,16 @@ fn compile(regex: &[u16]) -> Result<Vec<Token>, GlobError> {
             group = Some((tokens.len(), vec![tokens.len() + 1], Vec::new()));
             tokens.push(Token::Split(Vec::new()));
         } else if cursor.take(")|(?:") {
-            let (_, branches, jumps) = group.as_mut().expect("translated group");
+            let (_, branches, jumps) = group
+                .as_mut()
+                .ok_or_else(|| cursor.error("Unmatched group separator"))?;
             jumps.push(tokens.len());
             tokens.push(Token::Jump(0));
             branches.push(tokens.len());
         } else if cursor.take("))") {
-            let (start, branches, jumps) = group.take().expect("translated group");
+            let (start, branches, jumps) = group
+                .take()
+                .ok_or_else(|| cursor.error("Unmatched group end"))?;
             for jump in jumps {
                 tokens[jump] = Token::Jump(tokens.len());
             }
@@ -442,7 +437,7 @@ fn compile(regex: &[u16]) -> Result<Vec<Token>, GlobError> {
             tokens.push(Token::Class(cursor.class()?));
         } else {
             cursor.take("\\");
-            tokens.push(Token::Literal(cursor.scalar()));
+            tokens.push(Token::Literal(cursor.scalar()?));
         }
     }
     Ok(tokens)
@@ -451,6 +446,23 @@ fn compile(regex: &[u16]) -> Result<Vec<Token>, GlobError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_compiler_input_returns_typed_errors() {
+        for input in [vec![0xd800], vec![0xdc00], vec![]] {
+            let mut cursor = RegexCursor {
+                input: &input,
+                pos: 0,
+            };
+            assert!(matches!(cursor.scalar(), Err(GlobError::Syntax { .. })));
+        }
+        for regex in ["^)|(?:$", "^))$"] {
+            assert!(matches!(
+                compile(&regex.encode_utf16().collect::<Vec<_>>()),
+                Err(GlobError::Syntax { .. })
+            ));
+        }
+    }
 
     const ORACLE: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

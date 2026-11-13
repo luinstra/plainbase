@@ -9,8 +9,11 @@ use std::path::Path;
 /// fallbacks can be tested deterministically. This is an adapter seam, not a domain port;
 /// it is public because the adapter's public constructor accepts it.
 pub trait FileAtomics: Send + Sync {
+    /// Creates a hard link without replacing an existing destination.
     fn create_link(&self, link: &Path, existing: &Path) -> io::Result<()>;
+    /// Renames the source over the target, returning cross-device failures without copying.
     fn atomic_move(&self, source: &Path, target: &Path) -> io::Result<()>;
+    /// Copies the source over the target, following source symlinks and replacing target symlinks.
     fn copy_replace(&self, source: &Path, target: &Path) -> io::Result<()>;
 
     /// A rename survives process death but can still publish zero bytes after host death.
@@ -20,6 +23,13 @@ pub trait FileAtomics: Send + Sync {
     fn fsync(&self, path: &Path) -> io::Result<()>;
 }
 
+impl std::fmt::Debug for dyn FileAtomics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileAtomics").finish_non_exhaustive()
+    }
+}
+
+/// Filesystem primitives backed by the host's Unix file operations.
 #[derive(Debug, Clone, Copy)]
 pub struct RealFileAtomics;
 
@@ -90,14 +100,18 @@ impl FileAtomics for RealFileAtomics {
         Ok(())
     }
 
-    // hazard 11: Kotlin throws; ManagedRootsFile.kt:137 lets a temp-file failure abort the write
-    // and :152 contains a parent-directory failure as a warning.
     fn fsync(&self, path: &Path) -> io::Result<()> {
-        // A directory must be read-only (write gives EISDIR); a file must be writable to force.
-        let file = if path.is_dir() {
-            File::open(path)?
-        } else {
-            OpenOptions::new().write(true).open(path)?
+        // Files must be writable; directories reject a writable open with EISDIR.
+        let file = match OpenOptions::new().write(true).open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::IsADirectory => {
+                let directory = File::open(path)?;
+                if !directory.metadata()?.is_dir() {
+                    return Err(error);
+                }
+                directory
+            }
+            Err(error) => return Err(error),
         };
         // Plain fsync(2), as Kotlin's FileChannel.force: on Apple platforms File::sync_all is
         // fcntl(F_FULLFSYNC) with no fallback, which some filesystems refuse.
@@ -146,17 +160,16 @@ mod tests {
     }
 
     #[test]
-    fn a_symlinks_real_path_escapes_the_content_root_under_native_image() {
+    fn copy_replace_follows_a_source_symlink_outside_the_content_root() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
+        let source = outside.path().join("source");
+        fs::write(&source, b"outside").unwrap();
         let escape = root.path().join("escape");
-        symlink(outside.path(), &escape).unwrap();
-        assert!(
-            !escape
-                .canonicalize()
-                .unwrap()
-                .starts_with(root.path().canonicalize().unwrap())
-        );
+        symlink(&source, &escape).unwrap();
+        let target = root.path().join("target");
+        RealFileAtomics.copy_replace(&escape, &target).unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"outside");
     }
 
     #[test]
@@ -193,14 +206,17 @@ mod tests {
         make_source(&source);
         fs::write(&target, b"old").unwrap();
         fs::set_permissions(&source, fs::Permissions::from_mode(0o000)).unwrap();
-        let readable = File::open(&source).is_ok();
+        if File::open(&source).is_ok() {
+            fs::set_permissions(&source, fs::Permissions::from_mode(0o700)).unwrap();
+            eprintln!(
+                "Skipping unreadable-source assertions: this user can read mode 000 sources (root bypasses permissions)"
+            );
+            return;
+        }
         let result = RealFileAtomics.copy_replace(&source, &target);
         fs::set_permissions(&source, fs::Permissions::from_mode(0o700)).unwrap();
-        // root bypasses the mode, so there is nothing unreadable to refuse
-        if !readable {
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-            assert_eq!(fs::read(&target).unwrap(), b"old");
-        }
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&target).unwrap(), b"old");
     }
 
     #[test]

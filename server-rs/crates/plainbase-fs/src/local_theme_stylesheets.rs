@@ -12,13 +12,13 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Instant;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ThemeRead {
+pub(crate) enum ThemeRead {
     Bytes { bytes: Vec<u8> },
     Failure { reason: ThemeReadFailure },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThemeReadFailure {
+pub(crate) enum ThemeReadFailure {
     Missing,
     Empty,
     Oversize,
@@ -28,7 +28,7 @@ pub enum ThemeReadFailure {
 }
 
 impl ThemeReadFailure {
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Missing => "MISSING",
             Self::Empty => "EMPTY",
@@ -40,14 +40,30 @@ impl ThemeReadFailure {
     }
 }
 
-/// A channel read distinguishes Kotlin's zero progress from EOF (`None`).
+/// A stylesheet channel that distinguishes zero progress from end of input.
 pub trait ThemeChannel: Send {
+    /// Reads at most `buffer.len()` bytes, returning `Some(0)` for no progress or `None` at EOF.
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<Option<usize>>;
+    /// Consumes the channel and reports any failure to close it.
     fn close(self: Box<Self>) -> io::Result<()>;
 }
 
+impl std::fmt::Debug for dyn ThemeChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ThemeChannel").finish_non_exhaustive()
+    }
+}
+
+/// Opens stylesheet channels, allowing filesystem failures to be injected by callers.
 pub trait ThemeChannelOpener: Send + Sync {
+    /// Opens the selected path for reading, returning filesystem failures to the caller.
     fn open(&self, path: &Path) -> io::Result<Box<dyn ThemeChannel>>;
+}
+
+impl std::fmt::Debug for dyn ThemeChannelOpener {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ThemeChannelOpener").finish_non_exhaustive()
+    }
 }
 
 impl<F> ThemeChannelOpener for F
@@ -59,6 +75,7 @@ where
     }
 }
 
+/// Opens stylesheet files without following a symlink at the leaf path.
 #[derive(Debug, Clone, Copy)]
 pub struct NoFollowThemeChannelOpener;
 
@@ -100,6 +117,13 @@ pub struct LocalThemeStylesheets {
     suppressed: AtomicI64,
 }
 
+impl std::fmt::Debug for LocalThemeStylesheets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalThemeStylesheets")
+            .finish_non_exhaustive()
+    }
+}
+
 impl LocalThemeStylesheets {
     pub fn new(data_dir: PathBuf, selection: ThemeSelection, builtins: ThemeBuiltins) -> Self {
         let start = Instant::now();
@@ -131,9 +155,14 @@ impl LocalThemeStylesheets {
         }
     }
 
-    fn scheme_definition(&self, bytes: &[u8], mode: ThemeMode, subject: &str) -> Vec<u8> {
-        // hazard 9: read already validated strict UTF-8; conversion uses the domain acceptance set.
-        match TintedSchemes::convert(std::str::from_utf8(bytes).expect("validated UTF-8"), mode) {
+    fn scheme_definition(
+        &self,
+        bytes: &[u8],
+        mode: ThemeMode,
+        subject: &str,
+    ) -> Result<Vec<u8>, ThemeReadFailure> {
+        let text = std::str::from_utf8(bytes).map_err(|_| ThemeReadFailure::InvalidUtf8)?;
+        Ok(match TintedSchemes::convert(text, mode) {
             TintedConversion::Definition { css } => css.into_bytes(),
             TintedConversion::Rejected { failure } => {
                 let location = failure
@@ -147,7 +176,7 @@ impl LocalThemeStylesheets {
                 );
                 self.builtins.definition(mode).to_vec()
             }
-        }
+        })
     }
 
     fn try_warn(&self) -> bool {
@@ -183,7 +212,7 @@ impl LocalThemeStylesheets {
         }
     }
 
-    pub fn read_selected(&self, leaf: &ThemeLeaf) -> ThemeRead {
+    pub(crate) fn read_selected(&self, leaf: &ThemeLeaf) -> ThemeRead {
         if leaf.value().starts_with(&format!("{THEMES_DIRECTORY}/")) {
             // hazard 10: only the trusted DATA_DIR may be a symlink; themes itself must be a directory.
             match fs::symlink_metadata(self.data_dir.join(THEMES_DIRECTORY)) {
@@ -198,7 +227,7 @@ impl LocalThemeStylesheets {
         self.read(&self.data_dir.join(leaf.value()))
     }
 
-    pub fn read(&self, leaf_path: &Path) -> ThemeRead {
+    pub(crate) fn read(&self, leaf_path: &Path) -> ThemeRead {
         // hazard 10: lstat rejects symlinks (including dangling ones), without resolving the trusted base.
         let attributes = match fs::symlink_metadata(leaf_path) {
             Ok(attributes) => attributes,
@@ -219,13 +248,18 @@ impl LocalThemeStylesheets {
         };
         let mut bytes = vec![0; 262_145];
         let mut count = 0;
-        // hazard 11: LocalThemeStylesheets.kt:138-146 contains read/close IO as UNREADABLE;
-        // close exactly once before inspecting bytes, including when read fails.
+        // Close exactly once before inspecting bytes, including when reading fails.
         let read_result = (|| -> io::Result<()> {
             while count < bytes.len() {
                 match channel.read(&mut bytes[count..])? {
                     None => break,
-                    Some(read) => count += read,
+                    Some(read) if read <= bytes.len() - count => count += read,
+                    Some(_) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "theme channel read exceeds buffer",
+                        ));
+                    }
                 }
             }
             Ok(())
@@ -275,15 +309,19 @@ impl ThemeStylesheets for LocalThemeStylesheets {
             mode.name().to_ascii_lowercase(),
             leaf.value()
         );
-        match self.read_selected(leaf) {
+        let result = match self.read_selected(leaf) {
             ThemeRead::Bytes { bytes } => {
                 if leaf.format() == ThemeFormat::Css {
-                    bytes
+                    Ok(bytes)
                 } else {
                     self.scheme_definition(&bytes, mode, &subject)
                 }
             }
-            ThemeRead::Failure { reason } => {
+            ThemeRead::Failure { reason } => Err(reason),
+        };
+        match result {
+            Ok(bytes) => bytes,
+            Err(reason) => {
                 self.warn(&subject, reason.name(), "the bundled definition");
                 self.builtins.definition(mode).to_vec()
             }
@@ -321,6 +359,57 @@ mod tests {
         "Theme stylesheet theme.light paper.css MISSING; serving the bundled definition";
     const DARK_WARNING: &str =
         "Theme stylesheet theme.dark night.css INVALID_UTF8; serving the bundled definition";
+
+    #[test]
+    fn scheme_conversion_returns_invalid_utf8_to_the_caller() {
+        let data = data_dir();
+        assert_eq!(
+            selected(data.path()).scheme_definition(&[0xff], ThemeMode::Light, "theme.light"),
+            Err(ThemeReadFailure::InvalidUtf8)
+        );
+    }
+
+    #[test]
+    fn an_invalid_channel_count_closes_and_returns_unreadable() {
+        struct InvalidCountChannel {
+            closes: Arc<AtomicI64>,
+            first_read: bool,
+        }
+
+        impl ThemeChannel for InvalidCountChannel {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<Option<usize>> {
+                if self.first_read {
+                    self.first_read = false;
+                    buffer[0] = b'x';
+                    Ok(Some(1))
+                } else {
+                    Ok(Some(usize::MAX))
+                }
+            }
+
+            fn close(self: Box<Self>) -> io::Result<()> {
+                self.closes.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let data = data_dir();
+        let path = data.path().join("paper.css");
+        fs::write(&path, CSS).unwrap();
+        let closes = Arc::new(AtomicI64::new(0));
+        let observed = closes.clone();
+        let adapter = with_opener(
+            data.path(),
+            move |_: &Path| -> io::Result<Box<dyn ThemeChannel>> {
+                Ok(Box::new(InvalidCountChannel {
+                    closes: observed.clone(),
+                    first_read: true,
+                }))
+            },
+        );
+        assert_eq!(adapter.read(&path), failure(ThemeReadFailure::Unreadable));
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
+    }
 
     fn data_dir() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
