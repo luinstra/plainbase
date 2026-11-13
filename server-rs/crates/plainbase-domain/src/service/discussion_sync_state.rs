@@ -48,6 +48,14 @@ pub struct DiscussionSyncState {
     schedule: RwLock<Option<Schedule>>,
 }
 
+impl std::fmt::Debug for DiscussionSyncState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiscussionSyncState")
+            .field("scope_roots", &self.scope_roots)
+            .finish_non_exhaustive()
+    }
+}
+
 impl DiscussionSyncState {
     /// Every root starts synced at generation 0.
     pub fn new(scope_roots: impl IntoIterator<Item = RootName>) -> Self {
@@ -93,9 +101,12 @@ impl DiscussionSyncState {
         Ok(Self::lock(self.state(root)?).clone())
     }
 
-    // hazard 11: Kotlin throws for a root outside the scope; containment as on `current`.
+    /// Refuses roots outside the scope, just like `current`.
     pub fn is_unsynced(&self, root: &RootName) -> Result<bool, DiscussionSyncStateError> {
-        Ok(matches!(self.current(root)?, RootSync::Unsynced { .. }))
+        Ok(matches!(
+            &*Self::lock(self.state(root)?),
+            RootSync::Unsynced { .. }
+        ))
     }
 
     /// Marks `root` unsynced with the next generation and `cause`, logs the first step away from synced, then runs

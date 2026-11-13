@@ -40,6 +40,7 @@ pub struct Stored<T> {
 }
 
 /// Folds the raw entries of one discussion into what its files say.
+#[derive(Debug)]
 pub struct DiscussionAssembly;
 
 impl DiscussionAssembly {
@@ -93,9 +94,8 @@ impl DiscussionAssembly {
         let mut accumulator = Accumulator::new(id.clone(), retain, on_comment);
         // Kotlin's `sortedBy` orders a new list and leaves the caller's in place, so this sorts references.
         let mut sorted: Vec<&mut RawEntry> = raw_entries.iter_mut().collect();
-        // hazard 2: Kotlin `sortedBy` on a `String` key is a stable sort in UTF-16 order; `sort_by` is stable and
-        // `kt::cmp_utf16` is that order.
-        sorted.sort_by(|a, b| kt::cmp_utf16(&a.name.file_name(), &b.name.file_name()));
+        // Entry names are ASCII (the fixed marker name or a rendered UUID), so string order is also UTF-16 order.
+        sorted.sort_by_cached_key(|entry| entry.name.file_name());
         for entry in sorted {
             accumulator.accept(entry);
         }
@@ -115,6 +115,14 @@ pub struct Accumulator<'a> {
     first_mismatch: Option<String>,
     marker: Option<Stored<DiscussionRecord>>,
     marker_present: bool,
+}
+
+impl std::fmt::Debug for Accumulator<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Accumulator")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> Accumulator<'a> {

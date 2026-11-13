@@ -1,5 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/service/TreeBuilder.kt`.
 
+#[cfg(test)]
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -100,15 +101,17 @@ impl TreeBuilder {
         // decides ties in the stable sort, and each `Vec` keeps it.
         let lookups = Lookups {
             root,
-            pages_by_parent: group_by(section.pages.iter().map(|it| &**it), |it| it.path.parent()),
+            pages_by_parent: group_by(section.pages.iter().map(|it| &**it), |it| {
+                parent_segments(&it.path)
+            }),
             diagrams_by_parent: group_by(
                 section
                     .assets
                     .iter()
                     .filter(|it| DiagramAsset::is_browser_addressable(it)),
-                |it| it.parent(),
+                |it| parent_segments(it),
             ),
-            folders_by_parent: group_by(&section.folders, |it| it.path.parent()),
+            folders_by_parent: group_by(&section.folders, |it| parent_segments(&it.path)),
             folder_urls: CanonicalUrlBuilder::folder_url_paths(&section.folders),
             folder_labels,
         };
@@ -129,19 +132,19 @@ impl TreeBuilder {
 /// The per-build lookups Kotlin passes to `childrenOf` as arguments.
 struct Lookups<'a> {
     root: &'a RootName,
-    pages_by_parent: HashMap<Option<TreePath>, Vec<&'a IndexedPage>>,
-    diagrams_by_parent: HashMap<Option<TreePath>, Vec<&'a TreePath>>,
-    folders_by_parent: HashMap<Option<TreePath>, Vec<&'a ContentFolder>>,
+    pages_by_parent: HashMap<&'a [String], Vec<&'a IndexedPage>>,
+    diagrams_by_parent: HashMap<&'a [String], Vec<&'a TreePath>>,
+    folders_by_parent: HashMap<&'a [String], Vec<&'a ContentFolder>>,
     folder_urls: IndexMap<TreePath, Option<TreePath>>,
     folder_labels: &'a IndexMap<String, String>,
 }
 
 impl Lookups<'_> {
     fn children_of(&self, dir: Option<&TreePath>) -> Vec<TreeNode> {
-        let dir = dir.cloned();
+        let dir = dir.map_or(&[][..], TreePath::segments);
         let folders = self
             .folders_by_parent
-            .get(&dir)
+            .get(dir)
             .into_iter()
             .flatten()
             .filter_map(|folder| {
@@ -181,7 +184,7 @@ impl Lookups<'_> {
             });
         let pages = self
             .pages_by_parent
-            .get(&dir)
+            .get(dir)
             .into_iter()
             .flatten()
             .map(|page| Sortable {
@@ -204,7 +207,7 @@ impl Lookups<'_> {
             });
         let diagrams = self
             .diagrams_by_parent
-            .get(&dir)
+            .get(dir)
             .into_iter()
             .flatten()
             .map(|path| Sortable {
@@ -218,11 +221,19 @@ impl Lookups<'_> {
                 }),
             });
         let mut sortables: Vec<Sortable> = folders.chain(pages).chain(diagrams).collect();
-        // hazard 2: Kotlin's `sortedWith` is a stable sort (TimSort), and `sort_by` is stable too, so equal
-        // keys keep the folders, pages, diagrams concatenation order and each group's input order.
-        sortables.sort_by(ordering);
+        // Stable ties retain input order. UTF-8 string order is code-point order, and an absent order ties with MAX.
+        // `kt::lowercase` is the JDK's root-locale lowercasing; `str::to_lowercase` differs on the final sigma and
+        // on code points the JDK's Unicode tables leave unassigned.
+        sortables
+            .sort_by_cached_key(|it| (it.order.unwrap_or(i32::MAX), kt::lowercase(&it.sort_title)));
         sortables.into_iter().map(|it| it.node).collect()
     }
+}
+
+fn parent_segments(path: &TreePath) -> &[String] {
+    path.segments()
+        .split_last()
+        .map_or(&[], |(_, parent)| parent)
 }
 
 /// Kotlin `groupBy`: each key's values in input order.
@@ -289,27 +300,11 @@ fn validated_updated(raw: Option<&str>) -> Option<String> {
 }
 
 /// A node with its sort keys. Kotlin `TreeBuilder.Sortable`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug)]
 struct Sortable {
     order: Option<i32>,
     sort_title: String,
     node: TreeNode,
-}
-
-/// Kotlin `ORDERING`: the `order` key, then the lowercased sort title by code point.
-fn ordering(a: &Sortable, b: &Sortable) -> Ordering {
-    // hazard 14: Kotlin compares `it.order ?: Int.MAX_VALUE` with `Int.compareTo`, so an absent order sorts
-    // last and ties with an explicit `order: 2147483647`. Comparing the `Option` itself would put `None` first.
-    // Nothing is subtracted, so nothing overflows.
-    let order = |it: &Sortable| it.order.unwrap_or(i32::MAX);
-    order(a).cmp(&order(b)).then_with(|| {
-        // hazard 2: the title tie-break is `compareCodePoints`, not `String.compareTo` (`kt::cmp_utf16`) and
-        // not `RawByteOrder`.
-        // hazard 4: Kotlin's `lowercase()` is the JDK's `toLowerCase(Locale.ROOT)`, which `kt::lowercase`
-        // reproduces, final sigma included; `str::to_lowercase` follows the toolchain's Unicode version and
-        // Unicode's Final_Sigma rule instead.
-        compare_code_points(&kt::lowercase(&a.sort_title), &kt::lowercase(&b.sort_title))
-    })
 }
 
 /// Code-point comparison, not UTF-16 unit comparison: a `String.compareTo` would sort every supplementary
@@ -322,6 +317,7 @@ fn ordering(a: &Sortable, b: &Sortable) -> Ordering {
 // comparing the remaining UTF-16 lengths sorts a proper prefix first and equal strings as equal, which is
 // also what `Iterator::cmp` does. The one input where `codePointAt` differs, a lone surrogate, cannot occur
 // in a `str`.
+#[cfg(test)]
 fn compare_code_points(a: &str, b: &str) -> Ordering {
     a.chars().cmp(b.chars())
 }
