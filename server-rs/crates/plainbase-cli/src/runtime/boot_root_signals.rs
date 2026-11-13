@@ -18,6 +18,12 @@ pub struct BootRootSignals {
     drained: Condvar,
 }
 
+impl fmt::Debug for BootRootSignals {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BootRootSignals").finish_non_exhaustive()
+    }
+}
+
 struct State {
     pending: VecDeque<BreakEvent>,
     deliver: Option<Delivery>,
@@ -31,11 +37,12 @@ struct BreakEvent {
 }
 
 /// A callback keeps its concrete error as the source; a failed startup wraps that same instance.
-// hazard 13: Kotlin retains the Throwable by identity; Arc clones share it across all terminal errors.
+// Arc clones retain the callback error's identity across terminal errors.
 #[derive(Debug)]
 pub enum BootRootSignalsError {
     Delivery(Arc<dyn Error + Send + Sync>),
     Failed(Arc<dyn Error + Send + Sync>),
+    AlreadyArmed,
 }
 
 impl fmt::Display for BootRootSignalsError {
@@ -43,6 +50,7 @@ impl fmt::Display for BootRootSignalsError {
         match self {
             Self::Delivery(failure) => fmt::Display::fmt(failure, f),
             Self::Failed(_) => f.write_str("boot root signals failed"),
+            Self::AlreadyArmed => f.write_str("boot root signals already armed"),
         }
     }
 }
@@ -51,6 +59,7 @@ impl Error for BootRootSignalsError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Delivery(failure) | Self::Failed(failure) => Some(failure.as_ref()),
+            Self::AlreadyArmed => None,
         }
     }
 }
@@ -74,27 +83,23 @@ impl BootRootSignals {
         }
     }
 
-    // hazard 11: Kotlin throws; Application.kt:527 contains startup failures as construction failures. At run
-    // time neither RootBootPreparation.kt:158 nor the probe at LocalContentStore.kt:1114 contains a rebind
-    // failure, so it escapes LocalContentStore.available (LocalContentStore.kt:233) to the caller that probed.
     pub fn broke(&self, root: RootName, cause: BreakCause) -> Result<(), BootRootSignalsError> {
         let mut state = self.wait_for_drain(self.lock());
         if let Some(failure) = &state.startup_failure {
             return Err(BootRootSignalsError::Failed(Arc::clone(failure)));
         }
-        if state.deliver.is_none() || state.drain_owner.is_some() {
-            state.pending.push_back(BreakEvent { root, cause });
-            return Ok(());
-        }
-        let deliver = Arc::clone(state.deliver.as_ref().expect("deliver was checked"));
+        let deliver = match (&state.deliver, state.drain_owner) {
+            (Some(deliver), None) => Arc::clone(deliver),
+            _ => {
+                state.pending.push_back(BreakEvent { root, cause });
+                return Ok(());
+            }
+        };
         drop(state);
         deliver(&root, cause).map_err(BootRootSignalsError::Delivery)
     }
 
-    // hazard 11: Kotlin throws; Application.kt:527 retains the failure and closes startup resources.
-    // bootGateFor (Application.kt:889) and NativeSpike.kt:526 close resources in finally and let it propagate.
-    // A callback panic is resumed, not returned, so a caller porting a Kotlin catch(Throwable) needs catch_unwind.
-    // Keep the callback's concrete error, rather than converting it to a service Internal failure here.
+    // Keep the callback's concrete error as the source and resume callback panics after cleanup.
     pub fn arm<F, E>(&self, deliver: F) -> Result<(), BootRootSignalsError>
     where
         F: Fn(&RootName, BreakCause) -> Result<(), E> + Send + Sync + 'static,
@@ -108,7 +113,9 @@ impl BootRootSignals {
             if let Some(failure) = &state.startup_failure {
                 return Err(BootRootSignalsError::Failed(Arc::clone(failure)));
             }
-            assert!(state.deliver.is_none(), "boot root signals already armed");
+            if state.deliver.is_some() {
+                return Err(BootRootSignalsError::AlreadyArmed);
+            }
             state.deliver = Some(Arc::clone(&deliver));
             state.drain_owner = Some(thread::current().id());
         }
@@ -315,14 +322,10 @@ mod tests {
     fn second_arm_is_refused_after_a_successful_arm() {
         let signals = BootRootSignals::new();
         signals.arm(|_, _| Ok::<(), io::Error>(())).unwrap();
-        let actual = panic::catch_unwind(AssertUnwindSafe(|| {
-            signals.arm(|_, _| Ok::<(), io::Error>(()))
-        }))
-        .unwrap_err();
-        assert_eq!(
-            actual.downcast_ref::<&str>().copied(),
-            Some("boot root signals already armed")
-        );
+        let actual = signals.arm(|_, _| Ok::<(), io::Error>(())).unwrap_err();
+        assert!(matches!(actual, BootRootSignalsError::AlreadyArmed));
+        assert_eq!(actual.to_string(), "boot root signals already armed");
+        assert!(actual.source().is_none());
         signals
             .broke(RootName::PRIMARY, BreakCause::Overflow)
             .unwrap();

@@ -25,23 +25,19 @@ pub struct RootsConfig {
 }
 
 impl RootsConfig {
-    /// Takes a defensive snapshot and validates construction-time invariants.
-    /// Kotlin defaults: primary_declared = (origin == Explicit), managed = empty.
-    // hazard 11: Kotlin throws; ConfigLoader.kt:437 contains it as a "<command>: <message>" line, and
-    // ConfigLoader.kt:153 as INVALID_CONFIG during eligibility.
+    /// Owns the root list and validates construction-time invariants.
     pub fn of(
-        list: &[Root],
+        list: Vec<Root>,
         origin: RootsOrigin,
         primary_declared: bool,
         managed: IndexSet<RootName>,
     ) -> Result<Self, RootsConfigError> {
-        let snapshot = list.to_vec();
-        if !snapshot.iter().any(|root| root.name == RootName::PRIMARY) {
+        if !list.iter().any(|root| root.name == RootName::PRIMARY) {
             return Err(RootsConfigError::MissingPrimary);
         }
-        // hazard 3: groupBy reports duplicate names in first-appearance order, not second-occurrence order.
+        // Report duplicate names in first-appearance order, not second-occurrence order.
         let mut counts = IndexMap::<&RootName, usize>::new();
-        for root in &snapshot {
+        for root in &list {
             *counts.entry(&root.name).or_default() += 1;
         }
         let duplicates: Vec<_> = counts
@@ -54,7 +50,7 @@ impl RootsConfig {
                 names: duplicates.join(", "),
             });
         }
-        let reserved: Vec<_> = snapshot
+        let reserved: Vec<_> = list
             .iter()
             .filter(|root| ReservedSegments::is_reserved(&root.name))
             .map(|root| root.name.value())
@@ -65,7 +61,7 @@ impl RootsConfig {
             });
         }
         Ok(Self {
-            list: snapshot,
+            list,
             origin,
             primary_declared,
             managed,
@@ -83,11 +79,10 @@ impl RootsConfig {
             .expect("validated roots contain docs")
     }
 
-    pub fn extras(&self) -> Vec<&Root> {
+    pub fn extras(&self) -> impl Iterator<Item = &Root> {
         self.list
             .iter()
             .filter(|root| root.name != RootName::PRIMARY)
-            .collect()
     }
 
     /// Synthesizes the legacy primary root from normalized content/storage values.
@@ -103,7 +98,7 @@ impl RootsConfig {
             },
         };
         Self::of(
-            &[Root::new(
+            vec![Root::new(
                 RootName::PRIMARY,
                 backend,
                 true,
@@ -146,10 +141,31 @@ mod tests {
     }
 
     #[test]
+    fn of_reuses_the_owned_list_and_extras_preserve_order_around_primary() {
+        let declared = vec![root("zeta"), root("docs"), root("alpha")];
+        let allocation = declared.as_ptr();
+        let roots =
+            RootsConfig::of(declared, RootsOrigin::Explicit, true, IndexSet::new()).unwrap();
+        assert_eq!(roots.list().as_ptr(), allocation);
+        assert_eq!(
+            roots
+                .extras()
+                .map(|root| root.name.value())
+                .collect::<Vec<_>>(),
+            ["zeta", "alpha"]
+        );
+    }
+
+    #[test]
     fn of_snapshots_the_callers_list_mutating_it_afterwards_cannot_desync_list_primary_or_extras() {
         let mut declared = vec![root("zeta"), root("docs")];
-        let roots =
-            RootsConfig::of(&declared, RootsOrigin::Explicit, true, IndexSet::new()).unwrap();
+        let roots = RootsConfig::of(
+            declared.clone(),
+            RootsOrigin::Explicit,
+            true,
+            IndexSet::new(),
+        )
+        .unwrap();
         declared.push(root("alpha"));
         declared.remove(0);
         assert_eq!(
@@ -162,11 +178,7 @@ mod tests {
         );
         assert_eq!(roots.primary().name, RootName::PRIMARY);
         assert_eq!(
-            roots
-                .extras()
-                .iter()
-                .map(|r| r.name.value())
-                .collect::<Vec<_>>(),
+            roots.extras().map(|r| r.name.value()).collect::<Vec<_>>(),
             ["zeta"]
         );
     }
@@ -175,7 +187,7 @@ mod tests {
     fn a_directly_constructed_roots_config_with_no_main_is_refused_at_construction_not_at_first_access()
      {
         let failure = RootsConfig::of(
-            &[root("zeta")],
+            vec![root("zeta")],
             RootsOrigin::Explicit,
             true,
             IndexSet::new(),
@@ -189,7 +201,7 @@ mod tests {
      {
         // docs is present and unique, so only the reserved-name check can refuse this fixture.
         let failure = RootsConfig::of(
-            &[root("docs"), root("assets")],
+            vec![root("docs"), root("assets")],
             RootsOrigin::Explicit,
             true,
             IndexSet::new(),
@@ -208,7 +220,7 @@ mod tests {
                 .filter(|name| !name.is_empty())
                 .map(root)
                 .collect();
-            let actual = match RootsConfig::of(&roots, RootsOrigin::Explicit, true, IndexSet::new())
+            let actual = match RootsConfig::of(roots, RootsOrigin::Explicit, true, IndexSet::new())
             {
                 Ok(_) => "OK".to_owned(),
                 Err(error) => error.to_string(),
@@ -244,7 +256,7 @@ mod tests {
                 "SYNTHESIZED:{}:{}:{}:{}:{}:{}:{}:{}",
                 roots.primary_declared,
                 roots.list().len(),
-                roots.extras().len(),
+                roots.extras().count(),
                 roots.managed.len(),
                 primary.editable,
                 primary.history,
@@ -262,7 +274,7 @@ mod tests {
             RootName::require("alpha").unwrap(),
         ]);
         let roots = RootsConfig::of(
-            &[root("docs")],
+            vec![root("docs")],
             RootsOrigin::Explicit,
             false,
             managed.clone(),
@@ -278,7 +290,7 @@ mod tests {
             ["zeta", "alpha"]
         );
         let reversed = RootsConfig::of(
-            &[root("docs")],
+            vec![root("docs")],
             RootsOrigin::Explicit,
             false,
             managed.into_iter().rev().collect(),

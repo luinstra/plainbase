@@ -65,7 +65,7 @@ pub enum AuthModeError {
 }
 
 /// Restart-only authentication configuration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AuthConfig {
     pub mode: AuthMode,
     pub trusted_proxy_cidrs: Vec<String>,
@@ -77,6 +77,25 @@ pub struct AuthConfig {
     pub proxy_identity_header: String,
     pub mcp_allowed_hosts: Vec<String>,
     pub mcp_allowed_origins: Vec<String>,
+}
+
+impl fmt::Debug for AuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthConfig")
+            .field("mode", &self.mode)
+            .field("trusted_proxy_cidrs", &self.trusted_proxy_cidrs)
+            .field("insecure_http", &self.insecure_http)
+            .field("agent_direct_commit_globs", &self.agent_direct_commit_globs)
+            .field(
+                "agent_direct_commit_globs_by_root",
+                &self.agent_direct_commit_globs_by_root,
+            )
+            .field("proxy_secret", &"[REDACTED]")
+            .field("proxy_identity_header", &self.proxy_identity_header)
+            .field("mcp_allowed_hosts", &self.mcp_allowed_hosts)
+            .field("mcp_allowed_origins", &self.mcp_allowed_origins)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for AuthConfig {

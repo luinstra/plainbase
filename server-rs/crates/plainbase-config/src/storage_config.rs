@@ -58,7 +58,7 @@ pub enum StorageBackendError {
 }
 
 /// Restart-only backend configuration. Secrets are supplied only by environment variables.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct StorageConfig {
     pub backend: StorageBackend,
     pub endpoint: Option<String>,
@@ -70,6 +70,23 @@ pub struct StorageConfig {
     pub access_key_id: Option<String>,
     pub secret_access_key: Option<String>,
     pub ignored_object_keys: Vec<String>,
+}
+
+impl fmt::Debug for StorageConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StorageConfig")
+            .field("backend", &self.backend)
+            .field("endpoint", &self.endpoint)
+            .field("bucket", &self.bucket)
+            .field("region", &self.region)
+            .field("prefix", &self.prefix)
+            .field("path_style", &self.path_style)
+            .field("poll_seconds", &self.poll_seconds)
+            .field("access_key_id", &"[REDACTED]")
+            .field("secret_access_key", &"[REDACTED]")
+            .field("ignored_object_keys", &self.ignored_object_keys)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for StorageConfig {

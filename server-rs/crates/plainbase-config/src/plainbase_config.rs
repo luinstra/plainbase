@@ -112,6 +112,23 @@ mod tests {
     use crate::{RootsOrigin, StorageBackend};
 
     #[test]
+    fn debug_redacts_storage_and_auth_secrets() {
+        let mut config = PlainbaseConfig::new(
+            "/content".into(),
+            "/data".into(),
+            "127.0.0.1".to_owned(),
+            8080,
+        );
+        config.storage.access_key_id = Some("sentinel-access-key".to_owned());
+        config.storage.secret_access_key = Some("sentinel-secret-key".to_owned());
+        config.auth.proxy_secret = Some("sentinel-proxy-secret".to_owned());
+        for debug in [format!("{config:?}"), format!("{config:#?}")] {
+            assert!(!debug.contains("sentinel-"), "secret leaked through Debug");
+            assert_eq!(debug.matches("[REDACTED]").count(), 3);
+        }
+    }
+
+    #[test]
     fn default_roots_are_constructed_once_copy_content_dir_retains_them_without_validation() {
         let original_content = PathBuf::from("/missing/original-content");
         let replacement_content = PathBuf::from("/missing/replacement-content");

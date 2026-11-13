@@ -854,7 +854,7 @@ mod tests {
             .collect();
         if !roots.is_empty() {
             config.roots = Arc::new(
-                RootsConfig::of(&roots, RootsOrigin::Explicit, true, IndexSet::new()).unwrap(),
+                RootsConfig::of(roots, RootsOrigin::Explicit, true, IndexSet::new()).unwrap(),
             );
         }
         config
@@ -989,7 +989,7 @@ mod tests {
             config.content_dir_source = source(name);
             config.roots = Arc::new(
                 RootsConfig::of(
-                    &[root("docs", true)],
+                    vec![root("docs", true)],
                     RootsOrigin::Explicit,
                     declared == "true",
                     IndexSet::new(),
