@@ -75,3 +75,38 @@ One row per assigned Kotlin test. File names identify the JVM or native source s
 | SchemaDowngradeGuardNativeTest.kt | createReadOnlyDriver over a NEWER-schema file serves it file-backed in-image | deferred | round 2: DatabaseFactory.createReadOnlyDriver and open-path policy are unported. |
 | SchemaDowngradeGuardNativeTest.kt | createReadOnlyDriver over a current-schema file serves a trivial SELECT in-image | deferred | round 2: DatabaseFactory.createReadOnlyDriver and open-path policy are unported. |
 
+
+## Proposal repository
+
+The repository tests below keep the Kotlin input rows and assertions. They use an AppDb over a disposable copy of
+schema/18.db instead of DatabaseFactory's private in-memory database, because DatabaseFactory is not ported. The
+concurrent test shares one repository and one file database, with a barrier to exercise two concurrent connections.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | a fresh insert lands the current primary root='docs' (the domain row stays root-blind until C4) | `sql_delight_proposal_repository::tests::a_fresh_insert_lands_the_current_primary_root_docs_the_domain_row_stays_root_blind_until_c4` | Ported, same primary-root count assertion. |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | a stored proposal round-trips every column (proposed_content byte-identical) | `sql_delight_proposal_repository::tests::a_stored_proposal_round_trips_every_column_proposed_content_byte_identical` | Ported, same BOM/CRLF bytes, with assertions for all 20 columns. |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | all() returns proposals newest-first, stable for same-millis inserts via the id DESC tie-break | `sql_delight_proposal_repository::tests::all_returns_proposals_newest_first_stable_for_same_millis_inserts_via_the_id_desc_tie_break` | Ported, same ids and timestamps. |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | reject flips PENDING -> REJECTED once; a second reject of the now-terminal row returns false | `sql_delight_proposal_repository::tests::reject_flips_pending_rejected_once_a_second_reject_of_the_now_terminal_row_returns_false` | Ported, same attribution, comment, timestamp and second-call refusal. |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | reconcileApplyingToPending returns an APPLYING row to PENDING and leaves terminal rows untouched | `sql_delight_proposal_repository::tests::reconcile_applying_to_pending_returns_an_applying_row_to_pending_and_leaves_terminal_rows_untouched` | Ported, same applying and rejected rows. |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | claimApplying is a CAS: a PENDING row claims once, then a re-claim of the now-APPLYING row returns false | `sql_delight_proposal_repository::tests::claim_applying_is_a_cas_a_pending_row_claims_once_then_a_re_claim_of_the_now_applying_row_returns_false` | Ported, same claim and refusal. |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | markApplied flips APPLYING -> APPLIED once, stamping commit/reason/approver; a second markApplied is false | `sql_delight_proposal_repository::tests::mark_applied_flips_applying_applied_once_stamping_commit_reason_approver_a_second_mark_applied_is_false` | Ported, same deadbeef commit, deferred reason and decision fields. |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | markApplied with a NULL approver pair stamps APPLIED with approver columns NULL (the recovery shape) | `sql_delight_proposal_repository::tests::mark_applied_with_a_null_approver_pair_stamps_applied_with_approver_columns_null_the_recovery_shape` | Ported, same recovery nulls and reason. |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | markConflicted and markFailed flip APPLYING -> terminal once; a second call is false | `sql_delight_proposal_repository::tests::mark_conflicted_and_mark_failed_flip_applying_terminal_once_a_second_call_is_false` | Ported, same two rows, reasons and second-call refusals. |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | failConflicted flips CONFLICTED -> FAILED once; false on a non-CONFLICTED row | `sql_delight_proposal_repository::tests::fail_conflicted_flips_conflicted_failed_once_false_on_a_non_conflicted_row` | Ported, same pending/conflicted/failed sequence. |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | rebaseToPending flips CONFLICTED -> PENDING once, re-pinning base/diff + leaving proposed_content byte-identical | `sql_delight_proposal_repository::tests::rebase_to_pending_flips_conflicted_pending_once_re_pinning_base_diff_leaving_proposed_content_byte_identical` | Ported, same relocated path, base, diff and metadata clearing. |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | markPendingFromApplying flips APPLYING -> PENDING once (per-row); false on a non-APPLYING row | `sql_delight_proposal_repository::tests::mark_pending_from_applying_flips_applying_pending_once_per_row_false_on_a_non_applying_row` | Ported, same refusal/claim/recovery sequence. |
+| frameworks/sqldelight/ProposalRepositoryTest.kt | allApplying returns only APPLYING rows with full proposed_content + pageId | `sql_delight_proposal_repository::tests::all_applying_returns_only_applying_rows_with_full_proposed_content_page_id` | Ported, same applying and pending rows and byte/id assertions. |
+| frameworks/sqldelight/ProposalStatusCasTest.kt | two concurrent claimApplying calls: exactly one wins, the row ends APPLYING | `sql_delight_proposal_repository::tests::two_concurrent_claim_applying_calls_exactly_one_wins_the_row_ends_applying` | Ported, same initial row; two threads share one repo/file DB instead of one private-memory driver. |
+| nativeTest/frameworks/ktor/ProposalDtoNativeTest.kt | the proposals table exists in the migrated native DB | deferred | DatabaseFactory/migration creation is unported. Rust-only schema_18_contains_an_empty_proposals_table checks an empty copied schema and table name, without claiming migration execution. |
+
+Rust-only controls: all eight CAS transitions over all six source statuses plus missing ids, with complete unchanged-column
+assertions; nullable create rows and negative fractional-millisecond flooring; reconcile metadata preservation and zero
+count; strict enum/domain decoding; wrong-storage-class reads through find_by_id, all and all_applying; eleven xerial
+JDBC coercion oracle cases. Corpora and the Java regeneration program live in tests/fixtures/proposals/ and tests assert
+case counts. This job names no additional Rust-only behavior in its plan entry.
+
+Known type limit: the domain uses time::OffsetDateTime without large-dates, which supports years -9999 through 9999.
+Kotlin Instant.fromEpochMilliseconds accepts the entire i64 millisecond range. A stored timestamp outside the Rust
+range returns StoreError instead of Kotlin's successful decode; the corrupt-row corpus pins that refusal. Exact parity
+there needs a coordinator-owned domain timestamp decision, not a repository-local replacement type.

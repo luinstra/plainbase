@@ -1,0 +1,8 @@
+reject	PENDING
+claimApplying	PENDING
+markApplied	APPLYING
+markConflicted	APPLYING
+markFailed	APPLYING
+failConflicted	CONFLICTED
+rebaseToPending	CONFLICTED
+markPendingFromApplying	APPLYING
