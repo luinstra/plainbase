@@ -605,6 +605,7 @@ dependencies = [
  "plainbase-protocol",
  "plainbase-security",
  "plainbase-store",
+ "serde_json",
 ]
 
 [[package]]

@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "plainbase"
 path = "src/main.rs"
@@ -26,3 +29,4 @@ plainbase-protocol.workspace = true
 plainbase-guard.workspace = true
 plainbase-http.workspace = true
 plainbase-local.workspace = true
+serde_json.workspace = true
