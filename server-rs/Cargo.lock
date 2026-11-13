@@ -475,8 +475,11 @@ dependencies = [
 name = "plainbase-config"
 version = "0.0.0"
 dependencies = [
+ "indexmap",
  "plainbase-domain",
  "plainbase-fs",
+ "proptest",
+ "thiserror",
 ]
 
 [[package]]

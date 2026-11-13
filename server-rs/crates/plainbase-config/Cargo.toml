@@ -11,3 +11,8 @@ workspace = true
 [dependencies]
 plainbase-domain.workspace = true
 plainbase-fs.workspace = true
+thiserror.workspace = true
+indexmap.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
