@@ -252,3 +252,86 @@ existing deferred entries in the domain ledger and remain with their assigned in
 | frameworks/sqldelight/SqlDelightIdMapRepositoryTest.kt | a real accepted proof retires the rooted binding, deletes recovery state, and leaves authority reads read-only | deferred | Coordinator-assigned cross-adapter case; requires SqlDelightRetirementRepository, SqlDelightPageCheckpointRepository and SqlDelightDirtyPageRepository, outside this unit. |
 
 Rust-only checks cover TEXT/TEXT/empty-BLOB sentinel storage classes, strict kind and malformed-field refusal, the 13-case regenerated xerial getter oracle, wrong-storage-class repository reads, refusal versus idempotent-bind epoch advancement, occupied-destination refusal ordering and tombstone precedence, and the lost guarded-update failure. No assigned Kotlin test is not applicable. Native identity-map-only cases belong to the coordinator's separately assigned native-test unit.
+
+## Joinable repositories
+
+The following 17 tests use the same Kotlin inputs and assertions. Their in-memory schema comes from the authoritative
+`.sq` definitions and every connection is opened through `AppDb`. Test names replace Kotlin camel case with snake case;
+an em dash in a Kotlin name is recorded as a colon.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/sqldelight/UserRepositoryTest.kt | inserting a duplicate username throws DuplicateUsernameException (the driver constraint is translated) | `sql_delight_user_repository::tests::inserting_a_duplicate_username_throws_duplicate_username_exception_the_driver_constraint_is_translated` | Ported; asserts the typed duplicate and intact first row. |
+| frameworks/sqldelight/UserRepositoryTest.kt | inserting a distinct username succeeds | `sql_delight_user_repository::tests::inserting_a_distinct_username_succeeds` | Ported. |
+| frameworks/sqldelight/SqlDelightRoleRepositoryTest.kt | upsert then roleOf returns the role; an unknown identity is null | `sql_delight_role_repository::tests::upsert_then_role_of_returns_the_role_an_unknown_identity_is_null` | Ported, including issuer isolation. |
+| frameworks/sqldelight/SqlDelightRoleRepositoryTest.kt | upsert is insert-or-replace: a re-grant updates the role for the same identity | `sql_delight_role_repository::tests::upsert_is_insert_or_replace_a_re_grant_updates_the_role_for_the_same_identity` | Ported. |
+| frameworks/sqldelight/SqlDelightRoleRepositoryTest.kt | all returns every subject role row with no loss | `sql_delight_role_repository::tests::all_returns_every_subject_role_row_with_no_loss` | Ported. |
+| frameworks/sqldelight/SetupTokenRepositoryTest.kt | markUsed returns true exactly once: single-use | `sql_delight_setup_token_repository::tests::mark_used_returns_true_exactly_once_single_use` | Ported. |
+| frameworks/sqldelight/SetupTokenRepositoryTest.kt | markUsed returns false for an expired token | `sql_delight_setup_token_repository::tests::mark_used_returns_false_for_an_expired_token` | Ported. |
+| frameworks/sqldelight/SetupTokenRepositoryTest.kt | findByTokenHash round-trips purpose + user_id | `sql_delight_setup_token_repository::tests::find_by_token_hash_round_trips_purpose_user_id` | Ported. |
+| frameworks/sqldelight/SetupTokenRepositoryTest.kt | prune deletes DEAD rows (used + expired) and keeps a live one | `sql_delight_setup_token_repository::tests::prune_deletes_dead_rows_used_expired_and_keeps_a_live_one` | Ported. |
+| frameworks/sqldelight/SessionRepositoryTest.kt | insert then findByTokenHash returns the row; an unknown hash is null | `sql_delight_session_repository::tests::insert_then_find_by_token_hash_returns_the_row_an_unknown_hash_is_null` | Ported. |
+| frameworks/sqldelight/SessionRepositoryTest.kt | touchIfActive grants an active session and slides idle_expires_at | `sql_delight_session_repository::tests::touch_if_active_grants_an_active_session_and_slides_idle_expires_at` | Ported. |
+| frameworks/sqldelight/SessionRepositoryTest.kt | touchIfActive is a no-op (false) once the session is revoked | `sql_delight_session_repository::tests::touch_if_active_is_a_no_op_false_once_the_session_is_revoked` | Ported. |
+| frameworks/sqldelight/SessionRepositoryTest.kt | touchIfActive is a no-op (false) once idle-expired | `sql_delight_session_repository::tests::touch_if_active_is_a_no_op_false_once_idle_expired` | Ported. |
+| frameworks/sqldelight/SessionRepositoryTest.kt | touchIfActive is a no-op (false) once absolute-expired, even within the idle window | `sql_delight_session_repository::tests::touch_if_active_is_a_no_op_false_once_absolute_expired_even_within_the_idle_window` | Ported, including 40 daily touches. |
+| frameworks/sqldelight/SessionRepositoryTest.kt | revokeAllForUser revokes every active session for the user and none for others | `sql_delight_session_repository::tests::revoke_all_for_user_revokes_every_active_session_for_the_user_and_none_for_others` | Ported. |
+| frameworks/sqldelight/SessionRepositoryTest.kt | prune deletes DEAD rows (revoked + absolute-expired + idle-expired) and keeps a live one | `sql_delight_session_repository::tests::prune_deletes_dead_rows_revoked_absolute_expired_idle_expired_and_keeps_a_live_one` | Ported. |
+| frameworks/sqldelight/SessionRepositoryTest.kt | prune deletes an idle-expired-but-not-absolute row (provably dead) and keeps a still-idle-valid one | `sql_delight_session_repository::tests::prune_deletes_an_idle_expired_but_not_absolute_row_provably_dead_and_keeps_a_still_idle_valid_one` | Ported. |
+
+Integration tests that also assert these adapters' output remain deferred here. Domain tests already exercise their
+services over fakes, as recorded in `ledger/domain/service.md`; those are not execution evidence for the SQL adapters.
+The security minters and hasher live in another crate absent from this crate's dependencies, and
+`Argon2PasswordHasher` is still a stub. Adding that dependency or porting that hasher is outside this unit.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| domain/service/SetupServiceTest.kt | bootstrap creates a user + a builtin ADMIN grant and marks the token used | deferred | Exact fixture needs the unported Argon2PasswordHasher and the security crate dependency. Raw-SQL bootstrap commit is covered by `true_commits_all_four_bound_repositories_on_the_same_connection`. |
+| domain/service/SetupServiceTest.kt | a second consume of the same token fails: single-use | deferred | Same real security fixture blocker; the adapter's single-use test is ported above. |
+| domain/service/SetupServiceTest.kt | a bootstrap consume with an already-taken username → UsernameExists (409), NOT a 500, and the token is not burned | deferred | Same real security fixture blocker; raw duplicate rollback is covered by `duplicate_username_rolls_back_token_consumption_and_panic_rolls_back_then_releases_the_guard`. |
+| domain/service/SetupServiceTest.kt | consumeBootstrap REJECTS a RESET token: no cross-purpose privilege escalation to a new ADMIN | deferred | Same real security fixture blocker. |
+| domain/service/SetupServiceTest.kt | consumeReset REJECTS a BOOTSTRAP token: purpose-bound symmetry can't regress | deferred | Same real security fixture blocker. |
+| domain/service/SetupServiceTest.kt | the argon2 hash is NOT run for a bogus/cross-purpose token, but IS for a valid one (fix E) | deferred | Needs the real counting Argon2PasswordHasher fixture. |
+| domain/service/SetupServiceTest.kt | a concurrent double-consume of one token admits exactly one (atomic markUsed + txn) | deferred | Same real security fixture blocker. |
+| domain/service/RevokeAllOnPasswordChangeTest.kt | changePassword revokes ALL of the user's sessions; a wrong current password leaves them intact | deferred | Same real SetupService/security fixture blocker. |
+| domain/service/RevokeAllOnPasswordChangeTest.kt | consumeReset revokes ALL of the user's sessions | deferred | Same real SetupService/security fixture blocker. |
+| domain/service/RevokeAllOnPasswordChangeTest.kt | changePassword rolls BOTH writes back when revoke fails: the old hash + the old sessions survive (B2b) | deferred | Same real security fixture blocker; raw decorated-scope rollback is covered by `a_decorated_scopes_failure_rolls_back_the_prior_password_write`. |
+| domain/service/RevokeAllOnPasswordChangeTest.kt | a user deleted between the verify and the txn body → UserNotFound, no rows mutated (B2b) | deferred | Same real SetupService/security fixture blocker. |
+| domain/service/RevokeAllOnPasswordChangeTest.kt | a concurrent password change committed before the txn body → WrongCurrentPassword, the newer hash survives (B2b drift) | deferred | Same real SetupService/security fixture blocker. |
+| domain/service/LoginRaceDisableTest.kt | a disable+revoke committed during the verify window leaves NO valid session for the user | deferred | Real blocking-verify fixture needs the unported Argon2PasswordHasher and security dependency. |
+| domain/service/LoginRaceDisableTest.kt | a password change+revoke committed during the verify window leaves NO valid session for the user | deferred | Same real blocking-verify/security fixture blocker. |
+| domain/service/SessionServiceTest.kt | mint then authenticate resolves to Human(builtin, userId) | deferred | Exact fixture needs the real SessionTokenMinter and TokenHasher. Both are ported in plainbase-security, which plainbase-store cannot depend on: security comes after store in the crate layer order, only scaffolds edit Cargo.toml, and the round 1 plan gives the security dev-dependency to plainbase-guard. |
+| domain/service/SessionServiceTest.kt | a revoked session authenticates to null | deferred | Same plainbase-security dependency edge, unavailable to this crate. |
+| domain/service/SessionServiceTest.kt | an idle-expired session authenticates to null | deferred | Same plainbase-security dependency edge, unavailable to this crate. |
+| domain/service/SessionServiceTest.kt | an absolute-expired session authenticates to null even when kept active | deferred | Same plainbase-security dependency edge, unavailable to this crate. |
+| domain/service/SessionServiceTest.kt | the DB stores the SHA-256 hash, never the plaintext cookie | deferred | Same plainbase-security dependency edge, unavailable to this crate. |
+| domain/service/ConcurrentRevokeSessionTest.kt | authenticate routes success through the conditional UPDATE: a lost race yields null | deferred | Runs SessionService over the real SqlDelightSessionRepository with the real SessionTokenMinter and TokenHasher: the same plainbase-security dependency edge, unavailable to this crate. The domain ports it over a fake session table (`ledger/domain/service.md`). |
+| domain/service/ConcurrentRevokeSessionTest.kt | a real revoke/authenticate race never grants after the revoke commits | deferred | Same plainbase-security dependency edge. Its subject is the real SQL linearization of `touchIfActive` against a concurrent revoke, which `ledger/domain/service.md` leaves to the store; no Rust test in this crate races the two on real SQLite yet, so a crate holding both dependencies must port it. |
+| frameworks/ktor/DisableUserAtomicTest.kt | success: disable sets the flag AND every pre-existing session fails authenticate (no valid session survives) | deferred | GuardedAdminFacade and the real SetupService/security fixture are outside this unit. |
+| frameworks/ktor/DisableUserAtomicTest.kt | rollback: a failure after setDisabled leaves the user STILL ENABLED and sessions STILL VALID (all-or-nothing) | deferred | Same facade/security fixture blocker. Raw decorated-scope rollback runs here. |
+| frameworks/ktor/DisableUserAtomicTest.kt | a non-existent userId returns false without opening a transaction | deferred | Requires GuardedAdminFacade, outside this unit. |
+| frameworks/cli/GrantRoleCommandTest.kt | grant-role upserts a builtin role | deferred | AdminCommand and DatabaseFactory opening/configuration are unported. |
+| frameworks/cli/GrantRoleCommandTest.kt | grant-role upserts a proxy-keyed role (the proxy first-admin seam) | deferred | Same CLI/database-opening harness blocker. |
+| frameworks/cli/GrantRoleCommandTest.kt | an unknown role arg → exit 2, no row written | deferred | Same CLI/database-opening harness blocker. |
+| frameworks/cli/GrantRoleCommandTest.kt | re-grant overwrites the role (idempotent upsert) | deferred | Same CLI/database-opening harness blocker. |
+| frameworks/cli/GrantRoleCommandTest.kt | missing args → exit 2 | not applicable | Only asserts CLI argument parsing; no repository result is observed. |
+
+Other references in policy, discussion, indexing and HTTP tests seed repositories for a different subject. They do not
+assert these adapters' output. There is no assigned native test for these five Kotlin files.
+
+Rust-only controls cover true commit, false rollback across all four repositories, decorated-scope failure rollback,
+bare checkout and nested-run refusal, panic rollback and guard release, duplicate rollback of token consumption,
+non-username constraint preservation, metadata/label/admin-count behavior, re-grant timestamp retention and SQL ordering,
+expiry equality, persisted usage/revocation metadata, duplicate preservation, bulk versus individual revocation,
+submillisecond idle-expiry carry and negative epoch-millisecond flooring. Each repository read surface has a wrong-storage
+class control; the shared conversions also match all 11 frozen cases from the pinned xerial JDBC oracle in
+`tests/fixtures/joinable/`. The oracle source beside the corpus documents regeneration.
+
+The required mutation made the bound user insert check out a fresh connection through a new AppDb for the same file.
+`true_commits_all_four_bound_repositories_on_the_same_connection` failed with `database is locked`; editing back to the
+borrowed connection restored green. No mutation remains.
+
+Known representation limit: Rust's existing `OffsetDateTime` domain type has a narrower range than Kotlin Instant.
+Stored timestamps outside that range, or a session idle-expiry addition outside it, return StoreError instead of
+representing Kotlin's wider instant. Ordinary epoch-millisecond values and submillisecond boundary behavior are tested.
+
