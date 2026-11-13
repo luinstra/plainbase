@@ -46,6 +46,14 @@ pub trait PageIndexView: Send + Sync {
     fn case_insensitive_matches(&self, _path: &TreePath) -> Vec<TreePath> {
         Vec::new()
     }
+
+    /// The rescue match count, capped at two because two or more matches are ambiguous.
+    fn case_insensitive_match_count(&self, path: &TreePath) -> usize {
+        self.case_insensitive_matches(path)
+            .into_iter()
+            .take(2)
+            .count()
+    }
 }
 
 /// What an indexed [`TreePath`] is.

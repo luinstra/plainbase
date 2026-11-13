@@ -50,6 +50,12 @@ pub struct PageRootResolver {
     policies: IndexMap<RootName, Arc<ContentPathPolicy>>,
 }
 
+impl fmt::Debug for PageRootResolver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PageRootResolver").finish_non_exhaustive()
+    }
+}
+
 impl PageRootResolver {
     pub fn new(
         id_map: Arc<dyn IdMapRepository>,
@@ -124,6 +130,7 @@ impl PageRootResolver {
     }
 
     /// True iff `root` holds a LIVE durable binding for `id`: the pinned WRITE and pinned-read-miss fresh validation.
+    #[must_use = "the live-binding decision must be checked before proceeding"]
     pub fn binds_live(&self, root: &RootName, id: PageId) -> Result<bool, ServiceError> {
         Ok(self
             .id_map
@@ -132,6 +139,7 @@ impl PageRootResolver {
     }
 
     /// The current eligible durable binding for one rooted id, or `None` when it is absent or hidden.
+    #[must_use = "the eligible binding must be checked before proceeding"]
     pub fn binding_path(
         &self,
         root: &RootName,
@@ -148,6 +156,7 @@ impl PageRootResolver {
     /// A registered root with no claim is allowed so genuine deletion reaches the existing lifecycle outcomes; hidden
     /// live or tombstoned paths and a missing root policy fail closed. This predicate never mutates the durable row, so a
     /// detached proposal becomes visible and actionable again when its root and policy return.
+    #[must_use = "proposal eligibility must be checked before disclosure or recovery"]
     pub fn proposal_eligible(&self, proposal: &ProposalGuard) -> Result<bool, ServiceError> {
         if self.registry.by_name(&proposal.root).is_none() {
             return Ok(false);
@@ -203,6 +212,7 @@ impl PageRootResolver {
     }
 
     /// The last-known rooted path of (`root`, `id`)'s tombstone, or `None` when it was never retired there.
+    #[must_use = "the retirement lookup determines whether the page is gone"]
     pub fn retirement_at(
         &self,
         root: &RootName,
@@ -215,6 +225,7 @@ impl PageRootResolver {
             .filter(|path| self.allows_file(path)))
     }
 
+    #[must_use]
     fn allows_file(&self, path: &RootedPath) -> bool {
         allows_rooted_file(&self.policies, path)
     }
@@ -268,6 +279,15 @@ pub struct ResolvedClaimants {
     rank: RootRank,
 }
 
+impl fmt::Debug for ResolvedClaimants {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResolvedClaimants")
+            .field("live", &self.live)
+            .field("retired", &self.retired)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ResolvedClaimants {
     /// The tombstoned roots in the retired list's own D7-ranked order (de-duped).
     pub fn retired_roots(&self) -> Vec<RootName> {
@@ -281,6 +301,7 @@ impl ResolvedClaimants {
     }
 
     /// The last-known rooted path of `root`'s tombstone in this snapshot, or `None` when it holds none.
+    #[must_use = "the retirement lookup determines whether the page is gone"]
     pub fn retirement_at(&self, root: &RootName) -> Option<&RootedPath> {
         self.retired
             .iter()

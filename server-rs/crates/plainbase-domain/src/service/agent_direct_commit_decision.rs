@@ -106,6 +106,7 @@ impl CommitGlob {
     }
 
     /// True iff this glob matches `path`'s segment list under the [`CommitGlob`] grammar.
+    #[must_use]
     pub fn matches(&self, path: &TreePath) -> bool {
         self.match_segments(0, path.segments(), 0)
     }
@@ -113,6 +114,7 @@ impl CommitGlob {
     /// Two-pointer segment match with `**` consuming zero-or-more WHOLE segments. Recursing on each `**` split point
     /// keeps the fail-safe invariant honest: a path matches ONLY when some split makes the whole pattern consume the
     /// whole path, so any structural uncertainty falls through to `false` (degrade).
+    #[must_use]
     fn match_segments(&self, pattern_index: usize, path: &[String], path_index: usize) -> bool {
         let mut pi = pattern_index;
         let mut si = path_index;
@@ -137,12 +139,14 @@ impl CommitGlob {
     // (a surrogate pair) needs `??`; a lone `?` never matches it, and `*` may stop between the two halves. Both sides
     // are encoded to UTF-16 and matched unit by unit to keep that: a code-point `?` would widen what this privilege
     // gate lets an agent commit without review.
+    #[must_use]
     fn segment_matches(pattern: &str, text: &str) -> bool {
         let pattern: Vec<u16> = pattern.encode_utf16().collect();
         let text: Vec<u16> = text.encode_utf16().collect();
         Self::match_chars(&pattern, 0, &text, 0)
     }
 
+    #[must_use]
     fn match_chars(pattern: &[u16], pattern_index: usize, text: &[u16], text_index: usize) -> bool {
         let mut pi = pattern_index;
         let mut ti = text_index;

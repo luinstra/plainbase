@@ -156,6 +156,7 @@ pub struct LinkReport {
 }
 
 impl LinkReport {
+    #[must_use]
     pub fn clean(&self) -> bool {
         self.broken.is_empty()
     }
@@ -583,7 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_outcome_resolves_within_the_source_pages_root() {
+    fn a_page_outcome_in_another_root_returns_internal_error() {
         let docs = RootName::PRIMARY;
         let extra = RootName::require("extra").unwrap();
         // `b.md` exists only under `extra`, with the heading the fragment names.

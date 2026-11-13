@@ -273,6 +273,14 @@ struct SectionView {
 }
 
 impl SectionView {
+    fn rescue_candidates<'a>(&'a self, path: &'a TreePath) -> impl Iterator<Item = &'a TreePath> {
+        self.by_lowercase_value
+            .get(&kt::lowercase(&path.value()))
+            .into_iter()
+            .flatten()
+            .filter(move |candidate| *candidate != path)
+    }
+
     fn new(section: &RootSection) -> SectionView {
         let by_path = section
             .pages
@@ -347,11 +355,11 @@ impl PageIndexView for SectionView {
     }
 
     fn case_insensitive_matches(&self, path: &TreePath) -> Vec<TreePath> {
-        // hazard 4: the probe folds with the same JDK mapping as the keys.
-        self.by_lowercase_value
-            .get(&kt::lowercase(&path.value()))
-            .map(|paths| paths.iter().filter(|it| *it != path).cloned().collect())
-            .unwrap_or_default()
+        self.rescue_candidates(path).cloned().collect()
+    }
+
+    fn case_insensitive_match_count(&self, path: &TreePath) -> usize {
+        self.rescue_candidates(path).take(2).count()
     }
 }
 
@@ -707,6 +715,38 @@ mod tests {
                 "{probe:?}"
             );
         }
+    }
+
+    #[test]
+    fn rescue_match_count_is_capped_scoped_and_excludes_the_probe() {
+        let docs = RootName::PRIMARY;
+        let index = PageIndex::new(vec![section_with(
+            &docs,
+            vec![page(id(X), &docs, "Guide.md")],
+            &["guide.MD"],
+            &["GUIDE.md", "\u{00C4}.png"],
+        )])
+        .unwrap();
+        let view = index.view(&docs);
+        for (probe, expected) in [
+            ("missing.md", 0),
+            ("Guide.md", 2),
+            ("guide.md", 2),
+            ("\u{00E4}.png", 1),
+            ("\u{00C4}.png", 0),
+        ] {
+            assert_eq!(
+                view.case_insensitive_match_count(&path(probe)),
+                expected,
+                "{probe}"
+            );
+        }
+        assert_eq!(
+            index
+                .view(&root("extra"))
+                .case_insensitive_match_count(&path("guide.md")),
+            0
+        );
     }
 
     #[test]

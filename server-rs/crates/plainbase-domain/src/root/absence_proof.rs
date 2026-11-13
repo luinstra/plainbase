@@ -82,6 +82,7 @@ pub enum ProofSource {
 
 impl ProofSource {
     /// Kotlin `ProofSource.inferred`: whether the absence was concluded from NOT SEEING something.
+    #[must_use]
     pub fn inferred(self) -> bool {
         match self {
             ProofSource::ApiDelete | ProofSource::Operator => false,
@@ -288,7 +289,7 @@ impl AbsenceProof {
     /// are, and a move really is indistinguishable from a delete-and-recreate (it SOFT-retires, so the old id answers 410,
     /// never 404). And a **COPY** carrying a live id refutes just as well as a move does - the two produce IDENTICAL
     /// observations, so telling them apart belongs to the rank policy and never to the admission oracle.
-    // hazard 3: `witnessed` is only probed for membership, so a HashSet loses nothing Kotlin could observe.
+    #[must_use = "only the surviving proof may authorize retirement"]
     pub fn survives(&self, witnessed: &HashSet<RootedPageId>) -> Option<AbsenceProof> {
         if !self.source.inferred() || witnessed.is_empty() {
             // hazard 13: Kotlin returns `this`. This returns an equal clone; no caller compares the result by identity

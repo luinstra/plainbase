@@ -1,5 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/service/SearchService.kt`.
 
+use std::fmt;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
@@ -34,6 +35,12 @@ pub struct SearchService {
     /// runs SHORT, the same documented shape as the narrow race a snapshot-departed page already produces.
     availability: Arc<RootAvailability>,
     policies: IndexMap<RootName, Arc<ContentPathPolicy>>,
+}
+
+impl fmt::Debug for SearchService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SearchService").finish_non_exhaustive()
+    }
 }
 
 /// The outcome of [`SearchService::search`].
@@ -164,7 +171,7 @@ impl SearchService {
     ) -> Result<Outcome, ServiceError> {
         match grammar(q, limit, offset) {
             Ok(request) => self.execute(request, root),
-            Err(message) => Ok(Outcome::InvalidQuery(message)),
+            Err(error) => Ok(Outcome::InvalidQuery(error.to_string())),
         }
     }
 
@@ -174,13 +181,14 @@ impl SearchService {
             limit,
             offset,
         } = request;
-        let results = self.provider.search(&SearchQuery {
-            text: query.clone(),
+        let query = SearchQuery {
+            text: query,
             limit,
             offset,
             status_filter: None,
             root_filter: root,
-        })?;
+        };
+        let results = self.provider.search(&query)?;
         let snapshot = self.index_builder.current();
         // ONE availability snapshot per request, threaded: the same discipline as the page snapshot beside it.
         // A hit whose root is not serving is DROPPED here: a vanished root's section is carried forward, so its pages are
@@ -188,7 +196,7 @@ impl SearchService {
         // DETACHED root needs no arm: it has no section, so its hits already drop at the `byRootedId` join.
         let available = self.availability.current();
         Ok(Outcome::Results(hydrate(
-            query,
+            query.text,
             limit,
             offset,
             results,
@@ -206,9 +214,32 @@ struct Request {
     offset: i32,
 }
 
-/// The parameter grammar, checked in Kotlin's order: the query, its length, then `limit`, then `offset`. `Err` carries the
-/// message that names the violated rule.
-fn grammar(q: Option<&str>, limit: Option<&str>, offset: Option<&str>) -> Result<Request, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum GrammarError {
+    #[error("q is required and must be non-empty after trimming")]
+    QueryRequired,
+    #[error("q exceeds {} UTF-16 code units", SearchService::MAX_QUERY_UTF16_UNITS)]
+    QueryTooLong,
+    #[error(
+        "limit must be an integer between {} and {}",
+        SearchService::MIN_LIMIT,
+        SearchService::MAX_LIMIT
+    )]
+    InvalidLimit,
+    #[error(
+        "offset must be an integer between {} and {}",
+        SearchService::MIN_OFFSET,
+        SearchService::MAX_OFFSET
+    )]
+    InvalidOffset,
+}
+
+/// Checks the query, its length, then `limit`, then `offset`; errors name the violated rule.
+fn grammar(
+    q: Option<&str>,
+    limit: Option<&str>,
+    offset: Option<&str>,
+) -> Result<Request, GrammarError> {
     // hazard 5: Kotlin `trim()` strips U+001C to U+001F and keeps U+0085, the reverse of `str::trim`.
     let query = kt::trim(q.unwrap_or_default());
     let limit_value = bounded_int(
@@ -224,29 +255,18 @@ fn grammar(q: Option<&str>, limit: Option<&str>, offset: Option<&str>) -> Result
         SearchService::DEFAULT_OFFSET,
     );
     if query.is_empty() {
-        return Err("q is required and must be non-empty after trimming".to_owned());
+        return Err(GrammarError::QueryRequired);
     }
     // hazard 1: Kotlin `length` counts UTF-16 code units. `kt::utf16_len` counts them the same way, so a supplementary
     // character costs two toward the 512.
     if kt::utf16_len(query) > SearchService::MAX_QUERY_UTF16_UNITS {
-        return Err(format!(
-            "q exceeds {} UTF-16 code units",
-            SearchService::MAX_QUERY_UTF16_UNITS
-        ));
+        return Err(GrammarError::QueryTooLong);
     }
     let Some(limit) = limit_value else {
-        return Err(format!(
-            "limit must be an integer between {} and {}",
-            SearchService::MIN_LIMIT,
-            SearchService::MAX_LIMIT
-        ));
+        return Err(GrammarError::InvalidLimit);
     };
     let Some(offset) = offset_value else {
-        return Err(format!(
-            "offset must be an integer between {} and {}",
-            SearchService::MIN_OFFSET,
-            SearchService::MAX_OFFSET
-        ));
+        return Err(GrammarError::InvalidOffset);
     };
     Ok(Request {
         query: query.to_owned(),
@@ -259,6 +279,7 @@ fn grammar(q: Option<&str>, limit: Option<&str>, offset: Option<&str>) -> Result
 // hazard 8: Kotlin `toIntOrNull()` accepts one leading `+` or `-` and non-ASCII decimal digits. `kt::to_int_or_null`
 // accepts the same set, which `str::parse` does not.
 // hazard 14: an out-of-range value is refused, not wrapped, and the range check cannot overflow.
+#[must_use = "an invalid integer must refuse the query"]
 fn bounded_int(text: Option<&str>, min: i32, max: i32, default: i32) -> Option<i32> {
     match text {
         None => Some(default),
@@ -604,11 +625,53 @@ mod tests {
     }
 
     #[test]
+    fn grammar_errors_keep_the_original_messages() {
+        let too_long = "a".repeat(513);
+        for (q, limit, offset, expected, message) in [
+            (
+                None,
+                None,
+                None,
+                GrammarError::QueryRequired,
+                "q is required and must be non-empty after trimming",
+            ),
+            (
+                Some(too_long.as_str()),
+                None,
+                None,
+                GrammarError::QueryTooLong,
+                "q exceeds 512 UTF-16 code units",
+            ),
+            (
+                Some("q"),
+                Some("0"),
+                None,
+                GrammarError::InvalidLimit,
+                "limit must be an integer between 1 and 100",
+            ),
+            (
+                Some("q"),
+                None,
+                Some("-1"),
+                GrammarError::InvalidOffset,
+                "offset must be an integer between 0 and 10000",
+            ),
+        ] {
+            let error = grammar(q, limit, offset).err().expect("invalid query");
+            assert_eq!(error, expected);
+            assert_eq!(error.to_string(), message);
+        }
+    }
+
+    #[test]
     fn grammar_rejects_each_violation_with_the_kotlin_message_before_any_query() {
         let required = "q is required and must be non-empty after trimming";
         let too_long = "a".repeat(513);
         let message = |q: Option<&str>, limit: Option<&str>, offset: Option<&str>| {
-            grammar(q, limit, offset).err().expect("an invalid request")
+            grammar(q, limit, offset)
+                .err()
+                .expect("an invalid request")
+                .to_string()
         };
 
         assert_eq!(message(None, None, None), required);
@@ -642,7 +705,10 @@ mod tests {
         assert!(grammar(Some(at_limit.as_str()), None, None).is_ok());
         let over = "\u{1F600}".repeat(257);
         assert_eq!(
-            grammar(Some(over.as_str()), None, None).err().as_deref(),
+            grammar(Some(over.as_str()), None, None)
+                .err()
+                .map(|error| error.to_string())
+                .as_deref(),
             Some("q exceeds 512 UTF-16 code units")
         );
     }
@@ -653,7 +719,9 @@ mod tests {
             grammar(Some("\u{001C} a \u{001F}"), None, None).expect("a visible query remains");
         assert_eq!(trimmed.query, "a");
 
-        let blank = grammar(Some("\u{001C}\u{001F}"), None, None).err();
+        let blank = grammar(Some("\u{001C}\u{001F}"), None, None)
+            .err()
+            .map(|error| error.to_string());
         assert_eq!(
             blank.as_deref(),
             Some("q is required and must be non-empty after trimming")
@@ -946,8 +1014,19 @@ mod tests {
             assert_eq!(provider.0.load(Ordering::SeqCst), 1);
         }
 
-        // Not in the Kotlin suite (SearchGrammarTest "limit/offset ceilings are accepted exactly" runs through the
-        // route). SearchService.kt:166: the bounds are inclusive at both ends.
+        #[test]
+        fn execution_returns_the_trimmed_query_after_borrowing_it_for_search() {
+            let service =
+                SearchService::new(Arc::new(Counting::default()), index_builder(), policy(true));
+            let Outcome::Results(payload) = service
+                .search(Some("  find this  "), None, None, None)
+                .unwrap()
+            else {
+                panic!("valid query must return results");
+            };
+            assert_eq!(payload.query, "find this");
+        }
+
         #[test]
         fn the_limit_and_offset_bounds_are_inclusive() {
             let provider = Arc::new(Counting::default());

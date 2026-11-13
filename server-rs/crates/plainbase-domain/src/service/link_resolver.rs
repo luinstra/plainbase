@@ -1,5 +1,7 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/service/LinkResolver.kt`.
 
+use std::fmt;
+
 use crate::content::{ContentRoot, DecodeResult, PercentCoding, ResolveResult, TreePath};
 use crate::kt;
 use crate::model::{BrokenReason, LinkOutcome};
@@ -14,6 +16,12 @@ use crate::page::{EntryKind, PageIndexView};
 /// domain code: no framework or Markdown-library type appears here.
 pub struct LinkResolver<'a> {
     index: &'a dyn PageIndexView,
+}
+
+impl fmt::Debug for LinkResolver<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LinkResolver").finish_non_exhaustive()
+    }
 }
 
 /// What kind of Markdown node a link comes from. An ordinary link to an asset gets the asset's display URL; an
@@ -159,13 +167,13 @@ impl<'a> LinkResolver<'a> {
         candidates
             .iter()
             .find_map(
-                |candidate| match self.index.case_insensitive_matches(candidate).len() {
+                |candidate| match self.index.case_insensitive_match_count(candidate) {
                     0 => None,
                     1 => Some(broken(BrokenReason::CaseMismatch)),
                     _ => Some(broken(BrokenReason::Ambiguous)),
                 },
             )
-            .unwrap_or(broken(BrokenReason::Missing))
+            .unwrap_or_else(|| broken(BrokenReason::Missing))
     }
 
     /// Builds a resolved-page outcome, appending the (already re-encoded) fragment if present. A page target's
@@ -205,6 +213,7 @@ impl<'a> LinkResolver<'a> {
 
 /// The frozen classification prefix: scheme'd or protocol-relative targets and same-page anchors, which resolve
 /// without touching the index. Returns `None` when `raw_link` is an internal target for `resolve_internal`.
+#[must_use = "the classification decides whether internal resolution is needed"]
 fn classify(raw_link: &str) -> Option<LinkOutcome> {
     // Scheme'd or protocol-relative: the allowlist decides external pass-through versus blocked_scheme.
     if let Some(scheme) = scheme_prefix(raw_link) {
@@ -242,6 +251,7 @@ fn classify(raw_link: &str) -> Option<LinkOutcome> {
 /// Used for the path and every fragment so all of them go through the SAME strict path: an undecodable input
 /// yields `None` and `broken_malformed` at the call site (never emitted raw). The path uses the decoded value as
 /// is for lexical resolution; fragments re-encode it (`PercentCoding::encode_segment`) for the emitted URL.
+#[must_use = "decoding failure must be handled as a malformed link"]
 fn decoded_or_none(raw: &str) -> Option<String> {
     // Kotlin's default `allowEncodedSlash = false`: an encoded slash is malformed here.
     match PercentCoding::decode_once(raw, false) {
@@ -271,6 +281,7 @@ fn broken(reason: BrokenReason) -> LinkOutcome {
 // and neither holds `:`, so giving characters back from the greedy run never exposes a `:`: there is a match iff
 // the longest run after a leading letter is followed by `:`, and group 1 is that run. The pattern has no wildcard
 // `.` (the one in the class is literal), `\d`, `\w` or `\s`.
+#[must_use = "the scheme determines whether a link is allowed"]
 fn scheme_prefix(link: &str) -> Option<&str> {
     let bytes = link.as_bytes();
     if !bytes.first()?.is_ascii_alphabetic() {

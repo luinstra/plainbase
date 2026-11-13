@@ -207,6 +207,7 @@ impl FrontmatterPatcher {
     /// The colon must terminate like a mapping colon: an `id:value` line (no space after the colon) is a
     /// plain scalar a YAML parser cannot read an id from, so it is never honored as identity, the same
     /// reasoning that makes the evaluation order refuse it rather than report [`PatchResult::AlreadyPresent`].
+    #[must_use = "the extracted identity must be checked by the caller"]
     pub fn read_id_value(&self, original: &[u8]) -> Option<String> {
         let Detection::Present(detection) = FrontmatterBlock::detect(original) else {
             return None;
@@ -229,6 +230,7 @@ impl FrontmatterPatcher {
     /// Public (Kotlin `internal`) so the case-11 test can feed a deliberately corrupt output (the "injected
     /// faulty insertion" the contract mandates): a correct patcher never trips this organically, so the only
     /// honest way to exercise the refusal is to hand it a damaged output directly.
+    #[must_use]
     pub fn post_check_holds(&self, input: &[u8], output: &[u8], id: PageId) -> bool {
         let Detection::Present(detection) = FrontmatterBlock::detect(output) else {
             return false;
@@ -279,6 +281,7 @@ fn input_body_start(input: &[u8]) -> usize {
 /// (` indented` then `title: x`) is an indented root scalar a real parser rejects against the column-0 key
 /// that follows, so inserting `id:` above it corrupts the document. It subsumes the earlier anchoring rule
 /// (` indented scalar` alone is an indented plain SCALAR, not a mapping).
+#[must_use]
 fn is_block_mapping(inner_text: &str) -> bool {
     // hazard 6: Kotlin `lineSequence`. hazard 5: the blank filter is ASCII space and tab only, not
     // `isBlank`, and the comment filter strips leading spaces only (`trimStart(' ')`), so `\t#` is content.
@@ -318,6 +321,7 @@ fn is_block_mapping(inner_text: &str) -> bool {
 ///    (`key:` + `␣cont` + `␣␣nested: v`), which no single YAML node can be;
 ///  - **one shape**: a nested block is ONE node, so every run line must read as the same
 ///    [`ContinuationShape`]: a mapping entry and a sequence entry cannot share a block.
+#[must_use]
 fn continuation_run_allowed(key_line: &str, run: &[&str]) -> bool {
     if run.is_empty() {
         return true;
@@ -348,6 +352,7 @@ fn continuation_run_allowed(key_line: &str, run: &[&str]) -> bool {
 /// The single node kind `content` (a continuation line, indentation stripped) provably reads as, or `None`
 /// when there is none: an indicator-led line, a scalar carrying a mapping colon, or a tab still sitting in
 /// indentation position prove nothing and refuse the block.
+#[must_use = "an unrecognized continuation must refuse the block"]
 fn continuation_shape(content: &str) -> Option<ContinuationShape> {
     if is_simple_key_line(content) {
         return Some(ContinuationShape::MappingEntry);
@@ -366,6 +371,7 @@ fn continuation_shape(content: &str) -> Option<ContinuationShape> {
 /// reference parser reads), or `- ` followed by a plain scalar or one simple `key: plainvalue` pair. An item
 /// opening anything else (`- [x`, `- "x`, `- *a`, `- !x`) hands the block to a construct this grammar does
 /// not model: the sequence twin of the value rule in [`is_simple_key_line`], and the same refusal.
+#[must_use]
 fn is_sequence_entry(content: &str) -> bool {
     if content == "-" {
         return true;
@@ -392,6 +398,7 @@ fn is_sequence_entry(content: &str) -> bool {
 /// "unterminated`, `tags: [a, b`, `r: *a`, `s: |`) hands the rest of the document to a construct this grammar
 /// does not model, so only a PLAIN value proves a mapping entry. `url: http://x` (extra colons never
 /// whitespace-terminated) and `order: -1` stay accepted.
+#[must_use]
 fn is_simple_key_line(line: &str) -> bool {
     let Some(first) = line.chars().next() else {
         return false;
@@ -420,6 +427,7 @@ fn is_simple_key_line(line: &str) -> bool {
 /// block scalar) refuses: there is deliberately no tokenizer for quote termination or flow nesting (ADR
 /// 0001), so the whole class refuses, well-formed (`k: "quoted"`) and unterminated (`k: "untermin`) alike.
 /// Finally, a plain scalar carries no mapping colon ([`has_no_mapping_colon`], the `k: v: w` rule).
+#[must_use]
 fn is_plain_scalar(content: &str) -> bool {
     // hazard 5: Kotlin `trimStart(' ', '\t')`, those two characters only.
     let scalar = before_inline_comment(content).trim_start_matches([' ', '\t']);
@@ -442,11 +450,13 @@ fn is_plain_scalar(content: &str) -> bool {
 // hazard 1: Kotlin indexes UTF-16 units; `index` here is the byte offset of an ASCII colon. The next byte is
 // a space or tab exactly when the next character is (no UTF-8 multi-byte sequence holds a byte below 0x80),
 // and the colon is last in both units at once.
+#[must_use]
 fn is_mapping_colon_at(content: &str, index: usize) -> bool {
     matches!(content.as_bytes().get(index + 1), None | Some(b' ' | b'\t'))
 }
 
 /// Whether `content` carries no mapping colon: what separates a plain scalar (`http://x`) from `b: c`.
+#[must_use]
 fn has_no_mapping_colon(content: &str) -> bool {
     !content
         .match_indices(':')
@@ -465,6 +475,7 @@ fn before_inline_comment(line: &str) -> &str {
 }
 
 /// Case 5: a column-0 `id` key, `^id[ \t]*:` (quoted `id` keys never reach here; case 9 refuses first).
+#[must_use]
 fn has_id_key(inner_text: &str) -> bool {
     // hazard 6: Kotlin `lineSequence`.
     kt::lines(inner_text).any(is_id_key_line)
@@ -472,6 +483,7 @@ fn has_id_key(inner_text: &str) -> bool {
 
 /// Extracts the value of the column-0 `id` key for the post-check (case 11). Mirrors the simple-key grammar:
 /// the first column-0 `id:` line wins; the value is everything after the colon, trimmed.
+#[must_use = "the extracted identity must be checked against the inserted id"]
 fn extract_id(inner_text: &str) -> Option<&str> {
     // hazard 6: Kotlin `lineSequence`. hazard 5: Kotlin `trim`, the JDK whitespace set.
     kt::lines(inner_text)
@@ -479,11 +491,13 @@ fn extract_id(inner_text: &str) -> Option<&str> {
         .map(|line| kt::trim(substring_after_colon(line)))
 }
 
+#[must_use]
 fn is_id_key_line(line: &str) -> bool {
     ID_KEY_LINE.is_match(line)
 }
 
 // hazard 7: read_id_value runs no mapping check, so Java line terminators must refuse here too.
+#[must_use]
 fn is_id_value_line(line: &str) -> bool {
     ID_VALUE_LINE.is_match(line)
 }
@@ -493,6 +507,7 @@ fn substring_after_colon(text: &str) -> &str {
     text.split_once(':').map_or(text, |(_, after)| after)
 }
 
+#[must_use]
 fn is_indicator(c: char) -> bool {
     INDICATOR_CHARS.contains(c)
 }
@@ -569,6 +584,7 @@ fn line_end_after(original: &[u8], content_end: usize) -> usize {
 // U+FEFF), checked against JDK 25 over every byte string of one to three bytes and a four-byte boundary set.
 // hazard 11: Kotlin catches the decoder's CharacterCodingException right here and returns null; nothing crosses
 // a boundary, and the Err of `from_utf8` becomes the same None.
+#[must_use = "invalid UTF-8 must refuse the block"]
 fn strict_utf8(bytes: &[u8]) -> Option<&str> {
     std::str::from_utf8(bytes).ok()
 }
