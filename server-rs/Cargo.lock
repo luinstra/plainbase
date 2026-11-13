@@ -818,6 +818,7 @@ dependencies = [
  "plainbase-fs",
  "proptest",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
