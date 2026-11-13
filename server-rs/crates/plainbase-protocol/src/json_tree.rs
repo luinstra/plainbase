@@ -35,6 +35,27 @@ pub enum JsonTree {
     Object(IndexMap<JsonText, JsonTree>),
 }
 
+// The derived drop recurses once per nesting level, and the reader builds trees of any depth.
+impl Drop for JsonTree {
+    fn drop(&mut self) {
+        fn take_children(tree: &mut JsonTree, pending: &mut Vec<JsonTree>) {
+            match tree {
+                JsonTree::Array(values) => pending.append(values),
+                JsonTree::Object(values) => {
+                    pending.extend(values.drain(..).map(|(_, value)| value))
+                }
+                JsonTree::Null | JsonTree::String(_) | JsonTree::Literal(_) => {}
+            }
+        }
+        let mut pending = Vec::new();
+        take_children(self, &mut pending);
+        // Each popped tree is emptied before it drops, so its own drop finds no children.
+        while let Some(mut tree) = pending.pop() {
+            take_children(&mut tree, &mut pending);
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum JsonTreeError {
     #[error("Invalid JSON at UTF-16 offset {0}")]
@@ -551,6 +572,18 @@ mod tests {
     }
 
     #[test]
+    fn a_tree_nested_100_000_levels_is_read_written_and_dropped_without_overflowing_the_stack() {
+        let depth = 100_000;
+        for source in [
+            format!("{}{}", "[".repeat(depth), "]".repeat(depth)),
+            format!("{}null{}", r#"{"a":"#.repeat(depth), "}".repeat(depth)),
+        ] {
+            let tree = JsonTree::parse(&source).unwrap();
+            assert!(tree.source_text_utf16() == source.encode_utf16().collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
     fn exponent_source_text_is_retained_but_serialization_measures_100_point_0() {
         for source in ["1e2", "1E2"] {
             let tree = JsonTree::parse(source).unwrap();
@@ -580,13 +613,13 @@ mod tests {
                 Err(JsonTreeError::InvalidUnicode(_))
             ));
         }
-        let JsonTree::Object(object) = JsonTree::parse(r#"{"\uD800":1}"#).unwrap() else {
+        let JsonTree::Object(object) = &JsonTree::parse(r#"{"\uD800":1}"#).unwrap() else {
             panic!()
         };
         assert_eq!(object.keys().next().unwrap().0, [0xd800]);
         assert!(object.keys().next().unwrap().has_unpaired_surrogate());
         for source in [r#""\uD83D\uDE00""#, "\"😀\""] {
-            let JsonTree::String(text) = JsonTree::parse(source).unwrap() else {
+            let JsonTree::String(text) = &JsonTree::parse(source).unwrap() else {
                 panic!()
             };
             assert!(!text.has_unpaired_surrogate());

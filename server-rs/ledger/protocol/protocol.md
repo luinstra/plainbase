@@ -104,26 +104,60 @@ the compiled `RestJson` and kotlinx.serialization 1.11.0. The oracle retains all
 the first 300 distinct random cases outside the fixed set, in original order. The numeric supplement
 is unchanged.
 
-The following downstream tests use the tree but also assert request grammar, validation or typed
-refusals. They cannot run completely until the pr-request-parser job ports `DiscussionRequestParser` and
-its request/error DTOs. They are recorded here rather than claiming the tree-only checks port them.
-No Kotlin test was modified. No Kotlin test was classified as not applicable.
+The downstream request-parser tests that use the tree are recorded under `discussion_request_parser.rs`
+below, where they are ported.
+
+## discussion_request_parser.rs
+
+Every DiscussionRequestParserTest and DiscussionRequestUnicodeNativeTest test is ported with its Kotlin name.
+McpDiscussionTest runs through the MCP transport and the guarded facade; the three tests below assert parser
+output and wait on the MCP unit. Its other tests assert facade, policy and session behavior and are not listed.
+DiscussionRoutesTest runs through the Ktor discussion routes; the six tests below assert refusals or body text the
+parser produces and wait on the http unit. Its other tests assert routing, policy, facade behavior or the route's own
+body-size and malformed-JSON checks and are not listed.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
-| frameworks/protocol/DiscussionRequestParserTest.kt | should reject structural fields before selection size | deferred | Requires unported DiscussionRequestParser.start and DiscussionRequestInvalid |
-| frameworks/protocol/DiscussionRequestParserTest.kt | should parse one effective JSON value and preserve comment bytes | deferred | Requires unported DiscussionRequestParser.start and request DTOs; duplicate-key order and string bytes independently covered by the JVM corpus |
-| frameworks/protocol/DiscussionRequestParserTest.kt | should reject an already decoded deeply nested tree with a typed refusal | deferred | Requires unported DiscussionRequestParser.validUnicode and DiscussionRequestInvalid |
-| frameworks/protocol/DiscussionRequestParserTest.kt | should count only JSON containers outside quoted strings | deferred | Requires unported DiscussionRequestParser.requireSafeJsonNesting and typed refusal |
-| frameworks/protocol/DiscussionRequestParserTest.kt | should accept only exact anchor forms and bounded decimal offsets | deferred | Requires unported DiscussionRequestParser.preview and request DTOs; raw numeric content retained by JsonTree::Literal |
-| frameworks/protocol/DiscussionRequestParserTest.kt | should reject client commit and stored capture fields | deferred | Requires unported DiscussionRequestParser.start and typed refusal |
-| frameworks/protocol/DiscussionRequestParserTest.kt | should enforce comment byte bounds without altering content | deferred | Requires unported DiscussionRequestParser.body and comment validation |
-| frameworks/protocol/DiscussionRequestParserTest.kt | should parse IDs, cursors and query limits with strict token grammar | deferred | Requires unported DiscussionRequestParser query methods and typed refusal |
-| frameworks/protocol/DiscussionRequestParserTest.kt | should reject wrong field types hashes and anchor shapes | deferred | Requires unported DiscussionRequestParser.start, reattach and empty |
-| frameworks/protocol/DiscussionRequestParserTest.kt | should enforce quote UTF-8 bytes and preserve paired surrogate text | deferred | Requires unported DiscussionRequestParser.preview, body and validUnicode; pair decoding and lone-surrogate retention independently covered by the Rust tree test |
-| frameworks/protocol/DiscussionRequestParserTest.kt | should reject malformed canonical IDs and query duplicates | deferred | Requires unported DiscussionRequestParser ID/query methods |
-| frameworks/protocol/DiscussionRequestParserTest.kt | should select MCP list mode and enforce required strings and query types | deferred | Requires unported DiscussionRequestParser.mcpList and request DTOs |
-| frameworks/protocol/DiscussionRequestParserTest.kt | should preflight MCP Unicode depth and serialized byte cap before field grammar | deferred | Requires unported DiscussionRequestParser.mcpPreflight and typed 413 refusal; Rust exponent test pins serialized length using 100.0 |
-| frameworks/protocol/DiscussionRequestParserTest.kt | should accept only four closed MCP argument forms | deferred | Requires unported DiscussionRequestParser.mcpStart and mcpComment and request DTOs |
-| nativeTest/frameworks/protocol/DiscussionRequestUnicodeNativeTest.kt | escaped lone surrogates are refused and pairs retain UTF-8 bytes | deferred | Requires unported DiscussionRequestParser.validUnicode and body; Rust tree test retains all three lone-surrogate inputs and verifies four-byte pairs |
-| nativeTest/frameworks/protocol/DiscussionRequestUnicodeNativeTest.kt | MCP preflight validates decoded Unicode and depth before byte cap | deferred | Requires unported DiscussionRequestParser.mcpPreflight and typed refusal ordering |
+| frameworks/protocol/DiscussionRequestParserTest.kt | should reject structural fields before selection size | `discussion_request_parser::tests::should_reject_structural_fields_before_selection_size` | Ported with the same inputs and expected codes. |
+| frameworks/protocol/DiscussionRequestParserTest.kt | should parse one effective JSON value and preserve comment bytes | `discussion_request_parser::tests::should_parse_one_effective_json_value_and_preserve_comment_bytes` | Ported with the same inputs and expected codes. |
+| frameworks/protocol/DiscussionRequestParserTest.kt | should reject an already decoded deeply nested tree with a typed refusal | `discussion_request_parser::tests::should_reject_an_already_decoded_deeply_nested_tree_with_a_typed_refusal` | Ported with the same 64, 65 and 12,000 levels; the 12,000-level tree is dropped by `JsonTree`'s iterative `Drop`, without which the test thread's stack overflows (observed with that line disabled). |
+| frameworks/protocol/DiscussionRequestParserTest.kt | should count only JSON containers outside quoted strings | `discussion_request_parser::tests::should_count_only_json_containers_outside_quoted_strings` | Ported with the same inputs and expected codes. |
+| frameworks/protocol/DiscussionRequestParserTest.kt | should accept only exact anchor forms and bounded decimal offsets | `discussion_request_parser::tests::should_accept_only_exact_anchor_forms_and_bounded_decimal_offsets` | Ported with the same inputs and expected codes. |
+| frameworks/protocol/DiscussionRequestParserTest.kt | should reject client commit and stored capture fields | `discussion_request_parser::tests::should_reject_client_commit_and_stored_capture_fields` | Ported with the same inputs and expected codes. |
+| frameworks/protocol/DiscussionRequestParserTest.kt | should enforce comment byte bounds without altering content | `discussion_request_parser::tests::should_enforce_comment_byte_bounds_without_altering_content` | Ported with the same inputs and expected codes. |
+| frameworks/protocol/DiscussionRequestParserTest.kt | should parse IDs, cursors and query limits with strict token grammar | `discussion_request_parser::tests::should_parse_ids_cursors_and_query_limits_with_strict_token_grammar` | Ported with the same inputs and expected codes. |
+| frameworks/protocol/DiscussionRequestParserTest.kt | should reject wrong field types hashes and anchor shapes | `discussion_request_parser::tests::should_reject_wrong_field_types_hashes_and_anchor_shapes` | Ported with the same inputs; Kotlin's `empty(null)` is `empty(None)`. |
+| frameworks/protocol/DiscussionRequestParserTest.kt | should enforce quote UTF-8 bytes and preserve paired surrogate text | `discussion_request_parser::tests::should_enforce_quote_utf_8_bytes_and_preserve_paired_surrogate_text` | Ported with the same inputs and expected codes. |
+| frameworks/protocol/DiscussionRequestParserTest.kt | should reject malformed canonical IDs and query duplicates | `discussion_request_parser::tests::should_reject_malformed_canonical_ids_and_query_duplicates` | Ported with the same inputs and expected codes. |
+| frameworks/protocol/DiscussionRequestParserTest.kt | should select MCP list mode and enforce required strings and query types | `discussion_request_parser::tests::should_select_mcp_list_mode_and_enforce_required_strings_and_query_types` | Ported with the same inputs and expected codes. |
+| frameworks/protocol/DiscussionRequestParserTest.kt | should preflight MCP Unicode depth and serialized byte cap before field grammar | `discussion_request_parser::tests::should_preflight_mcp_unicode_depth_and_serialized_byte_cap_before_field_grammar` | Ported with the same inputs; the lone-surrogate key is built directly as a UTF-16 `JsonText`, as Kotlin's `buildJsonObject` does. |
+| frameworks/protocol/DiscussionRequestParserTest.kt | should accept only four closed MCP argument forms | `discussion_request_parser::tests::should_accept_only_four_closed_mcp_argument_forms` | Ported with the same inputs and expected codes. |
+| nativeTest/frameworks/protocol/DiscussionRequestUnicodeNativeTest.kt | escaped lone surrogates are refused and pairs retain UTF-8 bytes | `discussion_request_parser::tests::escaped_lone_surrogates_are_refused_and_pairs_retain_utf_8_bytes` | Ported with the same inputs and expected codes. |
+| nativeTest/frameworks/protocol/DiscussionRequestUnicodeNativeTest.kt | MCP preflight validates decoded Unicode and depth before byte cap | `discussion_request_parser::tests::mcp_preflight_validates_decoded_unicode_and_depth_before_byte_cap` | Ported with the same inputs and expected codes. |
+| frameworks/mcp/McpDiscussionTest.kt | should store the last decoded duplicate body through the MCP parser and guarded facade | deferred | Needs the real McpHarness and guarded discussion facade; the parser half (last duplicate body wins) is pinned by `should_parse_one_effective_json_value_and_preserve_comment_bytes`. |
+| frameworks/mcp/McpDiscussionTest.kt | should cap all four decoded argument objects before facade entry | deferred | Needs the real MCP adapter, which must hand raw argument text to the tree reader; the 413 measurement is pinned by the JVM oracle corpus. |
+| frameworks/mcp/McpDiscussionTest.kt | should reject invalid optional fields and client commit before the facade | deferred | Needs the real MCP adapter and transport harness; every listed refusal code is also produced by the parser tests here. |
+| frameworks/ktor/DiscussionRoutesTest.kt | deep arrays return invalid_request_body before audit or files | deferred | Needs the unported Ktor discussion routes (`plainbase-http` `routes/discussion_routes.rs` is still a stub), MultiRootRestHarness and DiscussionHttpFixture; the raw-text nesting refusal is pinned by `should_count_only_json_containers_outside_quoted_strings`. |
+| frameworks/ktor/DiscussionRoutesTest.kt | deep objects return invalid_request_body before audit or files | deferred | Needs the unported Ktor discussion routes, MultiRootRestHarness and DiscussionHttpFixture; the raw-text nesting refusal is pinned by `should_count_only_json_containers_outside_quoted_strings`. |
+| frameworks/ktor/DiscussionRoutesTest.kt | JSON delimiters escapes and duplicate body fields retain the final string | deferred | Needs the unported Ktor discussion routes, MultiRootRestHarness and DiscussionHttpFixture; the last duplicate body wins in `should_parse_one_effective_json_value_and_preserve_comment_bytes`. |
+| frameworks/ktor/DiscussionRoutesTest.kt | discussion path id wins over query id for comment and malformed paths remain invalid | deferred | Needs the unported Ktor discussion routes, MultiRootRestHarness and DiscussionHttpFixture; the malformed discussion id refusal is pinned by `should_reject_malformed_canonical_ids_and_query_duplicates`. |
+| frameworks/ktor/DiscussionRoutesTest.kt | unknown discussion and comment targets refuse with precise codes before mutation | deferred | Needs the unported Ktor discussion routes, MultiRootRestHarness and DiscussionHttpFixture; its malformed comment id reaches `comment_id`, which no parser-level test exercises. |
+| frameworks/ktor/DiscussionRoutesTest.kt | POST extraction and preflight refuse before gate or file access | deferred | Needs the unported Ktor discussion routes, MultiRootRestHarness and DiscussionHttpFixture; the parser refusals it reaches (extra field, escaped lone surrogate, oversized quote, oversized comment) are produced by the parser tests here. |
+
+Rust-only checks: `a_1e2_request_at_the_413_cap_is_measured_by_its_compact_encoding` (source text at the
+524,288-byte cap containing `1e2` is refused because it encodes as `100.0`; two bytes shorter is accepted);
+`a_non_finite_literal_is_an_encoding_failure_not_a_request_refusal` (`1e9999` gives `McpPreflightError::Unencodable`,
+which Kotlin's MCP funnel answers as `internal`); and
+`the_jvm_oracle_corpus_matches_number_spellings_refusal_order_and_the_size_cap`, 324 JVM cases in
+`tests/fixtures/discussion-request-parser/oracle.tsv`: 41 number spellings at both block offsets, the three MCP
+`limit` sites and the preflight cap on both sides of each spelling's encoded length; the real envelope cap for
+`1e2`, `1E2`, `-0`, `00000000001` and `1`; an absent argument object; and refusal order around unpaired
+surrogates and nesting. `DiscussionRequestParserOracle.java` regenerates it from the compiled Kotlin parser
+(main checkout build, compiled after its sources) with kotlinx.serialization 1.11.0. The parser and every source
+it reaches (DiscussionIds, PageId, RootName, Anchor, SelectionResolver, DiscussionFacade, DiscussionReads,
+CanonicalIds, RestJson) are byte-identical to this worktree; ErrorDtos differs only by five later constants and one
+doc comment, and every code the parser uses is in both.
+
+Validation mutation: the offset grammar accepted `-0`. The corpus test failed on its first `-0` row
+(`preview`, `block_start:-0`: Rust `ok ... blockStart=0`, JVM `refused 400 invalid_request_body Invalid block
+offset`). The Kotlin offset test lists no `-0`, so only the corpus catches it. The mutation was removed by editing.
