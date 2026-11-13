@@ -33,7 +33,7 @@ impl SqlDelightAuditRepository {
 // PlainbaseMcpServer.kt:346-356 as MCP internal, and AdminCommand.kt:86-97 as unexpected failure.
 impl AuditRepository for SqlDelightAuditRepository {
     fn record(&self, entry: AuditEntry) -> Result<(), StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             c.prepare_cached(query("AuditLog", "insert")?)
                 .map_err(store_error)?
                 .execute(named_params! {
@@ -48,7 +48,7 @@ impl AuditRepository for SqlDelightAuditRepository {
     }
 
     fn recent(&self, limit: i32) -> Result<Vec<AuditEntry>, StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             // hazard 8: Kotlin Int.toLong is signed widening; negative limits retain SQLite's unbounded meaning.
             // hazard 2: preserve SQLite ORDER BY ts DESC, id DESC, including its deterministic tie-break.
             let mut statement = c
@@ -170,7 +170,7 @@ mod tests {
     #[test]
     fn wrong_storage_classes_are_coerced_like_xerial_in_audit_rows() {
         let db = test_db();
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             c.execute_batch(include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/tests/fixtures/tokens-audit/coercions.sql"

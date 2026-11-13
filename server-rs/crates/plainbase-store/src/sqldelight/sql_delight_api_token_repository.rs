@@ -35,7 +35,7 @@ impl SqlDelightApiTokenRepository {
 // PlainbaseMcpServer.kt:346-356 as MCP internal, and AdminCommand.kt:86-97 as unexpected failure.
 impl ApiTokenRepository for SqlDelightApiTokenRepository {
     fn insert(&self, row: ApiTokenRow) -> Result<(), StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             c.prepare_cached(query("ApiTokens", "insert")?)
                 .map_err(store_error)?
                 .execute(named_params! {
@@ -52,7 +52,7 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
     }
 
     fn find_by_id(&self, id: &str) -> Result<Option<ApiTokenRow>, StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             let mut statement = c
                 .prepare_cached(query("ApiTokens", "selectById")?)
                 .map_err(store_error)?;
@@ -80,7 +80,7 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
     }
 
     fn mode_of(&self, id: &str, now: OffsetDateTime) -> Result<Option<AgentMode>, StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             let mut statement = c
                 .prepare_cached(query("ApiTokens", "modeOf")?)
                 .map_err(store_error)?;
@@ -95,7 +95,7 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
     }
 
     fn agent_label_by_id(&self, id: &str) -> Result<Option<String>, StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             let mut statement = c
                 .prepare_cached(query("ApiTokens", "agentLabelById")?)
                 .map_err(store_error)?;
@@ -110,7 +110,7 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
     }
 
     fn touch_if_active(&self, id: &str, at: OffsetDateTime) -> Result<bool, StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             // The affected-row count is the atomic active-token decision: exactly one means the token
             // was still active when the conditional UPDATE committed, closing the read/write race.
             Ok(c.prepare_cached(query("ApiTokens", "touchIfActive")?)
@@ -122,7 +122,7 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
     }
 
     fn revoke(&self, id: &str, at: OffsetDateTime) -> Result<(), StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             c.prepare_cached(query("ApiTokens", "revoke")?)
                 .map_err(store_error)?
                 .execute(named_params! {":revokedAt": epoch_milliseconds(at), ":id": id})
@@ -132,7 +132,7 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
     }
 
     fn all(&self) -> Result<Vec<ApiTokenMeta>, StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             // hazard 2: SQLite owns created_at ordering, with no added tie-break. This projection never reads secrets.
             let mut statement = c
                 .prepare_cached(query("ApiTokens", "selectAllMeta")?)
@@ -165,13 +165,16 @@ fn stored_agent_mode(name: &str) -> Result<AgentMode, StoreError> {
     })
 }
 
-pub use super::rows::{
-    epoch_milliseconds, instant_from_epoch_milliseconds, optional_stored_instant,
-    required_stored_instant, store_error, xerial_required_bytes, xerial_required_text, xerial_text,
+pub(crate) use super::rows::{
+    epoch_milliseconds, optional_stored_instant, required_stored_instant, store_error,
+    xerial_required_bytes, xerial_required_text, xerial_text,
 };
 
 #[cfg(test)]
-pub fn tokens_audit_test_db() -> Arc<AppDb> {
+pub(crate) use super::rows::instant_from_epoch_milliseconds;
+
+#[cfg(test)]
+pub(crate) fn tokens_audit_test_db() -> Arc<AppDb> {
     use crate::sqldelight::SQL_SOURCES;
 
     Arc::new(AppDb::new(
@@ -418,7 +421,7 @@ mod tests {
         let repo = SqlDelightApiTokenRepository::new(Arc::clone(&db));
         repo.insert(row("abc")).unwrap();
         assert!(repo.insert(row("abc")).is_err());
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             c.execute("UPDATE api_tokens SET mode = 'read_only'", [])
                 .map_err(store_error)?;
             Ok(())
@@ -437,7 +440,7 @@ mod tests {
     #[test]
     fn wrong_storage_classes_are_coerced_like_xerial_at_every_token_read_site() {
         let db = tokens_audit_test_db();
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             c.execute_batch(include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/tests/fixtures/tokens-audit/coercions.sql"

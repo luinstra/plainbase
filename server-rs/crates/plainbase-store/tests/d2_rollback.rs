@@ -32,7 +32,7 @@ use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use time::OffsetDateTime;
 
 /// The four auth sources these services touch, each with its first label: the DDL is the text before it. The other
-/// sources carry SQLDelight `import` lines and `AS <Type>` column annotations that raw SQLite rejects.
+/// schema is unnecessary here; seven sources carry SQLDelight imports or type annotations SQLite rejects.
 const AUTH_TABLES: [(&str, &str); 4] = [
     ("Users", "insert"),
     ("SubjectRole", "selectByIdentity"),
@@ -94,7 +94,7 @@ impl AppFixture {
         ));
         // CREATE TABLE is not idempotent, and the opener runs once per pooled connection on a shared file, so the
         // schema is created once here, before any test thread can open a second connection.
-        db.read::<_, StoreError>(|connection| {
+        db.autocommit::<_, StoreError>(|connection| {
             for (name, label) in AUTH_TABLES {
                 let source = SQL_SOURCES.iter().find(|(n, _)| *n == name).unwrap().1;
                 let ddl = source.split(&format!("\n{label}:")).next().unwrap();

@@ -32,18 +32,20 @@ impl SqlDelightSetupTokenRepository {
 
 impl SetupTokenRepository for SqlDelightSetupTokenRepository {
     fn insert(&self, row: SetupTokenRow) -> Result<(), StoreError> {
-        self.db.read(|connection| Bound { connection }.insert(row))
+        self.db
+            .autocommit(|connection| Bound { connection }.insert(row))
     }
     fn find_by_token_hash(&self, hash: &[u8]) -> Result<Option<SetupTokenRow>, StoreError> {
         self.db
-            .read(|connection| Bound { connection }.find_by_token_hash(hash))
+            .autocommit(|connection| Bound { connection }.find_by_token_hash(hash))
     }
     fn mark_used(&self, hash: &[u8], now: OffsetDateTime) -> Result<bool, StoreError> {
         self.db
-            .read(|connection| Bound { connection }.mark_used(hash, now))
+            .autocommit(|connection| Bound { connection }.mark_used(hash, now))
     }
     fn prune(&self, now: OffsetDateTime) -> Result<(), StoreError> {
-        self.db.read(|connection| Bound { connection }.prune(now))
+        self.db
+            .autocommit(|connection| Bound { connection }.prune(now))
     }
 }
 
@@ -208,7 +210,7 @@ pub(crate) mod tests {
         let repo = SqlDelightSetupTokenRepository::new(Arc::clone(&db));
         repo.insert(row(1, SetupTokenPurpose::Reset, Some("u1"), at(24)))
             .unwrap();
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             c.execute("UPDATE setup_tokens SET purpose = CAST('RESET' AS BLOB), user_id = CAST('42' AS BLOB), used_at = CAST('123tail' AS BLOB)", []).map_err(store_error)?;
             Ok(())
         }).unwrap();
@@ -216,7 +218,7 @@ pub(crate) mod tests {
         assert_eq!(found.purpose, SetupTokenPurpose::Reset);
         assert_eq!(found.user_id.as_deref(), Some("42"));
         assert_eq!(epoch_milliseconds(found.used_at.unwrap()), 123);
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             c.execute("UPDATE setup_tokens SET purpose = 'Reset'", [])
                 .map_err(store_error)?;
             Ok(())

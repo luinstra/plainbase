@@ -25,7 +25,7 @@ pub fn load_or_create_proxy_csrf_key_with_random(
     db: &AppDb,
     random: impl FnOnce(&mut [u8]) -> Result<(), StoreError>,
 ) -> Result<Vec<u8>, StoreError> {
-    let stored = db.read(|c| {
+    let stored = db.autocommit(|c| {
         let mut statement = c
             .prepare_cached(query("AppMeta", "selectByKey")?)
             .map_err(store_error)?;
@@ -51,7 +51,7 @@ pub fn load_or_create_proxy_csrf_key_with_random(
     let mut key = Zeroizing::new(vec![0; KEY_BYTES]);
     random(&mut key)?;
     let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(&key));
-    db.read(|c| {
+    db.autocommit(|c| {
         c.prepare_cached(query("AppMeta", "upsert")?)
             .map_err(store_error)?
             .execute(named_params! {":key": PROXY_CSRF_HMAC_KEY, ":value": encoded.as_str()})
@@ -72,7 +72,7 @@ mod tests {
     use rusqlite::Connection;
 
     fn stored(db: &AppDb) -> String {
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             c.query_row(
                 query("AppMeta", "selectByKey")?,
                 [PROXY_CSRF_HMAC_KEY],
@@ -84,7 +84,7 @@ mod tests {
     }
 
     fn put(db: &AppDb, value: &str) {
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             c.execute(
                 query("AppMeta", "upsert")?,
                 named_params! {":key": PROXY_CSRF_HMAC_KEY, ":value": value},
@@ -100,7 +100,7 @@ mod tests {
         let db = test_db();
         let key = load_or_create_proxy_csrf_key(&db).unwrap();
         assert_eq!(load_or_create_proxy_csrf_key(&db).unwrap(), key);
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             for (label, runs) in [("selectByKey", 2), ("upsert", 1)] {
                 assert_eq!(
                     c.prepare_cached(query("AppMeta", label)?)
@@ -199,7 +199,7 @@ mod tests {
     fn a_blob_stored_key_is_decoded_like_xerial_get_string() {
         let db = test_db();
         let (_, encoded, _) = cases().find(|(name, _, _)| *name == "canonical").unwrap();
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             c.execute(
                 query("AppMeta", "upsert")?,
                 named_params! {":key": PROXY_CSRF_HMAC_KEY, ":value": encoded.as_bytes()},
@@ -253,7 +253,7 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(error.to_string(), "random failed");
-        db.read::<_, StoreError>(|c| c.execute_batch(
+        db.autocommit::<_, StoreError>(|c| c.execute_batch(
             "CREATE TRIGGER refuse_key BEFORE INSERT ON app_meta BEGIN SELECT RAISE(ABORT, 'write failed'); END;"
         ).map_err(store_error)).unwrap();
         let error = load_or_create_proxy_csrf_key_with_random(&db, |_| Ok(())).unwrap_err();

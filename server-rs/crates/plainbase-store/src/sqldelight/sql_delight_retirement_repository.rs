@@ -262,7 +262,7 @@ impl RetirementRepository for SqlDelightRetirementRepository {
     }
 
     fn git_head(&self, root: &RootName) -> Result<Option<String>, StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             c.prepare_cached(query("GitCheckpoint", "selectHead")?)
                 .map_err(store_error)?
                 .query_row([root.value()], |row| column_text(c, row, "head"))
@@ -283,7 +283,7 @@ impl RetirementRepository for SqlDelightRetirementRepository {
     }
 
     fn binding_epoch(&self, root: &RootName) -> Result<BindingEpoch, StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             Ok(BindingEpoch::new(
                 observation_and_epoch(c, root)?.map_or(0, |(_, epoch)| epoch),
             ))
@@ -291,7 +291,7 @@ impl RetirementRepository for SqlDelightRetirementRepository {
     }
 
     fn observations(&self) -> Result<IndexMap<RootName, ObservationId>, StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             let mut statement = c
                 .prepare_cached(query("RootObservation", "selectAllObservations")?)
                 .map_err(store_error)?;
@@ -1195,7 +1195,7 @@ mod tests {
             2
         );
         repo.db
-            .read::<_, StoreError>(|c| {
+            .autocommit::<_, StoreError>(|c| {
                 for (source, label, runs) in [
                     ("RootObservation", "selectObservationAndEpoch", 2),
                     ("IdMap", "selectBinding", 2),
@@ -1219,7 +1219,7 @@ mod tests {
 
     fn count(repo: &SqlDelightRetirementRepository, table: &str) -> i64 {
         repo.db
-            .read::<_, StoreError>(|c| {
+            .autocommit::<_, StoreError>(|c| {
                 c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
                     .map_err(store_error)
             })
@@ -1241,7 +1241,7 @@ mod tests {
                     &|| {
                         calls.fetch_add(1, Ordering::SeqCst);
                         assert!(
-                            repo.db.read::<_, StoreError>(|_| Ok(())).is_err(),
+                            repo.db.autocommit::<_, StoreError>(|_| Ok(())).is_err(),
                             "availability must run inside AppDb::write"
                         );
                         // A second connection cannot change the stamps until the retirement commits.
@@ -1349,7 +1349,7 @@ mod tests {
                 vec![first.id, second.id]
             );
             assert_eq!(clock.0.load(Ordering::SeqCst), 1);
-            repo.db.read::<_, StoreError>(|c| {
+            repo.db.autocommit::<_, StoreError>(|c| {
                 let mut statement = c.prepare("SELECT path, materialized, retired_at FROM retired_binding ORDER BY retired_at").map_err(store_error)?;
                 let rows = statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, i64>(2)?))).map_err(store_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(store_error)?;
                 assert_eq!(rows, vec![("p1.md".into(), true, -1), ("p2.md".into(), true, 42)]);
@@ -1468,7 +1468,7 @@ mod tests {
         ));
         assert_eq!(corpus.split_terminator('\n').count(), 12);
         let db = AppDb::new(Connection::open_in_memory, Duration::ZERO);
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             for case in corpus.split_terminator('\n') {
                 let fields: Vec<_> = case.split('\t').collect();
                 assert_eq!(fields.len(), 5);
@@ -1546,7 +1546,7 @@ mod tests {
                 }])
             );
             repo.db
-                .read::<_, StoreError>(|c| {
+                .autocommit::<_, StoreError>(|c| {
                     let (kind, materialized): (String, bool) = c
                         .query_row(
                             "SELECT typeof(id), materialized FROM retired_binding",

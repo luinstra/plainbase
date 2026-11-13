@@ -746,9 +746,23 @@ mod tests {
                 std::process::id(),
                 NEXT_DATABASE.fetch_add(1, Ordering::Relaxed)
             ));
+            Self::prepare(dir)
+        }
+
+        fn prepare(dir: PathBuf) -> Self {
+            let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }
+    }
+
+    #[test]
+    fn database_directory_removes_stale_contents_before_reuse() {
+        let original = DatabaseDir::new();
+        let stale = original.0.join("plainbase.db");
+        std::fs::write(&stale, b"aborted run").unwrap();
+        let fresh = DatabaseDir::prepare(original.0.clone());
+        assert!(!fresh.0.join("plainbase.db").exists());
     }
 
     impl Drop for DatabaseDir {

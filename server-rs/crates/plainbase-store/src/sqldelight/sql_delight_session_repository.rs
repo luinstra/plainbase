@@ -31,11 +31,12 @@ impl SqlDelightSessionRepository {
 
 impl SessionRepository for SqlDelightSessionRepository {
     fn insert(&self, row: SessionRow) -> Result<(), StoreError> {
-        self.db.read(|connection| Bound { connection }.insert(row))
+        self.db
+            .autocommit(|connection| Bound { connection }.insert(row))
     }
     fn find_by_token_hash(&self, hash: &[u8]) -> Result<Option<SessionRow>, StoreError> {
         self.db
-            .read(|connection| Bound { connection }.find_by_token_hash(hash))
+            .autocommit(|connection| Bound { connection }.find_by_token_hash(hash))
     }
     fn touch_if_active(
         &self,
@@ -44,18 +45,19 @@ impl SessionRepository for SqlDelightSessionRepository {
         idle_ttl: Duration,
     ) -> Result<bool, StoreError> {
         self.db
-            .read(|connection| Bound { connection }.touch_if_active(hash, now, idle_ttl))
+            .autocommit(|connection| Bound { connection }.touch_if_active(hash, now, idle_ttl))
     }
     fn revoke_by_token_hash(&self, hash: &[u8], at: OffsetDateTime) -> Result<(), StoreError> {
         self.db
-            .read(|connection| Bound { connection }.revoke_by_token_hash(hash, at))
+            .autocommit(|connection| Bound { connection }.revoke_by_token_hash(hash, at))
     }
     fn revoke_all_for_user(&self, user_id: &str, at: OffsetDateTime) -> Result<(), StoreError> {
         self.db
-            .read(|connection| Bound { connection }.revoke_all_for_user(user_id, at))
+            .autocommit(|connection| Bound { connection }.revoke_all_for_user(user_id, at))
     }
     fn prune(&self, now: OffsetDateTime) -> Result<(), StoreError> {
-        self.db.read(|connection| Bound { connection }.prune(now))
+        self.db
+            .autocommit(|connection| Bound { connection }.prune(now))
     }
 }
 
@@ -316,7 +318,7 @@ pub(crate) mod tests {
         let db = memory_db();
         let repo = SqlDelightSessionRepository::new(Arc::clone(&db));
         repo.insert(row(1, "u1", at(0))).unwrap();
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             c.execute(
                 "UPDATE sessions SET csrf_token = 'csrf', user_id = CAST('u9' AS BLOB)",
                 [],

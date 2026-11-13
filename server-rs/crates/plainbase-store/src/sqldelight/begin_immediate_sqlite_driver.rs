@@ -59,8 +59,7 @@ impl AppDb {
     }
 
     /// Runs ordinary statements in autocommit, without taking the transaction's write lock.
-    // hazard 11: Kotlin throws from the per-statement connection open; the catch-alls named on `write` contain it.
-    pub fn read<T, E: From<StoreError>>(
+    pub fn autocommit<T, E: From<StoreError>>(
         &self,
         body: impl FnOnce(&Connection) -> Result<T, E>,
     ) -> Result<T, E> {
@@ -79,6 +78,7 @@ impl AppDb {
         self.writing(body, |_, statement| statement.finalize())
     }
 
+    /// Test seam for a statement-finalization failure after BEGIN succeeds.
     fn writing<T, E: From<StoreError>>(
         &self,
         body: impl FnOnce(&Connection) -> Result<T, E>,
@@ -240,7 +240,9 @@ pub(crate) mod tests {
 
     impl Drop for DatabaseFile {
         fn drop(&mut self) {
-            fs::remove_dir_all(self.path.parent().unwrap()).unwrap();
+            if let Some(directory) = self.path.parent() {
+                let _ = fs::remove_dir_all(directory);
+            }
         }
     }
 
@@ -250,6 +252,28 @@ pub(crate) mod tests {
             rusqlite::named_params! { ":root": "main", ":path": path, ":id": id, ":materialized": true },
         ).map_err(store_error)?;
         Ok(())
+    }
+
+    #[test]
+    fn fixture_drop_tolerates_an_already_removed_directory() {
+        let file = DatabaseFile::copy_of_schema();
+        fs::remove_dir_all(file.path.parent().unwrap()).unwrap();
+        drop(file);
+    }
+
+    #[test]
+    fn autocommit_keeps_a_successful_statement_even_when_the_body_fails() {
+        let file = DatabaseFile::copy_of_schema();
+        let db = file.db(1000);
+        let failure = db
+            .autocommit::<(), StoreError>(|connection| {
+                insert(connection, "autocommitted.md", &[7; 16])?;
+                Err(StoreError::new("body failed"))
+            })
+            .unwrap_err();
+        assert_eq!(failure.to_string(), "body failed");
+        let observer = Connection::open(&file.path).unwrap();
+        assert_eq!(count(&observer, "autocommitted.md").unwrap(), 1);
     }
 
     fn count(connection: &Connection, path: &str) -> Result<i64, StoreError> {
@@ -273,7 +297,7 @@ pub(crate) mod tests {
         let file = DatabaseFile::copy_of_schema();
         let db = file.db(3000);
         let timeout: i64 = db
-            .read::<_, StoreError>(|c| {
+            .autocommit::<_, StoreError>(|c| {
                 c.query_row("PRAGMA busy_timeout", [], |r| r.get(0))
                     .map_err(store_error)
             })
@@ -315,7 +339,7 @@ pub(crate) mod tests {
             })
             .unwrap_err();
         assert_eq!(second.to_string(), "rollback probe");
-        assert_eq!(db.read(|c| count_id(c, &recovery_id)).unwrap(), 0);
+        assert_eq!(db.autocommit(|c| count_id(c, &recovery_id)).unwrap(), 0);
     }
 
     #[test]
@@ -323,8 +347,8 @@ pub(crate) mod tests {
         let file = DatabaseFile::copy_of_schema();
         for timeout in [3000, 1000] {
             let db = file.db(timeout);
-            db.read::<_, StoreError>(|first| {
-                db.read::<_, StoreError>(|second| {
+            db.autocommit::<_, StoreError>(|first| {
+                db.autocommit::<_, StoreError>(|second| {
                     for connection in [first, second] {
                         assert_eq!(
                             connection
@@ -422,7 +446,7 @@ pub(crate) mod tests {
         let other_file = DatabaseFile::copy_of_schema();
         let other = other_file.db(1000);
         db.write::<_, StoreError>(|_| {
-            assert!(db.read::<_, StoreError>(|_| Ok(())).is_err());
+            assert!(db.autocommit::<_, StoreError>(|_| Ok(())).is_err());
             assert!(db.write::<_, StoreError>(|_| Ok(())).is_err());
             other.write::<_, StoreError>(|_| Ok(()))?;
             Ok(())
@@ -451,7 +475,7 @@ pub(crate) mod tests {
             insert(c, "committed.md", &[3; 16])
         })
         .unwrap();
-        assert_eq!(db.read(|c| count(c, "committed.md")).unwrap(), 1);
+        assert_eq!(db.autocommit(|c| count(c, "committed.md")).unwrap(), 1);
     }
 
     fn recovery_scenario(memory: bool) {
@@ -491,8 +515,8 @@ pub(crate) mod tests {
             })
             .unwrap_err();
         assert_eq!(second.to_string(), "second transaction rollback probe");
-        assert_eq!(db.read(|c| count_id(c, &[1; 16])).unwrap(), 0);
-        assert_eq!(db.read(|c| count_id(c, &[2; 16])).unwrap(), 0);
+        assert_eq!(db.autocommit(|c| count_id(c, &[1; 16])).unwrap(), 0);
+        assert_eq!(db.autocommit(|c| count_id(c, &[2; 16])).unwrap(), 0);
         assert_eq!(opens.load(Ordering::Relaxed), 1);
     }
 
@@ -532,7 +556,7 @@ pub(crate) mod tests {
                 .contains("cannot rollback - no transaction is active")
         );
         assert_eq!(opens.load(Ordering::Relaxed), 1);
-        assert_eq!(db.read(|c| count(c, "rolled-back.md")).unwrap(), 0);
+        assert_eq!(db.autocommit(|c| count(c, "rolled-back.md")).unwrap(), 0);
         assert_eq!(opens.load(Ordering::Relaxed), 2);
     }
 
@@ -548,10 +572,10 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(failure.to_string().contains("database is locked"));
         reader.execute_batch("END TRANSACTION").unwrap();
-        assert_eq!(db.read(|c| count(c, "commit-probe.md")).unwrap(), 0);
+        assert_eq!(db.autocommit(|c| count(c, "commit-probe.md")).unwrap(), 0);
         db.write(|c| insert(c, "commit-probe.md", &[4; 16]))
             .unwrap();
-        assert_eq!(db.read(|c| count(c, "commit-probe.md")).unwrap(), 1);
+        assert_eq!(db.autocommit(|c| count(c, "commit-probe.md")).unwrap(), 1);
     }
 
     #[test]
@@ -562,7 +586,7 @@ pub(crate) mod tests {
             insert(c, "uncommitted.md", &[5; 16])?;
             let other = Arc::clone(&db);
             assert_eq!(
-                thread::spawn(move || other.read(|c| count(c, "uncommitted.md")))
+                thread::spawn(move || other.autocommit(|c| count(c, "uncommitted.md")))
                     .join()
                     .unwrap()
                     .unwrap(),
@@ -572,6 +596,6 @@ pub(crate) mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(db.read(|c| count(c, "uncommitted.md")).unwrap(), 1);
+        assert_eq!(db.autocommit(|c| count(c, "uncommitted.md")).unwrap(), 1);
     }
 }

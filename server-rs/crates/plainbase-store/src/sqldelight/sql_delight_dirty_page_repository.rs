@@ -50,7 +50,7 @@ impl DirtyPageRepository for SqlDelightDirtyPageRepository {
         expected_hash: &str,
         stage: Stage,
     ) -> Result<(), StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             execute(
                 c,
                 "DirtyPage",
@@ -70,7 +70,7 @@ impl DirtyPageRepository for SqlDelightDirtyPageRepository {
     fn all(&self) -> Result<Vec<DirtyPage>, StoreError> {
         // hazard 2: `selectAll` has no ORDER BY; rows keep SQLite's scan order, with no Rust sort.
         // Kotlin's executeAsList decodes every row before any stage is parsed, so a later corrupt row wins.
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             read_all(c, "DirtyPage", "selectAll", [], |r| read_dirty_row(c, r))?
                 .into_iter()
                 .map(DirtyPageRow::into_dirty_page)
@@ -79,7 +79,7 @@ impl DirtyPageRepository for SqlDelightDirtyPageRepository {
     }
 
     fn is_dirty(&self, path: &RootedPath) -> Result<bool, StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             // EXISTS always yields one INTEGER row, 0 or 1, so no storage-class coercion applies here.
             let exists: i64 = c
                 .prepare_cached(query("DirtyPage", "isDirty")?)
@@ -97,7 +97,7 @@ impl DirtyPageRepository for SqlDelightDirtyPageRepository {
     }
 
     fn get(&self, page_id: &RootedPageId) -> Result<Option<DirtyPage>, StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             read_one(
                 c,
                 "DirtyPage",
@@ -112,7 +112,7 @@ impl DirtyPageRepository for SqlDelightDirtyPageRepository {
     }
 
     fn clear(&self, page_id: &RootedPageId) -> Result<(), StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             execute(
                 c,
                 "DirtyPage",
@@ -204,7 +204,7 @@ mod tests {
 
     fn sql(repo: &SqlDelightDirtyPageRepository, sql: &str) {
         repo.db
-            .read::<_, StoreError>(|c| c.execute_batch(sql).map_err(store_error))
+            .autocommit::<_, StoreError>(|c| c.execute_batch(sql).map_err(store_error))
             .unwrap();
     }
 

@@ -30,7 +30,7 @@ impl SqlDelightRoleRepository {
 impl RoleRepository for SqlDelightRoleRepository {
     fn role_of(&self, issuer: &str, external_id: &str) -> Result<Option<Role>, StoreError> {
         self.db
-            .read(|connection| Bound { connection }.role_of(issuer, external_id))
+            .autocommit(|connection| Bound { connection }.role_of(issuer, external_id))
     }
     fn upsert(
         &self,
@@ -40,11 +40,11 @@ impl RoleRepository for SqlDelightRoleRepository {
         at: OffsetDateTime,
     ) -> Result<(), StoreError> {
         self.db
-            .read(|connection| Bound { connection }.upsert(issuer, external_id, role, at))
+            .autocommit(|connection| Bound { connection }.upsert(issuer, external_id, role, at))
     }
     fn all(&self) -> Result<Vec<SubjectRoleRow>, StoreError> {
         self.db
-            .read(|connection| RoleRepository::all(&Bound { connection }))
+            .autocommit(|connection| RoleRepository::all(&Bound { connection }))
     }
 }
 
@@ -178,7 +178,7 @@ mod tests {
         let db = memory_db();
         let repo = SqlDelightRoleRepository::new(Arc::clone(&db));
         repo.upsert("builtin", "alice", Role::Admin, at()).unwrap();
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             c.execute("UPDATE subject_role SET role = CAST('EDITOR' AS BLOB)", [])
                 .map_err(store_error)?;
             Ok(())
@@ -189,7 +189,7 @@ mod tests {
             Some(Role::Editor)
         );
         assert_eq!(repo.all().unwrap()[0].role, Role::Editor);
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             c.execute("UPDATE subject_role SET role = 'editor'", [])
                 .map_err(store_error)?;
             Ok(())

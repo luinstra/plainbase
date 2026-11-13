@@ -31,19 +31,20 @@ impl SqlDelightUserRepository {
 
 impl UserRepository for SqlDelightUserRepository {
     fn insert(&self, row: UserRow) -> Result<(), UserInsertError> {
-        self.db.read(|connection| Bound { connection }.insert(row))
+        self.db
+            .autocommit(|connection| Bound { connection }.insert(row))
     }
     fn find_by_username(&self, username: &str) -> Result<Option<UserRow>, StoreError> {
         self.db
-            .read(|connection| Bound { connection }.find_by_username(username))
+            .autocommit(|connection| Bound { connection }.find_by_username(username))
     }
     fn find_by_id(&self, id: &str) -> Result<Option<UserRow>, StoreError> {
         self.db
-            .read(|connection| Bound { connection }.find_by_id(id))
+            .autocommit(|connection| Bound { connection }.find_by_id(id))
     }
     fn display_name_by_id(&self, id: &str) -> Result<Option<String>, StoreError> {
         self.db
-            .read(|connection| Bound { connection }.display_name_by_id(id))
+            .autocommit(|connection| Bound { connection }.display_name_by_id(id))
     }
     fn set_password_hash(
         &self,
@@ -52,19 +53,19 @@ impl UserRepository for SqlDelightUserRepository {
         at: OffsetDateTime,
     ) -> Result<(), StoreError> {
         self.db
-            .read(|connection| Bound { connection }.set_password_hash(id, hash, at))
+            .autocommit(|connection| Bound { connection }.set_password_hash(id, hash, at))
     }
     fn set_disabled(&self, id: &str, disabled: bool, at: OffsetDateTime) -> Result<(), StoreError> {
         self.db
-            .read(|connection| Bound { connection }.set_disabled(id, disabled, at))
+            .autocommit(|connection| Bound { connection }.set_disabled(id, disabled, at))
     }
     fn all(&self) -> Result<Vec<UserMeta>, StoreError> {
         self.db
-            .read(|connection| UserRepository::all(&Bound { connection }))
+            .autocommit(|connection| UserRepository::all(&Bound { connection }))
     }
     fn count_enabled_admins(&self) -> Result<i64, StoreError> {
         self.db
-            .read(|connection| Bound { connection }.count_enabled_admins())
+            .autocommit(|connection| Bound { connection }.count_enabled_admins())
     }
 }
 
@@ -231,7 +232,7 @@ pub(crate) mod tests {
     #[test]
     fn a_unique_violation_on_another_column_is_a_store_error_not_a_duplicate_username() {
         let db = memory_db();
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             c.execute_batch("CREATE UNIQUE INDEX fixture ON users(display_name) WHERE disabled = 0")
                 .map_err(|e| StoreError::new(e.to_string()))
         })
@@ -308,7 +309,7 @@ pub(crate) mod tests {
         let db = memory_db();
         let repo = SqlDelightUserRepository::new(Arc::clone(&db));
         repo.insert(row("u1", "alice")).unwrap();
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             c.execute("UPDATE users SET password_hash = CAST('hash' AS BLOB), display_name = CAST('Alice' AS BLOB), disabled = CAST('2tail' AS BLOB), created_at = CAST('-1' AS BLOB), updated_at = CAST('bogus' AS BLOB)", []).map_err(store_error)?;
             Ok(())
         }).unwrap();

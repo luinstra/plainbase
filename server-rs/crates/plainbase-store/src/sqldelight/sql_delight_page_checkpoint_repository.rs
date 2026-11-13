@@ -49,7 +49,7 @@ impl PageCheckpointRepository for SqlDelightPageCheckpointRepository {
         // interrupts threads.
         let rows = self
             .db
-            .read(|c| read_all(c, "PageCheckpoint", "selectAll", [], |r| read_row(c, r)));
+            .autocommit(|c| read_all(c, "PageCheckpoint", "selectAll", [], |r| read_row(c, r)));
         match rows {
             // hazard 3: Kotlin `associate` fills a LinkedHashMap in row order, so a repeated key keeps its first
             // position with its last value; collecting into an IndexMap does the same. Two stored keys can decode to
@@ -159,7 +159,7 @@ mod tests {
 
     fn sql(repo: &SqlDelightPageCheckpointRepository, sql: &str) {
         repo.db
-            .read::<_, StoreError>(|c| c.execute_batch(sql).map_err(store_error))
+            .autocommit::<_, StoreError>(|c| c.execute_batch(sql).map_err(store_error))
             .unwrap();
     }
 
@@ -372,7 +372,7 @@ mod tests {
             sql(repo, WRONG_STORAGE);
             assert_eq!(
                 repo.db
-                    .read::<_, StoreError>(|c| c
+                    .autocommit::<_, StoreError>(|c| c
                         .query_row("SELECT count(*) FROM page_checkpoint", [], |r| r
                             .get::<_, i64>(0))
                         .map_err(store_error))

@@ -41,7 +41,7 @@ impl SqlDelightUrlAliasRepository {
 // IndexRuntimeFactory.kt:58) and answers from its in-memory view. Keep the capability error for those callers.
 impl UrlAliasRepository for SqlDelightUrlAliasRepository {
     fn register(&self, path: &RootedPath, target: &RootedPageId) -> Result<(), StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             execute(
                 c,
                 "IdMap",
@@ -58,12 +58,12 @@ impl UrlAliasRepository for SqlDelightUrlAliasRepository {
     }
 
     fn find(&self, path: &RootedPath) -> Result<Option<RootedPageId>, StoreError> {
-        self.db.read(|c| find_target(c, path))
+        self.db.autocommit(|c| find_target(c, path))
     }
 
     fn aliases(&self) -> Result<Vec<UrlAlias>, StoreError> {
         // hazard 2: `selectAllAliases` has no ORDER BY; rows keep SQLite's scan order, with no Rust sort.
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             read_all(c, "IdMap", "selectAllAliases", [], |r| {
                 let root = read_root(c, r, "root")?;
                 // hazard 4: the alias path decodes through TreePath's NFC normalization.
@@ -137,6 +137,7 @@ fn read_root(c: &Connection, row: &Row<'_>, name: &str) -> Result<RootName, Stor
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::error::Error;
     use std::time::Duration;
 
     use plainbase_domain::content::TreePath;
@@ -171,7 +172,9 @@ mod tests {
     fn query_long(aliases: &SqlDelightUrlAliasRepository, sql: &str) -> i64 {
         aliases
             .db
-            .read::<_, StoreError>(|c| c.query_row(sql, [], |r| r.get(0)).map_err(store_error))
+            .autocommit::<_, StoreError>(|c| {
+                c.query_row(sql, [], |r| r.get(0)).map_err(store_error)
+            })
             .unwrap()
     }
 
@@ -217,6 +220,28 @@ mod tests {
             actual.into_iter().collect::<HashSet<_>>(),
             expected.into_iter().collect()
         );
+    }
+
+    #[test]
+    fn drop_shadowed_takes_the_write_lock_even_when_the_alias_is_absent() {
+        let file = DatabaseFile::copy_of_schema();
+        let path = file.path.clone();
+        let db = Arc::new(AppDb::new(move || Connection::open(&path), Duration::ZERO));
+        let aliases = SqlDelightUrlAliasRepository::new(db);
+        let holder = Connection::open(&file.path).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let failure = aliases.drop_shadowed(&old_path()).unwrap_err();
+        assert_eq!(
+            failure
+                .source()
+                .unwrap()
+                .downcast_ref::<rusqlite::Error>()
+                .unwrap()
+                .sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        holder.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(aliases.drop_shadowed(&old_path()).unwrap(), None);
     }
 
     #[test]
@@ -387,7 +412,7 @@ mod tests {
             aliases.register(&old_path(), &target()).unwrap();
             aliases
                 .db
-                .read::<_, StoreError>(|c| {
+                .autocommit::<_, StoreError>(|c| {
                     c.execute_batch(
                         "UPDATE url_alias SET id = x'BADBAD', target_root = 'NOT A SLUG'",
                     )
@@ -406,7 +431,9 @@ mod tests {
         with_repos(|aliases, _| {
             aliases
                 .db
-                .read::<_, StoreError>(|c| c.execute_batch(WRONG_STORAGE).map_err(store_error))
+                .autocommit::<_, StoreError>(|c| {
+                    c.execute_batch(WRONG_STORAGE).map_err(store_error)
+                })
                 .unwrap();
             assert_eq!(query_long(aliases, "SELECT count(*) FROM url_alias"), 2);
             let coerced_target = rooted(

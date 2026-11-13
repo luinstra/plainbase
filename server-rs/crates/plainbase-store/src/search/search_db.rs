@@ -2,7 +2,7 @@
 
 use crate::sqldelight::rows::store_error;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use plainbase_domain::repository::StoreError;
 use rusqlite::{Connection, OptionalExtension};
 
-/// The injectable JDBC connection boundary. Access blocks receive the underlying SQLite connection;
+/// Test seam for metadata reads, connection setup and cleanup failures. Access blocks receive the SQLite connection;
 /// setup and close remain interceptable so acquisition failures can exercise real resource cleanup.
 /// Shared failures preserve Kotlin throwable identity when setup and cleanup fail with the same object.
 pub trait SearchDbConnection: Send {
@@ -21,6 +21,13 @@ pub trait SearchDbConnection: Send {
         self.connection()
             .execute_batch(sql)
             .map_err(|failure| Arc::new(store_error(failure)))
+    }
+
+    fn read_schema_version(&self) -> Result<Option<String>, rusqlite::Error> {
+        query_value(
+            self.connection(),
+            "SELECT value FROM search_meta WHERE key='schema_version'",
+        )
     }
 
     fn close(self: Box<Self>) -> Result<(), Arc<StoreError>>;
@@ -115,8 +122,14 @@ impl Drop for AcquiredConnection {
 /// the serving layer must dispatch blocking search work before entering this synchronous boundary.
 pub struct SearchDb {
     writer: Mutex<Option<AcquiredConnection>>,
-    readers: Mutex<VecDeque<AcquiredConnection>>,
+    readers: Mutex<ReaderPool>,
     reader_returned: Condvar,
+}
+
+struct ReaderPool {
+    connections: VecDeque<AcquiredConnection>,
+    borrowers: HashMap<std::thread::ThreadId, usize>,
+    closed: bool,
 }
 
 impl std::fmt::Debug for SearchDb {
@@ -139,9 +152,7 @@ impl SearchDb {
         })
     }
 
-    // hazard 11: Kotlin throws; ServerResourceOwner.kt:83-86 (via SearchModule.kt:36) records the
-    // construction failure and rethrows it, failing startup, and ReindexCommand.kt:109-121 contains
-    // it as `reindex failed` with exit status 1.
+    /// Test seam for injecting connection acquisition, setup and cleanup failures.
     pub fn with_connection_opener(
         path: &Path,
         mut connection_opener: impl FnMut(&Path) -> Result<Box<dyn SearchDbConnection>, Arc<StoreError>>,
@@ -179,7 +190,11 @@ impl SearchDb {
         }
         Ok(Self {
             writer: Mutex::new(acquired.pop_front()),
-            readers: Mutex::new(acquired),
+            readers: Mutex::new(ReaderPool {
+                connections: acquired,
+                borrowers: HashMap::new(),
+                closed: false,
+            }),
             reader_returned: Condvar::new(),
         })
     }
@@ -200,10 +215,14 @@ impl SearchDb {
     }
 
     /// Borrows a reader, waiting without a timeout while all four are in use.
-    pub fn read<T, E>(&self, block: impl FnOnce(&Connection) -> Result<T, E>) -> Result<T, E> {
+    /// Returns an error when shutdown has begun.
+    pub fn read<T, E: From<StoreError>>(
+        &self,
+        block: impl FnOnce(&Connection) -> Result<T, E>,
+    ) -> Result<T, E> {
         let loan = ReaderLoan {
             db: self,
-            connection: Some(self.take_reader()),
+            connection: Some(self.take_reader()?),
         };
         // hazard 11: the loan returns the reader on both Err and unwinding, as Kotlin's finally does.
         block(
@@ -215,14 +234,18 @@ impl SearchDb {
         )
     }
 
-    fn take_reader(&self) -> AcquiredConnection {
-        // Nothing in the Rust server interrupts threads, so the interrupt arm of the Kotlin take
-        // (SearchDb.kt:71, :82) has no counterpart and the wait has no timeout.
-        // hazard 12: preserve ArrayBlockingQueue FIFO borrowing and bounded caller-thread access.
+    fn take_reader(&self) -> Result<AcquiredConnection, StoreError> {
         let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            if let Some(connection) = readers.pop_front() {
-                return connection;
+            if readers.closed {
+                return Err(StoreError::new("Connection is closed"));
+            }
+            if let Some(connection) = readers.connections.pop_front() {
+                *readers
+                    .borrowers
+                    .entry(std::thread::current().id())
+                    .or_default() += 1;
+                return Ok(connection);
             }
             readers = self
                 .reader_returned
@@ -232,15 +255,33 @@ impl SearchDb {
     }
 
     /// Joins every borrowed reader, then closes the writer under its serialization lock.
-    // hazard 11: Kotlin throws; ServerResourceOwner.kt:527-529 records the close failure and
-    // :472-474 logs `closing <phase> failed`, and ReindexCommand.kt:109-121 contains it as
-    // `reindex failed` with exit status 1.
     pub fn close(&self) -> Result<(), StoreError> {
+        let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
+        if readers.borrowers.contains_key(&std::thread::current().id()) {
+            return Err(StoreError::new(
+                "cannot close search database inside a read",
+            ));
+        }
+        if readers.closed {
+            return Err(StoreError::new("Connection is closed"));
+        }
+        readers.closed = true;
+        self.reader_returned.notify_all();
+        drop(readers);
         let mut primary = None;
         for _ in 0..Self::READER_POOL_SIZE {
-            // Nothing in the Rust server interrupts threads, so the Kotlin interrupt arm
-            // (SearchDb.kt:82) has no counterpart and shutdown waits for every borrowed reader.
-            collect_close_failure(&mut primary, self.take_reader().close());
+            let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
+            let connection = loop {
+                if let Some(connection) = readers.connections.pop_front() {
+                    break connection;
+                }
+                readers = self
+                    .reader_returned
+                    .wait(readers)
+                    .unwrap_or_else(PoisonError::into_inner);
+            };
+            drop(readers);
+            collect_close_failure(&mut primary, connection.close());
         }
         let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(writer) = writer.take() {
@@ -267,8 +308,17 @@ impl Drop for ReaderLoan<'_> {
             .readers
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        readers.push_back(self.connection.take().expect("borrowed reader"));
-        self.db.reader_returned.notify_one();
+        if let Some(connection) = self.connection.take() {
+            readers.connections.push_back(connection);
+        }
+        let thread = std::thread::current().id();
+        if let Some(count) = readers.borrowers.get_mut(&thread) {
+            *count -= 1;
+            if *count == 0 {
+                readers.borrowers.remove(&thread);
+            }
+        }
+        self.db.reader_returned.notify_all();
     }
 }
 
@@ -331,12 +381,24 @@ fn open_connection(
 }
 
 fn ensure_schema(connection: &dyn SearchDbConnection) -> Result<(), SearchDbCleanupFailure> {
-    let recorded = query_value(
-        connection.connection(),
-        "SELECT value FROM search_meta WHERE key='schema_version'",
-    )
-    .ok()
-    .flatten(); // No readable search_meta means a fresh or foreign file: rebuild it.
+    let recorded = match connection.read_schema_version() {
+        Ok(recorded) => recorded,
+        Err(failure)
+            if matches!(
+                failure.sqlite_error_code(),
+                Some(
+                    rusqlite::ErrorCode::DatabaseBusy
+                        | rusqlite::ErrorCode::DatabaseLocked
+                        | rusqlite::ErrorCode::SystemIoFailure
+                        | rusqlite::ErrorCode::DatabaseCorrupt
+                        | rusqlite::ErrorCode::NotADatabase
+                )
+            ) =>
+        {
+            return Err(store_error(failure).into());
+        }
+        Err(_) => None,
+    };
     if recorded.as_deref() == Some(&SearchDb::SCHEMA_VERSION.to_string()) {
         return Ok(());
     }
@@ -501,6 +563,136 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wrong_shaped_metadata_is_rebuilt_at_startup() {
+        let fixture = Fixture::new();
+        let connection = Connection::open(fixture.path()).unwrap();
+        connection.execute_batch("CREATE TABLE search_meta(wrong TEXT); CREATE TABLE retained(value TEXT); INSERT INTO retained VALUES ('keep')").unwrap();
+        let db = SearchDb::new(&fixture.path()).unwrap();
+        assert_eq!(
+            query_value(
+                &connection,
+                "SELECT value FROM search_meta WHERE key='schema_version'"
+            )
+            .unwrap(),
+            Some(SearchDb::SCHEMA_VERSION.to_string())
+        );
+        connection
+            .prepare("SELECT page_id FROM search_page")
+            .unwrap();
+        assert!(
+            connection
+                .query_row(
+                    "SELECT name FROM sqlite_master WHERE name='retained'",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .optional()
+                .unwrap()
+                .is_none()
+        );
+        db.close().unwrap();
+    }
+
+    #[test]
+    fn metadata_read_failures_propagate_without_attempting_drops() {
+        struct MetadataReadFailure {
+            real: Connection,
+            code: i32,
+            drops: AtomicUsize,
+        }
+
+        impl SearchDbConnection for MetadataReadFailure {
+            fn connection(&self) -> &Connection {
+                &self.real
+            }
+
+            fn read_schema_version(&self) -> Result<Option<String>, rusqlite::Error> {
+                Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(self.code),
+                    None,
+                ))
+            }
+
+            fn execute(&self, sql: &str) -> Result<(), Arc<StoreError>> {
+                if sql.starts_with("DROP TABLE") {
+                    self.drops.fetch_add(1, Ordering::SeqCst);
+                }
+                self.real
+                    .execute_batch(sql)
+                    .map_err(|failure| Arc::new(store_error(failure)))
+            }
+
+            fn close(self: Box<Self>) -> Result<(), Arc<StoreError>> {
+                Box::new(self.real).close()
+            }
+        }
+
+        for code in [
+            rusqlite::ffi::SQLITE_BUSY,
+            rusqlite::ffi::SQLITE_LOCKED,
+            rusqlite::ffi::SQLITE_IOERR_READ,
+            rusqlite::ffi::SQLITE_CORRUPT,
+            rusqlite::ffi::SQLITE_NOTADB,
+        ] {
+            let connection = MetadataReadFailure {
+                real: Connection::open_in_memory().unwrap(),
+                code,
+                drops: AtomicUsize::new(0),
+            };
+            connection
+                .real
+                .execute_batch("CREATE TABLE retained(value TEXT)")
+                .unwrap();
+            let result = ensure_schema(&connection);
+            assert_eq!(connection.drops.load(Ordering::SeqCst), 0, "code {code}");
+            let failure = result.unwrap_err();
+            let actual = failure
+                .primary
+                .source()
+                .unwrap()
+                .downcast_ref::<rusqlite::Error>()
+                .unwrap();
+            assert_eq!(actual.sqlite_error().unwrap().extended_code, code);
+            connection.real.prepare("SELECT * FROM retained").unwrap();
+        }
+    }
+
+    #[test]
+    fn read_after_close_returns_an_error_without_waiting() {
+        let fixture = Fixture::new();
+        let db = SearchDb::new(&fixture.path()).unwrap();
+        db.close().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || tx.send(db.read::<_, StoreError>(|_| Ok(()))).unwrap());
+        let result = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("read after close blocked");
+        worker.join().unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "Connection is closed");
+    }
+
+    #[test]
+    fn close_inside_read_returns_an_error_and_keeps_the_database_open() {
+        let fixture = Fixture::new();
+        let db = SearchDb::new(&fixture.path()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let result = db.read::<_, StoreError>(|_| db.close());
+            tx.send(result).unwrap();
+            db.read::<_, StoreError>(|_| Ok(())).unwrap();
+            db.close().unwrap();
+        });
+        let result = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("close inside read blocked");
+        worker.join().unwrap();
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "cannot close search database inside a read"
+        );
+    }
+
+    #[test]
     fn real_metadata_retains_fraction_and_exponent_formatting() {
         let connection = Connection::open_in_memory().unwrap();
         // SQLite's own text, which JDBC getString returns to the JVM server.
@@ -564,7 +756,7 @@ mod tests {
 
     impl Drop for Fixture {
         fn drop(&mut self) {
-            std::fs::remove_dir_all(&self.0).unwrap();
+            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -1112,16 +1304,21 @@ mod tests {
         let fixture = Fixture::new();
         let db = SearchDb::new(&fixture.path()).unwrap();
         assert_eq!(
-            db.read(|_| Err::<(), _>("reader failed")),
-            Err("reader failed")
+            db.read(|_| Err::<(), _>(StoreError::new("reader failed")))
+                .unwrap_err()
+                .to_string(),
+            "reader failed"
         );
         assert!(
             catch_unwind(AssertUnwindSafe(
-                || db.read::<(), ()>(|_| panic!("reader panic"))
+                || db.read::<(), StoreError>(|_| panic!("reader panic"))
             ))
             .is_err()
         );
-        assert_eq!(db.readers.lock().unwrap().len(), SearchDb::READER_POOL_SIZE);
+        assert_eq!(
+            db.readers.lock().unwrap().connections.len(),
+            SearchDb::READER_POOL_SIZE
+        );
         assert!(
             catch_unwind(AssertUnwindSafe(
                 || db.write::<(), StoreError>(|_| panic!("writer panic"))

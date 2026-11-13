@@ -40,7 +40,7 @@ impl SqlDelightProposalRepository {
     // internal_error, PlainbaseMcpServer.kt:346-356 as internal, and Application.kt:527 as boot failure.
     // Keep StoreError until those callers choose containment.
     fn execute(&self, label: &str, parameters: &[(&str, &dyn ToSql)]) -> Result<usize, StoreError> {
-        self.db.read(|connection| {
+        self.db.autocommit(|connection| {
             connection
                 .prepare_cached(query("Proposals", label)?)
                 .map_err(store_error)?
@@ -55,7 +55,7 @@ impl SqlDelightProposalRepository {
         parameters: &[(&str, &dyn ToSql)],
         map: impl Fn(&ProposalRead<'_>) -> Result<T, StoreError>,
     ) -> Result<Vec<T>, StoreError> {
-        self.db.read(|connection| {
+        self.db.autocommit(|connection| {
             let mut statement = connection
                 .prepare_cached(query("Proposals", label)?)
                 .map_err(store_error)?;
@@ -421,7 +421,7 @@ mod tests {
 
     fn update(repo: &SqlDelightProposalRepository, sql: &str) {
         repo.db
-            .read::<_, StoreError>(|c| c.execute_batch(sql).map_err(store_error))
+            .autocommit::<_, StoreError>(|c| c.execute_batch(sql).map_err(store_error))
             .unwrap();
     }
 
@@ -455,7 +455,7 @@ mod tests {
         repo.insert(row()).unwrap();
         let count: i64 = repo
             .db
-            .read::<_, StoreError>(|c| {
+            .autocommit::<_, StoreError>(|c| {
                 c.query_row(
                     "SELECT count(*) FROM proposals WHERE root = 'docs'",
                     [],
@@ -790,7 +790,7 @@ mod tests {
         assert!(repo.all().unwrap().is_empty());
         let name: String = repo
             .db
-            .read::<_, StoreError>(|c| {
+            .autocommit::<_, StoreError>(|c| {
                 c.query_row(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name='proposals'",
                     [],
@@ -1017,7 +1017,7 @@ mod tests {
         assert_eq!(cases.split_terminator('\n').count(), 11);
         let (_file, repo) = repo();
         repo.db
-            .read::<_, StoreError>(|connection| {
+            .autocommit::<_, StoreError>(|connection| {
                 for case in cases.split_terminator('\n') {
                     let columns: Vec<_> = case.split('\t').collect();
                     assert_eq!(columns.len(), 4);

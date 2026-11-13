@@ -41,7 +41,7 @@ impl SqlDelightRootTopologyRepository {
 // request-path failures reach KtorServer.kt:605-614 as internal_error. Keep StoreError for those callers.
 impl RootTopologyRepository for SqlDelightRootTopologyRepository {
     fn topology(&self, root: &RootName) -> Result<Option<RootTopology>, StoreError> {
-        self.db.read(|connection| {
+        self.db.autocommit(|connection| {
             let Some(row) = select_topology(connection, root)? else {
                 return Ok(None);
             };
@@ -177,7 +177,7 @@ impl RootTopologyRepository for SqlDelightRootTopologyRepository {
     }
 
     fn trust(&self, root: &RootName) -> Result<(), StoreError> {
-        self.db.read(|connection| {
+        self.db.autocommit(|connection| {
             connection
                 .prepare_cached(query("RootTopology", "updateStatus")?)
                 .map_err(store_error)?
@@ -420,7 +420,7 @@ mod tests {
     }
 
     fn upsert(db: &AppDb, raw: &str, status: &str) {
-        db.read::<_, StoreError>(|connection| {
+        db.autocommit::<_, StoreError>(|connection| {
             connection.execute(
                 query("RootTopology", "upsertTopology")?,
                 named_params! { ":root": RootName::PRIMARY.value(), ":binding": binding().value(),
@@ -432,12 +432,14 @@ mod tests {
     }
 
     fn execute(db: &AppDb, sql: &str) {
-        db.read::<_, StoreError>(|connection| connection.execute_batch(sql).map_err(store_error))
-            .unwrap();
+        db.autocommit::<_, StoreError>(|connection| {
+            connection.execute_batch(sql).map_err(store_error)
+        })
+        .unwrap();
     }
 
     fn observation(db: &AppDb) -> (i64, i64) {
-        db.read::<_, StoreError>(|connection| {
+        db.autocommit::<_, StoreError>(|connection| {
             connection
                 .query_row(
                     query("RootObservation", "selectObservationAndEpoch")?,
@@ -450,7 +452,7 @@ mod tests {
     }
 
     fn stored_snapshot(db: &AppDb) -> String {
-        db.read::<_, StoreError>(|connection| {
+        db.autocommit::<_, StoreError>(|connection| {
             connection
                 .query_row(
                     query("RootTopology", "selectTopology")?,

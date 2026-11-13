@@ -419,7 +419,7 @@ pub(crate) mod tests {
             let fields: Vec<_> = line.split('\t').collect();
             assert_eq!(fields.len(), 4);
             let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-            db.read::<_, StoreError>(|c| {
+            db.autocommit::<_, StoreError>(|c| {
                 let mut statement = c
                     .prepare(&format!("SELECT {} AS value", fields[0]))
                     .map_err(store_error)?;

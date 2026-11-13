@@ -53,11 +53,11 @@ impl SqlDelightIdMapRepository {
 // Keep capability errors here; AppDb rolls back both returned errors and unwinds before releasing its connection.
 impl IdMapRepository for SqlDelightIdMapRepository {
     fn find(&self, path: &RootedPath) -> Result<Option<IdBinding>, StoreError> {
-        self.db.read(|c| find_binding(c, path))
+        self.db.autocommit(|c| find_binding(c, path))
     }
 
     fn roots_holding_id(&self, id: PageId) -> Result<Vec<RootName>, StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             select(
                 c,
                 "IdMap",
@@ -69,7 +69,7 @@ impl IdMapRepository for SqlDelightIdMapRepository {
     }
 
     fn retired_roots_holding_id(&self, id: PageId) -> Result<Vec<RootName>, StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             select(
                 c,
                 "IdMap",
@@ -85,7 +85,7 @@ impl IdMapRepository for SqlDelightIdMapRepository {
         root: &RootName,
         id: PageId,
     ) -> Result<Option<RetiredBinding>, StoreError> {
-        self.db.read(|c| retired_at(c, root, id))
+        self.db.autocommit(|c| retired_at(c, root, id))
     }
 
     fn binding_in_root(
@@ -93,11 +93,11 @@ impl IdMapRepository for SqlDelightIdMapRepository {
         root: &RootName,
         id: PageId,
     ) -> Result<Option<IdBinding>, StoreError> {
-        self.db.read(|c| binding_in_root(c, root, id))
+        self.db.autocommit(|c| binding_in_root(c, root, id))
     }
 
     fn retired_unbound_ids(&self) -> Result<IndexSet<RootedPageId>, StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             // Preserve query insertion order when deduplicating rooted IDs.
             Ok(select(c, "IdMap", "selectRetiredUnboundIds", [], |r| {
                 read_rooted_id(c, r)
@@ -108,7 +108,7 @@ impl IdMapRepository for SqlDelightIdMapRepository {
     }
 
     fn is_retired_unbound(&self, rooted: &RootedPageId) -> Result<bool, StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             Ok(one(select(
                 c,
                 "IdMap",
@@ -124,14 +124,14 @@ impl IdMapRepository for SqlDelightIdMapRepository {
 
     fn retired_bindings(&self) -> Result<Vec<RetiredBinding>, StoreError> {
         self.db
-            .read(|c| select(c, "IdMap", "selectAllRetired", [], |r| read_retired(c, r)))
+            .autocommit(|c| select(c, "IdMap", "selectAllRetired", [], |r| read_retired(c, r)))
     }
 
     fn claimant_state(&self, id: PageId) -> Result<ClaimantState, StoreError> {
         // ONE statement reads both lists at one SQLite snapshot without BEGIN IMMEDIATE's global
         // write lock or busy-budget cost on every bare-ID read. The discriminator partitions tombstones
         // (1) and live bindings (0); every projected binding column is present on both arms.
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             let rows = select(
                 c,
                 "IdMap",
@@ -259,7 +259,7 @@ impl IdMapRepository for SqlDelightIdMapRepository {
     }
 
     fn mark_materialized(&self, path: &RootedPath) -> Result<(), StoreError> {
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             execute(c, "IdMap", "markMaterialized", named_params! {":materialized": true, ":root": path.root.value(), ":path": path.path.value()})?;
             Ok(())
         })
@@ -267,12 +267,12 @@ impl IdMapRepository for SqlDelightIdMapRepository {
 
     fn bindings(&self) -> Result<Vec<IdBinding>, StoreError> {
         self.db
-            .read(|c| select(c, "IdMap", "selectAllBindings", [], |r| read_binding(c, r)))
+            .autocommit(|c| select(c, "IdMap", "selectAllBindings", [], |r| read_binding(c, r)))
     }
 
     fn roots(&self) -> Result<IndexSet<RootName>, StoreError> {
         // hazard 3: Kotlin toSet retains distinct-root query order.
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             Ok(
                 select(c, "IdMap", "selectDistinctRoots", [], |r| read_root(c, r))?
                     .into_iter()
@@ -283,7 +283,7 @@ impl IdMapRepository for SqlDelightIdMapRepository {
 
     fn record(&self, issue: &IdentityIssue) -> Result<(), StoreError> {
         let row = IssueRow::from_issue(issue);
-        self.db.read(|c| {
+        self.db.autocommit(|c| {
             // One upsert uses the schema's UNIQUE natural key, eliminating a read-then-insert race.
             // A changed message refreshes the row; an identical one causes no rewrite.
             execute(c, "IdMap", "insertIssue", named_params! {
@@ -298,7 +298,7 @@ impl IdMapRepository for SqlDelightIdMapRepository {
 
     fn issues(&self) -> Result<Vec<IdentityIssue>, StoreError> {
         self.db
-            .read(|c| select(c, "IdMap", "selectAllIssues", [], |r| read_issue(c, r)))
+            .autocommit(|c| select(c, "IdMap", "selectAllIssues", [], |r| read_issue(c, r)))
     }
 }
 
@@ -644,7 +644,7 @@ mod tests {
         }
         f.repo
             .db
-            .read::<_, StoreError>(|c| {
+            .autocommit::<_, StoreError>(|c| {
                 for (source, label) in [
                     ("IdMap", "selectRetiredAt"),
                     ("IdMap", "selectBindingByRootId"),
@@ -675,14 +675,16 @@ mod tests {
         fn sql(&self, sql: &str) {
             self.repo
                 .db
-                .read::<_, StoreError>(|c| c.execute_batch(sql).map_err(store_error))
+                .autocommit::<_, StoreError>(|c| c.execute_batch(sql).map_err(store_error))
                 .unwrap();
         }
 
         fn number(&self, sql: &str) -> i64 {
             self.repo
                 .db
-                .read::<_, StoreError>(|c| c.query_row(sql, [], |r| r.get(0)).map_err(store_error))
+                .autocommit::<_, StoreError>(|c| {
+                    c.query_row(sql, [], |r| r.get(0)).map_err(store_error)
+                })
                 .unwrap()
         }
 
@@ -710,7 +712,7 @@ mod tests {
         fn tombstone(&self, path: &RootedPath, id: PageId, stamp: i64) {
             self.repo
                 .db
-                .read::<_, StoreError>(|c| {
+                .autocommit::<_, StoreError>(|c| {
                     execute(
                         c,
                         "IdMap",
@@ -1006,7 +1008,7 @@ mod tests {
                 assert_eq!(f.repo.retired_bindings().unwrap(), tombstones);
                 f.repo
                     .db
-                    .read::<_, StoreError>(|c| {
+                    .autocommit::<_, StoreError>(|c| {
                         let row = select(
                             c,
                             "RootObservation",
@@ -1128,7 +1130,7 @@ mod tests {
         assert_eq!(repo.bindings().unwrap(), vec![binding(a(), x(), true)]);
         assert_eq!(
             repo.db
-                .read::<_, StoreError>(|c| c
+                .autocommit::<_, StoreError>(|c| c
                     .query_row(
                         "SELECT binding_epoch FROM root_observation WHERE root = 'docs'",
                         [],
@@ -1463,7 +1465,7 @@ mod tests {
             BindOutcome::Bound
         );
         // Import-shaped inconsistency below bind: both queries must exclude a tombstone with a live key.
-        f.repo.db.read::<_, StoreError>(|c| {
+        f.repo.db.autocommit::<_, StoreError>(|c| {
             execute(c, "IdMap", "upsertBinding", named_params! {":root": "docs", ":path": imported.path.value(), ":id": PageIdColumnAdapter::encode(x()), ":materialized": true})?;
             Ok(())
         }).unwrap();
@@ -1525,7 +1527,7 @@ mod tests {
         let mut count = 0;
         f.repo
             .db
-            .read::<_, StoreError>(|c| {
+            .autocommit::<_, StoreError>(|c| {
                 for line in corpus.split_terminator('\n') {
                     let fields: Vec<_> = line.split('\t').collect();
                     assert_eq!(fields.len(), 6);
@@ -1790,7 +1792,7 @@ mod tests {
         assert_eq!(f.number("SELECT count(*) FROM writes"), 0);
 
         // An imported live/tombstone inconsistency must still report the reservation first.
-        f.repo.db.read::<_, StoreError>(|c| {
+        f.repo.db.autocommit::<_, StoreError>(|c| {
             execute(c, "IdMap", "upsertBinding", named_params! {":root": "docs", ":path": cases().paths[2], ":id": PageIdColumnAdapter::encode(x()), ":materialized": true})?;
             Ok(())
         }).unwrap();
@@ -1826,7 +1828,7 @@ mod tests {
         fn upsert_observation(&self, root: &RootName, observation_id: i64) {
             self.repo
                 .db
-                .read::<_, StoreError>(|c| {
+                .autocommit::<_, StoreError>(|c| {
                     execute(
                         c,
                         "RootObservation",
@@ -1843,7 +1845,7 @@ mod tests {
         fn observation_and_epoch(&self, root: &RootName) -> (i64, i64) {
             self.repo
                 .db
-                .read::<_, StoreError>(|c| {
+                .autocommit::<_, StoreError>(|c| {
                     c.query_row(
                         query("RootObservation", "selectObservationAndEpoch")?,
                         named_params! {":root": root.value()},
@@ -2017,7 +2019,7 @@ mod tests {
         let retired_rows = f
             .repo
             .db
-            .read::<_, StoreError>(|c| {
+            .autocommit::<_, StoreError>(|c| {
                 select(
                     c,
                     "IdMap",
@@ -2305,7 +2307,7 @@ mod tests {
         let plan = |sql: &str| -> String {
             f.repo
                 .db
-                .read::<_, StoreError>(|c| {
+                .autocommit::<_, StoreError>(|c| {
                     let mut statement = c
                         .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
                         .map_err(store_error)?;

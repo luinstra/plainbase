@@ -163,7 +163,7 @@ mod tests {
             std::time::Duration::from_millis(3000),
         );
         let casts = ["SELECT CAST(?1 AS BLOB)", "SELECT CAST(?1 AS INTEGER)"];
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             for sql in casts {
                 c.prepare_cached(sql)
                     .unwrap()
@@ -178,7 +178,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        db.read::<_, StoreError>(|c| {
+        db.autocommit::<_, StoreError>(|c| {
             for sql in casts {
                 assert_eq!(
                     c.prepare_cached(sql)
