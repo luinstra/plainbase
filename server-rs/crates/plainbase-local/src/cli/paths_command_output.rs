@@ -1,11 +1,18 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/PathsCommandOutput.kt`.
 
+use std::fmt;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 /// A shared checked stream, retaining PrintStream's sticky error state across output facades.
 #[derive(Clone)]
 pub struct CommandStream(Arc<Mutex<StreamState>>);
+
+impl fmt::Debug for CommandStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CommandStream").finish_non_exhaustive()
+    }
+}
 
 struct StreamState {
     writer: Box<dyn Write + Send>,
@@ -46,6 +53,7 @@ pub trait PathsByteOutput: Send + Sync {
     fn error(&self, frame: &[u8]) -> bool;
 }
 
+#[derive(Debug)]
 pub struct StreamPathsByteOutput {
     stdout: CommandStream,
     stderr: CommandStream,

@@ -10,6 +10,7 @@ use plainbase_domain::kt;
 /// No sockets or DNS: looking up an attacker-controlled remote can block or spoof identity, and
 /// resolving a bind name before binding the original name permits DNS rebinding. Unknown names
 /// fail closed. Source identity is always the socket remote, never X-Forwarded-For.
+#[derive(Debug)]
 pub struct RemoteAddress;
 
 impl RemoteAddress {

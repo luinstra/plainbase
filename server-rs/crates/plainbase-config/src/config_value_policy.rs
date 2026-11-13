@@ -7,6 +7,7 @@ use plainbase_domain::service::{CommitGlob, CommitGlobError};
 use crate::{ConfigSource, PlainbaseConfig, StorageBackend, ThemeRejectionReason};
 
 /// Pure normalized-value derivations shared by config loading and runtime consumers.
+#[derive(Debug)]
 pub struct ConfigValuePolicy;
 
 impl ConfigValuePolicy {
@@ -870,7 +871,7 @@ mod tests {
             .split_terminator('\n')
             .map(|line| line.split('\t').collect())
             .collect();
-        assert_eq!(rows.len(), 1023);
+        assert_eq!(rows.len(), 1395);
         let optional = |column: &str| (column != "-").then(|| unhex(column));
         let mismatches: Vec<String> = rows
             .iter()

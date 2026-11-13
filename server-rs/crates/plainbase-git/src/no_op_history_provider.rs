@@ -8,6 +8,7 @@ use plainbase_domain::history::{
 
 /// Git mode off: no history. Empty results are intentional no-op semantics, not a stub awaiting
 /// an implementation. No operation creates a `.git` directory or spawns a process.
+#[derive(Debug)]
 pub struct NoOpHistoryProvider;
 
 impl HistoryProvider for NoOpHistoryProvider {

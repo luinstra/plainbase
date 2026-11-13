@@ -11,7 +11,7 @@ const DEFAULT_MAX_FAILURES: i32 = 5;
 const DEFAULT_WINDOW: Duration = Duration::from_secs(60);
 // Bounds memory under IP/username rotation. Normal traffic should not evict; a hot victim survives cold filler.
 const DEFAULT_MAX_KEYS: usize = 10_000;
-// Sustained attacks cannot grow a single window without bound.
+/// Maximum failures retained per window so sustained attacks cannot grow memory without bound.
 const MAX_RETAINED: usize = 64;
 
 /// In-process login throttle with bounded fail-closed windows for IP and (IP, username), never username
@@ -66,7 +66,7 @@ impl LoginRateLimiter {
         )
     }
 
-    /// Injects a nondecreasing monotonic clock, capturing one fixed origin as Kotlin's markNow does.
+    /// Injects a clock with a fixed origin; backward readings saturate elapsed time and failure ages at zero.
     pub fn with_time_source(
         max_failures: i32,
         window: Duration,
@@ -96,7 +96,7 @@ impl LoginRateLimiter {
         let user_key = user_key(ip, username);
         // Keep both decisions and the single clock read under one lock to preserve time ordering.
         let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
-        let now = (self.time_source)() - self.origin;
+        let now = (self.time_source)().saturating_sub(self.origin);
         let ip_decision = self.decide(&mut windows, &ip_key, now);
         let user_decision = self.decide(&mut windows, &user_key, now);
         // The route waits out the backoff without blocking a worker thread, which would stall other calls.
@@ -114,10 +114,9 @@ impl LoginRateLimiter {
     pub fn record_failure(&self, ip: &str, username: &str) {
         let ip_key = ip_key(ip);
         let user_key = user_key(ip, username);
-        // Both windows advance at the same instant, and reading the clock under the lock keeps every append at or
-        // after the failures already stored, which pruning's subtraction relies on.
+        // Both windows advance at the same instant under the shared lock.
         let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
-        let now = (self.time_source)() - self.origin;
+        let now = (self.time_source)().saturating_sub(self.origin);
         self.record(&mut windows, ip_key, now);
         self.record(&mut windows, user_key, now);
     }
@@ -147,7 +146,7 @@ impl LoginRateLimiter {
             return Decision::Allowed;
         };
         tracked.prune(now, self.window);
-        // Clock reads and appends share the mutex, so the nondecreasing clock keeps the deque ordered.
+        // Clock reads and appends share the mutex, so a nondecreasing clock keeps the deque oldest-first.
         let Some(&oldest) = tracked.failures.front() else {
             // Drop fully aged keys so the map shrinks back toward idle.
             windows.remove(key);
@@ -158,9 +157,9 @@ impl LoginRateLimiter {
             return Decision::Allowed;
         }
         // The cap relaxes when the oldest retained in-window failure ages out.
-        // The oldest survived pruning, so now - oldest < window and neither subtraction underflows.
+        // A backward clock keeps future failures in the window with age zero.
         Decision::Throttle {
-            backoff: self.window - (now - oldest),
+            backoff: self.window.saturating_sub(now.saturating_sub(oldest)),
         }
     }
 }
@@ -189,8 +188,8 @@ impl Window {
     }
 
     fn prune(&mut self, now: Duration, window: Duration) {
-        // The nondecreasing clock is read under the lock, so now is never earlier than a recorded failure.
-        self.failures.retain(|&failure| now - failure < window);
+        self.failures
+            .retain(|&failure| now.saturating_sub(failure) < window);
     }
 }
 
@@ -221,6 +220,40 @@ mod tests {
 
     fn assert_throttle(decision: Decision) {
         assert!(matches!(decision, Decision::Throttle { .. }));
+    }
+
+    #[test]
+    fn backward_clock_before_origin_keeps_failures_throttled() {
+        let time = FakeTimeSource::default();
+        time.set(100);
+        let rl = time.limiter(1, 8);
+        time.set(90);
+        assert_eq!(rl.check("1.2.3.4", "alice"), Decision::Allowed);
+        rl.record_failure("1.2.3.4", "alice");
+        assert_eq!(
+            rl.check("1.2.3.4", "alice"),
+            Decision::Throttle {
+                backoff: Duration::from_secs(60)
+            }
+        );
+    }
+
+    #[test]
+    fn backward_clock_before_failure_keeps_failure_age_at_zero() {
+        let time = FakeTimeSource::default();
+        let rl = time.limiter(1, 8);
+        time.set(20);
+        rl.record_failure("1.2.3.4", "alice");
+        time.set(10);
+        assert_eq!(
+            rl.check("1.2.3.4", "alice"),
+            Decision::Throttle {
+                backoff: Duration::from_secs(60)
+            }
+        );
+        rl.record_failure("1.2.3.4", "alice");
+        time.set(80);
+        assert_eq!(rl.check("1.2.3.4", "alice"), Decision::Allowed);
     }
 
     #[test]

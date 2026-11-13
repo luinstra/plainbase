@@ -109,6 +109,7 @@ impl InputPathRelevance {
     }
 }
 
+#[derive(Debug)]
 pub struct ConfigInputCatalog;
 
 impl ConfigInputCatalog {

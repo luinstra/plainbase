@@ -7,6 +7,7 @@ use crate::ObjectStoreException;
 
 /// Extracts ListObjectsV2 fields. Keys remain URL-encoded because the consumer owns decoding.
 /// Load-bearing fields are unambiguous; Size alone is advisory and cannot refuse a valid document.
+#[derive(Debug)]
 pub struct ListResponseParser;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

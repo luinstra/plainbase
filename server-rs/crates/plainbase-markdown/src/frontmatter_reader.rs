@@ -12,6 +12,7 @@ use plainbase_domain::page::{
 /// The flexmark metadata visitor's acceptance is reproduced here, then filtered against column-zero
 /// keys: its permissive nested keys must be dropped with a per-page warning, while the page renders.
 /// Identity detection remains the patcher's independent line grammar.
+#[derive(Debug)]
 pub struct FrontmatterReader;
 
 impl FrontmatterParser for FrontmatterReader {

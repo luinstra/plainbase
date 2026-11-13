@@ -1,6 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/AuthServices.kt`.
 
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 
 use plainbase_domain::service::{AdminFacade, LoginService, SessionService, SetupService};
 
@@ -14,4 +14,10 @@ pub struct AuthServices {
     pub setup: Arc<SetupService>,
     pub admin: Arc<dyn AdminFacade>,
     pub rate_limiter: Arc<LoginRateLimiter>,
+}
+
+impl fmt::Debug for AuthServices {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthServices").finish_non_exhaustive()
+    }
 }

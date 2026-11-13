@@ -6,6 +6,7 @@ use crate::ObjectStoreException;
 
 /// Whole LIST keys encode separators too, unlike per-segment links. Decode only: the downstream
 /// TreePath funnel owns traversal and containment checks. `+` stays literal and UTF-8 is strict.
+#[derive(Debug)]
 pub struct S3WireKey;
 
 impl S3WireKey {

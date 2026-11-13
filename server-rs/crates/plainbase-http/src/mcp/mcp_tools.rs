@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 /// dropped by owner decision): it returns verbatim on-disk markdown, including frontmatter, exactly
 /// as `GET /api/v1/pages/{id}` does. The inventory and schemas are pinned so their advertised
 /// contracts cannot drift.
+#[derive(Debug)]
 pub struct McpTools;
 
 impl McpTools {

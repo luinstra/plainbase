@@ -70,6 +70,15 @@ pub struct StreamCommandOutput {
     event_sink: Box<dyn CommandEventSink>,
 }
 
+impl fmt::Debug for StreamCommandOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreamCommandOutput")
+            .field("stdout", &self.stdout)
+            .field("stderr", &self.stderr)
+            .finish_non_exhaustive()
+    }
+}
+
 impl StreamCommandOutput {
     pub fn new(
         stdout: CommandStream,
@@ -149,6 +158,7 @@ fn routed_command_output(
     }
 }
 
+#[derive(Debug)]
 pub struct PlainCommandEventSink {
     stream: CommandStream,
 }
@@ -171,6 +181,7 @@ impl CommandEventSink for PlainCommandEventSink {
     }
 }
 
+#[derive(Debug)]
 pub struct JsonCommandEventSink {
     stream: CommandStream,
 }

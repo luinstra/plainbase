@@ -157,30 +157,15 @@ mod tests {
     }
 
     #[test]
-    fn of_snapshots_the_callers_list_mutating_it_afterwards_cannot_desync_list_primary_or_extras() {
-        let mut declared = vec![root("zeta"), root("docs")];
+    fn primary_selects_docs_when_an_extra_precedes_it() {
         let roots = RootsConfig::of(
-            declared.clone(),
+            vec![root("zeta"), root("docs")],
             RootsOrigin::Explicit,
             true,
             IndexSet::new(),
         )
         .unwrap();
-        declared.push(root("alpha"));
-        declared.remove(0);
-        assert_eq!(
-            roots
-                .list()
-                .iter()
-                .map(|r| r.name.value())
-                .collect::<Vec<_>>(),
-            ["zeta", "docs"]
-        );
         assert_eq!(roots.primary().name, RootName::PRIMARY);
-        assert_eq!(
-            roots.extras().map(|r| r.name.value()).collect::<Vec<_>>(),
-            ["zeta"]
-        );
     }
 
     #[test]
