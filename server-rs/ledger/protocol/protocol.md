@@ -10,7 +10,7 @@ Test names are verbatim, with em dash punctuation represented by a colon.
 | frameworks/ktor/WireTypeGoldenTest.kt | pageResponse matches the shared wire golden | `rest_dtos::tests::page_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
 | frameworks/ktor/WireTypeGoldenTest.kt | pageHtmlResponse matches the shared wire golden | deferred | Needs PageHtmlResponse (`rest/rest_dtos.rs`, the ktor/dto RestDtos port), not yet ported. |
 | frameworks/ktor/WireTypeGoldenTest.kt | errorEnvelope matches the shared wire golden | `error_dtos::tests::error_envelope_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
-| frameworks/ktor/WireTypeGoldenTest.kt | searchResponse matches the shared wire golden | deferred | Needs SearchResponse, SearchHitDto and HighlightDto (`search_dtos.rs`), not yet ported. |
+| frameworks/ktor/WireTypeGoldenTest.kt | searchResponse matches the shared wire golden | `search_dtos::tests::search_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture; constructs the response through all three domain-to-DTO mappings. |
 | frameworks/ktor/WireTypeGoldenTest.kt | writtenResponse matches the shared wire golden | deferred | Needs WrittenResponse (`rest/write_dtos.rs`), not yet ported. |
 | frameworks/ktor/WireTypeGoldenTest.kt | writtenButUnindexedResponse matches the shared wire golden | deferred | Needs WrittenButUnindexedResponse and WriteWarning (`rest/write_dtos.rs`), not yet ported. |
 | frameworks/ktor/WireTypeGoldenTest.kt | degradedToProposalResponse matches the shared wire golden | deferred | Needs DegradedToProposalResponse (`rest/write_dtos.rs`), not yet ported. |
@@ -38,7 +38,7 @@ Test names are verbatim, with em dash punctuation represented by a colon.
 | frameworks/ktor/WireTypeGoldenTest.kt | createPageRequest carries the client's declared root (multi-root C4) and defaults its other optionals | deferred | Needs unported CreatePageRequest (write DTO job); the shared decoder's `DefaultEmpty` kind it uses is pinned against the JVM with CreatePageRequest's table in the request corpora. |
 | frameworks/ktor/WireTypeGoldenTest.kt | an omitted root does NOT decode - a create must SAY where the bytes land, and never be read as 'main' | deferred | Needs unported CreatePageRequest; the request corpora already show an omitted `root` refused under its table. |
 | frameworks/ktor/WireTypeGoldenTest.kt | rejectChangeRequest decodes with the omitted comment null | `rest::proposal_dtos::tests::reject_change_request_decodes_with_the_omitted_comment_null` | Ported through the shared REST decoder with the committed fixture entry. |
-| frameworks/ktor/WireTypeGoldenTest.kt | the fixture's key set equals the covered-entry set : 31 entries, none silently skipped | deferred | 16 of the 31 entries are ported (errorEnvelope and the 15 above); the rest need the tree, write, preview, html and search DTOs. |
+| frameworks/ktor/WireTypeGoldenTest.kt | the fixture's key set equals the covered-entry set : 31 entries, none silently skipped | deferred | 17 of the 31 entries are ported (errorEnvelope, searchResponse and the 15 above); the rest need the tree, write, preview and html DTOs. |
 | frameworks/ktor/WireTypeGoldenTest.kt | discussion tree setting is optional default-omitted and false round-trips | deferred | Needs unported RootTreeDto and TreeNodeDto; per-field EncodeDefault override belongs to the tree DTO job. |
 | frameworks/ktor/ProposalGoldenTest.kt | propose-edit-pending.json : a 201 ProposeChangeResponse (edit) | `proposal_dtos::tests::propose_edit_pending_json_a_201_propose_change_response_edit` | Ported with the same values; the diff is recomputed with the domain `unified_diff` and substituted into the committed golden. |
 | frameworks/ktor/ProposalGoldenTest.kt | propose-create-pending.json : a 201 ProposeChangeResponse (create) | `proposal_dtos::tests::propose_create_pending_json_a_201_propose_change_response_create` | Ported with the same values and substitution. |
@@ -264,3 +264,65 @@ Validation mutations, each removed by editing:
   failed on its first row (`created_at` Rust `2023-11-14T22:13:20.000Z`, JVM `2023-11-14T22:13:20Z`).
 - The REST decoder refused a duplicate key. `rest_json::tests::the_jvm_rest_corpus_matches_decode_from_string_for_every_request_dto`
   failed on its first duplicate row (`"operation"` twice: Rust `refused`, JVM `ok operation=second`).
+
+Search response encoding coverage:
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/ktor/SearchGoldenTest.kt | GET /api/v1/search matches the frozen sentinel single-hit golden (score-normalized) | deferred | Needs the search route and REST harness (the FTS5 engine is ported); a DTO-only test cannot reproduce sentinel selection or the live content hash. |
+| frameworks/ktor/SearchGoldenTest.kt | GET /api/v1/search matches the frozen zero-hit golden (empty result is success, §A1) | deferred | Needs the search route and REST harness; the JVM corpus separately pins an empty DTO. |
+| frameworks/ktor/SearchGoldenTest.kt | invalid_query error envelopes match the frozen goldens (§A1/§A5; messages name the rule) | not applicable | Asserts query validation and ErrorEnvelope, not SearchDtos. |
+| frameworks/ktor/SearchGoldenTest.kt | the malformed-percent-encoding envelope matches the frozen golden (§A1 family; raw socket : never a 500) | not applicable | Asserts HTTP query decoding and ErrorEnvelope, not SearchDtos. |
+| frameworks/ktor/SearchGoldenTest.kt | nullable hit fields serialize present-and-NULL on the wire (§A2: url, heading_id, heading_text, commit) | deferred | Needs the search route and REST harness to reach the slug-collision hit; the JVM corpus separately pins these present-null fields. |
+| frameworks/ktor/SearchRouteShapeContract.kt (Fts5SearchRouteShapeTest) | a hit response carries every frozen §A2 field with its frozen type, nullables present-null | deferred | Needs the search route and the concrete HTTP route harness. |
+| frameworks/ktor/SearchRouteShapeContract.kt (Fts5SearchRouteShapeTest) | a zero-hit response keeps the identical top-level shape with an empty hits array | deferred | Needs the search route and the concrete HTTP route harness. |
+| frameworks/ktor/SearchRouteShapeContract.kt (Fts5SearchRouteShapeTest) | an §A1 violation answers the frozen error-envelope shape with the cross-engine code | not applicable | Asserts query validation and ErrorEnvelope, not SearchDtos. |
+| frameworks/ktor/SearchInvariantTest.kt | scores are finite and non-increasing in hit order (§A4) | deferred | Needs the search route and REST harness over the ported engine; the JVM corpus separately checks numeric encoding and refusal of non-finite DTO scores. |
+| frameworks/ktor/SearchInvariantTest.kt | highlight offsets are well-formed per §A3, incl. the surrogate-boundary rule (non-BMP fixture) | deferred | Needs the search route and REST harness to drive engine-generated ranges; DTO mapping only preserves supplied UTF-16 ranges, pinned in the JVM corpus. |
+| frameworks/ktor/SearchInvariantTest.kt | citation coherence: a search citation verifies against the concurrent GET /pages/{id} (§B7) | deferred | Needs the search and page routes and the REST harness over a shared published index. |
+| frameworks/ktor/SearchInvariantTest.kt | url and title agree with the tree endpoint (§B7: snapshot fields, never engine copies) | deferred | Needs the search and tree routes and the REST harness over a shared published index. |
+| frameworks/ktor/SearchRootScopeTest.kt | root scope reaches the real engine before pagination and authorization precedes root disclosure | deferred | Needs the search route, HTTP auth and the REST harness. |
+| frameworks/ktor/MultiRootRuntimeTest.kt | both roots serve: pages, tree entries in D7 order, and cross-root search hits | deferred | Needs the multi-root REST harness and the page, tree and search routes; the hit `root` field it reads is a straight copy pinned in the JVM corpus. |
+| frameworks/ktor/MultiRootRuntimeTest.kt | search DROPS hits from a root that is not serving (a live search must never surface stale content) | deferred | Needs the multi-root REST harness and the search route; the subject is search assembly dropping an unavailable root's hits, and the hit `root` field it reads is a straight copy pinned in the JVM corpus. |
+| nativeTest/frameworks/ktor/SearchRouteNativeTest.kt | search endpoint serves assembled hits and the invalid_query envelope natively | deferred | Needs the search route and REST server harness (the Rust tests are already native code); DTO encoding is independently pinned by the JVM corpus. |
+| acceptance/ForeverApiGoldenSuite.kt | PB-SEARCH-1: the search snapshot corpus (5 frozen-shape tests, score-normalized) | deferred | Reruns SearchGoldenTest and needs its HTTP harness. |
+| frameworks/ktor/SearchGrammarTest.kt | search rejects an unregistered root instead of returning global matches | not applicable | Asserts root refusal status/code, not SearchDtos. |
+| frameworks/ktor/SearchGrammarTest.kt | root syntax is validated and an unavailable scoped root is not an empty search | not applicable | Asserts root grammar and availability HTTP statuses, not SearchDtos. |
+| frameworks/ktor/SearchGrammarTest.kt | q boundary: 512 UTF-16 code units is accepted, 513 is rejected (§A1) | deferred | Needs route query parsing and the REST harness to assert the accepted query echo. |
+| frameworks/ktor/SearchGrammarTest.kt | q is trimmed before validation and echoed trimmed (§A2 query field) | deferred | Needs route query parsing and the REST harness. |
+| frameworks/ktor/SearchGrammarTest.kt | a + in q decodes to a space : form encoding, adjudicated and frozen (§A1) | deferred | Needs HTTP form-query decoding and the REST harness. |
+| frameworks/ktor/SearchGrammarTest.kt | limit range is 1–100 inclusive with default 20; offset is 0–10000 inclusive with default 0 (§A1) | deferred | Needs route defaulting and the REST harness. |
+| frameworks/ktor/SearchGrammarTest.kt | limit/offset ceilings are accepted exactly (limit=100, offset=10000) | deferred | Needs route validation and the REST harness. |
+| frameworks/ktor/SearchGrammarTest.kt | a repeated q takes the FIRST value : pinned de facto behavior | deferred | Needs HTTP repeated-query parsing and the REST harness. |
+| frameworks/ktor/SearchGrammarTest.kt | lenient int forms : pinned de facto behavior of the strict-integer rule | deferred | Needs route numeric parameter parsing and the REST harness. |
+| frameworks/ktor/SearchGrammarTest.kt | the 512-unit limit measures the TRIMMED q : trailing whitespace beyond 512 raw units is fine | deferred | Needs route query trimming and the REST harness. |
+| frameworks/ktor/SearchGrammarTest.kt | unknown parameters are ignored : additive evolution (§A1) | deferred | Needs HTTP parameter handling and the REST harness. |
+| frameworks/ktor/SearchGrammarTest.kt | operator characters in q are plain text, never an engine syntax error (§A1 forever rule) | not applicable | Asserts successful HTTP status for engine query grammar, not SearchDtos. |
+| frameworks/ktor/SearchGrammarTest.kt | raw malformed percent-escapes in the query string answer 400 invalid_query : never a 500 (§A6 lone-% rule) | not applicable | Asserts raw HTTP malformed-query refusal, not SearchDtos. |
+
+Rust-only check: `search_dtos::tests::search_responses_match_jvm_encode_to_string_bytes` loads 22 cases from
+`tests/fixtures/search-dtos/cases.json` and compares against `oracle.tsv`, generated by the adjacent
+`SearchDtosOracle.java` against the main checkout's compiled classes using JDK 25, kotlin-stdlib 2.4.20 and
+kotlinx.serialization 1.11.0. SearchDtos.kt matches this worktree byte for byte and predates those classes.
+The test runs all three domain-to-DTO mappings and checks field order, present-null and empty optionals, two-hit
+ordering, escaped text, non-BMP snippets with UTF-16 ranges, signed Int bounds and Long.MAX_VALUE, signed zero,
+JDK plain/scientific notation thresholds, integral doubles, the tie-even score, minimum subnormal/normal and maximum
+doubles, plus refusal of NaN and both infinities. The shared serializer omits the final period and partial-JSON
+suffix from the JVM's non-finite diagnostic; the test explicitly accounts for that existing diagnostic difference.
+The JVM side builds `SearchHitDto` and `CitationDto` directly (the citation `uri` rebuilt as `Citation.uri` does), so
+Kotlin's `toDto` field copies are compared by reading, not by the oracle.
+A non-finite score is a serde encoding error, never JSON null. Kotlin's catch sites, which the route and MCP ports must
+reproduce: REST `respondRest` encodes inside `guarded`, which does not catch `SerializationException`, so KtorServer's
+StatusPages `exception<Throwable>` logs "unhandled error serving <uri>" at ERROR and answers 500 `internal_error`
+"Internal server error"; the MCP search tool encodes in `jsonResult` inside `catchingErrors`, whose `mcpFailureResult`
+else-arm logs "MCP tool failed" and answers the `internal` "Internal error" tool result. Kotlin encodes the whole body
+before it picks a status, so the Rust route must encode to a buffer first (not stream with `to_writer`), or a failed
+encode becomes a truncated 200. Both ports must also embed the `serde_json::to_string`/`to_vec` text: nesting the DTO
+as a `serde_json::Value` (`to_value`, `json!`) re-parses the raw score, so `1.0E20` is written as `1e+20` (observed
+by the validator through `to_value` then `to_string`).
+No production provider is shown to produce a non-finite score: the FTS5 provider reads SQLite's NULL for a NaN bm25 as
+0.0, as xerial `getDouble` does; an infinity would need bm25 to overflow under fixed weights (reasoning, not run).
+
+Validation mutation, restored by editing: remove `score`'s `serialize_kotlin_double` attribute so serde writes it.
+`search_dtos::tests::search_responses_match_jvm_encode_to_string_bytes` failed on `tie-even`: serde emitted
+`-199209330011556.62`, the JVM emitted `-1.9920933001155662E14`.
