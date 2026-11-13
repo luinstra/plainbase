@@ -1,6 +1,7 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/LoginRateLimiter.kt`.
 
 use std::collections::VecDeque;
+use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,9 +28,21 @@ pub struct LoginRateLimiter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
 pub enum Decision {
     Allowed,
     Throttle { backoff: Duration },
+}
+
+impl fmt::Debug for LoginRateLimiter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoginRateLimiter")
+            .field("max_failures", &self.max_failures)
+            .field("window", &self.window)
+            .field("max_keys", &self.max_keys)
+            .field("origin", &self.origin)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for LoginRateLimiter {
@@ -77,13 +90,15 @@ impl LoginRateLimiter {
     }
 
     /// Both keys must be below the cap; whichever is more throttled supplies the longer backoff.
+    #[must_use = "apply the login throttle decision before verifying the password"]
     pub fn check(&self, ip: &str, username: &str) -> Decision {
-        // hazard 12: Kotlin synchronizes both decisions on one monitor. Recover poisoning and hold the
-        // same mutex across both touches, pruning and decisions, including the monotonic clock read.
+        let ip_key = ip_key(ip);
+        let user_key = user_key(ip, username);
+        // Keep both decisions and the single clock read under one lock to preserve time ordering.
         let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
         let now = (self.time_source)() - self.origin;
-        let ip_decision = self.decide(&mut windows, &ip_key(ip), now);
-        let user_decision = self.decide(&mut windows, &user_key(ip, username), now);
+        let ip_decision = self.decide(&mut windows, &ip_key, now);
+        let user_decision = self.decide(&mut windows, &user_key, now);
         // The route waits out the backoff without blocking a worker thread, which would stall other calls.
         match (ip_decision, user_decision) {
             (Decision::Throttle { backoff: a }, Decision::Throttle { backoff: b }) => {
@@ -97,16 +112,18 @@ impl LoginRateLimiter {
 
     /// Only failed logins advance both windows. Every new key is tracked, evicting cold filler as needed.
     pub fn record_failure(&self, ip: &str, username: &str) {
-        // hazard 12: Both updates share the same lock and time, matching Kotlin's synchronized block.
+        let ip_key = ip_key(ip);
+        let user_key = user_key(ip, username);
+        // Both windows advance at the same instant, and reading the clock under the lock keeps every append at or
+        // after the failures already stored, which pruning's subtraction relies on.
         let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
         let now = (self.time_source)() - self.origin;
-        self.record(&mut windows, ip_key(ip), now);
-        self.record(&mut windows, user_key(ip, username), now);
+        self.record(&mut windows, ip_key, now);
+        self.record(&mut windows, user_key, now);
     }
 
     fn record(&self, windows: &mut LinkedHashMap<String, Window>, key: String, now: Duration) {
-        // hazard 3: Kotlin's access-order LRU refreshes gets and puts. hashlink touches and evicts in O(1),
-        // so fresh keys accrue failures even at capacity while actively touched keys stay hot.
+        // Refresh access order so fresh keys accrue failures at capacity while active keys stay hot.
         if let Some(tracked) = windows.to_back(&key) {
             tracked.record(now, self.window);
         } else {
@@ -125,22 +142,23 @@ impl LoginRateLimiter {
         key: &str,
         now: Duration,
     ) -> Decision {
-        // get() in Kotlin refreshes access order even when the window is below the throttle cap.
+        // Refresh access order even when the window is below the throttle cap.
         let Some(tracked) = windows.to_back(key) else {
             return Decision::Allowed;
         };
         tracked.prune(now, self.window);
-        let Some(&oldest) = tracked.failures.iter().min() else {
+        // Clock reads and appends share the mutex, so the nondecreasing clock keeps the deque ordered.
+        let Some(&oldest) = tracked.failures.front() else {
             // Drop fully aged keys so the map shrinks back toward idle.
             windows.remove(key);
             return Decision::Allowed;
         };
-        // hazard 14: Keep Kotlin's signed Int comparison, including zero/negative caps; length is at most 64.
+        // Keep signed comparison for nonpositive caps; length is at most 64.
         if (tracked.failures.len() as i64) < i64::from(self.max_failures) {
             return Decision::Allowed;
         }
         // The cap relaxes when the oldest retained in-window failure ages out.
-        // hazard 14: oldest survived the prune, so now - oldest < window and neither subtraction underflows.
+        // The oldest survived pruning, so now - oldest < window and neither subtraction underflows.
         Decision::Throttle {
             backoff: self.window - (now - oldest),
         }
@@ -171,9 +189,7 @@ impl Window {
     }
 
     fn prune(&mut self, now: Duration, window: Duration) {
-        // hazard 14: Kotlin's Duration is signed and a backwards clock would keep the failure; std's
-        // Duration panics on underflow. now is read under the lock from a nondecreasing clock, so it is
-        // never earlier than a recorded failure.
+        // The nondecreasing clock is read under the lock, so now is never earlier than a recorded failure.
         self.failures.retain(|&failure| now - failure < window);
     }
 }
@@ -272,7 +288,7 @@ mod tests {
         assert!(rl.tracked_keys() > 0);
         time.set(61);
         for i in 0..50 {
-            rl.check(&format!("10.0.0.{i}"), "alice");
+            let _ = rl.check(&format!("10.0.0.{i}"), "alice");
         }
         assert_eq!(rl.tracked_keys(), 0);
     }
@@ -314,7 +330,7 @@ mod tests {
         assert_throttle(rl.check("1.2.3.4", "alice"));
         for i in 0..1_000 {
             rl.record_failure(&format!("9.{}.{}.1", i / 256, i % 256), &format!("u{i}"));
-            rl.check("1.2.3.4", "alice");
+            let _ = rl.check("1.2.3.4", "alice");
         }
         assert!(rl.tracked_keys() <= 8);
         assert_throttle(rl.check("1.2.3.4", "alice"));

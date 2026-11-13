@@ -1,5 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/objectstore/SigV4Signer.kt`.
 
+use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
@@ -8,6 +9,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use plainbase_domain::content::PercentCoding;
 use plainbase_domain::kt;
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 /// Header-based, single-chunk AWS SigV4 for S3, without an SDK. S3 paths are single-encoded;
 /// query pairs use the same encoder, sorted by encoded name then value. Every supplied header is
@@ -16,9 +18,19 @@ use sha2::{Digest, Sha256};
 /// Published AWS vectors pin crypto and UTF-8 encoding in native Rust tests.
 pub struct SigV4Signer {
     access_key_id: String,
-    secret_access_key: String,
+    secret_access_key: Zeroizing<String>,
     region: String,
     service: String,
+}
+
+impl fmt::Debug for SigV4Signer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SigV4Signer")
+            .field("access_key_id", &self.access_key_id)
+            .field("region", &self.region)
+            .field("service", &self.service)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Authorization goes on the wire; the other artifacts expose canonicalization for verification.
@@ -42,7 +54,7 @@ impl SigV4Signer {
     ) -> Self {
         Self {
             access_key_id,
-            secret_access_key,
+            secret_access_key: Zeroizing::new(secret_access_key),
             region,
             service,
         }
@@ -69,7 +81,7 @@ impl SigV4Signer {
                 )
             })
             .collect();
-        // hazard 2: encoded query strings are ASCII, so tuple byte order equals Kotlin UTF-16 order.
+        // Encoded query strings are ASCII, so byte order equals UTF-16 order.
         query.sort();
         let canonical_query = query
             .iter()
@@ -79,9 +91,9 @@ impl SigV4Signer {
         let mut canonical_headers: Vec<_> = headers
             .iter()
             .map(|(name, value)| {
-                // hazard 5: Kotlin trim includes U+001C..U+001F and excludes U+0085.
+                // Header trimming includes U+001C..U+001F and excludes U+0085.
                 let value = kt::trim(value);
-                // hazard 7: the regex [ \t]+ collapses only spaces and tabs, not all whitespace.
+                // Collapse only spaces and tabs, not all whitespace.
                 let mut normalized = String::with_capacity(value.len());
                 let mut in_run = false;
                 for c in value.chars() {
@@ -91,12 +103,11 @@ impl SigV4Signer {
                     }
                     in_run = space;
                 }
-                // hazard 4: Kotlin lowercase uses the JDK root-locale tables, supplied by the domain helper.
+                // The domain helper supplies the required root-locale lowercase tables.
                 (kt::lowercase(name), normalized)
             })
             .collect();
-        // hazard 2: lowercase BEFORE sorting by Kotlin UTF-16 code units, including non-ASCII names.
-        // hazard 3: stable sorting preserves insertion order of case-colliding map entries.
+        // Sort lowercase names by UTF-16 units; stable sorting preserves case-collision order.
         canonical_headers.sort_by(|a, b| kt::cmp_utf16(&a.0, &b.0));
         let signed_header_names = canonical_headers
             .iter()
@@ -105,9 +116,15 @@ impl SigV4Signer {
             .join(";");
         let mut canonical_request = format!("{method}\n{canonical_path}\n{canonical_query}\n");
         for (name, value) in canonical_headers {
-            canonical_request.push_str(&format!("{name}:{value}\n"));
+            canonical_request.push_str(&name);
+            canonical_request.push(':');
+            canonical_request.push_str(&value);
+            canonical_request.push('\n');
         }
-        canonical_request.push_str(&format!("\n{signed_header_names}\n{payload_sha256}"));
+        canonical_request.push('\n');
+        canonical_request.push_str(&signed_header_names);
+        canonical_request.push('\n');
+        canonical_request.push_str(payload_sha256);
 
         let date_stamp = amz_date.split_once('T').map_or(amz_date, |(date, _)| date);
         let scope = format!("{date_stamp}/{}/{}/aws4_request", self.region, self.service);
@@ -116,11 +133,20 @@ impl SigV4Signer {
             Self::ALGORITHM,
             Self::sha256_hex(canonical_request.as_bytes())
         );
-        let mut signing_key = format!("AWS4{}", self.secret_access_key).into_bytes();
-        for part in [date_stamp, &self.region, &self.service, "aws4_request"] {
-            signing_key = Self::hmac_sha256(&signing_key, part.as_bytes());
+        let mut signing_key = {
+            let initial_key = Zeroizing::new(format!("AWS4{}", self.secret_access_key.as_str()));
+            Zeroizing::new(Self::hmac_sha256(
+                initial_key.as_bytes(),
+                date_stamp.as_bytes(),
+            ))
+        };
+        for part in [&self.region, &self.service, "aws4_request"] {
+            signing_key = Zeroizing::new(Self::hmac_sha256(signing_key.as_ref(), part.as_bytes()));
         }
-        let signature = Self::to_hex(&Self::hmac_sha256(&signing_key, string_to_sign.as_bytes()));
+        let signature = Self::to_hex(&Self::hmac_sha256(
+            signing_key.as_ref(),
+            string_to_sign.as_bytes(),
+        ));
         let authorization = format!(
             "{} Credential={}/{scope}, SignedHeaders={signed_header_names}, Signature={signature}",
             Self::ALGORITHM,
@@ -144,8 +170,7 @@ impl SigV4Signer {
     }
 
     /// Stream the file hash with bounded memory so a large disaster-recovery bundle cannot OOM.
-    // hazard 11: Kotlin throws IOException; GitBundleDr.kt:430-456 contains bundle shipping failures
-    // as a warning and retries later. Preserve IO through S3ObjectClient.kt:279 rather than Internal.
+    // Preserve I/O errors so bundle shipping can warn and retry later.
     pub fn sha256_hex_of_file(path: &Path) -> io::Result<String> {
         let mut input = File::open(path)?;
         let mut digest = Sha256::new();
@@ -163,14 +188,21 @@ impl SigV4Signer {
         Ok(Self::to_hex(&digest.finalize()))
     }
 
-    fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
+    fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+        // Hmac<Sha256> accepts every key length, so InvalidLength cannot occur for this type.
         let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
         mac.update(message);
-        mac.finalize().into_bytes().to_vec()
+        mac.finalize().into_bytes().into()
     }
 
     fn to_hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut hex = String::with_capacity(bytes.len() * 2);
+        for &byte in bytes {
+            hex.push(char::from(HEX[usize::from(byte >> 4)]));
+            hex.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+        hex
     }
 }
 
