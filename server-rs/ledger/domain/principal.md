@@ -7,9 +7,9 @@ file they exercise.
 
 | Kotlin file | Kotlin test name | Rust test | Reason |
 | --- | --- | --- | --- |
-| ApiTokenMintTest.kt | mint emits a pb_<16-hex-id>_<43-char-base64url-secret> token | deferred | Needs `ApiTokenMinter`, a `frameworks/security` adapter that is not ported. |
-| ApiTokenMintTest.kt | parse round-trips the id and a secret whose SHA-256 is the stored hash | deferred | Needs `ApiTokenMinter` and `TokenHasher` from `frameworks/security`, neither ported. |
-| ApiTokenMintTest.kt | two mints differ (SecureRandom) | deferred | Needs `ApiTokenMinter`, a `frameworks/security` adapter that is not ported. |
+| ApiTokenMintTest.kt | mint emits a pb_<16-hex-id>_<43-char-base64url-secret> token | `plainbase_security::api_token_minter::tests::mint_emits_a_pb_16_hex_id_43_char_base64url_secret_token` | Ported in `plainbase-security`, beside `ApiTokenMinter`; recorded in `ledger/security/security.md`. |
+| ApiTokenMintTest.kt | parse round-trips the id and a secret whose SHA-256 is the stored hash | `plainbase_security::api_token_minter::tests::parse_round_trips_the_id_and_a_secret_whose_sha_256_is_the_stored_hash` | Ported in `plainbase-security`, beside `ApiTokenMinter` and `TokenHasher`; recorded in `ledger/security/security.md`. |
+| ApiTokenMintTest.kt | two mints differ (SecureRandom) | `plainbase_security::api_token_minter::tests::two_mints_differ_secure_random` | Ported in `plainbase-security`, beside `ApiTokenMinter`; recorded in `ledger/security/security.md`. |
 | ApiTokenMintTest.kt | structurally invalid bearers parse to null, not thrown | `api_token::tests::structurally_invalid_bearers_parse_to_null_not_thrown` | |
 | ApiTokenMintTest.kt | the documented format is enforced: non-hex / overlong id, wrong secret length, oversized bearer reject | `api_token::tests::the_documented_format_is_enforced_non_hex_overlong_id_wrong_secret_length_oversized_bearer_reject` | |
 | ApiTokenMintTest.kt | a legit minted token (incl. a secret containing `_`) still parses to a 32-byte secret | `api_token::tests::a_legit_minted_token_incl_a_secret_containing_still_parses_to_a_32_byte_secret` | |
