@@ -40,9 +40,8 @@ pub trait PageIndexView: Send + Sync {
     /// implement it. Any real index, and the fixture stub, MUST override it, or the rescue classification is a
     /// no-op. The port shape is frozen, so this stays a defaulted method rather than a required one; the obligation
     /// is documented instead.
-    // hazard 4: the doc above says ASCII case, but both Kotlin implementers (`PageIndex.kt` SectionView and the test
-    // `FixtureIndexStub`) compare `value.lowercase()`, the JDK's full Unicode mapping. The default does no case
-    // mapping; an implementer follows `PageIndex.kt`, not this doc.
+    // SectionView and FixtureIndexStub use the JVM server's full Unicode lowercase mapping, despite the
+    // ASCII wording above. Implementations must preserve that behavior; the default performs no mapping.
     fn case_insensitive_matches(&self, _path: &TreePath) -> Vec<TreePath> {
         Vec::new()
     }

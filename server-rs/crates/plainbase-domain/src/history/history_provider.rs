@@ -34,11 +34,9 @@ pub trait HistoryProvider: Send + Sync {
     /// equal HEAD's tree is a no-op (the existing HEAD [`Commit`] is returned, nothing new written), which is
     /// what makes the write-pipeline recovery re-commit idempotent. A `None` `author` or `committer` means the
     /// configured identity (Kotlin's default arguments).
-    // hazard 11: Kotlin throws. The write pipeline calls this through its commit hook (HistoryModule.kt:61):
-    // WritePipeline.kt:262-269 and :509-516 contain every failure as WrittenButUnindexed carrying the failure's
-    // message and keep the dirty mark. The boot reconcile's call at WritePipeline.kt:462 is reached through
-    // `reconcileDirtyPage` (:425), and the `runCatching` at WritePipeline.kt:391-397 contains it: it marks the root
-    // if it is gone, logs, and leaves the page dirty.
+    // The write pipeline's commit hook contains failures as WrittenButUnindexed with the error message,
+    // retaining the dirty mark. Boot reconciliation marks a vanished root, logs the failure and leaves
+    // the page dirty.
     fn commit(
         &self,
         path: &TreePath,
@@ -52,10 +50,9 @@ pub trait HistoryProvider: Send + Sync {
     /// [`CommitOutcome::Committed`], a proven non-descendant is [`CommitOutcome::NotCommitted`], and an
     /// unavailable reconciliation result is [`CommitOutcome::Unknown`]. Once committed, live-index
     /// synchronization, hydration, and maintenance are best-effort and cannot change the committed outcome.
-    // hazard 11: Kotlin can still throw outside the reconciled steps (the git adapter's repo write monitor, a
-    // failed `checkNotNull`), so this keeps an error channel. DiscussionWriter.kt:482-491 turns any thrown
-    // failure into `CommitOutcome.Unknown`. DiscussionBoot.kt:148-150 has no local catch; DiscussionBoot.kt:63-74
-    // contains it per root as a warning and `sync.enter(root, message)`, rethrowing only an interruption.
+    // Failures outside reconciliation, such as acquiring the repository write monitor or validating an
+    // internal value, still need an error channel. DiscussionWriter maps them to CommitOutcome::Unknown.
+    // DiscussionBoot logs a per-root warning and enters sync with the message, propagating only interruption.
     fn commit_changes(
         &self,
         changes: &[HistoryChange],
@@ -65,21 +62,18 @@ pub trait HistoryProvider: Send + Sync {
     ) -> Result<CommitOutcome, HistoryError>;
 
     /// The last commit that touched each of `paths`, batched into one read (never one query per path).
-    // hazard 3: an IndexMap keeps the adapter's insertion order, as the Kotlin adapter's LinkedHashMap does.
-    // hazard 11: Kotlin throws; IndexSourceReader.kt:43-63 re-probes the root on a HistoryCommandException or an
-    // IOException and rethrows anything else.
+    // Preserve adapter insertion order. IndexSourceReader re-probes root availability on command or IO
+    // failures and propagates other failures unchanged.
     fn last_commits(&self, paths: &[TreePath]) -> Result<IndexMap<TreePath, Commit>, HistoryError>;
 
     /// The commit history of `path`, newest first, capped at `limit` when given.
-    // hazard 11: Kotlin throws; both callers run it inside RootLossClassifier.guarding (IndexBuilder.kt:626,
-    // GuardedReadFacade.kt:247), which turns a HistoryCommandException or IOException into RootUnavailable when
-    // the re-probe finds the root gone and rethrows everything else (RootLossClassifier.kt:60-74).
+    // IndexBuilder and GuardedReadFacade use RootLossClassifier::guarding: command and IO failures become
+    // RootUnavailable only when a fresh probe finds the root gone; other failures propagate unchanged.
     fn log(&self, path: &TreePath, limit: Option<i32>) -> Result<Vec<Commit>, HistoryError>;
 
     /// The unified diff of `path` between commits `from` and `to`.
-    // hazard 11: Kotlin throws; GuardedReadFacade.kt:253 runs it inside RootLossClassifier.guarding, and
-    // HistoryRoutes.kt:81-86 maps the git adapter's unknown-revision failure to a 404. That failure must stay
-    // recoverable from the `Command` variant's source.
+    // GuardedReadFacade uses RootLossClassifier::guarding. History routes map unknown revisions to 404,
+    // so that failure must stay recoverable from the Command variant's source.
     fn diff(&self, from: &str, to: &str, path: &TreePath) -> Result<FileDiff, HistoryError>;
 
     /// Readies the backing store so reads and commits operate on the EXACT content root. Called ONCE at startup,
@@ -92,14 +86,13 @@ pub trait HistoryProvider: Send + Sync {
     /// none, so a forced-on content root with no own repo would either abort serve (plain dir, operational
     /// failure) or silently read the wrong ancestor repo. Creating the content-root repo here (after the lock
     /// validates DATA_DIR; never touch it before the lock) closes both holes.
-    // hazard 11: Kotlin throws; its only caller, Application.kt:709-721, refuses serve with the failure's message.
+    // Application startup refuses to serve on failure and includes the error message.
     fn prepare(&self) -> Result<(), HistoryError>;
 
     /// Fails fast (with an operator-actionable message) when this provider cannot operate: for the Git adapter,
     /// when the `git` binary is absent. Run at startup BEFORE any commit can fire. The no-op adapter is always
     /// ready.
-    // hazard 11: Kotlin throws; Application.kt:844-850 turns any failure into a refused root gate verdict
-    // carrying the failure's message.
+    // Application startup turns failures into a refused root gate verdict carrying the error message.
     fn gate_check(&self) -> Result<(), HistoryError>;
 
     /// The repo's current HEAD as a full object id, or `None` (no repo, no commits yet, a SHALLOW repo, any
@@ -113,11 +106,11 @@ pub trait HistoryProvider: Send + Sync {
     /// The `.md` tree paths DELETED between commits `from` and `to` (renames NOT resolved: a rename is a `D` of
     /// its old path, refuted later by the witness that read it under its new name), or `None` on ANY failure (a
     /// diff we could not fully understand is not a smaller diff, and never "no deletions").
-    // hazard 3: an IndexSet keeps the adapter's insertion order, as the Kotlin adapter's `mutableSetOf` does.
+    // An IndexSet keeps the adapter's insertion order, as the Kotlin adapter's `mutableSetOf` does.
     fn deleted_in(&self, from: &str, to: &str) -> Option<IndexSet<TreePath>>;
 
     /// The regular blob ids under `dirs` at HEAD, or `None` when the tree cannot be verified.
-    // hazard 3: an IndexMap keeps the adapter's insertion order.
+    // An IndexMap keeps the adapter's insertion order.
     fn head_blobs(&self, _dirs: &[TreePath]) -> Option<IndexMap<TreePath, String>> {
         None
     }
@@ -129,9 +122,8 @@ pub trait HistoryProvider: Send + Sync {
 }
 
 /// One path mutation included in a single history commit.
-// hazard 14: Kotlin hand-writes `Put`'s equals and hashCode (`31 * path.hashCode() + bytes.contentHashCode()`,
-// Int arithmetic that wraps) so the bytes compare by content rather than by array identity. The derives
-// compare and hash the same fields by content; the hash number differs and nothing persists or orders by it.
+// Put compares and hashes the path and bytes by content. The JVM server does the same with a wrapping
+// 32-bit hash; Rust's hash value differs and must never be persisted or used for ordering.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum HistoryChange {
     Put { path: TreePath, bytes: Vec<u8> },
@@ -148,20 +140,19 @@ impl HistoryChange {
 
 /// The result of a backend commit attempt: `Committed` is durable, `NotCommitted` is a known refusal callers can
 /// undo, and `Unknown` means reconciliation could not establish whether the commit landed.
-// hazard 13: Kotlin's data-class equality compares a `cause` by identity. Nothing in main code compares
-// outcomes (callers only check the variant), so no PartialEq is derived.
+// Causes have identity equality in the JVM server. Callers only check the outcome variant, so PartialEq
+// is unnecessary.
 #[derive(Debug)]
 pub enum CommitOutcome {
     Committed {
         sha: Option<String>,
         commit: Option<Commit>,
     },
-    /// Kotlin holds any `Exception`: the discussion writer also files a failed provider lookup here
-    /// (DiscussionWriter.kt:480), so the cause is not limited to [`HistoryError`].
+    /// Also carries failed provider lookups from the discussion writer, so the cause is not limited to [`HistoryError`].
     NotCommitted {
         cause: Box<dyn Error + Send + Sync + 'static>,
     },
-    /// Kotlin holds any `Exception`, including whatever `commit_changes` threw (DiscussionWriter.kt:490).
+    /// Carries any failure from commit_changes that the discussion writer cannot reconcile.
     Unknown {
         cause: Box<dyn Error + Send + Sync + 'static>,
     },
@@ -185,10 +176,9 @@ pub struct CommitIdentity {
     pub email: String,
 }
 
-/// A failed history call. Kotlin lets any exception out of the port and its consumers decide by type; these
-/// variants keep the distinctions they make (RootLossClassifier.kt:63-69, IndexSourceReader.kt:52-63): a
-/// [`HistoryCommandException`] or an IO failure is a root-loss candidate that is re-probed, and anything else
-/// propagates unchanged. Folding them into one type would make the classifier the blanket catch it must not be.
+/// A failed history call. Consumers distinguish command and IO failures, which trigger a root-loss re-probe,
+/// from other failures, which propagate unchanged. Combining them would turn root-loss classification into
+/// an indiscriminate catch-all.
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryError {
     #[error(transparent)]

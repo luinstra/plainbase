@@ -21,8 +21,7 @@ pub struct RootSection {
     /// page carries its markdown, html and sections.
     pub pages: Vec<Arc<IndexedPage>>,
     pub folders: Vec<ContentFolder>,
-    // hazard 3: Kotlin's `Set` here is a LinkedHashSet whose insertion order reaches callers: the case-insensitive
-    // rescue lists assets in this order, and TreeBuilder.kt:81 iterates it to place diagram leaves.
+    // Insertion order reaches case-insensitive asset rescue lists and diagram leaves built by TreeBuilder.
     pub assets: IndexSet<TreePath>,
 }
 
@@ -67,10 +66,8 @@ pub enum PageIndexError {
 /// render/link seam, one [`PageIndexView`] per root, so the link resolver, the renderer factory, and the
 /// [`PageIndexView`] shape are untouched. All path keys are [`TreePath`]s (file paths for `by_path`, URL-slug
 /// segment paths for `by_url_path`), root-qualified via [`RootedPath`].
-// hazard 3: the three public maps are IndexMaps because Kotlin's `associateBy`/`toMap` keep insertion order and the
-// maps are public. `by_url_path` has a known observer: IndexBuilder.kt:700 takes its keys and the loop at :721
-// records shadowed-alias issues in that order, and the issue order is persisted. `by_path` and `by_rooted_id` are
-// only looked up today.
+// Preserve insertion order in all exposed lookup maps, as the JVM server does. IndexBuilder persists
+// shadowed-alias issues in by_url_path key order; by_path and by_rooted_id currently serve only lookups.
 #[derive(Debug)]
 pub struct PageIndex {
     sections: Vec<RootSection>,
@@ -78,8 +75,7 @@ pub struct PageIndex {
     by_rooted_id: IndexMap<RootedPageId, Arc<IndexedPage>>,
     by_path: IndexMap<RootedPath, Arc<IndexedPage>>,
     by_url_path: IndexMap<RootedPath, Arc<IndexedPage>>,
-    // hazard 3: Kotlin's `sectionsByRoot` and `viewsByRoot` are LinkedHashMaps, but both are private and only looked
-    // up, so these two keep no order. `sections_by_root` maps a root to its section's position in `sections`.
+    // These private maps are only looked up, so order is irrelevant. sections_by_root stores positions in sections.
     sections_by_root: HashMap<RootName, usize>,
     views_by_root: HashMap<RootName, Arc<SectionView>>,
 }
@@ -90,22 +86,18 @@ impl PageIndex {
     /// The checks run in Kotlin's order, so when several fail the first one's failure is reported: a duplicate
     /// root section, then a page under a foreign root (the first such section in order), then a duplicate URL
     /// path, then a duplicate (root, page id).
-    // hazard 11: Kotlin throws IllegalArgumentException from both `require` checks and IllegalStateException from both
-    // `check`s; all four are `Err` here. The `check`s mark a broken builder, but they run on the rebuild and write
-    // path, where Kotlin's callers contain them and keep serving, and a panic would instead wedge a background thread
-    // or poison a lock. Kotlin throws out of IndexSnapshotAssembler.kt:36 and :62 (a full rebuild) and
-    // IndexBuilder.kt:639 (a targeted reindex), neither of which catches it. Above them, RebuildScheduler.kt:84-89
-    // contains a watcher rebuild by logging it; WritePipeline.kt:234-269 (create) and :498-516 (save) contain it as
-    // `WrittenButUnindexed`; GuardedMutatingFacade.kt:561-567 contains an asset write's rebuild as
-    // `AssetWriteOutcome.WrittenButUnindexed`, and :590 and :607 drop it (`runCatching`). Not traced: the admin rescan
-    // (GuardedMutatingFacade.kt:619), the startup rebuild (ServerRunControl.kt:49) and the CLI reindex
-    // (ReindexCommand.kt:210).
+    // All four validation failures return Err, including broken-builder states: panicking during a rebuild
+    // could wedge a background worker or poison a lock. Full and targeted rebuilds propagate these failures.
+    // RebuildScheduler logs watcher rebuild failures; page create/save and asset writes report
+    // WrittenButUnindexed. Asset operations with best-effort rebuilds discard the failure.
+    // Admin rescan, startup rebuild and CLI reindex also call this constructor; their error handling is not
+    // established here.
     pub fn new(sections: Vec<RootSection>) -> Result<PageIndex, PageIndexError> {
         let pages: Vec<Arc<IndexedPage>> = sections
             .iter()
             .flat_map(|section| section.pages.iter().cloned())
             .collect();
-        // hazard 3: collecting into an IndexMap keeps a duplicate key at its first position with its last value, as
+        // Collecting into an IndexMap keeps a duplicate key at its first position with its last value, as
         // Kotlin's LinkedHashMap does, so the maps match before the size checks below run.
         let by_rooted_id: IndexMap<RootedPageId, Arc<IndexedPage>> = pages
             .iter()
@@ -181,9 +173,8 @@ impl PageIndex {
     }
 
     /// The pre-first-build snapshot: empty but fully usable, so readers are total from startup.
-    // hazard 13: Kotlin `PageIndex.EMPTY` is one object, and IndexBuilder.kt:168 tells the startup sentinel apart
-    // with `===`. Every call returns a clone of one shared `Arc`, so `Arc::ptr_eq` gives the same answer, while a
-    // fresh `PageIndex::new(Vec::new())` is a different snapshot.
+    // The index builder recognizes this startup sentinel by identity. Share one Arc so ptr_eq distinguishes
+    // it from a fresh PageIndex::new(Vec::new()) snapshot.
     pub fn empty() -> Arc<PageIndex> {
         static EMPTY: LazyLock<Arc<PageIndex>> = LazyLock::new(|| {
             Arc::new(PageIndex::new(Vec::new()).expect("an empty snapshot has nothing to refuse"))
@@ -262,10 +253,10 @@ fn empty_view() -> Arc<dyn PageIndexView> {
 #[derive(Debug)]
 struct SectionView {
     root: RootName,
-    // hazard 3: Kotlin's `associateBy` LinkedHashMap is private and only looked up, so this keeps no order.
+    // Private lookup-only maps need no insertion order.
     by_path: HashMap<TreePath, Arc<IndexedPage>>,
     assets: IndexSet<TreePath>,
-    // hazard 3: Kotlin's `toSet()` is a LinkedHashSet; its order is the order directories join the rescue lists.
+    // Directory insertion order determines their order in rescue lists.
     directories: IndexSet<TreePath>,
     /// Case-insensitive value to indexed paths, for the rescue scan (never crosses roots). Only looked up, but each
     /// list keeps Kotlin's `groupBy` order: pages, then assets, then directories.
@@ -300,8 +291,8 @@ impl SectionView {
             .chain(&section.assets)
             .chain(&directories);
         for path in candidates {
-            // hazard 4: Kotlin `lowercase()` is the JDK's full `toLowerCase(Locale.ROOT)`, not the ASCII folding the
-            // `PageIndexView::case_insensitive_matches` doc describes; `kt::lowercase` reproduces the JDK mapping.
+            // Match the JVM server's full Unicode lowercase mapping, despite the ASCII wording in
+            // PageIndexView::case_insensitive_matches.
             by_lowercase_value
                 .entry(kt::lowercase(&path.value()))
                 .or_default()
@@ -331,9 +322,8 @@ impl PageIndexView for SectionView {
     }
 
     fn page_url(&self, page: &TreePath) -> String {
-        // hazard 11: Kotlin `requireNotNull` throws IllegalArgumentException. A caller passing a non-page path is a
-        // bug, so this panics with the same message. Kotlin's `runCatching` callers would contain the exception
-        // (IndexSnapshotAssemblerTest.kt:254 even probes a view's root with it); this panic is not contained.
+        // A non-page path is a caller bug. The JVM server throws a catchable argument error with this
+        // message, even for a view's root; this implementation currently panics without containing it.
         let indexed = self
             .by_path
             .get(page)

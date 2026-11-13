@@ -78,12 +78,11 @@ impl Absent {
 }
 
 impl FrontmatterBlock {
-    // hazard 8: Kotlin builds these with `0xEF.toByte()` and `'\n'.code.toByte()`, signed bytes with the
-    // same bit patterns as these u8 values. They are only compared for equality, never ordered.
+    // Byte equality preserves the JVM server's delimiter checks regardless of signedness; no byte ordering is used.
     /// The UTF-8 byte-order mark, stripped (in offset accounting only) before delimiter detection.
     const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
     const LF: u8 = b'\n';
-    // hazard 6: a bare CR ends a line, as it does in the Kotlin byte scanner. Nothing here uses
+    // A bare CR ends a line, as it does in the Kotlin byte scanner. Nothing here uses
     // `str::lines`.
     const CR: u8 = b'\r';
 
@@ -122,8 +121,7 @@ impl FrontmatterBlock {
     /// a block needs a body region.
     fn opener_end(input: &[u8], from: usize) -> Option<usize> {
         let line = Self::line_end(input, from);
-        // hazard 8: Kotlin's DASH (`'-'.code.toByte()`) is a signed byte compared only for equality; this
-        // slice compare is its length-3, all-dashes check.
+        // Exactly three ASCII dashes are required; byte signedness cannot affect equality.
         if &input[from..line.content_end] != b"---" {
             return None;
         }
@@ -136,8 +134,7 @@ impl FrontmatterBlock {
 
     /// A closing delimiter line is exactly `---` or `...`: three identical dashes or dots.
     fn is_delimiter_line(input: &[u8], start: usize, content_end: usize) -> bool {
-        // hazard 8: Kotlin's DASH and DOT are signed bytes compared only for equality; this slice match
-        // replaces its DELIMITER_LENGTH check and its first-byte, all-equal check.
+        // Delimiters require exactly three equal ASCII bytes; byte signedness cannot affect equality.
         matches!(&input[start..content_end], b"---" | b"...")
     }
 

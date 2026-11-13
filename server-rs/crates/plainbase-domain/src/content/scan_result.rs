@@ -21,11 +21,8 @@ pub struct ScanResult {
     /// additionally requires successful reads of every selected Markdown candidate and its binding and
     /// proof checks.
     ///
-    /// A local walk can be incomplete: LocalContentStore.kt:362 skips a child it cannot stat, including one that
-    /// vanished after listing, and sets this false. An unreadable directory instead raises out of the walk.
-    /// The object backend can also answer false: its reads are served from a local MIRROR, and a boot
-    /// hydration that DEFERRED an object (a transient GET or write failure) leaves that mirror missing pages
-    /// the bucket still holds, indistinguishable, to a walk, from pages the operator deleted.
+    /// A local walk skips a child it cannot stat, including one that vanished after listing, and sets this false.
+    /// An unreadable directory instead fails the walk.
     pub complete: bool,
 }
 

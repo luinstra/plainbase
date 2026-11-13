@@ -37,10 +37,9 @@ pub enum DiscussionRecordError {
 
 impl DiscussionRecord {
     /// Kotlin throws `IllegalArgumentException` from `init`; this returns the error instead.
-    // hazard 11: Kotlin throws; no main-code construction reaches it. DiscussionCodec.kt:222 refuses a page anchor
-    // with a reattachment before :161 builds the record (and :173 would contain the throw as bad value),
-    // DiscussionWriter.kt:168 passes no reattachment, and DiscussionWriter.kt:331 adds one only after :325 refuses a
-    // page anchor.
+    // The codec rejects page anchors with reattachments before construction and maps any constructor
+    // failure to a bad value. The writer creates records without reattachments and checks for a page anchor
+    // before adding one, so production construction already satisfies this rule.
     pub fn new(fields: DiscussionRecordFields) -> Result<Self, DiscussionRecordError> {
         if matches!(fields.anchor, Anchor::Page { .. }) && fields.reattachment.is_some() {
             return Err(DiscussionRecordError::PageAnchorReattached);
@@ -78,9 +77,8 @@ pub struct Retraction {
 }
 
 /// Unknown frontmatter retained in one backing string; `leading_length` locates its leading continuation prefix.
-// hazard 1: Kotlin's `leadingLength` counts UTF-16 units. It never leaves memory (set at DiscussionCodec.kt:326 from
-// `leadingText.length`, read only by `leading` and `trailing`), so here it is a byte offset into `content`. The codec's
-// port must pass the leading text's byte length.
+// This offset never leaves memory and is read only by leading and trailing. The codec supplies the leading
+// text's byte length; the JVM server uses a UTF-16 offset for the same internal split.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FrontmatterExtras {
     content: String,
@@ -104,8 +102,8 @@ impl FrontmatterExtras {
     /// Kotlin throws `IllegalArgumentException` from `init`; this returns the error instead. Kotlin accepts an index
     /// between the two units of a surrogate pair; a byte offset inside a character has no Rust string to slice, so it
     /// is refused too.
-    // hazard 11: Kotlin throws; no main-code construction reaches it. DiscussionCodec.kt:326 passes the length of the
-    // prefix it just concatenated, and the secondary constructor (`from_parts`) does the same.
+    // The codec and from_parts pass the length of the prefix they just concatenated, so construction
+    // cannot fail for those callers.
     pub fn new(content: String, leading_length: usize) -> Result<Self, FrontmatterExtrasError> {
         if !content.is_char_boundary(leading_length) {
             return Err(FrontmatterExtrasError::LeadingLength);
@@ -125,7 +123,7 @@ impl FrontmatterExtras {
         }
         Self {
             content,
-            // hazard 1: Kotlin's `leading?.length` counts UTF-16 units; this byte length is the offset `new` expects.
+            // Kotlin's `leading?.length` counts UTF-16 units; this byte length is the offset `new` expects.
             leading_length: leading.map_or(0, str::len),
         }
     }

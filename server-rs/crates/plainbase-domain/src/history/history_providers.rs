@@ -28,15 +28,11 @@ impl HistoryProviders {
         self.get(&RootName::PRIMARY)
     }
 
-    // hazard 11: Kotlin throws IllegalArgumentException from requireNotNull; this panics with the same message, because
-    // an unregistered root here is a wiring bug: the map holds the registry's primary and every extra
-    // (RootHistorySelection.kt:36-45). Kotlin's callers do not reach this with an unregistered root:
-    // GuardedReadFacade.kt:246 and :252 run requireAvailable first, which throws RootUnavailable(DETACHED) for a detached
-    // root; the gitEnabled call at GuardedReadFacade.kt:260 is reached only from HistoryRoutes.kt:61 and :87 with a
-    // resolved page's root. For history/diff/git-enabled reads, a wiring failure reaches StatusPages at
-    // KtorServer.kt:605 as the 500 INTERNAL_ERROR envelope. HistoryModule.kt:61's live-write hook calls
-    // (WritePipeline.kt:239, :501) become WrittenButUnindexed in their handlers (:262-269, :509) on both sides. During
-    // reconciliation (:462), its caller logs the failure and retains the dirty row (WritePipeline.kt:391-397).
+    // The registry wires its primary and every extra root into this map. Guarded history and diff reads check
+    // availability first, rejecting detached roots; git-enabled reads use a resolved page's root. A missing
+    // provider is therefore a wiring failure. The JVM server maps it to a 500 INTERNAL_ERROR for reads,
+    // WrittenButUnindexed for live-write hooks, or a logged failure with a retained dirty row during
+    // reconciliation. This lookup currently panics with the JVM server's failure message.
     pub fn get(&self, root: &RootName) -> &Arc<dyn HistoryProvider> {
         self.by_root.get(root).unwrap_or_else(|| {
             panic!(

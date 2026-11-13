@@ -142,18 +142,15 @@ pub type RowWriterBody<'a> = Box<dyn FnOnce(&mut dyn DiscussionRowWriter) + 'a>;
 /// The derived discussions.db rows. Callers write through `writing` and `try_writing` on `dyn DiscussionRows`, which
 /// return the body's own result.
 ///
-/// A SQL failure is a [`DiscussionPersistenceFailure`], including the `SQLException` guards on a bad stored page id,
-/// page path or entry name (JdbcDiscussionRows.kt:283, :284, :300). The five reads that decode a stored root name or
-/// discussion id (`row`, `entry`, `on_page_raw`, `ids`, `rows_after`) return [`RowReadError`], whose `Decode` variant
-/// is Kotlin's `IllegalArgumentException` from `RootName.require` or `DiscussionId.require` (JdbcDiscussionRows.kt:93,
-/// :278-279, :298-299), raised outside the SQL wrappers. Callers route the two apart.
-// hazard 11: Kotlin throws `DiscussionPersistenceFailure` for a SQL failure (DiscussionDb.kt:186-190). Callers contain
-// it: SyncedDiscussionIndex.kt:38-41 as `DiscussionReadFailed` after marking the root unsynced, DiscussionReads.kt:102-104
-// and :512-514 and AnchorMatches.kt:62-65 and :91-95 by marking the root unsynced, and AnchorPrecompute.kt:156-157 by
-// marking the root unsynced. DiscussionReparser.kt:39-40 and :142-143 rethrow persistence failures from one-discussion
-// work, while reparseRoot's catch-all (:113-116) maps both persistence and decode failures to Failed. Decode failures
-// also reach AnchorPrecompute.kt:158-159's retry and DiscussionReads' unsynced catches, including :169-171 (page rows)
-// and :224-226 (detail row).
+/// A SQL failure is a [`DiscussionPersistenceFailure`], including invalid stored page IDs, page paths and
+/// entry names. The five reads that decode stored root names or discussion IDs (row, entry, on_page_raw,
+/// ids, rows_after) return [`RowReadError`]. Its Decode variant preserves validation errors raised outside
+/// SQL wrappers, so callers can route them separately.
+// SyncedDiscussionIndex marks the root unsynced and reports DiscussionReadFailed on persistence failure.
+// DiscussionReads, AnchorMatches and AnchorPrecompute also mark it unsynced. Single-discussion reparsing
+// propagates persistence errors; root reparsing maps both persistence and decode errors to Failed.
+// Decode errors also trigger AnchorPrecompute's retry and DiscussionReads' unsynced handling, including
+// page-row and detail-row reads.
 pub trait DiscussionRows: Send + Sync {
     /// Waits for the write lock, calls `body` once with the writer, then releases the lock. Kotlin's `writing` is the
     /// lock plus SQL-failure mapping, not a transaction: each writer method opens its own.
@@ -255,9 +252,8 @@ pub trait DiscussionRowWriter {
     fn truncate(&mut self) -> Result<(), DiscussionPersistenceFailure>;
 
     /// Applies `update`. `stamp` is stored only when it is not racy.
-    // hazard 11: Kotlin's JDBC writer throws IllegalStateException for `RowUpdate.Unknown` (JdbcDiscussionRows.kt:137).
-    // Both Kotlin callers refuse an Unknown update before applying it (SyncedDiscussionIndex.kt:26,
-    // DiscussionReparser.kt:134), so the throw marks a bug.
+    // Unknown updates are programming errors: SyncedDiscussionIndex and DiscussionReparser both refuse
+    // them before calling apply.
     fn apply(
         &mut self,
         root: &RootName,
@@ -452,7 +448,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. Kotlin's `Stamp(value)` defaults `racy` to false (DiscussionRows.kt:7).
+    // A stamp defaults to not racy.
     #[test]
     fn new_leaves_the_stamp_not_racy_as_the_kotlin_default_does() {
         assert_eq!(

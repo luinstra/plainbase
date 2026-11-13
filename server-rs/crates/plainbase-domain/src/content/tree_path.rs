@@ -25,7 +25,7 @@ pub enum TreePathError {
 ///
 /// The canonical text form ([`TreePath::value`]) is the NFC, `/`-joined segments with no leading slash:
 /// the form used for citations and `path` fields.
-// hazard 14: Kotlin's `hashCode` is the segment list's hash. The derived `Hash` covers the same segments,
+// Kotlin's `hashCode` is the segment list's hash. The derived `Hash` covers the same segments,
 // so equal paths hash equally, but the number differs: nothing may persist it or order by it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TreePath {
@@ -64,7 +64,7 @@ impl TreePath {
     /// Appends `child` (a single validated segment) to this path.
     ///
     /// The segment is validated BEFORE it is normalized, as in Kotlin.
-    // hazard 11: Kotlin throws IllegalArgumentException; the caller now decides between `?` and a panic.
+    // Invalid input is returned to the caller; the JVM server reports the same refusal as an argument error.
     pub fn resolve_child(&self, child: &str) -> Result<TreePath, TreePathError> {
         if !Self::is_valid_segment(child) {
             return Err(TreePathError::InvalidSegment(child.to_owned()));
@@ -94,7 +94,7 @@ impl TreePath {
     }
 
     /// Like [`TreePath::of`] but returns [`TreePathError::InvalidPath`] on invalid input.
-    // hazard 11: Kotlin throws IllegalArgumentException; the caller now decides between `?` and a panic.
+    // Invalid input is returned to the caller; the JVM server reports the same refusal as an argument error.
     pub fn require(raw: &str) -> Result<TreePath, TreePathError> {
         Self::of(raw).ok_or_else(|| TreePathError::InvalidPath(raw.to_owned()))
     }
@@ -103,7 +103,7 @@ impl TreePath {
     ///
     /// As in Kotlin, the top-level case goes through [`TreePath::require`], so it accepts a multi-segment
     /// `name` such as `a/b` that [`TreePath::resolve_child`] refuses.
-    // hazard 11: Kotlin throws IllegalArgumentException from either branch.
+    // Either resolution path can report invalid input to the caller.
     pub fn child_of(parent: Option<&TreePath>, name: &str) -> Result<TreePath, TreePathError> {
         match parent {
             Some(parent) => parent.resolve_child(name),

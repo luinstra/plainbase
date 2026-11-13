@@ -35,7 +35,7 @@ impl RowDerivation {
             DiscussionRead::Absent => RowUpdate::Delete,
             DiscussionRead::Failed { cause } => RowUpdate::Unknown { cause },
             DiscussionRead::Incomplete { comment_names } => data(DiscussionRowData {
-                // hazard 14: Kotlin's list `size` is an `Int`, so a list this long cannot exist there either.
+                // Kotlin's list `size` is an `Int`, so a list this long cannot exist there either.
                 comment_count: i32::try_from(comment_names.len())
                     .expect("a comment name list is shorter than 2^31"),
                 ..DiscussionRowData::new("incomplete")
@@ -58,7 +58,7 @@ impl RowDerivation {
 
     fn derive_ok(files: &DiscussionFiles, comments: CommentFold, comment_count: i32) -> Upsert {
         let marker = files.marker.value.fields();
-        // hazard 2: Kotlin takes the largest epoch millisecond count, a `Long` compare; `max` on `i64` is the same.
+        // Compare epoch milliseconds as signed 64-bit values, as the JVM server does.
         let updated = [
             Some(marker.created),
             marker.status_change.as_ref().map(|change| change.at),
@@ -72,7 +72,7 @@ impl RowDerivation {
         .flatten()
         .map(to_epoch_milliseconds)
         .max();
-        // hazard 1: Kotlin measures `encodeToByteArray().size`, the UTF-8 byte count, not `length`; that is `str::len`.
+        // Kotlin measures `encodeToByteArray().size`, the UTF-8 byte count, not `length`; that is `str::len`.
         // (Kotlin would encode a lone surrogate as one `?` byte; a Rust string cannot hold one.)
         let page_path = Some(marker.page.path.clone())
             .filter(|path| path.value().len() <= Self::MAX_PAGE_PATH_BYTES);
@@ -118,7 +118,7 @@ impl RowDerivation {
     }
 
     /// The longest prefix of `value` that fits in 256 UTF-8 bytes, cut between characters.
-    // hazard 1: Kotlin walks UTF-16 code points and cuts with `substring` at a UTF-16 index. The index never leaves
+    // Kotlin walks UTF-16 code points and cuts with `substring` at a UTF-16 index. The index never leaves
     // this function: the result is the same prefix whichever unit counts it, so this cuts at a byte index. Kotlin's
     // width table (1 to 4 bytes by code point) is `char::len_utf8` on every scalar value; only a lone surrogate, which a
     // Rust string cannot hold, would differ.
@@ -177,10 +177,8 @@ impl CommentFold {
             comment.retraction.as_ref().map(|retraction| retraction.at),
         ];
         for timestamp in timestamps.into_iter().flatten() {
-            // hazard 2: Kotlin compares `Instant`s, by epoch second then nanosecond; `OffsetDateTime` orders by the
-            // same instant.
-            // hazard 11: Kotlin's `requireNotNull` sits behind its own null test and cannot throw; `is_none_or` has no
-            // unwrap at all.
+            // Compare instants by epoch second then nanosecond, matching the JVM server. is_none_or
+            // handles an absent timestamp without an unwrap.
             if self.updated.is_none_or(|updated| timestamp > updated) {
                 self.updated = Some(timestamp);
             }

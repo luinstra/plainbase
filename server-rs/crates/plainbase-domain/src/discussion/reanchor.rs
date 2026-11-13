@@ -108,10 +108,8 @@ impl Reanchor {
         let suffix = strict_utf8(&fields.suffix);
         // `QuoteCapture` guarantees `0 <= body_start <= byte_start`, so this cannot overflow.
         let relative_offset = fields.byte_start - fields.body_start;
-        // hazard 14: Kotlin clamps `page.bodyStart + relativeOffset` to Long.MAX_VALUE by hand. Both terms are
-        // non-negative, so `saturating_add` is the same test.
-        // hazard 8: Kotlin widens with `Int.toLong()` here and in both `start` comparisons below; a slice index is at
-        // most `isize::MAX`, so `as i64` is exact too.
+        // Both offsets are nonnegative; saturating_add matches the JVM server's clamp at i64::MAX.
+        // Slice indices are at most isize::MAX, so widening here and in the start comparisons is exact.
         let expected = (page.body_start as i64).saturating_add(relative_offset);
         let pattern = [prefix, quote, suffix].concat();
         let contextual_matcher = KmpMatcher::new(&pattern);
@@ -138,7 +136,6 @@ impl Reanchor {
                 byte_start: start,
                 byte_end: start + quote.len(),
             };
-            // hazard 8: `start.toLong()`, exact as above.
             return Ok(if start as i64 == expected {
                 AnchorMatch::Exact { range }
             } else {
@@ -173,7 +170,6 @@ impl Reanchor {
                 byte_start: start,
                 byte_end: start + quote.len(),
             };
-            // hazard 8: `start.toLong()`, exact as above.
             return Ok(if start as i64 == expected {
                 AnchorMatch::Exact { range }
             } else {
@@ -448,7 +444,7 @@ mod tests {
         let before = "---\ntitle: A\n---\nIntro.\n\nKeep this sentence.\n";
         let anchor = quote_anchor_first(before, "Keep this sentence.");
         let after = before.replace("title: A", "title: A longer title");
-        // hazard 1: Kotlin subtracts UTF-16 lengths; these strings are ASCII, so they equal byte lengths.
+        // Kotlin subtracts UTF-16 lengths; these strings are ASCII, so they equal byte lengths.
         let delta = "title: A longer title".len() - "title: A".len();
         exact_at(
             match_quote(&anchor, &page(after)),

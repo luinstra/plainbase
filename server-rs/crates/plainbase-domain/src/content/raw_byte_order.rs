@@ -16,10 +16,9 @@ use std::cmp::Ordering;
 pub struct RawByteOrder;
 
 impl RawByteOrder {
-    // hazard 2: deliberately NOT Kotlin `String.compareTo` (UTF-16 units, `kt::cmp_utf16`). Kotlin uses
-    // `Arrays.compareUnsigned` over UTF-8 bytes, which is byte-slice order: unsigned, and a proper prefix
-    // sorts first. hazard 9: Kotlin's `toByteArray(UTF_8)` would turn an unpaired surrogate into `?`;
-    // `&str` cannot hold one, so `as_bytes` is the exact UTF-8.
+    // Match the JVM server's unsigned UTF-8 byte ordering: a proper prefix sorts first. UTF-16 string
+    // ordering would differ. The JVM encoder replaces lone surrogates with ?, but Rust strings cannot
+    // contain them, so as_bytes yields the same UTF-8.
     pub fn compare(a: &str, b: &str) -> Ordering {
         a.as_bytes().cmp(b.as_bytes())
     }

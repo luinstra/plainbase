@@ -9,7 +9,7 @@
 //!
 //! NFC is idempotent: `Nfc::normalize(&Nfc::normalize(x)) == Nfc::normalize(x)`.
 
-// hazard 4: Kotlin uses `java.text.Normalizer`, whose tables are the JDK's (Unicode 16.0 on JDK 25).
+// Kotlin uses `java.text.Normalizer`, whose tables are the JDK's (Unicode 16.0 on JDK 25).
 // `icu_normalizer` 2.0.x carries compiled Unicode 16.0 data and matches the JDK on every scalar value and on
 // NormalizationTest 16.0. API and data crates are pinned exactly in Cargo.toml. A newer ICU4X carries newer data
 // and moves NFC for sequences that hold newly assigned marks, so moving the pin changes stored paths.
@@ -22,7 +22,7 @@ pub struct Nfc;
 impl Nfc {
     /// Returns `value` in Unicode Normalization Form C.
     pub fn normalize(value: &str) -> String {
-        // hazard 4: `Normalizer.normalize(NFC)` on the JDK's Unicode 16.0; the pinned ICU4X data is the same version.
+        // `Normalizer.normalize(NFC)` on the JDK's Unicode 16.0; the pinned ICU4X data is the same version.
         ComposingNormalizerBorrowed::new_nfc()
             .normalize(value)
             .into_owned()
@@ -30,7 +30,7 @@ impl Nfc {
 
     /// True when `value` is already in NFC (normalization would be a no-op).
     pub fn is_normalized(value: &str) -> bool {
-        // hazard 4: the exact check on Unicode 16.0, as `Normalizer.isNormalized` is, not a quick-check "maybe".
+        // The exact check on Unicode 16.0, as `Normalizer.isNormalized` is, not a quick-check "maybe".
         ComposingNormalizerBorrowed::new_nfc().is_normalized(value)
     }
 
@@ -39,7 +39,7 @@ impl Nfc {
     /// raw file a canonically-equivalent re-upload can leave behind, without scanning the whole directory.
     /// Kept here so the normalizer still has exactly one call site.
     pub fn decompose(value: &str) -> String {
-        // hazard 4: `Normalizer.normalize(NFD)` on the JDK's Unicode 16.0; the pinned ICU4X data is the same version.
+        // `Normalizer.normalize(NFD)` on the JDK's Unicode 16.0; the pinned ICU4X data is the same version.
         DecomposingNormalizerBorrowed::new_nfd()
             .normalize(value)
             .into_owned()

@@ -83,10 +83,9 @@ pub enum DiscussionCodecError {
 const DISCUSSION_FORMAT: &str = "plainbase-discussion/1";
 const COMMENT_FORMAT: &str = "plainbase-comment/1";
 
-// hazard 3: Kotlin builds `stringKeys`, `integerKeys`, `discussionKeys` and `commentKeys` with `setOf`, whose order is
-// insertion order, but the codec only tests membership in them.
-// Kotlin also declares `listKeys` (`anchor_heading_path`, `reattach_heading_path`) but never reads it: a known key
-// that is neither a string nor an integer key is a list key.
+// These key sets are only used for membership, so the JVM server's insertion order is unnecessary.
+// Known keys outside the string and integer sets are list keys: anchor_heading_path and reattach_heading_path.
+// The JVM server declares a separate listKeys set but never reads it.
 const STRING_KEYS: &[&str] = &[
     "format",
     "id",
@@ -268,11 +267,8 @@ const RETRACTION_GROUP: &[&str] = &[
 pub struct DiscussionCodec;
 
 impl DiscussionCodec {
-    // hazard 11: Kotlin throws IllegalArgumentException from the extras `require`s (see `DiscussionCodecError`). The
-    // only main-code callers, DiscussionWriter.kt:609-629, do not catch it; `DiscussionWriter.write` lets it out
-    // (DiscussionWriterTest expects the throw) and it reaches KtorServer.kt:605's `exception<Throwable>` as a 500.
-    // Kotlin's `strictUtf8` would also throw for a lone surrogate in any written string; a Rust `String` cannot hold
-    // one, so that refusal cannot happen here.
+    // Extras validation errors propagate through DiscussionWriter::write to the HTTP layer's 500 envelope.
+    // The JVM server also refuses lone surrogates during UTF-8 encoding; Rust strings cannot contain them.
     pub fn encode_discussion(record: &DiscussionRecord) -> Result<Vec<u8>, DiscussionCodecError> {
         let record = record.fields();
         let mut out = String::new();
@@ -323,7 +319,7 @@ impl DiscussionCodec {
         Ok(out.into_bytes())
     }
 
-    // hazard 11: as `encode_discussion`.
+    // Encoding failures propagate through the writer to the HTTP layer, as for encode_discussion.
     pub fn encode_comment(record: &CommentRecord) -> Result<Vec<u8>, DiscussionCodecError> {
         let mut out = String::new();
         out.push_str("---\n");
@@ -362,10 +358,9 @@ impl DiscussionCodec {
         if let Some(error) = discussion_envelope_error(&values) {
             return error.into();
         }
-        // hazard 11: Kotlin wraps the rest in `catch (IllegalArgumentException)` and decodes the throw as bad value
-        // with its message (DiscussionCodec.kt:173). The constructors it guards are refused before they could throw:
-        // `SubjectKey` by `actor`'s blank check, `DiscussionRecord` by the page-anchor-with-reattachment check in
-        // `discussion_anchors`. `DiscussionRecord::new`'s error is still mapped the Kotlin way below.
+        // Constructor validation failures decode as bad values carrying the error message. actor rejects
+        // blank SubjectKey parts first, and discussion_anchors rejects page anchors with reattachments.
+        // Keep the DiscussionRecord::new error mapping even though those checks already guard it.
         let fields = match discussion_fields(&values) {
             Decoded::Ok(fields) => fields,
             Decoded::Unreadable(unreadable) => return unreadable.into(),
@@ -409,9 +404,8 @@ impl DiscussionCodec {
         if let Some(key) = first_missing(COMMENT_BASE_REQUIRED, &values) {
             return missing(key).into();
         }
-        // hazard 11: Kotlin wraps the rest in `catch (IllegalArgumentException)` (DiscussionCodec.kt:258). Nothing
-        // below can throw it: `SubjectKey` is refused first by `actor`'s blank check, and `CommentRecord` has no
-        // `require`.
+        // actor rejects blank SubjectKey parts before construction; CommentRecord has no constructor
+        // validation, so neither can produce the JVM server's caught argument error here.
         if string(&values, "format") != COMMENT_FORMAT {
             return bad("unsupported comment format").into();
         }
@@ -434,7 +428,7 @@ impl DiscussionCodec {
             },
             None => None,
         };
-        // hazard 5: `isBlank` is Kotlin's whitespace set.
+        // Blank uses the JVM server's whitespace set, including its control and non-breaking spaces.
         if all_present(RETRACTION_GROUP, &values)
             && kt::is_blank(string(&values, "retracted_by_id"))
         {
@@ -476,10 +470,8 @@ impl DiscussionCodec {
         let Detection::Present(detection) = detection else {
             return None;
         };
-        // hazard 6: Kotlin scans bytes and ends a line at either a CR or an LF, then skips the whole run of CR and LF
-        // bytes, so CRLF, CR-only and blank lines all split here. Nothing uses `str::lines`.
-        // hazard 8: Kotlin compares against `'\n'.code.toByte()` and `'\r'.code.toByte()`; equality on the same bit
-        // patterns as these u8 values.
+        // CR and LF each end a line; skip the entire following run, preserving the JVM server's handling
+        // of CRLF, CR-only endings and blank lines. Equality on ASCII bytes is independent of signedness.
         let is_eol = |byte: u8| byte == b'\n' || byte == b'\r';
         let mut start = detection.inner_start;
         while start < detection.inner_end {
@@ -508,7 +500,7 @@ enum Value {
     List(Vec<String>),
 }
 
-// hazard 3: Kotlin uses `linkedMapOf`, but the codec only looks keys up and never iterates the map.
+// Values are only looked up; map iteration order is irrelevant.
 type Values = HashMap<String, Value>;
 
 enum ParseResult {
@@ -599,7 +591,7 @@ fn discussion_fields(values: &Values) -> Decoded<DiscussionFields> {
     let Some(started_by) = author(values, "started_by") else {
         return bad("invalid starter").into();
     };
-    // hazard 5: `isBlank` is Kotlin's whitespace set.
+    // Blank uses the JVM server's whitespace set, including its control and non-breaking spaces.
     if all_present(STATUS_GROUP, values) && kt::is_blank(string(values, "status_changed_by_id")) {
         return bad("status actor id is blank").into();
     }
@@ -751,8 +743,8 @@ fn parse_lines(lines: &[&str], document_keys: &[&str]) -> LineResult {
         }
     }
     let leading_text = leading.unwrap_or_default();
-    // hazard 1: Kotlin passes `leadingText.length`, UTF-16 units, as `leadingLength`. That offset never leaves memory,
-    // and `FrontmatterExtras::new` takes a byte offset, so this passes the byte length.
+    // This offset stays in memory. FrontmatterExtras expects the leading text's byte length; the JVM
+    // server uses a UTF-16 length for the same internal split.
     let leading_length = leading_text.len();
     let extras = FrontmatterExtras::new(leading_text + &trailing, leading_length)
         .expect("the leading text is a prefix of the extras content");
@@ -781,8 +773,7 @@ fn append_parsed_block(
             detail: format!("duplicate key '{key}'"),
         });
     }
-    // hazard 1: Kotlin passes `head.value.length`, the UTF-16 length of `key:`; the key is ASCII, so it is the byte
-    // length too.
+    // The key and colon are ASCII, so their UTF-16 length in the JVM server equals their byte length.
     match parse_known_block(key, key.len() + 1, block) {
         KnownResult::WrongKind => Some(DecodeError {
             reason: UnreadableReason::WrongKind,
@@ -800,8 +791,8 @@ fn append_parsed_block(
 }
 
 fn parse_known_block(key: &str, colon_end: usize, block: &[&str]) -> KnownResult {
-    // hazard 1: `colon_end` and the `substring(1)` below are UTF-16 offsets in Kotlin. Both step over ASCII (`key:`
-    // and one space), so the byte offsets are the same and land on character boundaries.
+    // The key, colon and skipped space are ASCII, so byte offsets match the JVM server's UTF-16 offsets
+    // and land on character boundaries.
     let rest = &block[0][colon_end..];
     let malformed = || KnownResult::Error(format!("malformed value for '{key}'"));
     let actual_kind = if rest.is_empty() {
@@ -812,7 +803,7 @@ fn parse_known_block(key: &str, colon_end: usize, block: &[&str]) -> KnownResult
         ValueKind::List
     } else if rest[1..].starts_with('"') {
         ValueKind::String
-    // hazard 8: Kotlin's `it in '0'..'9'` takes ASCII digits only, as `is_ascii_digit` does.
+    // Integer syntax accepts only ASCII digits, as in the JVM server.
     } else if !rest[1..].is_empty() && rest[1..].bytes().all(|byte| byte.is_ascii_digit()) {
         ValueKind::Integer
     } else {
@@ -851,8 +842,8 @@ fn parse_known_block(key: &str, colon_end: usize, block: &[&str]) -> KnownResult
             if !matches_integer(text) {
                 return KnownResult::Error(format!("invalid integer for '{key}'"));
             }
-            // hazard 8: Kotlin's `toLong()` would take a sign and non-ASCII digits, but `matches_integer` admits at
-            // most ten ASCII digits, so folding them is exact and stays below 10^10.
+            // matches_integer admits at most ten ASCII digits with no sign, keeping the fold below 10^10.
+            // The JVM server's numeric converter accepts more forms, but its syntax check excludes them here.
             let value = text
                 .bytes()
                 .fold(0_i64, |value, digit| value * 10 + i64::from(digit - b'0'));
@@ -874,7 +865,7 @@ fn parse_known_block(key: &str, colon_end: usize, block: &[&str]) -> KnownResult
                     if !line.starts_with("  - \"") || !line.ends_with('"') {
                         return KnownResult::Error(format!("malformed item for '{key}'"));
                     }
-                    // hazard 1: `substring(4)` steps over the ASCII `  - `, so four bytes.
+                    // The list prefix is four ASCII bytes, matching the JVM server's UTF-16 slice.
                     match parse_quoted(&line[4..]) {
                         Some(value) => items.push(value),
                         None => return KnownResult::Error(format!("invalid item for '{key}'")),
@@ -888,10 +879,8 @@ fn parse_known_block(key: &str, colon_end: usize, block: &[&str]) -> KnownResult
 
 /// Kotlin's `parseQuoted`. Its `Result.failure` messages are dropped by both callers, which report a fixed detail, so
 /// this returns `None` instead.
-// hazard 1: Kotlin indexes UTF-16 units; this walks bytes and only ever stops on a character boundary. Every decision
-// is on an ASCII byte (`"`, `\`, an escape letter, four hex digits) or on a whole character, so the outcome is the
-// same: a unit index and a byte index agree on whether an ASCII character is the last one, and on whether four ASCII
-// hex digits and at least one more character follow a `\u`.
+// Decisions inspect ASCII syntax or a whole character, so byte iteration preserves the JVM server's
+// UTF-16 parser behavior and only stops at character boundaries.
 fn parse_quoted(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     if bytes.len() < 2 || bytes[0] != b'"' {
@@ -907,7 +896,7 @@ fn parse_quoted(text: &str) -> Option<String> {
                     b'\\' => out.push('\\'),
                     b'"' => out.push('"'),
                     b'n' => out.push('\n'),
-                    // hazard 6: an escape letter that yields a CR inside the value; nothing is split here.
+                    // An escaped CR is value data, not a line separator.
                     b'r' => out.push('\r'),
                     b't' => out.push('\t'),
                     b'u' => {
@@ -915,8 +904,7 @@ fn parse_quoted(text: &str) -> Option<String> {
                             return None;
                         }
                         let hex = &bytes[index + 2..index + 6];
-                        // hazard 8: Kotlin checks each unit against `0-9`, `a-f` and `A-F` before `toInt(16)`, so
-                        // only ASCII hex digits reach the conversion and no sign is possible.
+                        // Only ASCII 0-9, a-f and A-F reach conversion, so no sign is possible.
                         if !hex.iter().all(u8::is_ascii_hexdigit) {
                             return None;
                         }
@@ -949,7 +937,7 @@ fn parse_quoted(text: &str) -> Option<String> {
 
 /// Kotlin's `rawEscapeSet` (refused raw inside a quoted value) and `escapedCodePoints` (written as `\uXXXX`), which
 /// hold the same code points: C0, DEL, C1, U+2028, U+2029, U+FEFF, U+FFFE and U+FFFF.
-// hazard 3: both are Kotlin `Set`s used only for membership.
+// Only membership matters; set iteration order is irrelevant.
 fn is_escaped_code_point(character: char) -> bool {
     matches!(
         character,
@@ -1015,15 +1003,14 @@ fn quote_anchor(values: &Values, prefix: &str) -> Option<Quote> {
         .iter()
         .map(|raw| {
             let (level, text) = match_heading(raw)?;
-            // hazard 11: Kotlin's `HeadingPath.Entry` throws for a level outside 1 to 6, outside the `runCatching`
-            // below; `match_heading` admits 1 to 6 only, so it cannot.
+            // match_heading admits only levels 1 to 6, satisfying HeadingEntry's constructor requirement.
             Some(Entry::new(level, text).expect("the heading pattern admits levels 1 to 6"))
         })
         .collect::<Option<Vec<Entry>>>()?;
     if !is_sha256(hash) {
         return None;
     }
-    // hazard 11: Kotlin's `runCatching { ... }.getOrNull()` turns QuoteCapture's `require` throws into a null anchor.
+    // Invalid capture fields mean a missing quote anchor, as in the JVM server.
     let capture = QuoteCapture::new(QuoteCaptureFields {
         quote: quote.to_owned(),
         prefix: before.to_owned(),
@@ -1088,12 +1075,11 @@ fn actor(values: &Values, prefix: &str) -> Option<Actor> {
     let issuer = str_value(values, &format!("{prefix}_issuer"))?;
     let id = str_value(values, &format!("{prefix}_id"))?;
     let label = str_value(values, &format!("{prefix}_label"))?;
-    // hazard 5: `isBlank` is Kotlin's whitespace set, the same test `SubjectKey::new` makes.
+    // Blank uses the JVM server's whitespace set, including its control and non-breaking spaces.
     if kt::is_blank(issuer) || kt::is_blank(id) {
         return None;
     }
-    // hazard 11: SubjectKey's `require` throws only for a blank part, refused just above, so Kotlin's catch at
-    // DiscussionCodec.kt:173 and :258 never sees it.
+    // The blank-part checks above satisfy SubjectKey's only constructor requirement.
     let subject = SubjectKey::new(issuer, id).expect("issuer and id are not blank");
     Some(Actor {
         subject,
@@ -1112,10 +1098,7 @@ fn author(values: &Values, prefix: &str) -> Option<Author> {
 
 /// Kotlin's `instant`: the exact `yyyy-MM-ddTHH:mm:ss.SSSZ` shape, a real UTC date and time, and a value that
 /// formats back to the same text.
-// hazard 11: Kotlin's `runCatching` contains `java.time.Instant.parse` failures as null; the `time` constructors
-// return errors that `.ok()?` turns into `None` the same way.
-// `java.time.Instant.parse` also takes `24:00:00.000` (as the next midnight) and `23:59:60` (as `23:59:59`), but
-// neither formats back to its input, so Kotlin refuses both; the `time` constructors refuse them outright.
+// Invalid timestamps produce None, matching the JVM server's handling of Instant.parse failures.
 fn instant(value: &str) -> Option<OffsetDateTime> {
     if !matches_time_pattern(value) {
         return None;
@@ -1200,7 +1183,7 @@ fn append_leading(out: &mut String, leading: Option<&str>) -> Result<(), Discuss
     };
     let normalized = normalize_extras(leading)?;
     let lines = split_lines(normalized.strip_suffix('\n').unwrap_or(&normalized));
-    // hazard 11: Kotlin's `require`; see `encode_discussion`.
+    // Extras validation errors propagate through encode_discussion to the HTTP layer's 500 envelope.
     if !lines.iter().all(|line| is_block_continuation(line)) {
         return Err(DiscussionCodecError::LeadingLine);
     }
@@ -1222,7 +1205,7 @@ fn append_trailing(
     let normalized = normalize_extras(trailing)?;
     let lines = split_lines(normalized.strip_suffix('\n').unwrap_or(&normalized));
     for line in lines.iter().filter(|line| !is_block_continuation(line)) {
-        // hazard 11: Kotlin's `require`; see `encode_discussion`.
+        // Extras validation errors propagate through encode_discussion to the HTTP layer's 500 envelope.
         if head_key(line).is_some_and(|key| document_keys.contains(&key)) {
             return Err(DiscussionCodecError::TrailingKnownKey);
         }
@@ -1237,7 +1220,7 @@ fn append_trailing(
 fn normalize_extras(value: &str) -> Result<String, DiscussionCodecError> {
     // Kotlin first runs `strictUtf8(value)`, which refuses a lone surrogate; a Rust `str` cannot hold one.
     let normalized = value.replace("\r\n", "\n");
-    // hazard 6 and 11: a CR left after CRLF folding fails Kotlin's `require`; see `encode_discussion`.
+    // Refuse bare CR after CRLF normalization; encoding propagates the validation failure to the HTTP layer.
     if normalized.contains('\r') {
         return Err(DiscussionCodecError::CarriageReturn);
     }
@@ -1246,8 +1229,7 @@ fn normalize_extras(value: &str) -> Result<String, DiscussionCodecError> {
 
 /// Kotlin's `quote(value)`: a double-quoted scalar with five short escapes and `\uXXXX`, in uppercase hex, for the
 /// rest of `is_escaped_code_point`.
-// hazard 1: Kotlin steps by code point with `codePointAt` and `Character.charCount`; `chars` steps by the same code
-// points.
+// chars visits the same scalar values as the JVM server's code-point iterator.
 fn quote(value: &str) -> String {
     let mut out = String::from("\"");
     for character in value.chars() {
@@ -1255,11 +1237,11 @@ fn quote(value: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
-            // hazard 6: a CR in a value is written as the `\r` escape, so no raw CR reaches the file.
+            // A CR in a value is written as the `\r` escape, so no raw CR reaches the file.
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            // hazard 4: Kotlin's `uppercase()` only sees hex digits here, which are ASCII, so `{:04X}` is the same
-            // text. Every escaped code point is at most 0xFFFF, so four digits always suffice.
+            // Uppercase ASCII hex matches the JVM server's output. Every escaped code point is at most
+            // 0xFFFF, so four digits suffice.
             character if is_escaped_code_point(character) => {
                 out.push_str(&format!("\\u{:04X}", u32::from(character)));
             }
@@ -1271,9 +1253,8 @@ fn quote(value: &str) -> String {
 }
 
 /// Kotlin's private `splitLines`: splits on `\n` only, keeping a CR as text, and empty text has no lines.
-// hazard 6: this is not `kt::lines`, which would also split on a CR.
-// hazard 1: Kotlin slices at the UTF-16 index of each `\n`; splitting the bytes at the same ASCII `\n` gives the same
-// pieces.
+// Split only at ASCII LF, preserving the same pieces as the JVM server's UTF-16 slices. kt::lines
+// would also split CR, which must remain text here.
 fn split_lines(text: &str) -> Vec<&str> {
     if text.is_empty() {
         Vec::new()
@@ -1283,8 +1264,8 @@ fn split_lines(text: &str) -> Vec<&str> {
 }
 
 /// True when every CR in `bytes[start..end]` is followed by an LF inside the range.
-// hazard 6: a CR-only line ending, which `FrontmatterBlock` accepts, is refused here.
-// hazard 8: Kotlin compares against `'\r'.code.toByte()` and `'\n'.code.toByte()`; equality on the same bit patterns.
+// Unlike FrontmatterBlock, this rejects CR-only endings. ASCII byte equality preserves the JVM server's
+// signed-byte comparisons.
 fn valid_eols(bytes: &[u8], start: usize, end: usize) -> bool {
     let mut index = start;
     while index < end {
@@ -1300,9 +1281,8 @@ fn valid_eols(bytes: &[u8], start: usize, end: usize) -> bool {
 }
 
 /// Kotlin's `strictDecodeOrNull`: the JDK UTF-8 decoder with malformed and unmappable input set to REPORT.
-// hazard 9: `kt::decode_to_string_strict` accepts exactly what that decoder accepts. It keeps a leading U+FEFF, as the
-// JDK decoder does.
-// hazard 11: Kotlin's `catch (Exception)` maps the decoder's throw to null; the `Err` becomes `None`.
+// Match the JVM server's strict decoder acceptance set, retaining a leading U+FEFF. Malformed input
+// becomes None rather than an error response.
 fn strict_decode_or_null(bytes: &[u8]) -> Option<String> {
     kt::decode_to_string_strict(bytes).ok()
 }
@@ -1373,8 +1353,8 @@ fn unreadable(error: DecodeError) -> Unreadable {
     }
 }
 
-// hazard 7: whole-input Kotlin matches use \A and \z, ASCII digits stay [0-9], and
-// the heading pattern retains DOT_MATCHES_ALL. Only headPattern is a prefix search.
+// Match the whole input with \A and \z, preserve ASCII digits as [0-9], and allow newlines in heading text.
+// Only the head pattern searches a prefix, matching the JVM server's regex behavior.
 
 fn match_page_id_peek(line: &str) -> Option<&str> {
     static PAGE_ID_PEEK: LazyLock<Regex> = LazyLock::new(|| {
@@ -1409,7 +1389,7 @@ fn head_key(line: &str) -> Option<&str> {
     HEAD.captures(line)?.get(1).map(|value| value.as_str())
 }
 
-// hazard 8: Kotlin's groupValues[1].toInt() reads one ASCII digit from 1 to 6.
+// The captured level is one ASCII digit from 1 to 6.
 fn match_heading(raw: &str) -> Option<(i32, &str)> {
     static HEADING: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?s)\A([1-6]) (.*)\z").expect("headingPattern regex"));

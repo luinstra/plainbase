@@ -27,7 +27,7 @@ const ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
 ///  - Malformed escape syntax (`%G1`, a trailing `%`, `%A`) is rejected.
 ///  - There is **no** `+` to space translation; `+` is a literal byte.
 ///
-/// hazard 9: this decoder is hand-written on purpose. Crate decoders pass malformed escapes through or
+/// This decoder is hand-written on purpose. Crate decoders pass malformed escapes through or
 /// translate `+`, which would widen the accepted set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PercentCoding;
@@ -43,8 +43,7 @@ pub enum DecodeError {
     InvalidUtf8,
 }
 
-// hazard 13: Kotlin interpolates the enum constant's name into messages (the S3 key refusal does), so
-// Display prints the Kotlin names.
+// S3 key refusals include these names, so Display preserves the JVM server's enum spellings.
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -77,7 +76,7 @@ impl PercentCoding {
     /// PB-LINK-1 rejection of `%2F` (Kotlin's default); true decodes `%2F`/`%2f` to `/` for decoding a
     /// WHOLE S3 `encoding-type=url` LIST key. Every other rule is unchanged either way.
     pub fn decode_once(input: &str, allow_encoded_slash: bool) -> DecodeResult {
-        // hazard 1: Kotlin walks UTF-16 units; this walks bytes. `%` and the hex digits are ASCII, so every
+        // Kotlin walks UTF-16 units; this walks bytes. `%` and the hex digits are ASCII, so every
         // escape boundary and every literal run splits at the same characters in both, and a non-ASCII
         // character after `%` is a non-hex byte here as it is a non-hex unit there.
         let input = input.as_bytes();
@@ -87,7 +86,7 @@ impl PercentCoding {
             if input[i] == b'%' {
                 let hi = input.get(i + 1).copied().and_then(Self::hex_value);
                 let lo = input.get(i + 2).copied().and_then(Self::hex_value);
-                // hazard 14: both digits are at most 15, so the byte fits in u8 as it fit Kotlin's Int.
+                // Two hex digits fit in one byte, matching the JVM server's integer calculation.
                 let Some(byte) = hi
                     .zip(lo)
                     .map(|(high, low)| (high << Self::BITS_PER_HEX_DIGIT) | low)
@@ -110,7 +109,7 @@ impl PercentCoding {
                 bytes.extend_from_slice(&input[start..i]);
             }
         }
-        // hazard 9 and 11: Kotlin's REPORT-mode JDK decoder turns malformed input into a caught exception
+        // Kotlin's REPORT-mode JDK decoder turns malformed input into a caught exception
         // and INVALID_UTF8, never a replacement character. `String::from_utf8` accepts exactly the same
         // byte sequences (checked against the JDK 25 decoder over every 1- to 3-byte sequence and a
         // 4-byte sample).
@@ -124,7 +123,7 @@ impl PercentCoding {
     /// percent-encoded as uppercase `%XX`; `/` is encoded too (the caller joins already-encoded
     /// segments). UTF-8 byte basis; never emits `+`.
     pub fn encode_segment(value: &str) -> String {
-        // hazard 9: Kotlin's `toByteArray(UTF_8)` would turn an unpaired surrogate into `?`; `&str` cannot
+        // Kotlin's `toByteArray(UTF_8)` would turn an unpaired surrogate into `?`; `&str` cannot
         // hold one, so the crate encodes the exact same UTF-8 bytes.
         utf8_percent_encode(value, ENCODE_SET).to_string()
     }

@@ -128,11 +128,11 @@ pub enum QuoteCaptureError {
 impl QuoteCapture {
     /// Kotlin throws `IllegalArgumentException` from `init`; this returns the error instead. Kotlin also refuses a
     /// quote, prefix or suffix holding a lone surrogate (`strictUtf8`); a Rust string cannot hold one.
-    // hazard 11: Kotlin throws; DiscussionCodec.kt:491-497 contains it with `runCatching` as a null quote anchor, which
-    // decodes as bad value "invalid quote" (DiscussionCodec.kt:217) or "invalid reattachment group" (:221). `at` below
-    // returns it to SelectionResolver.kt:82 and :122, which never reach it: they refuse a quote over MAX_QUOTE_BYTES first.
+    // The codec maps construction failures to a missing quote anchor, reported as bad value "invalid quote"
+    // or "invalid reattachment group". SelectionResolver calls at only after rejecting quotes over
+    // MAX_QUOTE_BYTES, so it cannot reach that size failure.
     pub fn new(fields: QuoteCaptureFields) -> Result<Self, QuoteCaptureError> {
-        // hazard 1: Kotlin measures `strictUtf8(...).size`, the UTF-8 byte count, which is `str::len`.
+        // Kotlin measures `strictUtf8(...).size`, the UTF-8 byte count, which is `str::len`.
         let quote_bytes = fields.quote.len();
         if !(1..=AnchorLimits::MAX_QUOTE_BYTES).contains(&quote_bytes) {
             return Err(QuoteCaptureError::QuoteSize);
@@ -149,7 +149,7 @@ impl QuoteCapture {
         {
             return Err(QuoteCaptureError::Offsets);
         }
-        // hazard 8: Kotlin widens `size` with `toLong()`; `quote_bytes` is at most MAX_QUOTE_BYTES here, so `as i64` is
+        // Kotlin widens `size` with `toLong()`; `quote_bytes` is at most MAX_QUOTE_BYTES here, so `as i64` is
         // exact. The subtraction cannot overflow: the line above ordered both offsets from zero.
         if fields.byte_end - fields.byte_start != quote_bytes as i64 {
             return Err(QuoteCaptureError::Span);
@@ -207,8 +207,8 @@ impl QuoteCapture {
         while context_end > end && context_end < raw.len() && is_continuation(raw[context_end]) {
             context_end -= 1;
         }
-        // hazard 8: Kotlin widens with `Int.toLong()`; a slice index is at most `isize::MAX`, so `as i64` is exact too.
-        // hazard 9: each slice must be strict UTF-8, with the JDK decoder's acceptance set (see `decode_strict`).
+        // Kotlin widens with `Int.toLong()`; a slice index is at most `isize::MAX`, so `as i64` is exact too.
+        // Each slice must be strict UTF-8, with the JDK decoder's acceptance set (see `decode_strict`).
         QuoteCapture::new(QuoteCaptureFields {
             quote: decode_strict(&raw[start..end])?,
             prefix: decode_strict(&raw[context_start..start])?,
@@ -224,12 +224,12 @@ impl QuoteCapture {
 }
 
 fn is_continuation(byte: u8) -> bool {
-    // hazard 8: Kotlin's `byte.toInt()` sign-extends, and the 0xC0 mask drops the extension, so the unsigned byte
+    // Kotlin's `byte.toInt()` sign-extends, and the 0xC0 mask drops the extension, so the unsigned byte
     // gives the same answer.
     (byte & UTF8_CONTINUATION_MASK) == UTF8_CONTINUATION_PREFIX
 }
 
-// hazard 9: `kt::decode_to_string_strict` is Kotlin `decodeToString(throwOnInvalidSequence = true)`, checked through
+// `kt::decode_to_string_strict` is Kotlin `decodeToString(throwOnInvalidSequence = true)`, checked through
 // `QuoteCapture.at` on 40,000 random pages with no difference.
 fn decode_strict(bytes: &[u8]) -> Result<String, QuoteCaptureError> {
     kt::decode_to_string_strict(bytes)
@@ -260,7 +260,7 @@ impl AnchorLimits {
 }
 
 /// Kotlin `strictUtf8`: the UTF-8 bytes of `value`.
-// hazard 11: Kotlin throws IllegalArgumentException("text must be valid UTF-8") for a string holding a lone surrogate.
+// Kotlin throws IllegalArgumentException("text must be valid UTF-8") for a string holding a lone surrogate.
 // A Rust `&str` cannot hold one, so this cannot fail; that refusal moves to wherever text enters as UTF-16 (JSON
 // `\uD800` escapes), which the request parser's port must decide.
 pub fn strict_utf8(value: &str) -> &[u8] {

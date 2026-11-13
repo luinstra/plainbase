@@ -57,11 +57,11 @@ impl EntryName {
 }
 
 /// Kotlin `Nfc.normalize(segment).equals(RESERVED_COLLECTION_ROOT, ignoreCase = true)`.
-// hazard 4: the JVM compares UTF-16 units equal after upper-casing, or after upper- then lower-casing, so U+0130 and
+// The JVM compares UTF-16 units equal after upper-casing, or after upper- then lower-casing, so U+0130 and
 // U+0131 match `i` and U+017F matches `s`. Against this ASCII target those are the only non-ASCII matches: a run of the
 // compiled Kotlin over every BMP character at each of the ten positions accepted exactly the ASCII case pair (the dot
 // alone at position 0), plus those three (JDK 25.0.2). A supplementary character never matches, so counting chars
-// equals Kotlin's UTF-16 length check. NFC uses the pinned Unicode 16.0 tables (D7; see `Nfc`).
+// equals Kotlin's UTF-16 length check. NFC uses the pinned Unicode 16.0 tables (see `Nfc`).
 pub fn is_reserved_top_segment(segment: &str) -> bool {
     let normalized = Nfc::normalize(segment);
     normalized.chars().count() == RESERVED_COLLECTION_ROOT.len()

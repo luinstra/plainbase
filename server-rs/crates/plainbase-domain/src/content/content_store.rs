@@ -14,11 +14,10 @@ use crate::service::RootStoreError;
 /// normalization happens at the adapter boundary in both directions, so a backend-side NFD-named entry scans to an NFC
 /// [`TreePath`] and a read of an NFC [`TreePath`] reaches the correct stored bytes via the retained raw name.
 ///
-/// Kotlin's two stores (LocalContentStore.kt:120, ObjectContentStore.kt:102) throw `IOException` from `scan`, `read`,
-/// `readClassified`, `write`, the three typed writes and `watch`, and the mutation surfaces also throw
-/// `RootUnavailable`; here each of those returns `Err(RootStoreError)`, with `Io` holding only what Kotlin raises as an
-/// `IOException`. `list` and `stat` raise nothing in either store (`list` serves the scan snapshot, `stat` catches every
-/// `IOException` into `None`), so they return plain values; `available` returns a `Result`, because its probe can throw (see its note).
+/// Local and object stores return [`RootStoreError`] from scans, reads, writes and watch construction.
+/// `Io` represents an IO failure; mutation operations can also report an unavailable root. `list` serves the
+/// scan snapshot and `stat` maps IO failures to `None`, so neither needs an error channel. The availability
+/// probe can fail and therefore returns a `Result`.
 pub trait ContentStore: Send + Sync {
     /// Whether the backing tree is currently available to serve reads.
     ///
@@ -26,16 +25,13 @@ pub trait ContentStore: Send + Sync {
     /// bound; afterwards they require local mirror reachability and reject a blank mirror when the latest published
     /// bucket LIST held pages. This is local mirror reachability/identity, not a network-health or write-capability
     /// check; a read-only mirror remains available.
-    // hazard 11: Kotlin's local probe can throw. On a tree swap it calls the store's rebind callback
-    // (LocalContentStore.kt:1114), which is `BootRootSignals.broke(root, IDENTITY_REBIND)` (RootBootPreparation.kt:158),
-    // and that rethrows the epoch revoke's failure, or a failed boot drain, from BootRootSignals.kt:16 and :23. The throw
-    // then leaves `available()` and whatever probed it: the store's exit classifier, its entry guard, the watcher's
-    // liveness check and `RootLossClassifier.markIfGone`. So the probe returns that failure as `Err` (`Other`), and each
-    // caller passes it on where Kotlin lets the throw out: at IndexSourceReader.kt:40 that rebuild pass fails, and on the
-    // watcher's idle tick (FileWatcher.kt:382, :434) it kills the worker, whose `fail` breaks the epoch again with
-    // WATCHER_DIED before `onFailure` marks the root (FileWatcher.kt:338-342, :350-356). Kotlin rebinds before it
-    // announces, so every later probe answers live and never announces again; the break is lost either way, because
-    // `ObservationEpoch.broke` revokes before it moves the epoch (ObservationEpoch.kt:161-167).
+    // A tree swap invokes the rebind callback, which reports IDENTITY_REBIND through BootRootSignals.
+    // Epoch revocation or boot-drain failures propagate as Other through the store's exit classifier,
+    // entry guard, watcher liveness check and RootLossClassifier::mark_if_gone. IndexSourceReader fails
+    // the rebuild pass; an idle watcher probe ends its worker. Worker failure reports WATCHER_DIED before
+    // on_failure marks the root. The store rebinds before announcing the swap, so later probes report live
+    // without retrying the announcement. ObservationEpoch revokes before advancing the epoch, so a failed
+    // revoke loses the break.
     fn available(&self) -> Result<bool, RootStoreError>;
 
     /// Recursively scans the content tree, honoring the configured ignore rules, and returns the indexed entries plus
@@ -43,8 +39,8 @@ pub trait ContentStore: Send + Sync {
     ///
     /// Each indexed file retains its raw on-disk name so subsequent reads of a collision winner reach the winner's
     /// bytes, not the loser's.
-    // hazard 11: Kotlin throws; IndexSourceReader.kt:43-65 contains it (the root-loss classifier turns it into a skipped
-    // root) and AdoptionPass.kt:405-406 runs it under `RootLossClassifier.guarding`.
+    // IndexSourceReader contains scan failures through root-loss classification, skipping the root;
+    // AdoptionPass runs the scan under RootLossClassifier::guarding.
     fn scan(&self) -> Result<ScanResult, RootStoreError>;
 
     /// Reads the full bytes of the file at `path`, or `None` if no such file is indexed.
@@ -54,9 +50,8 @@ pub trait ContentStore: Send + Sync {
     ///
     /// A read that FEEDS A DECISION - one whose failure would drive a durable rewrite or a not-found wire answer - must
     /// use [`ContentStore::read_classified`] instead: a bare `None` here cannot tell a deleted FILE from a downed ROOT,
-    /// and they are not the same answer (ADR-0011 D5).
-    // hazard 11: Kotlin throws (`Files.readAllBytes`, LocalContentStore.kt:449); no production caller outside the stores
-    // calls `read` (`rg` over src/main), so no containment applies yet.
+    /// and they are not the same answer (ADR-0011).
+    // Reads can fail during file IO. Production consumers outside the stores use classified reads instead.
     fn read(&self, path: &TreePath) -> Result<Option<Vec<u8>>, RootStoreError>;
 
     /// [`ContentStore::read`], CLASSIFIED - as far as a STORE can honestly go, which is not all the way.
@@ -64,7 +59,7 @@ pub trait ContentStore: Send + Sync {
     /// EVERY rooted read whose FAILURE would drive a durable rewrite or a not-found WIRE answer calls this and never
     /// `read`: neither a bare `None` nor a raw IO failure can distinguish "no bytes here" from a downed root, and the
     /// two must never produce the same answer. Telling an agent "page gone" for a root whose disk is unmounted is the
-    /// exact lie ADR-0011 D5 forbids.
+    /// exact lie ADR-0011 forbids.
     ///
     /// It returns [`StoreRead`], NOT [`ContentRead`]: a store knows about BYTES, not about PAGES. "There is nothing at
     /// that path" ([`StoreRead::NoBytes`]) is the whole of what it can say, and turning that into "this page was
@@ -73,9 +68,8 @@ pub trait ContentStore: Send + Sync {
     ///
     /// The liveness probe fires ONLY on a failure, so the hot read path is untouched. `read` itself is left exactly as
     /// it is: reading for RENDERING is unchanged; only reading to DECIDE is classified.
-    // hazard 11: Kotlin rethrows an IOException on a live root (LocalContentStore.kt:265); its only caller,
-    // `AbsenceClassifier::read`, passes it on, and that method's comment names where each caller contains it. A downed
-    // root stays the `Ok(StoreRead::RootDown)` value, never an `Err`.
+    // AbsenceClassifier::read propagates IO failures on a live root to its callers' error handlers.
+    // A downed root stays Ok(StoreRead::RootDown), never an Err.
     fn read_classified(&self, path: &TreePath) -> Result<StoreRead, RootStoreError>;
 
     /// Lists the immediate children (files and folders) of the directory at `dir`, or of the content root when `dir`
@@ -100,8 +94,8 @@ pub trait ContentStore: Send + Sync {
     /// reaches a separate internal mirror-materialization capability.
     ///
     /// Each intended write is logged (path) before it is performed, so an interrupted run is detectable.
-    // hazard 11: Kotlin throws (ObjectContentStore.kt:429-440; the local store's `error()` at LocalContentStore.kt:577 is a
-    // bug-class refusal, a panic in a Rust adapter); no domain caller reaches it.
+    // Only internal object-mirror materialization reaches this operation; authoritative local stores refuse it.
+    // Materialization can fail, while a direct local-store call is a programming error.
     fn write(&self, path: &TreePath, bytes: &[u8]) -> Result<(), RootStoreError>;
 
     /// The indexed-only, hash-guarded, identity-rechecked atomic write.
@@ -122,10 +116,9 @@ pub trait ContentStore: Send + Sync {
     /// read and the replace; [`CasResult::Deleted`] when the indexed file is gone; and [`CasResult::Unreadable`] when
     /// the read/stat failed (permission/locked/partial/transient), with `target_mutated = true` when a non-atomic
     /// replacement failed midway and the target may have been partially replaced.
-    // hazard 11: Kotlin throws `RootUnavailable` (LocalContentStore.kt:615, :618) and rethrows an IOException on a live
-    // root. WritePipeline.kt:106-115 catches the `RootUnavailable` to undo its write-ahead mark and rethrows it to the
-    // edge's 503; AdoptionPass.kt:390-391 runs the call under `RootLossClassifier.guarding`; anything else reaches the
-    // edge's catch-all as a 500.
+    // The write pipeline undoes its write-ahead mark on RootUnavailable, then propagates it as a 503.
+    // AdoptionPass uses RootLossClassifier::guarding. Other failures, including IO on a live root,
+    // reach the HTTP layer's catch-all 500 response.
     fn compare_and_swap_write(
         &self,
         path: &TreePath,
@@ -145,9 +138,8 @@ pub trait ContentStore: Send + Sync {
     /// boundary-honesty framing as [`ContentStore::compare_and_swap_write`]: cooperating writers serialize on the
     /// `WritePipeline` monitor; the atomic create is the belt-and-suspenders against an external writer and the
     /// not-yet-scanned case. Parents are created as needed (mirroring [`ContentStore::write`]).
-    // hazard 11: Kotlin throws `RootUnavailable` (LocalContentStore.kt:770) and rethrows an IOException on a live root.
-    // WritePipeline.kt:200-208 catches the `RootUnavailable` to clear its write-ahead mark and rethrows it to the edge's
-    // 503; anything else reaches the edge's catch-all as a 500.
+    // On RootUnavailable the write pipeline clears its write-ahead mark and propagates the edge's 503.
+    // Other failures, including IO on a live root, reach the edge's catch-all 500 response.
     fn create_exclusive(
         &self,
         path: &TreePath,
@@ -175,9 +167,8 @@ pub trait ContentStore: Send + Sync {
     ///
     /// `grant` is an unused compile-time witness that `PolicyService::check_edit` ran: the asset write is an EDIT, so
     /// the gated mutator cannot be reached without a minted [`EditGrant`].
-    // hazard 11: Kotlin throws `RootUnavailable` (LocalContentStore.kt:844) and rethrows an IOException on a live root.
-    // GuardedMutatingFacade.kt:557 calls it outside any catch, so both reach the edge funnel (503 `root_unavailable`, or
-    // the catch-all 500).
+    // GuardedMutatingFacade propagates failures to the edge: RootUnavailable becomes 503 root_unavailable,
+    // while other failures, including IO on a live root, become the catch-all 500 response.
     fn write_asset_exclusive(
         &self,
         grant: &EditGrant,
@@ -216,14 +207,13 @@ pub trait ContentStore: Send + Sync {
     /// call this at all: silence would be a claim of continuity it cannot make, so a store with nothing to say here
     /// simply never earns an epoch (the object backend's absence authority is its bucket LIST, not its poller).
     ///
-    /// The other is ROOT LOSS, and a backend that watches a root MUST detect it (ADR-0011 D5): a deleted or unmounted
+    /// The other is ROOT LOSS, and a backend that watches a root MUST detect it (ADR-0011): a deleted or unmounted
     /// root does not necessarily fail its watcher and may raise no event at all, so a root with no write traffic has NO
     /// other detector - every one of them (the write probe, the rebuild probe) is driven by an operation somebody asked
     /// for. An undetected root loss is not a slow 503, it is a permanent 200 over carried-forward bytes. The local
     /// backend therefore probes the root on an interval and, on loss, marks it unavailable and schedules the converging
     /// pass; no callback is added here for it, because both mechanisms are ones the store already holds.
-    // hazard 11: Kotlin throws from the watcher's construction (FileWatcher.kt:190-196); Application.kt:393-404 builds
-    // the watchers inside `resources.construct`, and a throw there aborts the serve run (Application.kt:527-532).
+    // Watcher construction runs under the application's resource owner; a failure aborts the serve run.
     fn watch(&self, callbacks: WatchCallbacks) -> Result<Box<dyn WatchHandle>, RootStoreError>;
 }
 
@@ -238,15 +228,13 @@ impl dyn ContentStore {
     // Kotlin's `OVERFLOW` is one value; this builds an equal one per call, which nothing can tell apart because no
     // caller compares it by identity (`rg "OVERFLOW"` over src/main finds only `onChange(ContentStore.OVERFLOW)`).
     pub fn overflow() -> TreePath {
-        // hazard 11: Kotlin's `require` throws only on an invalid path, and this literal is a valid single segment.
+        // The fixed overflow marker is a valid single path segment.
         TreePath::require("(overflow)").expect("(overflow) is a valid tree path")
     }
 }
 
-/// What a watch callback returns. Kotlin's callbacks may throw, and the watcher decides by where the throw lands: one
-/// event's failure is logged and the watch goes on (FileWatcher.kt:393-398), a failure from the poll loop ends the
-/// worker (FileWatcher.kt:350-356), and one from `on_failure` escapes the worker. An adapter treats an `Err` here as
-/// FileWatcher treats that throw.
+/// What a watch callback returns. An event callback's failure is logged and watching continues; a poll-loop
+/// failure ends the worker, and an on_failure error escapes the worker. Adapters preserve these distinctions.
 pub type WatchCallbackResult = Result<(), Box<dyn Error + Send + Sync>>;
 
 /// The four callbacks of [`ContentStore::watch`]. They run on the watcher's own threads.
@@ -281,11 +269,10 @@ impl WatchCallbacks {
 /// The handle [`ContentStore::watch`] returns: Kotlin's `AutoCloseable`.
 pub trait WatchHandle: Send + Sync {
     /// Stops the watch and joins its worker, waiting past [`<dyn ContentStore>::WATCH_CLOSE_BOUND_MILLIS`] if it must.
-    /// A second call does nothing more (FileWatcher.kt:201 closes once). Dropping the handle is not a close: shutdown
-    /// calls this explicitly so it can record a failure.
-    // hazard 11: Kotlin's local `close` throws only the watch service's close failure (FileWatcher.kt:205-207, :219); an
-    // interrupt during the join is remembered and the wait goes on (CompletionWait.kt:31-36). The server's resource owner
-    // records the failure (Application.kt:402).
+    /// Repeated calls do nothing more. Dropping the handle does not close it; shutdown calls this explicitly so
+    /// the resource owner can record a failure.
+    // Only watch-service close failures escape. An interrupted join remembers the interruption and keeps waiting.
+    // The server's resource owner records a close failure.
     fn close(&self) -> Result<(), RootStoreError>;
 }
 
@@ -308,11 +295,9 @@ pub enum WatchCoverage {
 /// A sealed RESULT rather than an `Err`, deliberately: several consumers must SWALLOW a root-down condition (leave an
 /// APPLYING proposal APPLYING, leave a dirty journal row dirty, answer `base_drifted = true`) rather than propagate it,
 /// and two blanket catch-alls already sitting on these paths would otherwise launder an honest 503 back into one of the
-/// very codes ADR-0011 D5 forbids.
-// hazard 13: Kotlin hand-writes `Bytes.equals` as `this === other || contentEquals` (ContentStore.kt:252); the identity
-// test is a shortcut to the same answer, so the derived PartialEq, which compares contents, is that equality.
-// hazard 14: Kotlin's `Bytes.hashCode` is `contentHashCode()` (:254), an Int no caller observes. The derived Hash replaces
-// it: equal bytes hash equally, but the number differs, so nothing may persist it.
+/// very codes ADR-0011 forbids.
+// Bytes compare by content, matching the JVM server's identity-or-content equality. Equal values hash equally,
+// but Rust's hash differs from the JVM server's wrapping content hash and must never be persisted.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum StoreRead {
     Bytes(Vec<u8>),
@@ -339,11 +324,9 @@ pub enum StoreRead {
 /// The adapter used to decide this from `available()`, and after an ext4 inode-reused replacement `available()` says
 /// LIVE - so a read for a page sitting safe on an unmounted disk answered 404 ("drop your citations") and a CAS write
 /// answered `page_deleted`. The index knew better the whole time; nobody asked it.
-// hazard 13: as on `StoreRead`, Kotlin's `Bytes.equals` is identity-or-contents (ContentStore.kt:286); the derived
-// PartialEq compares contents. Every caller compares only the field-less arms (`== ContentRead.AbsenceUnknown`,
-// WritePipeline.kt:129, DiscussionPageResolver.kt:40) or matches by `is`.
-// hazard 14: Kotlin's `Bytes.hashCode` is `contentHashCode()` (:288), an Int no caller observes; the derived Hash replaces
-// it.
+// Bytes compare by content, matching the JVM server's identity-or-content equality. The write pipeline and
+// discussion page resolver compare only field-less variants or match on the variant. Equal bytes hash equally,
+// but the hash differs from the JVM server's content hash and is not a persistent value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ContentRead {
     Bytes(Vec<u8>),
@@ -364,9 +347,8 @@ pub enum ContentRead {
 }
 
 /// The outcome of [`ContentStore::compare_and_swap_write`].
-// Kotlin's generated data-class equality compares `Mismatch.currentBytes` by array identity, where the derived PartialEq
-// compares contents. No caller compares two results (WritePipeline.kt:116-145 and AdoptionPass.kt:393-398 only match by
-// `is`), so the difference is unobservable.
+// Mismatch bytes compare by content; the JVM server uses array identity. The write pipeline and AdoptionPass
+// only match variants, so their behavior does not depend on this equality difference.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CasResult {
     /// The on-disk hash matched `base_hash` and the rename completed; `new_hash` is the written bytes' hash.
@@ -457,8 +439,7 @@ pub struct ContentStat {
 mod tests {
     use super::*;
 
-    // Not in the Kotlin suite. ContentStore.kt:336 and :372: a positional `Unreadable(cause)` leaves `targetMutated`
-    // false.
+    // An unreadable result leaves target_mutated false unless explicitly set.
     #[test]
     fn a_positional_unreadable_says_nothing_landed() {
         assert_eq!(
@@ -477,7 +458,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. ContentStore.kt:252 and :286: `Bytes` equality compares contents, not the array instance.
+    // Byte equality depends on contents rather than allocation identity.
     #[test]
     fn bytes_results_are_equal_by_content() {
         let bytes = b"# Doc\n".to_vec();
@@ -493,14 +474,13 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. ContentStore.kt:214 and :220.
     #[test]
     fn the_companion_names_the_overflow_path_and_the_close_forecast() {
         assert_eq!(<dyn ContentStore>::overflow().value(), "(overflow)");
         assert_eq!(<dyn ContentStore>::WATCH_CLOSE_BOUND_MILLIS, 10_000);
     }
 
-    // Not in the Kotlin suite. ContentStore.kt:207-209: the three callbacks after `onChange` default to doing nothing.
+    // The callbacks other than on_change default to doing nothing.
     #[test]
     fn watch_callbacks_default_everything_but_on_change_to_a_no_op() {
         let callbacks = WatchCallbacks::new(|path| Err(path.value().into()));

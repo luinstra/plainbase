@@ -54,7 +54,7 @@ fn parse_canonical_v7(text: &str) -> Option<Uuid> {
     if !has_v7_version_and_variant(text) || !is_canonical_hex_form(text) {
         return None;
     }
-    // hazard 9: `Uuid::parse_str` also takes braced, URN, simple and uppercase text. The hand check above has
+    // `Uuid::parse_str` also takes braced, URN, simple and uppercase text. The hand check above has
     // already rejected those forms, so the parser only ever sees 8-4-4-4-12 lowercase hex.
     let uuid = Uuid::parse_str(text).ok()?;
     (uuid.to_string() == text).then_some(uuid)
@@ -71,7 +71,7 @@ fn is_canonical_hex_form(text: &str) -> bool {
 }
 
 /// Kotlin `hasV7VersionAndVariant`.
-// hazard 1: Kotlin `length` and `text[i]` count UTF-16 units. This counts and reads the same units, so it agrees with
+// Kotlin `length` and `text[i]` count UTF-16 units. This counts and reads the same units, so it agrees with
 // Kotlin on any text and cannot panic. A surrogate unit has no `char` and compares as `None`; Kotlin rejects it too.
 fn has_v7_version_and_variant(text: &str) -> bool {
     let unit_at = |index| {

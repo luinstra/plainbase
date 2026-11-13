@@ -7,15 +7,14 @@ use super::{EntryError, HeadingPath, ReanchorPage};
 pub struct SourceLines;
 
 impl SourceLines {
-    // hazard 6: a byte scan where CR, LF and CRLF each end one line; nothing here uses `str::lines`.
-    // hazard 8: Kotlin's `'\r'.code.toByte()` is a signed byte with the same bits, compared only for equality.
+    // A byte scan where CR, LF and CRLF each end one line; nothing here uses `str::lines`.
+    // Kotlin's `'\r'.code.toByte()` is a signed byte with the same bits, compared only for equality.
     const CR: u8 = b'\r';
     const LF: u8 = b'\n';
 
     pub fn line_of(raw: &[u8], offset: usize) -> i64 {
-        // hazard 11: Kotlin's `require` throws IllegalArgumentException and no caller catches it. Every caller passes
-        // an offset inside `raw` (Anchor.kt:87 a start below `end <= raw.size`, Placement.kt:30 `raw.size`), so a
-        // failure is a caller bug and panics with the Kotlin message.
+        // QuoteCapture passes a start below end <= raw.len(); Placement passes raw.len() itself.
+        // An out-of-bounds offset is a caller bug; the JVM server's argument error is also unhandled.
         assert!(offset <= raw.len(), "Failed requirement.");
         let mut line = 1;
         let mut index = 0;

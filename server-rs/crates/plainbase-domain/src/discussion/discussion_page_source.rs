@@ -7,11 +7,9 @@ use crate::service::ServiceError;
 
 /// Reads the current page selected by its stable page ID through the index and content-read policy.
 /// Implementations never resolve a page from the marker's stored `page_path`.
-// hazard 11: Kotlin's one implementation (DiscussionModule.kt:94-99) throws `AbsenceUnverified` from
-// `requireVerifiedAbsence` and passes on `AbsenceClassifier.read`'s failures; here they are `ServiceError`'s
-// `AbsenceUnverified` and `Internal` (and `RootUnavailable` cannot arise: a downed root is `Ok(ContentRead::RootDown)`).
-// DiscussionWriter.kt:161 and :326 call it outside any catch, so the failure leaves `write` for the guarded facade's
-// funnel (503 `absence_unverified`, or the catch-all 500).
+// Verified-absence failures use ServiceError::AbsenceUnverified; AbsenceClassifier read failures use Internal.
+// A downed root is Ok(ContentRead::RootDown), so RootUnavailable cannot arise here. DiscussionWriter propagates
+// errors to the guarded facade's funnel: 503 absence_unverified or the catch-all 500 response.
 pub trait DiscussionPageSource: Send + Sync {
     fn read(&self, root: &RootName, page: &PageRef) -> Result<ContentRead, ServiceError>;
 }

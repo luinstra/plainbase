@@ -24,9 +24,8 @@ use indexmap::IndexMap;
 /// normalization) lives in the markdown adapter's frontmatter reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frontmatter {
-    // hazard 3: the reader fills a Kotlin LinkedHashMap and the REST `frontmatter` object is built by
-    // iterating it, so key order reaches the wire. IndexMap keeps insertion order. Its equality ignores
-    // order, as Kotlin's `Frontmatter.equals` does (checked against the compiled Kotlin class).
+    // Preserve insertion order because REST emits frontmatter keys in reader order. Equality ignores order,
+    // matching the JVM server.
     pub values: IndexMap<String, FrontmatterValue>,
 }
 

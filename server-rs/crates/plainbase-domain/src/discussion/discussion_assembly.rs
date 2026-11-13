@@ -220,9 +220,7 @@ impl<'a> Accumulator<'a> {
 
     fn unreadable(&mut self, name: &EntryName, failure: Unreadable) {
         let file_name = name.file_name();
-        // hazard 2: Kotlin's `<` on `String` is UTF-16 order, `kt::cmp_utf16` here.
-        // hazard 11: Kotlin's `checkNotNull` sits behind its own null test and cannot throw; `is_none_or` has no
-        // unwrap at all.
+        // Match the JVM server's UTF-16 string ordering. is_none_or handles the absent value without an unwrap.
         if self
             .first_unreadable
             .as_ref()
@@ -238,9 +236,7 @@ impl<'a> Accumulator<'a> {
     }
 
     fn mismatch(&mut self, name: String) {
-        // hazard 2: Kotlin's `<` on `String` is UTF-16 order, `kt::cmp_utf16` here.
-        // hazard 11: Kotlin's `checkNotNull` sits behind its own null test and cannot throw; `is_none_or` has no
-        // unwrap at all.
+        // Match the JVM server's UTF-16 string ordering. is_none_or handles the absent value without an unwrap.
         if self
             .first_mismatch
             .as_ref()
@@ -253,7 +249,7 @@ impl<'a> Accumulator<'a> {
     pub fn finish(self) -> DiscussionRead {
         if !self.marker_present {
             let mut comment_names = self.comment_names;
-            // hazard 2: Kotlin `sorted()` on `String` is UTF-16 order.
+            // Match the JVM server's UTF-16 string ordering.
             comment_names.sort_by(|a, b| kt::cmp_utf16(a, b));
             return DiscussionRead::Incomplete { comment_names };
         }
@@ -276,7 +272,7 @@ impl<'a> Accumulator<'a> {
             );
         };
         let mut comments = self.comments;
-        // hazard 2: Kotlin `sortedBy` on a `String` key is a stable sort in UTF-16 order.
+        // Keep equal keys stable and compare strings in UTF-16 order, as the JVM server does.
         comments.sort_by(|a, b| kt::cmp_utf16(&a.name.file_name(), &b.name.file_name()));
         DiscussionRead::Ok {
             files: Box::new(DiscussionFiles { marker, comments }),

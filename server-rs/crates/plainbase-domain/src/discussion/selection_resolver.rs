@@ -106,9 +106,8 @@ impl SelectionResolver {
         if matches!(request, SelectionRequest::Agent(agent) if agent.selected_text.is_empty()) {
             return refused(SelectionRefusal::InvalidAnchor);
         }
-        // hazard 11: Kotlin catches the encoder's CharacterCodingException here (SelectionResolver.kt:60) and refuses
-        // INVALID_ANCHOR. `strict_utf8` cannot fail on a Rust string, so a lone surrogate is refused where the text
-        // enters as UTF-16, not here.
+        // Invalid UTF-16 text is refused as INVALID_ANCHOR at ingress. Rust strings cannot contain lone
+        // surrogates, so strict_utf8 has no encoding failure to handle here.
         let selected = strict_utf8(request.selected_text());
 
         match request {
@@ -158,8 +157,8 @@ fn resolve_spa(
     request: &Spa,
     selected: &[u8],
 ) -> Result<SelectionResult, SelectionError> {
-    // hazard 8: Kotlin widens each `Int` bound to `Long` and compares exactly (SelectionResolver.kt:93-94). A requested
-    // value that equals no block bound, including a negative or out-of-range one, finds no block.
+    // Compare requested offsets exactly against widened block bounds, as the JVM server does.
+    // Negative, out-of-range and other nonmatching values select no block.
     let start_block = blocks
         .iter()
         .find(|block| i64::from(block.start) == request.block_start);
@@ -200,10 +199,8 @@ fn resolve_spa(
     Ok(SelectionResult::Resolved(capture))
 }
 
-// hazard 9: Kotlin decodes with the JDK UTF-8 decoder in REPORT mode (SelectionResolver.kt:126-128). It accepts exactly
-// what `std::str::from_utf8` accepts (checked for `kt::decode_to_string_strict`).
-// hazard 11: Kotlin catches the decoder's CharacterCodingException (SelectionResolver.kt:145) and returns false.
-// `from_utf8` reports the failure as a value, so there is no exception to contain.
+// Use the strict UTF-8 acceptance set of the JVM server's REPORT-mode decoder, also checked for
+// kt::decode_to_string_strict. Malformed bytes return false rather than escaping as an error.
 fn body_is_strict_utf8(raw: &[u8], body_start: usize) -> bool {
     std::str::from_utf8(&raw[body_start..]).is_ok()
 }
@@ -511,7 +508,7 @@ mod tests {
             &[],
             &agent("target"),
         ));
-        // hazard 1: Kotlin's `lastIndexOf` counts UTF-16 units; this page is ASCII, so the unit is the byte.
+        // Kotlin's `lastIndexOf` counts UTF-16 units; this page is ASCII, so the unit is the byte.
         let expected = std::str::from_utf8(raw)
             .expect("the page is ASCII")
             .rfind("target")

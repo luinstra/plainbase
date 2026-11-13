@@ -9,11 +9,9 @@ use crate::service::{DiscussionReadFailed, RootStoreError};
 
 /// Rebuildable read and publication seam for discussions; the files remain authoritative.
 pub trait DiscussionIndex: Send + Sync {
-    // hazard 11: Kotlin's one implementation throws only `DiscussionReadFailed` (SyncedDiscussionIndex.kt:32, :41),
-    // apart from the not-a-scope-root `IllegalArgumentException` of `DiscussionSyncState`, which marks a bug. Neither
-    // DiscussionWriter.kt:164 nor `write` (:133-143) nor GuardedDiscussionFacade.kt:192 catches it; REST's `guarded`
-    // (RouteSupport.kt:453) answers 503 `content_unreadable` and MCP (PlainbaseMcpServer.kt:223) `CONTENT_UNREADABLE`.
-    // A broader error type would lose that distinction, so this keeps the ported type.
+    // SyncedDiscussionIndex reports DiscussionReadFailed; a root outside the sync scope is a programming
+    // error. The writer and guarded facade propagate read failures to REST's 503 content_unreadable and
+    // MCP's CONTENT_UNREADABLE. Keep that distinction in the error type.
     fn page_discussion_count(
         &self,
         root: &RootName,
@@ -21,11 +19,9 @@ pub trait DiscussionIndex: Send + Sync {
     ) -> Result<i32, DiscussionReadFailed>;
 
     /// Derives the row from `read` and writes it; `marker_changed` drops the cached anchor match.
-    // hazard 11: Kotlin throws a persistence failure, `IllegalStateException` for an Unknown read
-    // (SyncedDiscussionIndex.kt:26), a store stamp IOException (LocalDiscussionStore.kt:955), `RootUnavailable` from
-    // the store, or a scope refusal from sync.current (SyncedDiscussionIndex.kt:21). DiscussionWriter.kt:595-603
-    // contains every one with `publishFailed`, and rethrows only `RootUnavailable`. So the store's
-    // `RootStoreError::Unavailable` stays on top, and the others arrive as `RootStoreError::Other`.
+    // Publication can fail on persistence, an Unknown read, stamp IO, root unavailability or sync scope.
+    // DiscussionWriter records each failure with publish_failed, then propagates only root unavailability.
+    // Keep RootStoreError::Unavailable distinct; the other publication failures use Other.
     fn publish(
         &self,
         root: &RootName,
@@ -34,8 +30,7 @@ pub trait DiscussionIndex: Send + Sync {
         read: &mut dyn FnMut() -> Result<EntriesRead, RootStoreError>,
     ) -> Result<(), RootStoreError>;
 
-    /// Records that publishing failed. Kotlin's implementation swallows any failure of its own here, so the write
-    /// result is never obscured (SyncedDiscussionIndex.kt:46-50).
+    /// Records that publishing failed, containing any failure of this notification so the write result is preserved.
     fn publish_failed(&self, root: &RootName, cause: &dyn Error);
 }
 

@@ -21,9 +21,7 @@ pub struct ContentPathPolicy {
 
 impl ContentPathPolicy {
     /// Domain policy for roots whose backing adapter owns its own membership rules.
-    // hazard 13: Kotlin `ContentPathPolicy.ALL` is one object, and LocalContentPolicyTest.kt:207 checks a built policy is
-    // that instance (`shouldBeSameInstanceAs`). Every call returns a clone of one shared `Arc`, so `Arc::ptr_eq` gives the
-    // same answer and the object can sit in a root map.
+    // Share one instance so identity comparisons remain stable when policies are stored in root maps.
     pub fn all() -> Arc<ContentPathPolicy> {
         static ALL: LazyLock<Arc<ContentPathPolicy>> =
             LazyLock::new(|| Arc::new(ContentPathPolicy::create(|_| true, |_| true, |_| true)));

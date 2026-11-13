@@ -60,9 +60,8 @@ impl Kind {
         Kind::PathSlugCollision,
     ];
 
-    /// The Kotlin constant name. The identity-issue table stores this text, so it is a disk spelling.
-    // hazard 13: Kotlin's compiler-generated enum `name` is what SqlDelightIdMapRepository.kt:212 writes and :275 reads
-    // back through `Kind.valueOf`; these literals are those names, in declaration order.
+    /// The persisted identity-issue kind spelling, matching the JVM server's enum names in declaration order.
+    // The identity repository writes and reads these names, so changing them would break stored rows.
     pub const fn name(self) -> &'static str {
         match self {
             Kind::DuplicateId => "DUPLICATE_ID",

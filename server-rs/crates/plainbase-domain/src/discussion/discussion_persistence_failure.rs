@@ -2,9 +2,8 @@
 
 use std::error::Error;
 
-/// A discussions.db read or write failed with a SQL error, which is kept as the source. Kotlin wraps only
-/// `SQLException`, in `DiscussionDb.writing`, `tryWriting` and `read` (`DiscussionDb.kt:50-68`) and in
-/// `JdbcDiscussionRows.kt:202-206`.
+/// A discussions.db read or write failed with a SQL error, which is kept as the source. Only SQL failures
+/// are wrapped by DiscussionDb's writing, tryWriting and read helpers and by the JDBC row adapter.
 ///
 /// The cause is type-erased because the domain crate cannot name the store's error types.
 #[derive(Debug, thiserror::Error)]

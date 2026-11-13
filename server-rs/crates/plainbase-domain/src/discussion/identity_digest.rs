@@ -26,7 +26,7 @@ impl IdentityDigest {
 
 /// `ByteBuffer.allocate(4).putInt(size)`: the byte count as a big-endian 32-bit integer.
 fn length_prefix(bytes: &[u8]) -> [u8; 4] {
-    // hazard 14: Kotlin's array `size` is an Int, so no Kotlin key part exceeds i32 either.
+    // Kotlin's array `size` is an Int, so no Kotlin key part exceeds i32 either.
     i32::try_from(bytes.len())
         .expect("a subject key part is shorter than 2^31 bytes")
         .to_be_bytes()
