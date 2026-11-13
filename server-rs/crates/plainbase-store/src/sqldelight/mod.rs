@@ -24,6 +24,9 @@ mod tree_path_column_adapter;
 
 #[allow(unused_imports)]
 pub use begin_immediate_sqlite_driver::*;
+// Explicit import wins over the glob: several sibling files also declare a `tests` module.
+#[cfg(test)]
+pub(crate) use begin_immediate_sqlite_driver::tests;
 #[allow(unused_imports)]
 pub use database_factory::*;
 #[allow(unused_imports)]
