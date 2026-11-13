@@ -551,6 +551,17 @@ impl<'a> SourceTree<'a> {
         }
     }
 
+    /// Whether a reference definition starts in the half-open UTF-8 byte range.
+    #[must_use]
+    pub fn has_definition_start_in(&self, range: Range<usize>) -> bool {
+        let first = self
+            .def_spans
+            .partition_point(|span| span.start < range.start);
+        self.def_spans
+            .get(first)
+            .is_some_and(|span| span.start < range.end)
+    }
+
     #[must_use]
     pub fn is_defined_ref(&self, id: usize) -> bool {
         matches!(
@@ -1740,8 +1751,8 @@ mod tests {
         assert_eq!(
             classes,
             HashMap::from([
-                ("corrected-defect", 110),
-                ("dialect", 136),
+                ("corrected-defect", 114),
+                ("dialect", 132),
                 ("pulldown-departure", 14),
             ])
         );

@@ -1,0 +1,2 @@
+# name	input UTF-8 hex	Rust collected text UTF-8 hex	flexmark collected text UTF-8 hex	reason class	reason
+space-before-close-top-level	5b214e4f5445205d0a	214e4f544520	214e4f5445	dialect	The source collector preserves space inside an unresolved reference label; flexmark trims it.

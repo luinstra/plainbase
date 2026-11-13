@@ -42,10 +42,10 @@ doc:docs/release-notes/0.7.0.md	excluded-inputs-1.tsv#doc:docs/release-notes/0.7
 doc:docs/release-notes/unreleased.md	excluded-inputs-1.tsv#doc:docs/release-notes/unreleased.md	corrected-defect	flexmark sequence builder inserts source delimiters or indentation into text; original differing surfaces: sections
 doc:docs/reports/backend-config-compatibility.md	excluded-inputs-1.tsv#doc:docs/reports/backend-config-compatibility.md	corrected-defect	flexmark sequence builder inserts source delimiters or indentation into text; original differing surfaces: sections
 doc:docs/reports/issue-23-write-lock-hold-measurement-report.md	excluded-inputs-1.tsv#doc:docs/reports/issue-23-write-lock-hold-measurement-report.md	corrected-defect	flexmark sequence builder inserts source delimiters or indentation into text; original differing surfaces: sections
-test:callout-ordinary	excluded-inputs-1.tsv#test:callout-ordinary	dialect	reference recognition in ordinary quotes; original differing surfaces: sections
-test:callout-ordinary#crlf	excluded-inputs-1.tsv#test:callout-ordinary#crlf	dialect	reference recognition in ordinary quotes; original differing surfaces: sections
-test:callout-ordinary#cr	excluded-inputs-1.tsv#test:callout-ordinary#cr	dialect	reference recognition in ordinary quotes; original differing surfaces: sections
-test:callout-ordinary#mixed	excluded-inputs-1.tsv#test:callout-ordinary#mixed	dialect	reference recognition in ordinary quotes; original differing surfaces: sections
+test:callout-ordinary	excluded-inputs-1.tsv#test:callout-ordinary	corrected-defect	flexmark reference collector appends a stray closing bracket in ordinary quotes; original differing surfaces: sections
+test:callout-ordinary#crlf	excluded-inputs-1.tsv#test:callout-ordinary#crlf	corrected-defect	flexmark reference collector appends a stray closing bracket in ordinary quotes; original differing surfaces: sections
+test:callout-ordinary#cr	excluded-inputs-1.tsv#test:callout-ordinary#cr	corrected-defect	flexmark reference collector appends a stray closing bracket in ordinary quotes; original differing surfaces: sections
+test:callout-ordinary#mixed	excluded-inputs-1.tsv#test:callout-ordinary#mixed	corrected-defect	flexmark reference collector appends a stray closing bracket in ordinary quotes; original differing surfaces: sections
 test:angle-ref-lt	excluded-inputs-1.tsv#test:angle-ref-lt	dialect	angle destination syntax; original differing surfaces: links,blocks,sections
 test:angle-ref-lt#crlf	excluded-inputs-1.tsv#test:angle-ref-lt#crlf	dialect	angle destination syntax; original differing surfaces: links,blocks,sections
 test:angle-ref-lt#cr	excluded-inputs-1.tsv#test:angle-ref-lt#cr	dialect	angle destination syntax; original differing surfaces: links,blocks,sections
