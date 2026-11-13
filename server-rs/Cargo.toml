@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.96.0"
+rust-version = "1.99.1"
 publish = false
 
 [workspace.lints.rust]

@@ -165,7 +165,7 @@ mod tests {
     }
 
     fn digest(hash: &mut u64, text: &str) {
-        for byte in text.bytes().chain([b'\n']) {
+        for byte in text.bytes().chain(*b"\n") {
             *hash = (*hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
         }
     }
