@@ -11,3 +11,4 @@ workspace = true
 [dependencies]
 plainbase-domain.workspace = true
 signal-hook.workspace = true
+tracing.workspace = true
