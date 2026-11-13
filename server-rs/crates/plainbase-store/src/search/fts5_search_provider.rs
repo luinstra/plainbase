@@ -819,7 +819,7 @@ mod tests {
 
     impl Drop for Fixture {
         fn drop(&mut self) {
-            std::fs::remove_dir_all(&self.0).unwrap();
+            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -2098,6 +2098,1443 @@ mod tests {
                 (text_id, RootName::PRIMARY)
             );
             assert_eq!(hit.snippet, "body text");
+        });
+    }
+
+    fn fixture_pages(text: &str) -> Vec<PageDocuments> {
+        let list = |value: &str| {
+            if value == "-" {
+                Vec::new()
+            } else {
+                value.split('|').map(str::to_owned).collect()
+            }
+        };
+        let mut pages = Vec::new();
+        let mut current: Option<Page> = None;
+        for line in text
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.is_empty())
+        {
+            let fields: Vec<_> = line.split('¦').collect();
+            match fields[0] {
+                "PAGE" => {
+                    assert_eq!(fields.len(), 10);
+                    if let Some(previous) = current.take() {
+                        pages.push(previous.build());
+                    }
+                    current = Some(Page {
+                        path: fields[3].to_owned(),
+                        title: fields[4].to_owned(),
+                        content_hash: fields[5].to_owned(),
+                        status: fields[6].to_owned(),
+                        tags: list(fields[7]),
+                        aliases: list(fields[8]),
+                        owner: (fields[9] != "-").then(|| fields[9].to_owned()),
+                        root: RootName::require(fields[2]).unwrap(),
+                        ..page(fields[1].parse().unwrap())
+                    });
+                }
+                "SEC" => {
+                    assert_eq!(fields.len(), 3);
+                    let current = current.as_mut().unwrap();
+                    if fields[1] == "-" {
+                        current.preamble = fields[2].to_owned();
+                    } else {
+                        current
+                            .sections
+                            .push((fields[1].to_owned(), fields[2].to_owned()));
+                    }
+                }
+                _ => panic!("unknown fixture record: {line}"),
+            }
+        }
+        if let Some(current) = current {
+            pages.push(current.build());
+        }
+        pages
+    }
+
+    #[test]
+    fn bm25_scores_match_jvm_bits_exactly() {
+        let pages = fixture_pages(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/fts5-bm25/corpus.txt"
+        )));
+        assert_eq!(pages.len(), 5);
+        assert_eq!(pages.iter().map(|p| p.sections.len()).sum::<usize>(), 10);
+        let queries: Vec<_> = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/fts5-bm25/queries.txt"
+        ))
+        .lines()
+        .collect();
+        assert_eq!(queries.len(), 7);
+        let expected: Vec<_> = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/fts5-bm25/scores.tsv"
+        ))
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let fields: Vec<_> = line.split('\t').collect();
+            assert_eq!(fields.len(), 4);
+            (
+                fields[0],
+                PageId::require(fields[1]).unwrap(),
+                fields[2],
+                u64::from_str_radix(fields[3], 16).unwrap(),
+            )
+        })
+        .collect();
+        assert_eq!(expected.len(), 12);
+        with_provider(|provider, _| {
+            rebuild(provider, pages, None);
+            let mut checked = 0;
+            let mut mismatches = Vec::new();
+            for text in queries {
+                let results = search(provider, &query(text));
+                let expected: Vec<_> = expected.iter().filter(|row| row.0 == text).collect();
+                assert_eq!(results.total as usize, expected.len());
+                assert_eq!(results.hits.len(), expected.len());
+                for (hit, expected) in results.hits.iter().zip(expected) {
+                    assert_eq!(hit.page_id, expected.1);
+                    assert_eq!(hit.heading_id.as_deref().unwrap_or("-"), expected.2);
+                    // Fused multiply-add changes SQLite's bm25 in the last bit; decimal tolerances hide it.
+                    if hit.score.to_bits() != expected.3 {
+                        mismatches.push(format!(
+                            "{text}: {:?}, actual={:016x}, JVM={:016x}",
+                            hit.heading_id,
+                            hit.score.to_bits(),
+                            expected.3
+                        ));
+                    }
+                    checked += 1;
+                }
+            }
+            assert_eq!(checked, 12);
+            assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+        });
+    }
+
+    mod contract {
+        use super::*;
+
+        struct ContractHarness {
+            fixture: Fixture,
+            db: Arc<SearchDb>,
+            provider: Fts5SearchProvider,
+        }
+
+        impl ContractHarness {
+            fn new(reopen_on_open: bool) -> Self {
+                let fixture = Fixture::new();
+                let db = Arc::new(SearchDb::new(&fixture.0.join("search.db")).unwrap());
+                let provider = Fts5SearchProvider::new(Arc::clone(&db));
+                let mut harness = Self {
+                    fixture,
+                    db,
+                    provider,
+                };
+                if reopen_on_open {
+                    harness.reopen();
+                }
+                harness
+            }
+
+            fn reopen(&mut self) {
+                self.db.close().unwrap();
+                self.db = Arc::new(SearchDb::new(&self.fixture.0.join("search.db")).unwrap());
+                self.provider = Fts5SearchProvider::new(Arc::clone(&self.db));
+            }
+        }
+
+        fn with_contract(mut block: impl FnMut(&mut ContractHarness)) {
+            // File-backed ephemeral and reopened-on-open stores must satisfy the identical contract.
+            // The reopened leg also proves the existing-file open path: schema re-validation of a cycled store.
+            for reopen_on_open in [false, true] {
+                let mut harness = ContractHarness::new(reopen_on_open);
+                block(&mut harness);
+                harness.db.close().unwrap();
+            }
+        }
+
+        fn contract_page_id(n: u32) -> PageId {
+            PageId::require(&format!("0197bbbb-0000-7000-8000-{n:012x}")).unwrap()
+        }
+
+        fn contract_page(page: Page) -> PageDocuments {
+            let id = contract_page_id(page.n);
+            let mut page = page.build();
+            page.page_id = id;
+            for section in &mut page.sections {
+                section.page_id = id;
+            }
+            page
+        }
+
+        fn contract_rooted(n: u32) -> RootedPageId {
+            RootedPageId {
+                root: RootName::PRIMARY,
+                id: contract_page_id(n),
+            }
+        }
+
+        fn contract_corpus() -> Vec<PageDocuments> {
+            let mut pages = fixture_pages(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/fts5-contract/corpus.txt"
+            )));
+            assert_eq!(pages.len(), 7);
+            for (n, page) in (1..).zip(&mut pages) {
+                page.page_id = contract_page_id(n);
+                for section in &mut page.sections {
+                    section.page_id = page.page_id;
+                }
+            }
+            pages
+        }
+
+        fn capture_contract(provider: &Fts5SearchProvider) -> Vec<SearchResults> {
+            let queries: Vec<_> = include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/fts5-contract/queries.txt"
+            ))
+            .lines()
+            .collect();
+            assert_eq!(queries.len(), 10);
+            queries
+                .into_iter()
+                .map(|text| search(provider, &SearchQuery::new(text.to_owned(), 50, 0)))
+                .collect()
+        }
+
+        fn contract_adversarial_corpus() -> Vec<String> {
+            // A lone UTF-16 surrogate binds as '?' through xerial's UTF-8 encoder, which a Rust str cannot contain.
+            let corpus: Vec<String> = serde_json::from_str(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/fts5-contract/adversarial.json"
+            )))
+            .unwrap();
+            assert_eq!(corpus.len(), 44);
+            corpus
+        }
+
+        #[test]
+        fn indexing_every_document_field_is_searchable_title_heading_body_tags_aliases_owner() {
+            with_contract(|h| {
+                rebuild(
+                    &h.provider,
+                    vec![contract_page(Page {
+                        title: "Quarterly Report".to_owned(),
+                        tags: strings(&["fiscal"]),
+                        aliases: strings(&["q-report"]),
+                        owner: Some("treasury".to_owned()),
+                        preamble: "Numbers for the quarter.".to_owned(),
+                        sections: pairs(&[("details", "Spreadsheets and forecasts.")]),
+                        ..page(1)
+                    })],
+                    None,
+                );
+                for term in [
+                    "quarterly",
+                    "fiscal",
+                    "q-report",
+                    "treasury",
+                    "details",
+                    "forecasts",
+                ] {
+                    let results = search(&h.provider, &query(term));
+                    assert!(results.total > 0, "{term}");
+                    assert_eq!(
+                        results
+                            .hits
+                            .iter()
+                            .map(|hit| hit.page_id)
+                            .collect::<IndexSet<_>>(),
+                        IndexSet::from([contract_page_id(1)])
+                    );
+                }
+            });
+        }
+
+        #[test]
+        fn indexing_a_multi_token_query_demands_every_token_a1_plain_text_and_semantics() {
+            with_contract(|h| {
+                rebuild(
+                    &h.provider,
+                    [
+                        "rolling deploy of the release",
+                        "rolling hills",
+                        "deploy quickly",
+                    ]
+                    .into_iter()
+                    .zip(1..)
+                    .map(|(text, n)| {
+                        contract_page(Page {
+                            preamble: text.to_owned(),
+                            ..page(n)
+                        })
+                    })
+                    .collect(),
+                    None,
+                );
+                assert_eq!(
+                    search(&h.provider, &query("rolling deploy"))
+                        .hits
+                        .iter()
+                        .map(|hit| hit.page_id)
+                        .collect::<Vec<_>>(),
+                    vec![contract_page_id(1)]
+                );
+            });
+        }
+
+        #[test]
+        fn citation_payloads_a_hit_names_the_matched_page_and_section_a_page_level_hit_carries_a_null_heading_id()
+         {
+            with_contract(|h| {
+                rebuild(
+                    &h.provider,
+                    vec![
+                        contract_page(Page {
+                            preamble: "the preamble mentions oxidation".to_owned(),
+                            sections: pairs(&[("safety", "Wear gloves around reagents.")]),
+                            ..page(1)
+                        }),
+                        contract_page(Page {
+                            preamble: "unrelated filler".to_owned(),
+                            ..page(2)
+                        }),
+                    ],
+                    None,
+                );
+                let results = search(&h.provider, &query("reagents"));
+                let hit = single(&results.hits, |_| true);
+                assert_eq!(hit.page_id, contract_page_id(1));
+                assert_eq!(hit.heading_id.as_deref(), Some("safety"));
+                let results = search(&h.provider, &query("oxidation"));
+                let hit = single(&results.hits, |_| true);
+                assert_eq!(hit.page_id, contract_page_id(1));
+                assert_eq!(hit.heading_id, None);
+            });
+        }
+
+        #[test]
+        fn citation_payloads_finite_descending_scores_plain_text_snippet_well_formed_offsets_a6_tier_3()
+         {
+            with_contract(|h| {
+                rebuild(
+                    &h.provider,
+                    (1..=4)
+                        .map(|n| {
+                            contract_page(Page {
+                                preamble: "the beacon flashes twice, then the beacon rests"
+                                    .to_owned(),
+                                ..page(n)
+                            })
+                        })
+                        .collect(),
+                    None,
+                );
+                let results = search(&h.provider, &query("beacon"));
+                assert!(!results.hits.is_empty());
+                assert!(
+                    results
+                        .hits
+                        .windows(2)
+                        .all(|pair| pair[0].score >= pair[1].score)
+                );
+                for hit in &results.hits {
+                    assert!(hit.score.is_finite());
+                    // Snippet selection is engine quality; a snippet without the matched term is legal.
+                    assert_well_formed_highlights(hit);
+                }
+            });
+        }
+
+        #[test]
+        fn zero_hit_behavior_an_unmatched_term_and_a_token_free_query_both_answer_0_never_an_error()
+        {
+            with_contract(|h| {
+                rebuild(
+                    &h.provider,
+                    vec![contract_page(Page {
+                        preamble: "ordinary content".to_owned(),
+                        ..page(1)
+                    })],
+                    None,
+                );
+                for text in ["xyzzy-no-such-term", "", "   ", "\t\n"] {
+                    assert_eq!(
+                        search(&h.provider, &query(text)),
+                        SearchResults {
+                            total: 0,
+                            hits: Vec::new()
+                        }
+                    );
+                }
+            });
+        }
+
+        #[test]
+        fn deletion_every_document_of_a_deleted_page_disappears_and_the_engine_forgets_the_page_entirely()
+         {
+            with_contract(|h| {
+                h.provider
+                    .index(&[
+                        contract_page(Page {
+                            preamble: "vanishing preamble".to_owned(),
+                            sections: pairs(&[("h", "vanishing section body")]),
+                            ..page(1)
+                        }),
+                        contract_page(Page {
+                            preamble: "survivor".to_owned(),
+                            ..page(2)
+                        }),
+                    ])
+                    .unwrap();
+                h.provider.delete(&[contract_rooted(1)]).unwrap();
+                assert_eq!(search(&h.provider, &query("vanishing")).total, 0);
+                assert_eq!(search(&h.provider, &query("survivor")).total, 1);
+                assert_eq!(keys(&h.provider), IndexSet::from([contract_rooted(2)]));
+            });
+        }
+
+        #[test]
+        fn per_page_replace_semantics_a_removed_headings_document_disappears_with_the_replace() {
+            with_contract(|h| {
+                let version = |hash: &str, sections| {
+                    contract_page(Page {
+                        content_hash: hash.to_owned(),
+                        preamble: "intro".to_owned(),
+                        sections,
+                        ..page(1)
+                    })
+                };
+                h.provider
+                    .index(&[version(
+                        "sha256:a",
+                        pairs(&[("alpha", "first body"), ("beta", "second body")]),
+                    )])
+                    .unwrap();
+                let headings = |text| {
+                    search(&h.provider, &query(text))
+                        .hits
+                        .into_iter()
+                        .map(|hit| hit.heading_id)
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(headings("second"), vec![Some("beta".to_owned())]);
+                h.provider
+                    .index(&[version("sha256:b", pairs(&[("alpha", "first body")]))])
+                    .unwrap();
+                assert_eq!(search(&h.provider, &query("second")).total, 0);
+                assert_eq!(headings("first"), vec![Some("alpha".to_owned())]);
+            });
+        }
+
+        #[test]
+        fn rebuild_semantics_full_corpus_replacement_the_old_corpus_is_unfindable_indexed_state_mirrors_the_new_corpus_exactly()
+         {
+            with_contract(|h| {
+                rebuild(
+                    &h.provider,
+                    (1..=3)
+                        .map(|n| {
+                            contract_page(Page {
+                                preamble: "ancient relic".to_owned(),
+                                ..page(n)
+                            })
+                        })
+                        .collect(),
+                    None,
+                );
+                rebuild(
+                    &h.provider,
+                    (11..=12)
+                        .map(|n| {
+                            contract_page(Page {
+                                preamble: "fresh artifact".to_owned(),
+                                ..page(n)
+                            })
+                        })
+                        .collect(),
+                    None,
+                );
+                assert_eq!(search(&h.provider, &query("relic")).total, 0);
+                assert_eq!(search(&h.provider, &query("artifact")).total, 2);
+                assert_eq!(
+                    keys(&h.provider),
+                    (11..=12).map(contract_rooted).collect::<IndexSet<_>>()
+                );
+                rebuild(&h.provider, Vec::new(), None);
+                assert_eq!(search(&h.provider, &query("artifact")).total, 0);
+                assert!(h.provider.indexed_state().unwrap().is_empty());
+            });
+        }
+
+        #[test]
+        fn filtering_port_level_status_filter_filtered_out_included_when_listed_empty_set_matches_nothing_null_matches_all()
+         {
+            with_contract(|h| {
+                rebuild(
+                    &h.provider,
+                    vec![
+                        contract_page(Page {
+                            preamble: "shared term".to_owned(),
+                            ..page(1)
+                        }),
+                        contract_page(Page {
+                            status: "archived".to_owned(),
+                            preamble: "shared term".to_owned(),
+                            ..page(2)
+                        }),
+                    ],
+                    None,
+                );
+                assert_eq!(search(&h.provider, &query("shared")).total, 2);
+                let filtered = |values: &[&str]| SearchQuery {
+                    status_filter: statuses(values),
+                    ..query("shared")
+                };
+                assert_eq!(
+                    search(&h.provider, &filtered(&["active"]))
+                        .hits
+                        .iter()
+                        .map(|hit| hit.page_id)
+                        .collect::<Vec<_>>(),
+                    vec![contract_page_id(1)]
+                );
+                assert_eq!(
+                    search(&h.provider, &filtered(&["active", "archived"])).total,
+                    2
+                );
+                assert_eq!(search(&h.provider, &filtered(&[])).total, 0);
+            });
+        }
+
+        #[test]
+        fn indexed_state_truthfulness_empty_engine_then_index_per_page_replace_hash_path_delete_are_tracked_exactly()
+         {
+            with_contract(|h| {
+                assert!(h.provider.indexed_state().unwrap().is_empty());
+                h.provider
+                    .index(&[
+                        contract_page(Page {
+                            content_hash: "sha256:v1".to_owned(),
+                            ..page(1)
+                        }),
+                        contract_page(Page {
+                            content_hash: "sha256:v2".to_owned(),
+                            ..page(2)
+                        }),
+                    ])
+                    .unwrap();
+                assert_eq!(
+                    h.provider
+                        .indexed_state()
+                        .unwrap()
+                        .into_iter()
+                        .map(|(key, value)| (key, value.content_hash))
+                        .collect::<IndexMap<_, _>>(),
+                    IndexMap::from([
+                        (contract_rooted(1), "sha256:v1".to_owned()),
+                        (contract_rooted(2), "sha256:v2".to_owned())
+                    ])
+                );
+                h.provider
+                    .index(&[contract_page(Page {
+                        content_hash: "sha256:v1b".to_owned(),
+                        path: "moved/page-1.md".to_owned(),
+                        ..page(1)
+                    })])
+                    .unwrap();
+                let state = h.provider.indexed_state().unwrap();
+                assert_eq!(state[&contract_rooted(1)].content_hash, "sha256:v1b");
+                assert_eq!(state[&contract_rooted(1)].path.value(), "moved/page-1.md");
+                h.provider.delete(&[contract_rooted(2)]).unwrap();
+                assert_eq!(keys(&h.provider), IndexSet::from([contract_rooted(1)]));
+            });
+        }
+
+        #[test]
+        fn ordering_is_deterministic_the_same_query_answers_the_same_ordered_hit_sequence_every_time_ties_included()
+         {
+            with_contract(|h| {
+                rebuild(
+                    &h.provider,
+                    (1..=5)
+                        .rev()
+                        .map(|n| {
+                            contract_page(Page {
+                                title: "Clone".to_owned(),
+                                preamble: "twin payload".to_owned(),
+                                ..page(n)
+                            })
+                        })
+                        .collect(),
+                    None,
+                );
+                let q = SearchQuery::new("twin".to_owned(), 50, 0);
+                let first = search(&h.provider, &q).hits;
+                assert_eq!(
+                    first.iter().map(|hit| hit.page_id).collect::<IndexSet<_>>(),
+                    (1..=5).map(contract_page_id).collect::<IndexSet<_>>()
+                );
+                for _ in 0..3 {
+                    assert_eq!(search(&h.provider, &q).hits, first);
+                }
+            });
+        }
+
+        #[test]
+        fn paging_limit_offset_windows_tile_the_full_ordered_result_set_an_empty_window_past_the_end_keeps_the_true_total()
+         {
+            with_contract(|h| {
+                rebuild(
+                    &h.provider,
+                    (1..=7)
+                        .map(|n| {
+                            contract_page(Page {
+                                preamble: "needle haystack".to_owned(),
+                                ..page(n)
+                            })
+                        })
+                        .collect(),
+                    None,
+                );
+                let full = search(&h.provider, &SearchQuery::new("needle".to_owned(), 50, 0));
+                assert_eq!(full.total, 7);
+                let tiled: Vec<_> = (0..7)
+                    .step_by(2)
+                    .flat_map(|offset| {
+                        search(
+                            &h.provider,
+                            &SearchQuery::new("needle".to_owned(), 2, offset),
+                        )
+                        .hits
+                    })
+                    .collect();
+                assert_eq!(
+                    tiled.iter().map(|hit| hit.page_id).collect::<Vec<_>>(),
+                    full.hits.iter().map(|hit| hit.page_id).collect::<Vec<_>>()
+                );
+                let past = search(&h.provider, &SearchQuery::new("needle".to_owned(), 2, 100));
+                assert!(past.hits.is_empty());
+                assert_eq!(past.total, 7);
+            });
+        }
+
+        #[test]
+        fn adversarial_query_corpus_hostile_inputs_never_error_every_answer_is_shape_valid() {
+            with_contract(|h| {
+                rebuild(
+                    &h.provider,
+                    vec![contract_page(Page {
+                        title: "Deploy Guide".to_owned(),
+                        preamble: "rolling deploy with kubernetes".to_owned(),
+                        ..page(1)
+                    })],
+                    None,
+                );
+                for text in contract_adversarial_corpus() {
+                    let results = search(&h.provider, &query(&text));
+                    assert!(results.total >= 0 && results.hits.len() <= 20, "{text:?}");
+                    for hit in &results.hits {
+                        assert_well_formed_highlights(hit);
+                    }
+                }
+            });
+        }
+
+        #[test]
+        fn property_arbitrary_adversarial_strings_never_produce_an_engine_error() {
+            with_contract(|h| {
+                rebuild(
+                    &h.provider,
+                    vec![
+                        contract_page(Page {
+                            title: "Deploy Guide".to_owned(),
+                            preamble: "rolling deploy with kubernetes".to_owned(),
+                            sections: pairs(&[("notes", "café résumé")]),
+                            ..page(1)
+                        }),
+                        contract_page(Page {
+                            preamble: "plain filler text".to_owned(),
+                            ..page(2)
+                        }),
+                    ],
+                    None,
+                );
+                let mut fragments = contract_adversarial_corpus();
+                fragments.extend(strings(&[
+                    " ",
+                    "\t",
+                    "\n",
+                    "deploy",
+                    "deplo*",
+                    "\"deploy\"",
+                ]));
+                let raw = (0x20u32..=0x10FFFF)
+                    .prop_map(|cp| char::from_u32(cp).unwrap_or('\u{FFFD}').to_string());
+                // xerial replaces lone surrogates with '?'; raw code points still exercise valid astral pairs.
+                let piece = prop_oneof![1 => raw, 1 => Just("?".to_owned()), 2 => proptest::sample::select(fragments)];
+                let strategy =
+                    proptest::collection::vec(piece, 0..=16).prop_map(|pieces| pieces.concat());
+                let mut runner = TestRunner::new(Config {
+                    cases: 200,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner
+                    .run(&strategy, |text| {
+                        // Any engine error here breaks the promise that every plain-text query answers.
+                        let results = h
+                            .provider
+                            .search(&query(&text))
+                            .map_err(|error| TestCaseError::fail(format!("{error}: {text:?}")))?;
+                        prop_assert!(results.total >= 0 && results.hits.len() <= 20);
+                        Ok(())
+                    })
+                    .unwrap();
+            });
+        }
+
+        struct StopReaders<'a>(&'a std::sync::atomic::AtomicBool);
+
+        impl Drop for StopReaders<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
+        pub(super) fn read_during_writes(
+            provider: &Fts5SearchProvider,
+            text: &str,
+            readers: usize,
+            consistent: impl Fn(&SearchResults) -> bool + Sync,
+            write: impl FnOnce(),
+        ) {
+            use std::sync::{atomic::AtomicBool, mpsc};
+            use std::time::Duration;
+            let stop = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let (ready, started) = mpsc::channel();
+                let handles: Vec<_> = (0..readers)
+                    .map(|_| {
+                        let ready = ready.clone();
+                        let stop = &stop;
+                        let consistent = &consistent;
+                        scope.spawn(move || {
+                            let mut count = 0;
+                            let mut failure = None;
+                            loop {
+                                match provider.search(&SearchQuery::new(text.to_owned(), 50, 0)) {
+                                    Ok(results) if consistent(&results) => {}
+                                    other => {
+                                        failure = Some(format!(
+                                            "inconsistent concurrent answer: {other:?}"
+                                        ));
+                                    }
+                                }
+                                count += 1;
+                                if count == 1 {
+                                    let _ = ready.send(());
+                                }
+                                if failure.is_some() || stop.load(Ordering::Acquire) {
+                                    break;
+                                }
+                            }
+                            (count, failure)
+                        })
+                    })
+                    .collect();
+                // Set stop even if the writer assertion fails, so scoped reader joins cannot wait forever.
+                let stop_readers = StopReaders(&stop);
+                for _ in 0..readers {
+                    started.recv_timeout(Duration::from_secs(10)).unwrap();
+                }
+                write();
+                drop(stop_readers);
+                for handle in handles {
+                    let (count, failure) = handle.join().unwrap();
+                    assert!(count > 0);
+                    assert_eq!(failure, None);
+                }
+            });
+        }
+
+        pub(super) fn swaps_are_consistent(provider: &Fts5SearchProvider, contract: bool) {
+            let text = if contract { "tornprobe" } else { "genprobe" };
+            let corpus = |range: std::ops::RangeInclusive<u32>, payload| {
+                range
+                    .map(|n| {
+                        let page = Page {
+                            preamble: format!("{text} {payload} payload"),
+                            ..page(n)
+                        };
+                        if contract {
+                            contract_page(page)
+                        } else {
+                            page.build()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let a = corpus(1..=3, "alpha");
+            let b = corpus(11..=15, "beta");
+            let ids = |pages: &[PageDocuments]| {
+                pages
+                    .iter()
+                    .map(|page| page.page_id)
+                    .collect::<IndexSet<_>>()
+            };
+            let ids_a = ids(&a);
+            let ids_b = ids(&b);
+            rebuild(provider, a.clone(), None);
+            // Different match counts are essential: equal-sized corpora would hide a torn hits/total pair.
+            read_during_writes(
+                provider,
+                text,
+                3,
+                |results| {
+                    let pages: IndexSet<_> = results.hits.iter().map(|hit| hit.page_id).collect();
+                    (results.total == 3 && pages == ids_a) || (results.total == 5 && pages == ids_b)
+                },
+                || {
+                    for round in 0..8 {
+                        rebuild(
+                            provider,
+                            if round % 2 == 0 { b.clone() } else { a.clone() },
+                            None,
+                        );
+                    }
+                },
+            );
+        }
+
+        #[test]
+        fn criterion_6_concurrent_searches_during_rebuilds_never_error_and_never_see_a_torn_hit_set_total_pair()
+         {
+            with_contract(|h| swaps_are_consistent(&h.provider, true));
+        }
+
+        #[test]
+        fn reopen_durability_the_indexed_corpus_survives_an_engine_reopen_answers_and_indexed_state_intact()
+         {
+            with_contract(|h| {
+                let corpus = contract_corpus();
+                let expected: IndexSet<_> = corpus
+                    .iter()
+                    .map(|page| RootedPageId {
+                        root: page.root.clone(),
+                        id: page.page_id,
+                    })
+                    .collect();
+                rebuild(&h.provider, corpus, None);
+                let before = capture_contract(&h.provider);
+                h.reopen();
+                assert_eq!(capture_contract(&h.provider), before);
+                assert_eq!(keys(&h.provider), expected);
+            });
+        }
+
+        #[test]
+        fn criterion_4_the_fixed_query_set_answers_equivalently_after_a_reindex_and_on_a_freshly_built_engine()
+         {
+            for reopen_on_open in [false, true] {
+                let before = {
+                    let h = ContractHarness::new(reopen_on_open);
+                    rebuild(&h.provider, contract_corpus(), None);
+                    let before = capture_contract(&h.provider);
+                    rebuild(&h.provider, contract_corpus(), None);
+                    assert_eq!(capture_contract(&h.provider), before);
+                    h.db.close().unwrap();
+                    before
+                };
+                // Derived state is fully rebuildable: a brand-new engine fed the same corpus is equivalent.
+                let h = ContractHarness::new(reopen_on_open);
+                rebuild(&h.provider, contract_corpus(), None);
+                assert_eq!(capture_contract(&h.provider), before);
+                h.db.close().unwrap();
+            }
+        }
+    }
+
+    use contract::{read_during_writes, swaps_are_consistent};
+
+    fn probe_generations(db: &SearchDb, table: &str) -> Vec<i64> {
+        db.read(|connection| {
+            let mut statement = connection
+                .prepare_cached(&format!("SELECT DISTINCT generation FROM {table}"))
+                .map_err(store_error)?;
+            statement
+                .query_map([], |row| row.get(0))
+                .map_err(store_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(store_error)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn concurrent_queries_across_generation_swaps_never_an_error_never_a_torn_hits_total_pair_gc_leaves_one_generation()
+     {
+        with_provider(|provider, db| {
+            swaps_are_consistent(provider, false);
+            let active = db.read(active_generation).unwrap();
+            // Both tables must retain only the published generation after garbage collection.
+            for table in ["section_doc", "search_page"] {
+                assert_eq!(probe_generations(db, table), vec![active]);
+            }
+        });
+    }
+
+    #[test]
+    fn per_page_atomicity_a_concurrent_reader_never_sees_a_mixed_old_new_document_set_for_one_page()
+    {
+        with_provider(|provider, _| {
+            let version = |new| {
+                Page {
+                    content_hash: format!("sha256:{}", if new { "new" } else { "old" }),
+                    preamble: "atomprobe preamble".to_owned(),
+                    sections: (1..=6)
+                        .map(|n| {
+                            let prefix = if new { "new" } else { "old" };
+                            (
+                                format!("{prefix}-{n}"),
+                                format!("atomprobe {prefix} body {n}"),
+                            )
+                        })
+                        .collect(),
+                    ..page(1)
+                }
+                .build()
+            };
+            let old = version(false);
+            let new = version(true);
+            let headings = |page: &PageDocuments| {
+                page.sections
+                    .iter()
+                    .map(|s| s.heading_id.clone())
+                    .collect::<IndexSet<_>>()
+            };
+            let old_ids = headings(&old);
+            let new_ids = headings(&new);
+            provider.index(std::slice::from_ref(&old)).unwrap();
+            read_during_writes(
+                provider,
+                "atomprobe",
+                1,
+                |results| {
+                    let ids: IndexSet<_> = results
+                        .hits
+                        .iter()
+                        .map(|hit| hit.heading_id.clone())
+                        .collect();
+                    results.total == 7 && (ids == old_ids || ids == new_ids)
+                },
+                || {
+                    for round in 0..25 {
+                        provider
+                            .index(std::slice::from_ref(if round % 2 == 0 {
+                                &new
+                            } else {
+                                &old
+                            }))
+                            .unwrap();
+                    }
+                },
+            );
+        });
+    }
+
+    #[test]
+    fn an_aborted_rebuild_rolls_back_to_nothing_queries_keep_the_old_corpus_the_next_rebuild_succeeds_no_wedge()
+     {
+        with_provider(|provider, db| {
+            let corpus = |range: std::ops::RangeInclusive<u32>, payload| {
+                range
+                    .map(|n| {
+                        Page {
+                            preamble: format!("genprobe {payload} payload"),
+                            ..page(n)
+                        }
+                        .build()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let a = corpus(1..=3, "alpha");
+            let b = corpus(11..=15, "beta");
+            rebuild(provider, a.clone(), None);
+            // Fail the lazy producer after two inserts, while the replacement transaction is still open.
+            let mut stream = b[..2]
+                .iter()
+                .cloned()
+                .map(Ok)
+                .chain(std::iter::once(Err(Box::new(std::io::Error::other(
+                    "disk full / process kill stand-in",
+                )) as PageStreamError)));
+            let failure = provider.rebuild(&mut stream, None).unwrap_err();
+            assert!(
+                matches!(failure, RebuildError::Producer(source) if source.to_string() == "disk full / process kill stand-in")
+            );
+            let ids = |results: SearchResults| {
+                results
+                    .hits
+                    .into_iter()
+                    .map(|hit| hit.page_id)
+                    .collect::<IndexSet<_>>()
+            };
+            // Rolled back to nothing: the old corpus answers and no partial rows linger.
+            assert_eq!(
+                ids(search(
+                    provider,
+                    &SearchQuery::new("genprobe".to_owned(), 50, 0)
+                )),
+                a.iter().map(|p| p.page_id).collect::<IndexSet<_>>()
+            );
+            assert_eq!(probe_generations(db, "section_doc").len(), 1);
+            // Rollback must leave no duplicate primary keys that could wedge the next rebuild.
+            rebuild(provider, b.clone(), None);
+            let healed = search(provider, &SearchQuery::new("genprobe".to_owned(), 50, 0));
+            assert_eq!(healed.total, 5);
+            assert_eq!(
+                ids(healed),
+                b.iter().map(|p| p.page_id).collect::<IndexSet<_>>()
+            );
+        });
+    }
+
+    #[test]
+    fn debris_rows_outside_the_active_generation_are_swept_at_rebuild_start_crash_shaped_databases_self_repair()
+     {
+        with_provider(|provider, db| {
+            let a: Vec<_> = (1..=3)
+                .map(|n| {
+                    Page {
+                        preamble: "genprobe alpha payload".to_owned(),
+                        ..page(n)
+                    }
+                    .build()
+                })
+                .collect();
+            rebuild(provider, a.clone(), None);
+            db.write(|connection| {
+                let active = active_generation(connection)?;
+                // A historical partial commit left next-generation keys that collide with the next rebuild.
+                for table in ["search_page", "section_doc"] {
+                    let columns = if table == "search_page" { "page_id, content_hash, root, path" } else { "page_id, root, heading_id, status" };
+                    connection.prepare_cached(&format!("INSERT INTO {table}(generation, {columns}) SELECT ?, {columns} FROM {table} WHERE generation = ?"))
+                        .map_err(store_error)?.execute(params![active + 1, active]).map_err(store_error)?;
+                }
+                Ok::<_, StoreError>(())
+            }).unwrap();
+            // Without the sweep at rebuild start, this rebuild hits the (generation, root, page_id) primary key.
+            rebuild(provider, a.clone(), None);
+            let results = search(provider, &SearchQuery::new("genprobe".to_owned(), 50, 0));
+            assert_eq!(results.total, 3);
+            assert_eq!(
+                results
+                    .hits
+                    .iter()
+                    .map(|hit| hit.page_id)
+                    .collect::<IndexSet<_>>(),
+                a.iter().map(|p| p.page_id).collect::<IndexSet<_>>()
+            );
+        });
+    }
+
+    #[test]
+    fn an_in_progress_rebuild_never_shifts_live_scores_uncommitted_rows_are_invisible_to_fts5s_table_wide_bm25_statistics()
+     {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        with_provider(|provider, _| {
+            rebuild(
+                provider,
+                (1..=3)
+                    .map(|n| {
+                        Page {
+                            preamble: "genprobe alpha payload".to_owned(),
+                            ..page(n)
+                        }
+                        .build()
+                    })
+                    .collect(),
+                None,
+            );
+            let b: Vec<_> = (11..=40)
+                .map(|n| {
+                    Page {
+                        preamble: "genprobe beta payload word salad of considerable length"
+                            .to_owned(),
+                        ..page(n)
+                    }
+                    .build()
+                })
+                .collect();
+            let q = SearchQuery::new("genprobe".to_owned(), 50, 0);
+            let baseline = search(provider, &q);
+            std::thread::scope(|scope| {
+                let (midpoint, reached) = mpsc::channel();
+                let (resume, resumed) = mpsc::channel();
+                let rebuilder = scope.spawn(move || {
+                    let mut pages = b.into_iter().enumerate().map(|(index, page)| {
+                        if index == 20 {
+                            midpoint.send(()).unwrap();
+                            resumed.recv_timeout(Duration::from_secs(10)).unwrap();
+                        }
+                        Ok(page)
+                    });
+                    provider.rebuild(&mut pages, None)
+                });
+                reached.recv_timeout(Duration::from_secs(10)).unwrap();
+                // Table-wide FTS5 statistics must stay unchanged while twenty replacement pages are uncommitted.
+                let during = provider.search(&q);
+                let _ = resume.send(());
+                rebuilder.join().unwrap().unwrap();
+                // Identical hits and identical scores, not merely the same hit set.
+                assert_eq!(during.unwrap(), baseline);
+            });
+            assert_eq!(search(provider, &q).total, 30);
+        });
+    }
+
+    fn native_page(id: &str, path: &str, title: &str, body: &str, root: RootName) -> PageDocuments {
+        let mut page = Page {
+            path: path.to_owned(),
+            title: title.to_owned(),
+            content_hash: format!("sha256:{title}"),
+            preamble: body.to_owned(),
+            root,
+            ..page(1)
+        }
+        .build();
+        page.page_id = PageId::require(id).unwrap();
+        for section in &mut page.sections {
+            section.page_id = page.page_id;
+        }
+        page
+    }
+
+    #[test]
+    fn body_snippets_and_bounded_unicode_fallback_stay_within_the_indexed_root() {
+        with_provider(|provider, _| {
+            let original = native_page(
+                "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a",
+                "body.md",
+                "Needle",
+                "",
+                RootName::PRIMARY,
+            );
+            let with_body = |body: String, root| {
+                let mut page = original.clone();
+                page.root = root;
+                let mut section = page.sections[0].clone();
+                section.heading_id = Some("intro".to_owned());
+                section.heading = Some("Introduction".to_owned());
+                section.body = body;
+                page.sections.push(section);
+                page
+            };
+            rebuild(
+                provider,
+                vec![
+                    with_body("😀".repeat(245), RootName::PRIMARY),
+                    with_body("Other body.".to_owned(), extra()),
+                ],
+                None,
+            );
+            for term in ["needle", "eed"] {
+                let results = search(provider, &SearchQuery::new(term.to_owned(), 10, 0));
+                let primary = single(&results.hits, |hit| {
+                    hit.root == RootName::PRIMARY && hit.heading_id.is_none()
+                });
+                // The fallback cap counts code points, while the wire's highlight offsets count UTF-16 units.
+                assert_eq!(primary.snippet, format!("{}…", "😀".repeat(240)));
+                assert!(primary.highlights.is_empty());
+                assert_eq!(
+                    single(&results.hits, |hit| hit.root == extra()
+                        && hit.heading_id.is_none())
+                    .snippet,
+                    "Other body."
+                );
+            }
+            let results = search(provider, &SearchQuery::new("Other".to_owned(), 10, 0));
+            let hit = single(&results.hits, |_| true);
+            assert_eq!(hit.root, extra());
+            assert_eq!(
+                hit.highlights
+                    .iter()
+                    .map(|h| substring(&hit.snippet, h))
+                    .collect::<Vec<_>>(),
+                vec!["Other"]
+            );
+        });
+    }
+
+    #[test]
+    fn file_db_index_search_bm25_ordering_and_snippet_offsets_work_natively() {
+        with_provider(|provider, _| {
+            let id = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
+            provider
+                .index(&[
+                    native_page(
+                        id,
+                        "guides/deploy.md",
+                        "Deploy Guide",
+                        "intro to the cluster",
+                        RootName::PRIMARY,
+                    ),
+                    native_page(
+                        "0197b1c0-5e2a-7b34-9c1d-2f6a8e4b7d01",
+                        "index.md",
+                        "Welcome",
+                        "deploy the deploy of deploys",
+                        RootName::PRIMARY,
+                    ),
+                ])
+                .unwrap();
+            let results = search(provider, &SearchQuery::new("deploy".to_owned(), 10, 0));
+            assert_eq!(results.total, 2);
+            // Title weight must outrank repeated body terms.
+            assert_eq!(results.hits[0].page_id.value(), id);
+            assert!(
+                results
+                    .hits
+                    .windows(2)
+                    .all(|pair| pair[0].score >= pair[1].score)
+            );
+            let results = search(provider, &SearchQuery::new("cluster".to_owned(), 10, 0));
+            let cluster = single(&results.hits, |_| true);
+            assert!(!cluster.snippet.contains(['\u{1}', '\u{2}']));
+            assert!(!cluster.highlights.is_empty());
+            for h in &cluster.highlights {
+                assert_eq!(kt::lowercase(&substring(&cluster.snippet, h)), "cluster");
+            }
+            let state = provider.indexed_state().unwrap();
+            assert_eq!(state.len(), 2);
+            // The rooted key round-trips through the engine's own state.
+            assert!(state.keys().all(|key| key.root == RootName::PRIMARY));
+            // A full replacement proves two roots sharing one id survive the native SQLite boundary.
+            rebuild(
+                provider,
+                vec![
+                    native_page(id, "a.md", "Twin", "coexist body", RootName::PRIMARY),
+                    native_page(id, "b.md", "Twin", "coexist body", extra()),
+                ],
+                None,
+            );
+            assert_eq!(
+                keys(provider),
+                [RootName::PRIMARY, extra()]
+                    .into_iter()
+                    .map(|root| RootedPageId {
+                        root,
+                        id: PageId::require(id).unwrap()
+                    })
+                    .collect::<IndexSet<_>>()
+            );
+            let results = search(provider, &SearchQuery::new("coexist".to_owned(), 10, 0));
+            assert_eq!(results.hits.len(), 2);
+            assert_eq!(
+                results
+                    .hits
+                    .iter()
+                    .map(|hit| hit.root.clone())
+                    .collect::<IndexSet<_>>(),
+                IndexSet::from([RootName::PRIMARY, extra()])
+            );
+            for term in ["coexist", "exist"] {
+                let scoped = SearchQuery {
+                    status_filter: statuses(&["active"]),
+                    root_filter: Some(extra()),
+                    ..SearchQuery::new(term.to_owned(), 1, 0)
+                };
+                let results = search(provider, &scoped);
+                assert_eq!(results.total, 1);
+                assert_eq!(single(&results.hits, |_| true).root, extra());
+                let past = search(
+                    provider,
+                    &SearchQuery {
+                        offset: 1,
+                        ..scoped
+                    },
+                );
+                assert!(past.hits.is_empty());
+                assert_eq!(past.total, 1);
+            }
+        });
+    }
+
+    #[test]
+    fn schema_version_mismatch_on_open_every_table_is_dropped_and_recreated_index_state_gone() {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("search.db");
+        let db = Arc::new(SearchDb::new(&path).unwrap());
+        Fts5SearchProvider::new(Arc::clone(&db))
+            .index(&[Page {
+                preamble: "survivor probe".to_owned(),
+                ..page(1)
+            }
+            .build()])
+            .unwrap();
+        db.close().unwrap();
+        let raw = Connection::open(&path).unwrap();
+        raw.prepare_cached("UPDATE search_meta SET value='999' WHERE key='schema_version'")
+            .unwrap()
+            .execute([])
+            .unwrap();
+        raw.close().unwrap();
+        let db = Arc::new(SearchDb::new(&path).unwrap());
+        let provider = Fts5SearchProvider::new(Arc::clone(&db));
+        assert!(provider.indexed_state().unwrap().is_empty());
+        assert_eq!(search(&provider, &query("survivor")).total, 0);
+        db.close().unwrap();
+        let raw = Connection::open(&path).unwrap();
+        let version: String = raw
+            .prepare_cached("SELECT value FROM search_meta WHERE key='schema_version'")
+            .unwrap()
+            .query_row([], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SearchDb::SCHEMA_VERSION.to_string());
+        raw.close().unwrap();
+    }
+
+    #[test]
+    fn a_matching_schema_version_on_open_preserves_the_index_no_gratuitous_drop() {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("search.db");
+        let db = Arc::new(SearchDb::new(&path).unwrap());
+        Fts5SearchProvider::new(Arc::clone(&db))
+            .index(&[Page {
+                preamble: "persistent probe".to_owned(),
+                ..page(1)
+            }
+            .build()])
+            .unwrap();
+        db.close().unwrap();
+        let db = Arc::new(SearchDb::new(&path).unwrap());
+        assert_eq!(
+            search(
+                &Fts5SearchProvider::new(Arc::clone(&db)),
+                &query("persistent")
+            )
+            .total,
+            1
+        );
+        db.close().unwrap();
+    }
+
+    #[test]
+    fn the_fallback_never_fires_when_the_primary_match_has_hits_substring_only_matches_stay_invisible()
+     {
+        with_provider(|provider, _| {
+            rebuild(
+                provider,
+                vec![
+                    Page {
+                        preamble: "alphabet soup recipe".to_owned(),
+                        ..page(1)
+                    }
+                    .build(),
+                    // Only the substring index can match this page for 'alphabet'.
+                    Page {
+                        preamble: "xalphabety camouflage".to_owned(),
+                        ..page(2)
+                    }
+                    .build(),
+                ],
+                None,
+            );
+            let primary = search(provider, &query("alphabet"));
+            assert_eq!(primary.total, 1);
+            assert_eq!(
+                primary
+                    .hits
+                    .iter()
+                    .map(|hit| hit.page_id)
+                    .collect::<Vec<_>>(),
+                vec![page_id(1)]
+            );
+        });
+    }
+
+    #[test]
+    fn zero_primary_hits_fall_back_to_substring_semantics_non_cjk_too_ranked_by_the_trigram_bm25() {
+        with_provider(|provider, _| {
+            rebuild(
+                provider,
+                vec![
+                    Page {
+                        preamble: "alphabet soup recipe".to_owned(),
+                        ..page(1)
+                    }
+                    .build(),
+                    Page {
+                        preamble: "xalphabety camouflage".to_owned(),
+                        ..page(2)
+                    }
+                    .build(),
+                ],
+                None,
+            );
+            // 'lphabe' is not a token prefix, so the primary index cannot answer it.
+            let fallback = search(provider, &query("lphabe"));
+            assert_eq!(fallback.total, 2);
+            assert_eq!(
+                fallback
+                    .hits
+                    .iter()
+                    .map(|hit| hit.page_id)
+                    .collect::<IndexSet<_>>(),
+                IndexSet::from([page_id(1), page_id(2)])
+            );
+            for hit in &fallback.hits {
+                assert!(hit.snippet.contains("lphabe"));
+            }
+        });
+    }
+
+    #[test]
+    fn the_fallback_respects_the_same_status_filter_and_page_window() {
+        with_provider(|provider, _| {
+            rebuild(
+                provider,
+                vec![
+                    Page {
+                        preamble: "xalphabety one".to_owned(),
+                        ..page(1)
+                    }
+                    .build(),
+                    Page {
+                        status: "archived".to_owned(),
+                        preamble: "xalphabety two".to_owned(),
+                        ..page(2)
+                    }
+                    .build(),
+                ],
+                None,
+            );
+            let filtered = search(
+                provider,
+                &SearchQuery {
+                    status_filter: statuses(&["active"]),
+                    ..query("lphabe")
+                },
+            );
+            assert_eq!(
+                filtered
+                    .hits
+                    .iter()
+                    .map(|hit| hit.page_id)
+                    .collect::<Vec<_>>(),
+                vec![page_id(1)]
+            );
+            let window = search(provider, &SearchQuery::new("lphabe".to_owned(), 1, 1));
+            assert_eq!(window.total, 2);
+            assert_eq!(window.hits.len(), 1);
         });
     }
 }

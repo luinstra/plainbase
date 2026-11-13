@@ -1,0 +1,7 @@
+rolling deploy
+デプロイ
+sentinel
+deploy
+beacon
+mark
+sentinel mark

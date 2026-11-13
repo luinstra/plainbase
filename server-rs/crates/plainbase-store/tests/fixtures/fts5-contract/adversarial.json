@@ -1,0 +1,10 @@
+[
+  "\"", "\"\"", "\"unterminated", "'", "(", ")", "((", "))", "()",
+  "NOT (a OR b)", "a AND b", "x NEAR(a b, 1)", "title:secret^2", "body:*", "wild*", "-deploy", "+deploy",
+  "%", "_", "\\", "{", "}", "`;--", "'); DROP TABLE pages; --",
+  "\u0000", "\u0001", "\u0002", "a\u0000b", "\u001f", "\u007f",
+  "\ufeff", "\u200b\u200d", "\u202ereversed", "\u00a0", "\u3000",
+  "café", "ﬁnd", "🦑", "𝄞 mark", "?", "?", "�",
+  "日本語 ガイド",
+  "deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy deploy"
+]
