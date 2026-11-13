@@ -834,6 +834,7 @@ dependencies = [
  "plainbase-protocol",
  "plainbase-security",
  "plainbase-store",
+ "rusqlite",
  "time",
  "tracing",
 ]
@@ -941,6 +942,7 @@ dependencies = [
  "indexmap",
  "plainbase-domain",
  "plainbase-fs",
+ "plainbase-security",
  "proptest",
  "rusqlite",
  "serde",

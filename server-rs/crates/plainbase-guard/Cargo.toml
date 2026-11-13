@@ -19,3 +19,4 @@ tracing.workspace = true
 plainbase-domain = { workspace = true, features = ["test-mint"] }
 plainbase-store.workspace = true
 plainbase-security.workspace = true
+rusqlite.workspace = true
