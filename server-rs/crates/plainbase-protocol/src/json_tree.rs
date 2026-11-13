@@ -1,1 +1,637 @@
 //! Kotlin-compatible JSON tree reading and compact writing.
+
+use indexmap::IndexMap;
+use plainbase_domain::kt;
+
+/// A JVM string, including unpaired surrogate units that request validation must refuse later.
+// hazard 1: Kotlin strings contain UTF-16 units; neither decoding nor writing replaces lone surrogates.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct JsonText(pub Vec<u16>);
+
+impl From<&str> for JsonText {
+    fn from(value: &str) -> Self {
+        Self(value.encode_utf16().collect())
+    }
+}
+
+impl JsonText {
+    pub fn to_utf8(&self) -> Result<String, std::string::FromUtf16Error> {
+        String::from_utf16(&self.0)
+    }
+
+    pub fn has_unpaired_surrogate(&self) -> bool {
+        char::decode_utf16(self.0.iter().copied()).any(|unit| unit.is_err())
+    }
+}
+
+/// `Literal` preserves non-string source text, even when compact encoding normalizes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsonTree {
+    Null,
+    String(JsonText),
+    Literal(JsonText),
+    Array(Vec<JsonTree>),
+    // hazard 3: replacing a duplicate key retains its original insertion position, like LinkedHashMap.
+    Object(IndexMap<JsonText, JsonTree>),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum JsonTreeError {
+    #[error("Invalid JSON at UTF-16 offset {0}")]
+    Syntax(usize),
+    #[error("Special floating-point values are not permitted")]
+    NonFiniteNumber,
+    #[error(transparent)]
+    InvalidUnicode(#[from] std::string::FromUtf16Error),
+}
+
+impl JsonTree {
+    // hazard 11: Kotlin throws; DiscussionRoutes.kt:193 contains SerializationException as invalid_request_body.
+    // Keep a parser error here, rather than converting it to a service Internal or panicking.
+    pub fn parse(raw: &str) -> Result<Self, JsonTreeError> {
+        Self::parse_utf16(&raw.encode_utf16().collect::<Vec<_>>())
+    }
+
+    pub fn parse_utf16(raw: &[u16]) -> Result<Self, JsonTreeError> {
+        Reader { raw, at: 0 }.read()
+    }
+
+    /// Exact JVM string output, including unpaired surrogates, for `encodeToString(JsonElement)`.
+    // hazard 11: Kotlin throws JsonEncodingException for a non-finite double (DiscussionRequestParser.kt:120);
+    // catchingDiscussionErrors (PlainbaseMcpServer.kt:220) contains it as mcpFailureResult's "internal" error.
+    pub fn compact_utf16(&self) -> Result<Vec<u16>, JsonTreeError> {
+        self.write(true)
+    }
+
+    /// Strict UTF-8 output. Validate request Unicode before measuring this output at the byte cap.
+    pub fn compact(&self) -> Result<String, JsonTreeError> {
+        Ok(String::from_utf16(&self.compact_utf16()?)?)
+    }
+
+    /// `JsonElement.toString()`, which preserves literal text and differs from serialized output.
+    pub fn source_text_utf16(&self) -> Vec<u16> {
+        self.write(false)
+            .expect("source text never encodes numbers")
+    }
+
+    fn write(&self, encode: bool) -> Result<Vec<u16>, JsonTreeError> {
+        enum Part<'a> {
+            Value(&'a JsonTree),
+            Key(&'a JsonText),
+            Punctuation(u16),
+        }
+        let mut pending = vec![Part::Value(self)];
+        let mut out = Vec::new();
+        while let Some(part) = pending.pop() {
+            match part {
+                Part::Punctuation(unit) => out.push(unit),
+                Part::Key(text) | Part::Value(Self::String(text)) => quote(text, &mut out),
+                Part::Value(Self::Null) => out.extend("null".encode_utf16()),
+                Part::Value(Self::Literal(text)) => {
+                    if encode {
+                        encode_literal(text, &mut out)?;
+                    } else {
+                        out.extend(&text.0);
+                    }
+                }
+                Part::Value(Self::Array(values)) => {
+                    out.push(u16::from(b'['));
+                    pending.push(Part::Punctuation(u16::from(b']')));
+                    for (index, value) in values.iter().enumerate().rev() {
+                        pending.push(Part::Value(value));
+                        if index != 0 {
+                            pending.push(Part::Punctuation(u16::from(b',')));
+                        }
+                    }
+                }
+                Part::Value(Self::Object(values)) => {
+                    out.push(u16::from(b'{'));
+                    pending.push(Part::Punctuation(u16::from(b'}')));
+                    for (index, (key, value)) in values.iter().enumerate().rev() {
+                        pending.push(Part::Value(value));
+                        pending.push(Part::Punctuation(u16::from(b':')));
+                        pending.push(Part::Key(key));
+                        if index != 0 {
+                            pending.push(Part::Punctuation(u16::from(b',')));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+struct Reader<'a> {
+    raw: &'a [u16],
+    at: usize,
+}
+
+enum Container {
+    Array(Vec<JsonTree>),
+    Object(IndexMap<JsonText, JsonTree>, JsonText),
+}
+
+impl Reader<'_> {
+    // hazard 9: JsonTreeReader accepts unquoted literals and raw controls in strings even with isLenient=false.
+    // serde_json would refuse these and lone-surrogate escapes; follow the pinned lexer instead.
+    fn read(&mut self) -> Result<JsonTree, JsonTreeError> {
+        let mut stack = Vec::new();
+        loop {
+            let mut value = match self.peek() {
+                Some(0x7b) => {
+                    self.at += 1;
+                    if self.peek() == Some(0x7d) {
+                        self.at += 1;
+                        JsonTree::Object(IndexMap::new())
+                    } else {
+                        let key = self.key()?;
+                        stack.push(Container::Object(IndexMap::new(), key));
+                        continue;
+                    }
+                }
+                Some(0x5b) => {
+                    self.at += 1;
+                    if self.peek() == Some(0x5d) {
+                        self.at += 1;
+                        JsonTree::Array(Vec::new())
+                    } else {
+                        stack.push(Container::Array(Vec::new()));
+                        continue;
+                    }
+                }
+                Some(0x22) => JsonTree::String(self.string()?),
+                Some(unit) if !is_delimiter(unit) => {
+                    let start = self.at;
+                    while self.at < self.raw.len() && !is_delimiter(self.raw[self.at]) {
+                        self.at += 1;
+                    }
+                    let text = JsonText(self.raw[start..self.at].to_vec());
+                    if text.0 == [0x6e, 0x75, 0x6c, 0x6c] {
+                        JsonTree::Null
+                    } else {
+                        JsonTree::Literal(text)
+                    }
+                }
+                _ => return Err(JsonTreeError::Syntax(self.at)),
+            };
+            loop {
+                let Some(container) = stack.last_mut() else {
+                    return if self.peek().is_none() {
+                        Ok(value)
+                    } else {
+                        Err(JsonTreeError::Syntax(self.at))
+                    };
+                };
+                let close = match container {
+                    Container::Array(values) => {
+                        values.push(value);
+                        0x5d
+                    }
+                    Container::Object(values, key) => {
+                        values.insert(std::mem::replace(key, JsonText(Vec::new())), value);
+                        0x7d
+                    }
+                };
+                match self.peek() {
+                    Some(0x2c) => {
+                        self.at += 1;
+                        if let Container::Object(_, key) = container {
+                            *key = self.key()?;
+                        }
+                        // A comma must be followed by a value, not the closing delimiter.
+                        break;
+                    }
+                    Some(unit) if unit == close => {
+                        self.at += 1;
+                        // hazard 9: JsonTreeReader.readArray loops after ']' when another value can start.
+                        // For example [1]2] is accepted as [1,2]; preserving this is required parser parity.
+                        if close == 0x5d
+                            && self
+                                .peek()
+                                .is_some_and(|c| !matches!(c, 0x2c | 0x3a | 0x5d | 0x7d))
+                        {
+                            break;
+                        }
+                        value = match stack.pop().expect("container just inspected") {
+                            Container::Array(values) => JsonTree::Array(values),
+                            Container::Object(values, _) => JsonTree::Object(values),
+                        };
+                    }
+                    _ => return Err(JsonTreeError::Syntax(self.at)),
+                }
+            }
+        }
+    }
+
+    fn peek(&mut self) -> Option<u16> {
+        // hazard 5: JSON whitespace is exactly SP, TAB, CR and LF, not Kotlin trim or Rust whitespace.
+        while self.raw.get(self.at).is_some_and(|c| is_json_space(*c)) {
+            self.at += 1;
+        }
+        self.raw.get(self.at).copied()
+    }
+
+    fn key(&mut self) -> Result<JsonText, JsonTreeError> {
+        if self.peek() != Some(0x22) {
+            return Err(JsonTreeError::Syntax(self.at));
+        }
+        let key = self.string()?;
+        if self.peek() != Some(0x3a) {
+            return Err(JsonTreeError::Syntax(self.at));
+        }
+        self.at += 1;
+        Ok(key)
+    }
+
+    fn string(&mut self) -> Result<JsonText, JsonTreeError> {
+        self.at += 1;
+        let mut text = Vec::new();
+        while let Some(&unit) = self.raw.get(self.at) {
+            self.at += 1;
+            match unit {
+                0x22 => return Ok(JsonText(text)),
+                0x5c => {
+                    let escaped = self.raw.get(self.at).copied();
+                    self.at += 1;
+                    text.push(match escaped {
+                        Some(0x22 | 0x2f | 0x5c) => escaped.expect("matched escape"),
+                        Some(0x62) => 8,
+                        Some(0x66) => 12,
+                        Some(0x6e) => 10,
+                        Some(0x72) => 13,
+                        Some(0x74) => 9,
+                        Some(0x75) => {
+                            let mut decoded = 0;
+                            for _ in 0..4 {
+                                let digit = self
+                                    .raw
+                                    .get(self.at)
+                                    .and_then(|c| char::from_u32(u32::from(*c))?.to_digit(16));
+                                decoded = decoded * 16
+                                    + digit.ok_or(JsonTreeError::Syntax(self.at))? as u16;
+                                self.at += 1;
+                            }
+                            decoded
+                        }
+                        _ => return Err(JsonTreeError::Syntax(self.at.saturating_sub(1))),
+                    });
+                }
+                _ => text.push(unit),
+            }
+        }
+        Err(JsonTreeError::Syntax(self.at))
+    }
+}
+
+fn is_json_space(unit: u16) -> bool {
+    matches!(unit, 9 | 10 | 13 | 32)
+}
+
+fn is_delimiter(unit: u16) -> bool {
+    unit <= 32 || matches!(unit, 0x22 | 0x5c | 0x2c | 0x3a | 0x7b | 0x7d | 0x5b | 0x5d)
+}
+
+fn quote(text: &JsonText, out: &mut Vec<u16>) {
+    out.push(0x22);
+    for &unit in &text.0 {
+        let escape = match unit {
+            8 => Some("\\b"),
+            9 => Some("\\t"),
+            10 => Some("\\n"),
+            12 => Some("\\f"),
+            13 => Some("\\r"),
+            0x22 => Some("\\\""),
+            0x5c => Some("\\\\"),
+            _ => None,
+        };
+        if let Some(escape) = escape {
+            out.extend(escape.encode_utf16());
+        } else if unit < 32 {
+            out.extend(format!("\\u{unit:04x}").encode_utf16());
+        } else {
+            out.push(unit);
+        }
+    }
+    out.push(0x22);
+}
+
+fn encode_literal(text: &JsonText, out: &mut Vec<u16>) -> Result<(), JsonTreeError> {
+    let Ok(content) = text.to_utf8() else {
+        quote(text, out);
+        return Ok(());
+    };
+    // hazard 8: toLongOrNull accepts a sign and BMP decimal digits. Reuse the verified domain helper.
+    // JsonLiteralSerializer 1.11.0 bytecode: Long, ULong, Double, strict boolean, then string fallback.
+    let encoded = if let Some(number) = kt::to_long_or_null(&content) {
+        number.to_string()
+    } else if let Some(number) = to_ulong(&content) {
+        number.to_string()
+    } else if let Some(number) = parse_double(&content) {
+        if !number.is_finite() {
+            return Err(JsonTreeError::NonFiniteNumber);
+        }
+        double_text(number)
+    } else if content == "true" || content == "false" {
+        content
+    } else {
+        quote(text, out);
+        return Ok(());
+    };
+    out.extend(encoded.encode_utf16());
+    Ok(())
+}
+
+fn to_ulong(text: &str) -> Option<u64> {
+    let digits = text.strip_prefix('+').unwrap_or(text);
+    if digits.is_empty() {
+        return None;
+    }
+    digits.chars().try_fold(0_u64, |value, c| {
+        let digit = kt::to_int_or_null(c.encode_utf8(&mut [0; 4]))?;
+        value
+            .checked_mul(10)?
+            .checked_add(u64::try_from(digit).ok()?)
+    })
+}
+
+fn parse_double(text: &str) -> Option<f64> {
+    // JDK FloatingDecimal's trim is U+0000..U+0020, and its numeric grammar is ASCII only.
+    let text = text.trim_matches(|c| c <= '\u{20}');
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if matches!(unsigned, "NaN" | "Infinity") {
+        return Some(if unsigned == "NaN" {
+            f64::NAN
+        } else if text.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+    let number = text.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(text);
+    let unsigned = number.strip_prefix(['+', '-']).unwrap_or(number);
+    if unsigned.starts_with("0x") || unsigned.starts_with("0X") {
+        return hex_double(unsigned, number.starts_with('-'));
+    }
+    if !unsigned
+        .bytes()
+        .all(|c| c.is_ascii_digit() || b".eE+-".contains(&c))
+    {
+        return None;
+    }
+    number.parse().ok()
+}
+
+fn hex_double(text: &str, negative: bool) -> Option<f64> {
+    let (mantissa, exponent) = text[2..].split_once(['p', 'P'])?;
+    let exponent_digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+    if exponent_digits.is_empty() || !exponent_digits.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let exponent = exponent
+        .parse::<i64>()
+        .unwrap_or(if exponent.starts_with('-') {
+            i64::MIN
+        } else {
+            i64::MAX
+        });
+    let mut bits = Vec::new();
+    let mut fraction_digits = 0_i64;
+    let mut point = false;
+    let mut digits = 0;
+    for c in mantissa.chars() {
+        if c == '.' && !point {
+            point = true;
+            continue;
+        }
+        let digit = c.to_digit(16)?;
+        digits += 1;
+        fraction_digits += i64::from(point);
+        for shift in (0..4).rev() {
+            bits.push((digit >> shift) & 1 != 0);
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    let sign = u64::from(negative) << 63;
+    let Some(first) = bits.iter().position(|&bit| bit) else {
+        return Some(f64::from_bits(sign));
+    };
+    let bits = &bits[first..];
+    let top_exponent = exponent
+        .saturating_sub(fraction_digits.saturating_mul(4))
+        .saturating_add(bits.len() as i64 - 1);
+    if top_exponent > 1023 {
+        return Some(f64::from_bits(sign | f64::INFINITY.to_bits()));
+    }
+    if top_exponent < -1075 {
+        return Some(f64::from_bits(sign));
+    }
+    // Round once, ties to even, including the subnormal boundary and sticky low bits.
+    let kept = 53.min(top_exponent + 1075) as usize;
+    let mut significand = 0_u64;
+    for index in 0..kept {
+        significand = (significand << 1) | u64::from(bits.get(index) == Some(&true));
+    }
+    if bits.get(kept) == Some(&true)
+        && (significand & 1 != 0 || bits[kept + 1..].iter().any(|&bit| bit))
+    {
+        significand += 1;
+    }
+    let magnitude = if top_exponent < -1022 {
+        significand
+    } else {
+        ((top_exponent + 1022) as u64 * (1_u64 << 52)) + significand
+    };
+    Some(f64::from_bits(sign | magnitude))
+}
+
+// hazard 14: std supplies shortest round-trip digits; lay them out with Double.toString's decimal thresholds.
+// Kotlin's integer arms run first, so source -0 becomes 0, whereas -0.0 stays -0.0.
+fn double_text(value: f64) -> String {
+    if value == 0.0 {
+        return if value.is_sign_negative() {
+            "-0.0"
+        } else {
+            "0.0"
+        }
+        .to_owned();
+    }
+    let shortest = format!("{:e}", value.abs());
+    // Java chooses at least two significant digits: MIN_VALUE is 4.9E-324, not padded 5.0E-324.
+    let scientific = if shortest
+        .split_once('e')
+        .expect("std exponent format")
+        .0
+        .len()
+        == 1
+        && !(1e-3..1e7).contains(&value.abs())
+    {
+        format!("{:.1e}", value.abs())
+    } else {
+        shortest
+    };
+    let (mantissa, exponent) = scientific.split_once('e').expect("std exponent format");
+    let exponent: i32 = exponent.parse().expect("std exponent");
+    let digits = mantissa.replace('.', "");
+    let mut out = if value.is_sign_negative() { "-" } else { "" }.to_owned();
+    if (-3..7).contains(&exponent) {
+        let point = exponent + 1;
+        if point <= 0 {
+            out.push_str("0.");
+            out.extend(std::iter::repeat_n('0', (-point) as usize));
+            out.push_str(&digits);
+        } else if point as usize >= digits.len() {
+            out.push_str(&digits);
+            out.extend(std::iter::repeat_n('0', point as usize - digits.len()));
+            out.push_str(".0");
+        } else {
+            out.push_str(&digits[..point as usize]);
+            out.push('.');
+            out.push_str(&digits[point as usize..]);
+        }
+    } else {
+        out.push_str(&digits[..1]);
+        out.push('.');
+        out.push_str(if digits.len() == 1 { "0" } else { &digits[1..] });
+        out.push('E');
+        out.push_str(&exponent.to_string());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unhex(hex: &str) -> Vec<u16> {
+        (0..hex.len())
+            .step_by(4)
+            .map(|at| u16::from_str_radix(&hex[at..at + 4], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn the_jvm_oracle_corpus_matches_parse_outcomes_and_encoded_output() {
+        check_corpus("oracle.tsv", 1_262);
+    }
+
+    #[test]
+    fn the_jvm_numeric_supplement_matches_including_unsigned_and_hexadecimal_doubles() {
+        check_corpus("numbers.tsv", 1_060);
+    }
+
+    fn check_corpus(file: &str, expected_count: usize) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/json-tree")
+            .join(file);
+        let corpus = std::fs::read_to_string(path).unwrap();
+        let mut count = 0;
+        for row in corpus.lines().filter(|line| !line.starts_with('#')) {
+            let columns: Vec<_> = row.split('\t').collect();
+            let input = unhex(columns[0]);
+            let parsed = JsonTree::parse_utf16(&input);
+            assert_eq!(parsed.is_ok(), columns[1] == "A", "parse {input:?}");
+            if let Ok(tree) = parsed {
+                assert_eq!(
+                    tree.source_text_utf16(),
+                    unhex(columns[2]),
+                    "source {input:?}"
+                );
+                let encoded = tree.compact_utf16();
+                assert_eq!(encoded.is_ok(), columns[3] == "A", "encode {input:?}");
+                if let Ok(encoded) = encoded {
+                    assert_eq!(encoded, unhex(columns[4]), "encoded {input:?}");
+                }
+            }
+            count += 1;
+        }
+        assert_eq!(count, expected_count);
+    }
+
+    #[test]
+    fn exponent_source_text_is_retained_but_serialization_measures_100_point_0() {
+        for source in ["1e2", "1E2"] {
+            let tree = JsonTree::parse(source).unwrap();
+            assert_eq!(tree, JsonTree::Literal(JsonText::from(source)));
+            assert_eq!(tree.compact().unwrap(), "100.0");
+            assert_eq!(tree.compact().unwrap().len(), 5);
+            let object = JsonTree::parse(&format!("{{\"limit\":{source}}}")).unwrap();
+            assert_eq!(object.compact().unwrap().len(), 15);
+        }
+    }
+
+    #[test]
+    fn lone_surrogates_are_recorded_in_values_and_keys_and_pairs_decode_to_four_bytes() {
+        for source in [r#""\uD800""#, r#""\uDC00""#] {
+            let tree = JsonTree::parse(source).unwrap();
+            let JsonTree::String(text) = &tree else {
+                panic!()
+            };
+            assert!(text.has_unpaired_surrogate());
+            assert!(text.to_utf8().is_err());
+            assert_eq!(
+                tree.compact_utf16().unwrap(),
+                [vec![0x22], text.0.clone(), vec![0x22]].concat()
+            );
+            assert!(matches!(
+                tree.compact(),
+                Err(JsonTreeError::InvalidUnicode(_))
+            ));
+        }
+        let JsonTree::Object(object) = JsonTree::parse(r#"{"\uD800":1}"#).unwrap() else {
+            panic!()
+        };
+        assert_eq!(object.keys().next().unwrap().0, [0xd800]);
+        assert!(object.keys().next().unwrap().has_unpaired_surrogate());
+        for source in [r#""\uD83D\uDE00""#, "\"😀\""] {
+            let JsonTree::String(text) = JsonTree::parse(source).unwrap() else {
+                panic!()
+            };
+            assert!(!text.has_unpaired_surrogate());
+            assert_eq!(text.to_utf8().unwrap(), "😀");
+            assert_eq!(text.to_utf8().unwrap().len(), 4);
+        }
+    }
+
+    #[test]
+    fn numeric_serializer_order_and_jvm_double_layout() {
+        for (source, expected) in [
+            ("-0", "0"),
+            ("-0.0", "-0.0"),
+            ("+001", "1"),
+            ("9223372036854775808", "9223372036854775808"),
+            ("18446744073709551615", "18446744073709551615"),
+            ("18446744073709551616", "1.8446744073709552E19"),
+            ("١٢", "12"),
+            ("0.001", "0.001"),
+            ("0.0001", "1.0E-4"),
+            ("1e7", "1.0E7"),
+            ("1e6", "1000000.0"),
+            ("1f", "1.0"),
+            ("0x1.8p1", "3.0"),
+            ("0x1p-1074", "4.9E-324"),
+            ("1e-323", "9.9E-324"),
+            ("1e-322", "9.9E-323"),
+            ("true", "true"),
+            ("false", "false"),
+            ("True", "\"True\""),
+            ("inf", "\"inf\""),
+            ("1e", "\"1e\""),
+            ("1e-9999", "0.0"),
+        ] {
+            assert_eq!(
+                JsonTree::parse(source).unwrap().compact().unwrap(),
+                expected,
+                "{source}"
+            );
+        }
+        for source in ["NaN", "Infinity", "-Infinity", "1e9999"] {
+            assert!(matches!(
+                JsonTree::parse(source).unwrap().compact(),
+                Err(JsonTreeError::NonFiniteNumber)
+            ));
+        }
+    }
+}
