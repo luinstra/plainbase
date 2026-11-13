@@ -46,6 +46,7 @@ use crate::root::{RootName, RootedPath, Witness};
 /// residue, the id travels with the file;
 /// unwitnessed UNMATERIALIZED owner -> untouchable, because that row is the ONLY record its id ever existed;
 /// detached owner -> not an owner at all.
+#[derive(Debug)]
 pub struct BindingVisibility;
 
 impl BindingVisibility {

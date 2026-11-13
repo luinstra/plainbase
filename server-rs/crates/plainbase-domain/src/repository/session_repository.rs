@@ -51,7 +51,7 @@ pub trait SessionRepository {
 }
 
 /// One `sessions` row. No derives on purpose, like Kotlin's plain class: the byte-array fields make generated equality
-/// wrong and a printed form a hygiene hazard, and the row is read one-shot, so no value equality is warranted.
+/// wrong and a derived `Debug` a hygiene hazard, and the row is read one-shot, so no value equality is warranted.
 /// `token_hash` is the SHA-256 of the token (the plaintext is never held); `csrf_token` is the per-session synchronizer
 /// token. The repository maps timestamps to stored values at its boundary.
 pub struct SessionRow {
@@ -62,4 +62,12 @@ pub struct SessionRow {
     pub idle_expires_at: OffsetDateTime,
     pub absolute_expires_at: OffsetDateTime,
     pub revoked_at: Option<OffsetDateTime>,
+}
+
+impl std::fmt::Debug for SessionRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionRow")
+            .field("user_id", &self.user_id)
+            .finish_non_exhaustive()
+    }
 }

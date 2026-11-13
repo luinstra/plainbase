@@ -134,6 +134,12 @@ pub struct RootAvailability {
     holder: ArcSwap<Snapshot>,
 }
 
+impl std::fmt::Debug for RootAvailability {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RootAvailability").finish_non_exhaustive()
+    }
+}
+
 impl RootAvailability {
     pub fn new(clock: Arc<dyn kt::Clock>) -> Self {
         RootAvailability {

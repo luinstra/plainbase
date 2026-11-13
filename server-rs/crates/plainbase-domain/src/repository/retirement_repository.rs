@@ -178,6 +178,7 @@ pub trait RetirementRepository: Send + Sync {
 /// constructions (tests, the CLI's shadow passes) that never reap anything. It is not a stub: "hold no proof, grant no
 /// authority" is the behavior the reaper first shipped with, everywhere, and this value simply cannot be talked out
 /// of it.
+#[derive(Debug)]
 pub struct NoRetirements;
 
 impl RetirementRepository for NoRetirements {

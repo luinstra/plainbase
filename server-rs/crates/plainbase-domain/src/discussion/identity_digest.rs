@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use crate::principal::SubjectKey;
 
 /// The actor `key` on the wire: `sha256:` and the lowercase hex SHA-256 of the length-prefixed issuer and id.
+#[derive(Debug)]
 pub struct IdentityDigest;
 
 impl IdentityDigest {

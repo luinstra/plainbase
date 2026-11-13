@@ -25,6 +25,7 @@ use crate::root::RootName;
 /// word list has a one-way ratchet on it from the first real install: growing it boot-refuses an install whose
 /// root already took the new word, so it effectively freezes at 1.0 and today's generosity is the whole
 /// mechanism. The shape rules carry the same ratchet, which is why they are broad now.
+#[derive(Debug)]
 pub struct ReservedSegments;
 
 // hazard 3: Kotlin `setOf` keeps insertion order and `words` is public, so the order is observable. An IndexSet

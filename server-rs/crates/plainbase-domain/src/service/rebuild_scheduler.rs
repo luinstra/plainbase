@@ -63,6 +63,12 @@ pub struct RebuildScheduler {
     state: Mutex<SchedulerState>,
 }
 
+impl std::fmt::Debug for RebuildScheduler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RebuildScheduler").finish_non_exhaustive()
+    }
+}
+
 /// All guarded by the scheduler's lock. `first_event_at == None` means nothing is pending; while a rebuild is running it
 /// doubles as the dirty flag: events during the run repopulate it, and rebuild completion re-arms exactly once.
 struct SchedulerState {

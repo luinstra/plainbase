@@ -48,6 +48,12 @@ pub struct SearchIndexer {
     policies: IndexMap<RootName, Arc<ContentPathPolicy>>,
 }
 
+impl std::fmt::Debug for SearchIndexer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchIndexer").finish_non_exhaustive()
+    }
+}
+
 impl SearchIndexer {
     /// Caps the split-document working set of a full-corpus [`SearchIndexer::sync`]; a cold start upserts every page.
     pub const INDEX_BATCH: usize = 256;

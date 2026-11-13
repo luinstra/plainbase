@@ -55,6 +55,7 @@ impl RootLossCandidate for HistoryError {
 ///
 /// Constructed off the [`RootAvailability`] holder every user already holds (`IndexBuilder`, `WritePipeline`,
 /// `GuardedReadFacade`), so putting the rule in one place costs no new wiring.
+#[derive(Debug)]
 pub struct RootLossClassifier {
     availability: Arc<RootAvailability>,
 }

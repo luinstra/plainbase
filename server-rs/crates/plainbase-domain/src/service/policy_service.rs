@@ -73,6 +73,14 @@ pub struct PolicyService {
     discussions_enabled_of: RootPredicate,
 }
 
+impl std::fmt::Debug for PolicyService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PolicyService")
+            .field("enforced", &self.enforced)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PolicyService {
     /// `discussions_enabled_of` is required so every composition explicitly wires the registry flag; a default could
     /// silently bypass configuration. The other two root predicates start at Kotlin's defaults (every root editable,
@@ -659,6 +667,7 @@ impl DiscussionAction {
 /// files (GrantUnforgeabilityTest); here the compiler holds it. `#![forbid(unsafe_code)]` stops this crate from
 /// forging one with `transmute`.
 // No Clone, Copy or Default: each would hand out a mint.
+#[derive(Debug)]
 pub struct GrantMint {
     _private: (),
 }

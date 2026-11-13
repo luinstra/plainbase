@@ -23,6 +23,13 @@ pub struct SyncedDiscussionIndex {
     sync: Arc<DiscussionSyncState>,
 }
 
+impl std::fmt::Debug for SyncedDiscussionIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyncedDiscussionIndex")
+            .finish_non_exhaustive()
+    }
+}
+
 impl SyncedDiscussionIndex {
     pub fn new(
         rows: Arc<dyn DiscussionRows>,

@@ -20,7 +20,7 @@ use crate::root::RootName;
 ///
 /// Same immutable-snapshot publication as `RootAvailability` (a compare-and-set reference: one holder, whole
 /// snapshots). Readers stay lock-free through `ArcSwap`, as with Kotlin's `AtomicReference`.
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct RootConvergence {
     // hazard 12: Kotlin `AtomicReference<Set<RootName>>`. `load` is a volatile read and `compareAndSet` an identity
     // CAS, so a reader sees a whole set and every record that completed before the read. `ArcSwap` preserves this.

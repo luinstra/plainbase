@@ -8,7 +8,7 @@ use std::sync::Mutex;
 ///
 /// The calling thread holds it for the whole block, file IO, git and SQL included, so callers run on a blocking
 /// thread, never inside an async task.
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct ContentWriteMonitor {
     /// Shared synchronization identity across roots; production callers coordinate through `with_lock`.
     lock: Mutex<()>,

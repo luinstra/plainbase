@@ -53,6 +53,14 @@ pub struct IndexBuilderSource {
     pub manifests: Option<Arc<dyn ObjectManifestProvider>>,
 }
 
+impl std::fmt::Debug for IndexBuilderSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IndexBuilderSource")
+            .field("root", &self.root)
+            .finish_non_exhaustive()
+    }
+}
+
 impl IndexBuilderSource {
     /// Kotlin's constructor with its default argument: no manifest source.
     pub fn new(
@@ -131,6 +139,12 @@ pub struct IndexBuilderPorts {
     pub policies: IndexMap<RootName, Arc<ContentPathPolicy>>,
 }
 
+impl std::fmt::Debug for IndexBuilderPorts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IndexBuilderPorts").finish_non_exhaustive()
+    }
+}
+
 /// Coordinates source materialization, absence proofs, identity assignment, and snapshot assembly across registered
 /// roots (ADR-0011), then atomically publishes one immutable [`PageIndex`].
 ///
@@ -195,6 +209,12 @@ pub struct IndexBuilder {
     // hazard 12: Kotlin's `AtomicReference<PageIndex>` (IndexBuilder.kt:150) with plain `load` and `store`.
     // `ArcSwap` keeps reads independent of the pass monitor; publication completes before listeners run.
     holder: ArcSwap<PageIndex>,
+}
+
+impl std::fmt::Debug for IndexBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IndexBuilder").finish_non_exhaustive()
+    }
 }
 
 /// The mutable sets Kotlin keeps as fields and touches only inside its `@Synchronized` methods.
@@ -1852,8 +1872,7 @@ mod tests {
             &world.rank(),
             world.ports(Vec::new(), Vec::new()),
         )
-        .err()
-        .expect("a duplicate source root is refused");
+        .expect_err("a duplicate source root is refused");
         assert!(failure.to_string().contains("duplicate source root"));
         assert_eq!(failure.to_string(), "duplicate source root(s): docs");
     }
@@ -1868,8 +1887,7 @@ mod tests {
             &world.rank(),
             world.ports(Vec::new(), Vec::new()),
         )
-        .err()
-        .expect("an unranked root is refused");
+        .expect_err("an unranked root is refused");
         assert!(failure.to_string().contains("unknown to the registry rank"));
         assert_eq!(
             failure.to_string(),

@@ -33,6 +33,15 @@ pub struct SessionService {
     absolute_ttl: Duration,
 }
 
+impl std::fmt::Debug for SessionService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionService")
+            .field("idle_ttl", &self.idle_ttl)
+            .field("absolute_ttl", &self.absolute_ttl)
+            .finish_non_exhaustive()
+    }
+}
+
 impl SessionService {
     /// The login subject's issuer: the `subject_role` and `Principal::Human` key the builtin login produces.
     pub const BUILTIN_ISSUER: &'static str = "builtin";
@@ -175,15 +184,38 @@ impl SessionService {
     }
 }
 
-/// A resolved human session: the `principal` (issuer `builtin`) and the row's `csrf_token` for the CSRF guard. No
-/// derives, like Kotlin's plain class: the CSRF token is secret bytes.
+/// A resolved human session: the principal and the secret CSRF token for the CSRF guard.
 pub struct Authenticated {
     pub principal: Human,
     pub csrf_token: Vec<u8>,
 }
 
+impl std::fmt::Debug for Authenticated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Authenticated")
+            .field("principal", &self.principal)
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn authenticated_debug_omits_the_csrf_token() {
+        let secret = b"private-csrf-token";
+        let authenticated = super::Authenticated {
+            principal: crate::principal::Human {
+                issuer: "builtin".to_owned(),
+                external_id: "user-1".to_owned(),
+            },
+            csrf_token: secret.to_vec(),
+        };
+        let debug = format!("{authenticated:?}");
+        assert!(debug.contains("user-1"));
+        assert!(!debug.contains("private-csrf-token"));
+        assert!(!debug.contains(&format!("{secret:?}")));
+    }
+
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;

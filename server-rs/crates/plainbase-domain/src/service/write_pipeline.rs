@@ -56,6 +56,12 @@ pub struct WritePipelinePorts {
     pub monitor: Arc<ContentWriteMonitor>,
 }
 
+impl std::fmt::Debug for WritePipelinePorts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WritePipelinePorts").finish_non_exhaustive()
+    }
+}
+
 /// The serialized write pipeline (PB-WRITE-1): the single funnel for a content-mutating save. Every
 /// [`write`](Self::write) runs under the shared [`ContentWriteMonitor`], which page saves and Discussion writes both
 /// hold. The disk write is a single atomic, disk-authoritative compare-and-swap, and the index update is a targeted
@@ -102,6 +108,12 @@ pub struct WritePipeline {
     root_loss: RootLossClassifier,
     /// The ONE 404-vs-503 rule, over the SAME durable index this pipeline binds into. Never re-derived here.
     absence: AbsenceClassifier,
+}
+
+impl std::fmt::Debug for WritePipeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WritePipeline").finish_non_exhaustive()
+    }
 }
 
 impl WritePipeline {

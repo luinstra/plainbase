@@ -1,8 +1,8 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/Reanchor.kt`.
 
 use super::{
-    Anchor, AnchorLimits, Entry, HeadingPath, KmpMatcher, Occurrences, Placement, QuoteCapture,
-    SourceLines, strict_utf8,
+    Anchor, AnchorLimits, Entry, EntryError, HeadingPath, KmpMatcher, Occurrences, Placement,
+    QuoteCapture, SourceLines, strict_utf8,
 };
 use crate::page::{FrontmatterBlock, Heading};
 
@@ -66,9 +66,9 @@ impl ReanchorPage {
         self.line_count
     }
 
-    pub fn unique_heading_id(&self, path: &HeadingPath) -> Option<&str> {
+    pub fn unique_heading_id(&self, path: &HeadingPath) -> Result<Option<&str>, EntryError> {
         if path.entries.is_empty() {
-            return None;
+            return Ok(None);
         }
         let mut stack: Vec<Entry> = Vec::new();
         let mut matched = None;
@@ -77,12 +77,7 @@ impl ReanchorPage {
             while stack.last().is_some_and(|it| it.level() >= heading.level) {
                 stack.pop();
             }
-            // hazard 11: Kotlin's `Entry` throws for a level outside 1 to 6 and no caller catches it. Rendered
-            // headings are h1 to h6, so a failure here is a renderer bug.
-            stack.push(
-                Entry::new(heading.level, heading.text.clone())
-                    .expect("a rendered heading level is 1 to 6"),
-            );
+            stack.push(Entry::new(heading.level, heading.text.clone())?);
             if stack == path.entries {
                 count += 1;
                 if count == 1 {
@@ -90,7 +85,7 @@ impl ReanchorPage {
                 }
             }
         }
-        matched.filter(|_| count == 1)
+        Ok(matched.filter(|_| count == 1))
     }
 }
 
@@ -99,14 +94,14 @@ pub struct Reanchor;
 
 impl Reanchor {
     /// Kotlin `Reanchor.match`; `match` is a Rust keyword, so the name is a raw identifier.
-    pub fn r#match(anchor: &Anchor, page: &ReanchorPage) -> AnchorMatch {
+    pub fn r#match(anchor: &Anchor, page: &ReanchorPage) -> Result<AnchorMatch, EntryError> {
         match anchor {
-            Anchor::Page { .. } => AnchorMatch::PageLevel,
+            Anchor::Page { .. } => Ok(AnchorMatch::PageLevel),
             Anchor::Quote(quote) => Self::match_quote(&quote.capture, page),
         }
     }
 
-    fn match_quote(capture: &QuoteCapture, page: &ReanchorPage) -> AnchorMatch {
+    fn match_quote(capture: &QuoteCapture, page: &ReanchorPage) -> Result<AnchorMatch, EntryError> {
         let fields = capture.fields();
         let quote = strict_utf8(&fields.quote);
         let prefix = strict_utf8(&fields.prefix);
@@ -131,11 +126,11 @@ impl Reanchor {
             )
             .expect("a nonempty capture and page boundary form a valid scan");
         if contextual.count > 1 {
-            return AnchorMatch::Ambiguous(Self::to_ambiguous(
+            return Ok(AnchorMatch::Ambiguous(Self::to_ambiguous(
                 &contextual,
                 prefix.len(),
                 quote.len(),
-            ));
+            )));
         }
         if contextual.count == 1 {
             let start = contextual.first[0] + prefix.len();
@@ -144,11 +139,11 @@ impl Reanchor {
                 byte_end: start + quote.len(),
             };
             // hazard 8: `start.toLong()`, exact as above.
-            return if start as i64 == expected {
+            return Ok(if start as i64 == expected {
                 AnchorMatch::Exact { range }
             } else {
                 AnchorMatch::Moved { range }
-            };
+            });
         }
 
         let bare_matcher =
@@ -166,7 +161,11 @@ impl Reanchor {
             )
             .expect("a nonempty capture and page boundary form a valid scan");
         if bare.count > 1 {
-            return AnchorMatch::Ambiguous(Self::to_ambiguous(&bare, 0, quote.len()));
+            return Ok(AnchorMatch::Ambiguous(Self::to_ambiguous(
+                &bare,
+                0,
+                quote.len(),
+            )));
         }
         if bare.count == 1 {
             let start = bare.first[0];
@@ -175,15 +174,15 @@ impl Reanchor {
                 byte_end: start + quote.len(),
             };
             // hazard 8: `start.toLong()`, exact as above.
-            return if start as i64 == expected {
+            return Ok(if start as i64 == expected {
                 AnchorMatch::Exact { range }
             } else {
                 AnchorMatch::Moved { range }
-            };
+            });
         }
-        AnchorMatch::Changed {
-            placement: Placement::of(&fields.heading_path, fields.line, page),
-        }
+        Ok(AnchorMatch::Changed {
+            placement: Placement::of(&fields.heading_path, fields.line, page)?,
+        })
     }
 
     fn to_ambiguous(occurrences: &Occurrences, prefix_size: usize, quote_size: usize) -> Ambiguous {
@@ -340,13 +339,57 @@ mod tests {
     }
 
     fn match_quote(anchor: &Quote, page: &ReanchorPage) -> AnchorMatch {
-        Reanchor::r#match(&Anchor::Quote(anchor.clone()), page)
+        Reanchor::r#match(&Anchor::Quote(anchor.clone()), page).unwrap()
     }
 
     fn changed_at_line(line: i64) -> AnchorMatch {
         AnchorMatch::Changed {
             placement: Placement::Line { line },
         }
+    }
+
+    #[test]
+    fn invalid_heading_levels_return_a_typed_reanchor_error() {
+        let path = HeadingPath {
+            entries: vec![Entry::new(1, "Setup").unwrap()],
+        };
+        let anchor = Anchor::Quote(Quote {
+            content_hash: zero_hash(),
+            commit: None,
+            capture: QuoteCapture::new(QuoteCaptureFields {
+                heading_path: path.clone(),
+                ..capture("old".to_owned(), String::new(), String::new(), 0, 3, 1)
+                    .fields()
+                    .clone()
+            })
+            .unwrap(),
+        });
+        for level in [0, 7] {
+            let page = ReanchorPage::of(
+                b"new".to_vec(),
+                vec![heading("setup", level, "Setup", None, None)],
+            );
+            assert_eq!(page.unique_heading_id(&path), Err(EntryError::Level));
+            assert_eq!(Reanchor::r#match(&anchor, &page), Err(EntryError::Level));
+        }
+    }
+
+    #[test]
+    fn an_empty_prefix_and_stale_suffix_still_scan_the_bare_quote() {
+        let anchor = quote_anchor_first("quote old suffix", "quote");
+        assert!(anchor.capture.fields().prefix.is_empty());
+        assert!(!anchor.capture.fields().suffix.is_empty());
+        exact_at(match_quote(&anchor, &page("quote new suffix")), 0, &anchor);
+        moved_at(
+            match_quote(&anchor, &page("a quote new suffix")),
+            2,
+            &anchor,
+        );
+        ambiguous_at(
+            match_quote(&anchor, &page("quote new suffix quote")),
+            &[0, 17],
+            5,
+        );
     }
 
     fn reattachment(replacement: &Quote) -> Reattachment {
@@ -495,7 +538,7 @@ mod tests {
             commit: None,
         };
         assert_eq!(
-            Reanchor::r#match(&anchor, &page("page")),
+            Reanchor::r#match(&anchor, &page("page")).unwrap(),
             AnchorMatch::PageLevel
         );
     }
@@ -509,7 +552,7 @@ mod tests {
         let reattachment = reattachment(&replacement);
         let effective = effective_anchor(&Anchor::Quote(original), Some(&reattachment));
         exact_at(
-            Reanchor::r#match(&effective, &page(after)),
+            Reanchor::r#match(&effective, &page(after)).unwrap(),
             capture_start(&replacement),
             &replacement,
         );
@@ -692,7 +735,7 @@ mod tests {
         let page = page("a".repeat(1_048_576));
 
         let result = run_with_deadline("reanchor-linear-check", 5_000, move || {
-            Reanchor::r#match(&anchor, &page)
+            Reanchor::r#match(&anchor, &page).unwrap()
         });
 
         assert_eq!(result, changed_at_line(1));
@@ -751,7 +794,7 @@ mod tests {
                     let started = Instant::now();
                     last_pass_results = discussions
                         .iter()
-                        .map(|it| Reanchor::r#match(it, &page))
+                        .map(|it| Reanchor::r#match(it, &page).unwrap())
                         .collect();
                     let elapsed = started.elapsed();
                     if pass > 0 {

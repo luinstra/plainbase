@@ -2,6 +2,7 @@
 
 /// The server-owned URL segments shared by domain URL emission and framework route registration.
 /// Framework registrations import these values directly, so registrations and emitted links have one source.
+#[derive(Debug)]
 pub struct ServerTopLevel;
 
 impl ServerTopLevel {

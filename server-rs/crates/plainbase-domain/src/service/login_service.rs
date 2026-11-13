@@ -31,6 +31,12 @@ pub struct LoginService {
     dummy_hash: String,
 }
 
+impl std::fmt::Debug for LoginService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginService").finish_non_exhaustive()
+    }
+}
+
 impl LoginService {
     pub fn new(
         users: Arc<dyn UserRepository + Send + Sync>,
@@ -97,7 +103,7 @@ impl LoginService {
 }
 
 /// The outcome of [`LoginService::login`]. The route maps [`Disabled`](Self::Disabled) to the SAME 401 as
-/// [`InvalidCredentials`](Self::InvalidCredentials). No derives: [`MintedSession`] holds the cookie plaintext.
+/// [`InvalidCredentials`](Self::InvalidCredentials). Debug output omits the minted session's secrets.
 pub enum LoginOutcome {
     /// Credentials verified; the session is freshly minted (the cookie and CSRF token ride out once).
     Success(MintedSession),
@@ -105,6 +111,16 @@ pub enum LoginOutcome {
     InvalidCredentials,
     /// A known but disabled user: mapped to the SAME 401 as `InvalidCredentials` at the route (not an oracle).
     Disabled,
+}
+
+impl std::fmt::Debug for LoginOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Success(_) => f.debug_struct("Success").finish_non_exhaustive(),
+            Self::InvalidCredentials => f.write_str("InvalidCredentials"),
+            Self::Disabled => f.write_str("Disabled"),
+        }
+    }
 }
 
 #[cfg(test)]

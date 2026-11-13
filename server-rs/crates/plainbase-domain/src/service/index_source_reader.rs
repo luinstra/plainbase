@@ -32,6 +32,12 @@ pub struct IndexSourceReader {
     root_loss: Arc<RootLossClassifier>,
 }
 
+impl std::fmt::Debug for IndexSourceReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IndexSourceReader").finish_non_exhaustive()
+    }
+}
+
 /// The scan body's failures, split the way the catch at IndexSourceReader.kt:51-63 tells them apart.
 enum ScanFailure {
     /// `RootUnavailable`: the store classified itself on the way out, or a page read answered `RootDown`.

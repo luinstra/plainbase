@@ -18,8 +18,14 @@ pub struct RootStoreEntry {
     pub manifests: Option<Arc<dyn ObjectManifestProvider>>,
 }
 
+impl std::fmt::Debug for RootStoreEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RootStoreEntry").finish_non_exhaustive()
+    }
+}
+
 /// The per-root content stores, built from the registry and looked up by the named root.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct RootStores {
     // hazard 3: lookups only; nothing iterates the map.
     by_root: IndexMap<RootName, RootStoreEntry>,

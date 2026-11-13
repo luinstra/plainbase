@@ -39,6 +39,13 @@ pub struct IndexSnapshotAssembler {
     citations: CitationFactory,
 }
 
+impl std::fmt::Debug for IndexSnapshotAssembler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IndexSnapshotAssembler")
+            .finish_non_exhaustive()
+    }
+}
+
 impl IndexSnapshotAssembler {
     pub fn new(renderer_factory: RendererFactory, citations: CitationFactory) -> Self {
         IndexSnapshotAssembler {

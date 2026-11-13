@@ -199,7 +199,7 @@ impl ProposalStatus {
 }
 
 /// One `proposals` row, fully typed. No derives on purpose, like Kotlin's plain class: it carries `proposed_content`
-/// bytes, and the row is read one-shot, so no value equality or printed form is warranted (the [`ApiTokenRow`] note).
+/// bytes, and the row is read one-shot, so no value equality or full `Debug` is warranted (the [`ApiTokenRow`] note).
 /// For an `edit` `page_id` is authoritative and `base_hash` present; for a `create` both are `None`. `target_path` is
 /// the on-disk content-file path (the `PageIndex` by-path space), resolved from `page_id` for an edit. The three
 /// `author_*` fields are the snapshotted proposer attribution; `approver_*`, `decision_comment` and `decided_at` are
@@ -237,6 +237,19 @@ pub struct ProposalRow {
     pub status_reason: Option<String>,
 }
 
+impl std::fmt::Debug for ProposalRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProposalRow")
+            .field("id", &self.id)
+            .field("operation", &self.operation)
+            .field("page_id", &self.page_id)
+            .field("root", &self.root)
+            .field("target_path", &self.target_path)
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A proposal SUMMARY (the `list_changes` element backing): every column EXCEPT the heavyweight `proposed_content`
 /// blob and the full `diff_artifact`, so the list path never overfetches. INCLUDES `target_path` (the DTO and the live
 /// `base_drifted` drift check need it). No derives, for symmetry with [`ProposalRow`]: it has no byte field, so derives
@@ -258,6 +271,19 @@ pub struct ProposalSummaryRow {
     pub decision_comment: Option<String>,
     pub created_at: OffsetDateTime,
     pub decided_at: Option<OffsetDateTime>,
+}
+
+impl std::fmt::Debug for ProposalSummaryRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProposalSummaryRow")
+            .field("id", &self.id)
+            .field("operation", &self.operation)
+            .field("page_id", &self.page_id)
+            .field("root", &self.root)
+            .field("target_path", &self.target_path)
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
 }
 
 #[cfg(test)]

@@ -27,6 +27,13 @@ pub struct ProposalAuthorLabeler {
     users: Arc<dyn UserRepository + Send + Sync>,
 }
 
+impl std::fmt::Debug for ProposalAuthorLabeler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProposalAuthorLabeler")
+            .finish_non_exhaustive()
+    }
+}
+
 impl ProposalAuthorLabeler {
     pub fn new(
         tokens: Arc<dyn ApiTokenRepository>,

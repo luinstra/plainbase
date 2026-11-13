@@ -52,6 +52,12 @@ pub struct PassStamps {
     binding: HashMap<RootName, BindingEpoch>,
 }
 
+impl std::fmt::Debug for PassStamps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PassStamps").finish_non_exhaustive()
+    }
+}
+
 impl PassStamps {
     /// The observation token `root` was stamped with: the one its epoch was established under, else the durable token
     /// read right after, both before any evidence.
@@ -97,6 +103,12 @@ impl PassStamps {
 /// `'a` is the pass's lifetime, which ends with the rebuild that ran it: a witness cannot be kept past its rebuild and
 /// handed to the binder ahead of a later pass's apply.
 pub struct BindingWitness<'a>(IndexMap<RootedPath, Witness>, PhantomData<&'a ()>);
+
+impl std::fmt::Debug for BindingWitness<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BindingWitness").finish_non_exhaustive()
+    }
+}
 
 impl BindingWitness<'_> {
     pub fn witnessed(&self) -> &IndexMap<RootedPath, Witness> {

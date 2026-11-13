@@ -30,6 +30,7 @@ impl RootedPageId {
 /// The owning root SHAPES the string (per-root identity, ADR-0012): every permalink is the rooted `/p/{root}/{id}`,
 /// so two roots holding the same id emit DIFFERENT permalinks. [`RootName`] is a validated slug and [`PageId`] is
 /// canonical lowercase UUID text, so neither segment needs escaping.
+#[derive(Debug)]
 pub struct Permalink;
 
 impl Permalink {

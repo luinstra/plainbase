@@ -195,6 +195,13 @@ pub struct DiscussionWriterPorts {
     pub clock: Arc<dyn kt::Clock>,
 }
 
+impl std::fmt::Debug for DiscussionWriterPorts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiscussionWriterPorts")
+            .finish_non_exhaustive()
+    }
+}
+
 /// Applies discussion commands to authoritative files, commits accepted changes, then republishes disk state.
 pub struct DiscussionWriter {
     ports: DiscussionWriterPorts,

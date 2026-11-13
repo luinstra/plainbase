@@ -13,6 +13,7 @@ use crate::root::{Root, RootName};
 /// identity (ADR-0012) that is ALL rank decides: it never awards an id to a root. It is NOT raw declaration order
 /// in the two documented edge cases (same-line declarations, per-file line numbers under includes), so never
 /// label it that.
+#[derive(Debug)]
 pub struct RootRegistry {
     roots: Vec<Root>,
     /// Index of the reserved primary root in `roots`. A construction-time GUARANTEE, not a runtime search: `of`

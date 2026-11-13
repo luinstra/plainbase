@@ -110,6 +110,14 @@ pub struct DiscussionReparser {
     full_reads: Arc<DiscussionFullReads>,
 }
 
+impl std::fmt::Debug for DiscussionReparser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiscussionReparser")
+            .field("scope_roots", &self.scope_roots)
+            .finish_non_exhaustive()
+    }
+}
+
 impl DiscussionReparser {
     pub fn new(
         scope_roots: IndexSet<RootName>,

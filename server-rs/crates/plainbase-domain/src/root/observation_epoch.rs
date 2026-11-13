@@ -79,6 +79,12 @@ pub struct ObservationEpoch {
     holder: ArcSwap<HashMap<RootName, Epoch>>,
 }
 
+impl std::fmt::Debug for ObservationEpoch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ObservationEpoch").finish_non_exhaustive()
+    }
+}
+
 /// The epoch's continuity token and the non-empty bindings its confirmation scan proved gone.
 // Kotlin's constructor is public. Here the fields are private and the only constructor is private to this module,
 // called only by `confirm_from_scan`, so no code can forge the observation id an EPOCH proof will be stamped with.

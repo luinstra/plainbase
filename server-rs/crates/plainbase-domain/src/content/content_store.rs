@@ -258,6 +258,12 @@ pub struct WatchCallbacks {
     pub on_break: Box<dyn Fn(BreakCause) -> WatchCallbackResult + Send + Sync>,
 }
 
+impl std::fmt::Debug for WatchCallbacks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WatchCallbacks").finish_non_exhaustive()
+    }
+}
+
 impl WatchCallbacks {
     /// Kotlin's defaults: `on_failure`, `on_coverage` and `on_break` do nothing.
     pub fn new(

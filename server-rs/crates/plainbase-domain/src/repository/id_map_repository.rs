@@ -214,6 +214,12 @@ pub struct Supersession {
     eligible: Box<dyn Fn(&RootedPath) -> bool + Send + Sync>,
 }
 
+impl std::fmt::Debug for Supersession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Supersession").finish_non_exhaustive()
+    }
+}
+
 impl Supersession {
     /// Kotlin's public constructor. Kotlin defaults `proven` to the empty set and `eligible` to always-true; Rust has no
     /// default arguments, so both are explicit, and `HashSet::new()` and `Box::new(|_| true)` are those defaults.

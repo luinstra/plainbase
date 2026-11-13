@@ -14,7 +14,7 @@ use crate::service::{AnchorPrecompute, PageReindexListener, PublicationListener}
 /// Every call only forwards to the attached pre-compute, which only queues work and arms its alarm: nothing here calls
 /// back into the `IndexBuilder` whose monitor is held while `published` and `reindexed` run. Kotlin's `null` before
 /// `attach` is the derived `Default`.
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct DiscussionPublicationSignal {
     // hazard 12: Kotlin's `AtomicReference<AnchorPrecompute?>` (DiscussionPublicationSignal.kt:7, :11), read once per
     // call. The lock is held only to clone or replace the `Arc`, never across a forwarded call, so the pre-compute's work

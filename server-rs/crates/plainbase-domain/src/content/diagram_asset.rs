@@ -4,6 +4,7 @@ use crate::content::{PercentCoding, TreePath};
 use crate::root::{RootName, ServerTopLevel};
 
 /// URL and classification rules for standalone lowercase Mermaid assets.
+#[derive(Debug)]
 pub struct DiagramAsset;
 
 impl DiagramAsset {

@@ -243,6 +243,7 @@ enum LineResult {
     Rejected(TintedFailure),
 }
 
+#[derive(Debug)]
 pub struct TintedSchemes;
 
 impl TintedSchemes {

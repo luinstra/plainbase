@@ -8,15 +8,16 @@
 //!
 //! Unforgeability: every grant has a private field, so a struct literal outside this file does not compile, and every
 //! constructor takes a [`GrantMint`], which only `service::policy_service` can build. Kotlin's grants are plain classes,
-//! never data classes, because `copy()` would reopen forgery; here no grant derives `Clone` (or anything else, as
-//! `Supersession` in `repository/id_map_repository.rs` derives nothing for the same reason: a plain class compared by
-//! identity). The `*_for_tests` factories are the one deliberate test seam, compiled only for this crate's tests and
-//! under the `test-mint` feature.
+//! never data classes, because `copy()` would reopen forgery; here no grant derives `Clone` (or anything but
+//! `Debug`, as `Supersession` in `repository/id_map_repository.rs` derives nothing for the same reason: a plain class
+//! compared by identity). The `*_for_tests` factories are the one deliberate test seam, compiled only for this crate's
+//! tests and under the `test-mint` feature.
 
 use crate::root::RootName;
 use crate::service::{DiscussionAction, GrantMint, ReliedOn};
 
 /// Witness that `PolicyService::check_edit` allowed an edit.
+#[derive(Debug)]
 pub struct EditGrant {
     _private: (),
 }
@@ -28,6 +29,7 @@ impl EditGrant {
 }
 
 /// Witness that `PolicyService::check_create` allowed a page create.
+#[derive(Debug)]
 pub struct CreateGrant {
     _private: (),
 }
@@ -39,6 +41,7 @@ impl CreateGrant {
 }
 
 /// Witness that `PolicyService::check_manage` allowed a rescan or reindex.
+#[derive(Debug)]
 pub struct ManageGrant {
     _private: (),
 }
@@ -50,6 +53,7 @@ impl ManageGrant {
 }
 
 /// Gates the proposal STATUS TRANSITION (approve/reject), NOT a content-tree write (that is the [`EditGrant`]).
+#[derive(Debug)]
 pub struct ApproveGrant {
     _private: (),
 }
@@ -62,6 +66,7 @@ impl ApproveGrant {
 
 /// Witness that the discussion gate allowed `action` under `root`, with the identity facts its ownership check
 /// relied on. The fields are private, with readers, so the facts cannot be rewritten after the gate set them.
+#[derive(Debug)]
 pub struct DiscussionGrant {
     root: Option<RootName>,
     action: DiscussionAction,

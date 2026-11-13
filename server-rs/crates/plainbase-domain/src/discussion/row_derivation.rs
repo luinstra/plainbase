@@ -15,6 +15,7 @@ pub struct DerivedDiscussionRow {
 }
 
 /// Derives the discussions.db row of one discussion from its raw entries.
+#[derive(Debug)]
 pub struct RowDerivation;
 
 impl RowDerivation {

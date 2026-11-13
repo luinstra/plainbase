@@ -66,6 +66,7 @@ pub trait ProposalFacade: Send + Sync {
 /// The pinned audit `resource` strings for the proposal gates. Kotlin pins them so audit rows and deny messages are
 /// deterministic. `propose` audits `"proposal"`; the per-id gates name the id, so a denied decision traces back to the
 /// proposal it targeted.
+#[derive(Debug)]
 pub struct ProposalCommandResource;
 
 impl ProposalCommandResource {

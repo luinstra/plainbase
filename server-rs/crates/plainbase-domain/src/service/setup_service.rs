@@ -22,6 +22,7 @@ const DEFAULT_TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// change, all timestamps on the injectable [`Clock`]. The bootstrap is ONE atomic transaction (kills the
 /// count-then-insert TOCTOU); every password change or reset REVOKES ALL of the user's sessions (the force-re-login).
 /// Pure domain: the BUILTIN-mode gate and the CLI and route surface live above.
+#[derive(Debug)]
 pub struct SetupService {
     ports: SetupServicePorts,
     token_ttl: Duration,
@@ -42,6 +43,12 @@ pub struct SetupServicePorts {
     pub id_provider: Arc<dyn IdProvider>,
     pub transactions: Arc<dyn TransactionRunner>,
     pub clock: Arc<dyn Clock>,
+}
+
+impl std::fmt::Debug for SetupServicePorts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetupServicePorts").finish_non_exhaustive()
+    }
 }
 
 impl SetupService {

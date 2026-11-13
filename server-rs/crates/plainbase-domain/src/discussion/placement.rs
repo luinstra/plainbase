@@ -1,8 +1,9 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/Placement.kt`.
 
-use super::{HeadingPath, ReanchorPage};
+use super::{EntryError, HeadingPath, ReanchorPage};
 
 /// Maps byte offsets to one-based source lines and counts CR, LF, and CRLF lines.
+#[derive(Debug)]
 pub struct SourceLines;
 
 impl SourceLines {
@@ -57,13 +58,13 @@ pub enum Placement {
 }
 
 impl Placement {
-    pub fn of(path: &HeadingPath, line: i64, page: &ReanchorPage) -> Placement {
-        if let Some(id) = page.unique_heading_id(path) {
-            return Placement::Heading { id: id.to_owned() };
+    pub fn of(path: &HeadingPath, line: i64, page: &ReanchorPage) -> Result<Placement, EntryError> {
+        if let Some(id) = page.unique_heading_id(path)? {
+            return Ok(Placement::Heading { id: id.to_owned() });
         }
-        Placement::Line {
+        Ok(Placement::Line {
             line: line.min(page.line_count()),
-        }
+        })
     }
 }
 
@@ -105,7 +106,7 @@ mod tests {
             headings,
         );
         assert_eq!(
-            Placement::of(&old_path(), 5, &page),
+            Placement::of(&old_path(), 5, &page).unwrap(),
             Placement::Line { line: 5 }
         );
     }
@@ -115,7 +116,7 @@ mod tests {
         let headings = vec![heading("a", 1, "A"), heading("notes", 2, "Notes")];
         let page = ReanchorPage::of(b"# A\n\n## Notes\n\nNew text.\n".to_vec(), headings);
         assert_eq!(
-            Placement::of(&old_path(), 5, &page),
+            Placement::of(&old_path(), 5, &page).unwrap(),
             Placement::Heading {
                 id: "notes".to_owned()
             }
@@ -155,7 +156,7 @@ mod tests {
         });
 
         assert_eq!(
-            Reanchor::r#match(&anchor, &ReanchorPage::of(raw, headings.clone())),
+            Reanchor::r#match(&anchor, &ReanchorPage::of(raw, headings.clone())).unwrap(),
             AnchorMatch::Exact {
                 range: MatchRange {
                     byte_start: start,
@@ -166,7 +167,7 @@ mod tests {
 
         let changed_page = ReanchorPage::of(b"# A\n\n## Notes\n\nnew text\n".to_vec(), headings);
         assert_eq!(
-            Reanchor::r#match(&anchor, &changed_page),
+            Reanchor::r#match(&anchor, &changed_page).unwrap(),
             AnchorMatch::Changed {
                 placement: Placement::Heading {
                     id: "notes".to_owned()
@@ -179,7 +180,7 @@ mod tests {
     fn a_line_past_eof_is_clamped() {
         let page = ReanchorPage::of(b"Short.\n".to_vec(), Vec::new());
         assert_eq!(
-            Placement::of(&HeadingPath::EMPTY, 9, &page),
+            Placement::of(&HeadingPath::EMPTY, 9, &page).unwrap(),
             Placement::Line { line: 1 }
         );
     }
@@ -202,7 +203,7 @@ mod tests {
         let headings = vec![heading("a", 1, "A")];
         let page = ReanchorPage::of(b"# A\n\nText.\n".to_vec(), headings);
         assert_eq!(
-            Placement::of(&HeadingPath::EMPTY, 4, &page),
+            Placement::of(&HeadingPath::EMPTY, 4, &page).unwrap(),
             Placement::Line { line: 3 }
         );
     }

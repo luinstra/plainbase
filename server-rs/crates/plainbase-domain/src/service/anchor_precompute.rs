@@ -662,7 +662,8 @@ impl AnchorPrecompute {
         let matched = Reanchor::r#match(
             &effective_anchor(&fields.anchor, fields.reattachment.as_ref()),
             bytes.page(),
-        );
+        )
+        .map_err(|failure| PrecomputeFailure::Other(Box::new(failure)))?;
         if !self.still_current(root, page) {
             return Ok(());
         }

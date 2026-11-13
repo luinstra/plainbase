@@ -41,6 +41,12 @@ pub struct AnchorMatches {
     page_read_count: AtomicI32,
 }
 
+impl std::fmt::Debug for AnchorMatches {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnchorMatches").finish_non_exhaustive()
+    }
+}
+
 impl AnchorMatches {
     pub fn new(
         rows: Arc<dyn DiscussionRows>,
@@ -153,7 +159,8 @@ impl AnchorMatches {
             let matched = Reanchor::r#match(
                 &effective_anchor(&fields.anchor, fields.reattachment.as_ref()),
                 page.page(),
-            );
+            )
+            .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
             self.computation_count.fetch_add(1, Ordering::SeqCst);
             // `Ok(None)` is a busy write lock: the cache write is skipped, as Kotlin's `tryWriting` returns null.
             // hazard 12: Kotlin's `tryLock` on the `ReentrantLock` (DiscussionDb.kt:24, :53) also succeeds for a thread

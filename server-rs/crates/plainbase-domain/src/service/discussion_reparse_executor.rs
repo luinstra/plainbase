@@ -39,6 +39,16 @@ pub struct DiscussionReparseExecutorPorts {
     pub nano_time: Box<dyn Fn() -> i64 + Send + Sync>,
 }
 
+impl std::fmt::Debug for DiscussionReparseExecutorPorts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiscussionReparseExecutorPorts")
+            .field("check_delay_millis", &self.check_delay_millis)
+            .field("recovery_base_millis", &self.recovery_base_millis)
+            .field("recovery_max_millis", &self.recovery_max_millis)
+            .finish_non_exhaustive()
+    }
+}
+
 impl DiscussionReparseExecutorPorts {
     /// Kotlin's defaults: a 3 s delayed check, recovery backoff from 1 s to 5 min, and hooks that do nothing.
     /// The Rust clock seam defaults to the existing real monotonic `nano_time` function.
@@ -77,6 +87,14 @@ pub struct DiscussionReparseExecutor {
     // hazard 12: Kotlin's `AtomicLong` (:25). Every increment happens under the lock.
     next_token: AtomicI64,
     state: Mutex<State>,
+}
+
+impl std::fmt::Debug for DiscussionReparseExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiscussionReparseExecutor")
+            .field("closed", &self.closed)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Everything Kotlin guards with `synchronized(lock)`.

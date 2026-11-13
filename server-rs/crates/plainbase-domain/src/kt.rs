@@ -556,6 +556,7 @@ pub trait Clock: Send + Sync {
 }
 
 /// Kotlin `Clock.System`: the wall clock, in UTC.
+#[derive(Debug)]
 pub struct SystemClock;
 
 impl Clock for SystemClock {

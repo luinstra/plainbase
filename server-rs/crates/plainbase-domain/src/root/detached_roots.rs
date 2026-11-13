@@ -13,6 +13,7 @@ use crate::root::RootName;
 /// almost certainly a wrong DATA_DIR or a wholesale-rewritten roots block, so it is a FATAL refusal (D15): fail
 /// closed, with remediation text that is config-first and never delete-the-database (the app DB also holds
 /// users, sessions, tokens, roles, proposals, and the audit log).
+#[derive(Debug)]
 pub struct DetachedRoots;
 
 /// The verdict of [`DetachedRoots::evaluate`]. Kotlin `DetachedRoots.Verdict`.

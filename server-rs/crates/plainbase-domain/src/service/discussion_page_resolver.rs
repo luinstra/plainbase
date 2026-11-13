@@ -29,6 +29,7 @@ pub enum Match {
 
 /// Answers "where is this discussion's page now?" over the published snapshot, the sync state, the availability holder
 /// and the absence classifier.
+#[derive(Debug)]
 pub struct DiscussionPageResolver {
     sync: Arc<DiscussionSyncState>,
     availability: Arc<RootAvailability>,

@@ -45,6 +45,12 @@ pub struct BindingLatch {
     topology: Arc<dyn RootTopologyRepository>,
 }
 
+impl std::fmt::Debug for BindingLatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BindingLatch").finish_non_exhaustive()
+    }
+}
+
 impl BindingLatch {
     pub fn new(topology: Arc<dyn RootTopologyRepository>) -> Self {
         BindingLatch { topology }

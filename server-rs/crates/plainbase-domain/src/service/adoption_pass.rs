@@ -146,6 +146,14 @@ pub struct AdoptionPassSource {
     pub store: Arc<dyn ContentStore>,
 }
 
+impl std::fmt::Debug for AdoptionPassSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdoptionPassSource")
+            .field("root", &self.root)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What [`AdoptionPass::new`] wires together besides its sources and rank. Kotlin's constructor parameters become
 /// fields, because that many positional parameters fail the `too_many_arguments` lint.
 pub struct AdoptionPassPorts {
@@ -160,6 +168,12 @@ pub struct AdoptionPassPorts {
     // hazard 3: Kotlin's `Set` is only probed, and handed to the visibility rule and the gate as a set.
     pub registered_roots: HashSet<RootName>,
     pub policies: IndexMap<RootName, Arc<ContentPathPolicy>>,
+}
+
+impl std::fmt::Debug for AdoptionPassPorts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdoptionPassPorts").finish_non_exhaustive()
+    }
 }
 
 /// Why [`AdoptionPass::new`] refused its sources. The messages are the Kotlin `require` messages.
@@ -327,6 +341,12 @@ pub struct PlannedWrite {
     pub bytes: Vec<u8>,
 }
 
+impl std::fmt::Debug for PlannedWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlannedWrite").finish_non_exhaustive()
+    }
+}
+
 /// The whole corpus, resolved but not yet applied: what every page's identity WILL be, and, for the pages that get
 /// patched, the exact bytes that will land. [`AdoptionPass::apply`] is a pure execution of this, and the dry run is a
 /// pure rendering of it, which is what makes the two impossible to disagree.
@@ -341,6 +361,14 @@ pub struct Plan {
     /// rule (C0). Re-deriving it here would let the two drift, and the drift would be silent: the resolve would refuse
     /// to take an id and the bind would take it anyway.
     pub supersession: Supersession,
+}
+
+impl std::fmt::Debug for Plan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Plan")
+            .field("mode", &self.mode)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Plan {

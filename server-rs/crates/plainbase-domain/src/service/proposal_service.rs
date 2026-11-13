@@ -944,7 +944,7 @@ fn to_summary_guard(row: &ProposalSummaryRow) -> ProposalGuard {
 
 /// The outcome of an apply (the wire contract maps these).
 // Kotlin's data-class variants compare their `view` by identity (ProposalView is a plain class), so no equality is
-// derived here; `ProposalView` derives nothing either.
+// derived here or on `ProposalView`.
 pub enum ApplyOutcome {
     Applied {
         view: ProposalView,
@@ -970,9 +970,39 @@ pub enum ApplyOutcome {
     NotFound,
 }
 
+impl std::fmt::Debug for ApplyOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Applied {
+                view,
+                reindex_deferred,
+                ..
+            } => f
+                .debug_struct("Applied")
+                .field("view", view)
+                .field("reindex_deferred", reindex_deferred)
+                .finish_non_exhaustive(),
+            Self::Conflicted {
+                view, current_path, ..
+            } => f
+                .debug_struct("Conflicted")
+                .field("view", view)
+                .field("current_path", current_path)
+                .finish_non_exhaustive(),
+            Self::Failed { view, .. } => f
+                .debug_struct("Failed")
+                .field("view", view)
+                .finish_non_exhaustive(),
+            Self::NotPending => f.write_str("NotPending"),
+            Self::NotFound => f.write_str("NotFound"),
+        }
+    }
+}
+
 /// The outcome of a rebase (edits only).
 // `Rebased` boxes its view, as does `RejectOutcome::Rejected`: it is the one variant with a payload, hundreds of bytes
 // larger than the rest (clippy `large_enum_variant`). Kotlin holds the view by reference anyway.
+#[derive(Debug)]
 pub enum RebaseOutcome {
     Rebased {
         view: Box<ProposalView>,
@@ -988,6 +1018,7 @@ pub enum RebaseOutcome {
 }
 
 /// The outcome of a reject (the wire contract maps these).
+#[derive(Debug)]
 pub enum RejectOutcome {
     Rejected { view: Box<ProposalView> },
 
@@ -997,12 +1028,14 @@ pub enum RejectOutcome {
 }
 
 /// A full proposal row plus its LIVE-derived (never stored) `base_drifted` flag: the `get_change` and reject body.
+#[derive(Debug)]
 pub struct ProposalView {
     pub row: ProposalRow,
     pub base_drifted: bool,
 }
 
 /// A proposal summary plus its LIVE-derived `base_drifted` flag: a `list_changes` element.
+#[derive(Debug)]
 pub struct ProposalSummaryView {
     pub row: ProposalSummaryRow,
     pub base_drifted: bool,
@@ -1609,7 +1642,6 @@ mod tests {
         }
     }
 
-    /// The `Err` of a result whose `Ok` side derives no `Debug`.
     fn failure<T>(result: Result<T, ServiceError>) -> ServiceError {
         match result {
             Ok(_) => panic!("expected an Err"),
@@ -2796,8 +2828,7 @@ mod tests {
         let payload = panic::catch_unwind(AssertUnwindSafe(|| {
             svc.apply(&approve_grant_for_tests(), id, &approver(), &writer)
         }))
-        .err()
-        .expect("the panic resumes");
+        .expect_err("the panic resumes");
         assert_eq!(
             panic_text(payload.as_ref()),
             "boom: the write path panicked post-claim"
@@ -2825,8 +2856,7 @@ mod tests {
         let payload = panic::catch_unwind(AssertUnwindSafe(|| {
             svc.apply(&approve_grant_for_tests(), id, &approver(), &writer)
         }))
-        .err()
-        .expect("the panic resumes");
+        .expect_err("the panic resumes");
         assert_eq!(
             panic_text(payload.as_ref()),
             "boom: a post-write step panicked"

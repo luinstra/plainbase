@@ -43,6 +43,7 @@ pub trait RootTopologyRepository: Send + Sync {
 /// The default for the constructions that hold no app DB (the `plainbase root` boot gate, the terse test builders).
 /// Not a stub: "no durable latch, no absence authority" is the correct answer for a graph that may not open the
 /// database, and this value simply cannot be talked out of it.
+#[derive(Debug)]
 pub struct NoTopology;
 
 impl RootTopologyRepository for NoTopology {

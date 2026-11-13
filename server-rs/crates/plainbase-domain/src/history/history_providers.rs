@@ -12,6 +12,12 @@ pub struct HistoryProviders {
     by_root: IndexMap<RootName, Arc<dyn HistoryProvider>>,
 }
 
+impl std::fmt::Debug for HistoryProviders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HistoryProviders").finish_non_exhaustive()
+    }
+}
+
 impl HistoryProviders {
     pub fn new(by_root: IndexMap<RootName, Arc<dyn HistoryProvider>>) -> Self {
         Self { by_root }

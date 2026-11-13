@@ -250,6 +250,7 @@ pub fn effective_anchor(anchor: &Anchor, reattachment: Option<&Reattachment>) ->
 }
 
 /// Size bounds shared by capture, selection resolution, and re-anchoring.
+#[derive(Debug)]
 pub struct AnchorLimits;
 
 impl AnchorLimits {

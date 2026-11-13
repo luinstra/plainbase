@@ -37,6 +37,12 @@ pub struct UrlAliasRegistry {
     aliases: ArcSwap<IndexMap<RootedPath, RootedPageId>>,
 }
 
+impl std::fmt::Debug for UrlAliasRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UrlAliasRegistry").finish_non_exhaustive()
+    }
+}
+
 impl UrlAliasRegistry {
     pub fn new(repository: Arc<dyn UrlAliasRepository>) -> Result<Self, StoreError> {
         // hazard 11: Kotlin's constructor throws when the load fails, and so does this `?`. ReindexCommand.kt:181

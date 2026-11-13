@@ -15,6 +15,7 @@
 /// onward is exactly the Markdown body.
 ///
 /// Pure domain code: no framework or Markdown-library type.
+#[derive(Debug)]
 pub struct FrontmatterBlock;
 
 /// The result of running the grammar: either a [`Present`] block (a valid opener and a closing delimiter

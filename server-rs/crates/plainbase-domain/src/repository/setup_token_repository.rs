@@ -66,8 +66,8 @@ impl SetupTokenPurpose {
 }
 
 /// One `setup_tokens` row. No derives on purpose, like Kotlin's plain class: the `token_hash` bytes would make generated
-/// equality wrong and a printed form leaky. `user_id` is `None` for a BOOTSTRAP token (no user yet) and set for a RESET
-/// (the target). `token_hash` is the SHA-256 of the one-time token; the plaintext is never stored.
+/// equality wrong and a derived `Debug` leaky. `user_id` is `None` for a BOOTSTRAP token (no user yet) and set for a
+/// RESET (the target). `token_hash` is the SHA-256 of the one-time token; the plaintext is never stored.
 pub struct SetupTokenRow {
     pub token_hash: Vec<u8>,
     pub purpose: SetupTokenPurpose,
@@ -75,6 +75,15 @@ pub struct SetupTokenRow {
     pub created_at: OffsetDateTime,
     pub expires_at: OffsetDateTime,
     pub used_at: Option<OffsetDateTime>,
+}
+
+impl std::fmt::Debug for SetupTokenRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetupTokenRow")
+            .field("purpose", &self.purpose)
+            .field("user_id", &self.user_id)
+            .finish_non_exhaustive()
+    }
 }
 
 #[cfg(test)]

@@ -26,6 +26,12 @@ pub struct ApiTokenService {
     clock: Arc<dyn Clock>,
 }
 
+impl std::fmt::Debug for ApiTokenService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiTokenService").finish_non_exhaustive()
+    }
+}
+
 impl ApiTokenService {
     pub fn new(
         minter: Arc<dyn TokenMinter>,
