@@ -685,6 +685,10 @@ dependencies = [
  "plainbase-lifecycle",
  "plainbase-protocol",
  "plainbase-security",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
