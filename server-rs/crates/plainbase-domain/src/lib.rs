@@ -19,3 +19,4 @@ pub mod root;
 pub mod search;
 pub mod service;
 pub mod theming;
+mod uuid_id;

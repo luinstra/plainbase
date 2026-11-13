@@ -1,10 +1,8 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/page/PageId.kt`.
 
-use std::fmt;
-
 use uuid::Uuid;
 
-use crate::kt;
+use crate::uuid_id::uuid_id;
 
 /// A page's stable identity: a [`Uuid`] carried as canonical lowercase hyphenated text and 16 raw bytes.
 ///
@@ -14,79 +12,12 @@ use crate::kt;
 /// Parsing accepts the standard 36-character hyphenated form and the 32-character hex form and returns
 /// `None` for anything else. Non-UUID text is therefore `None` here and surfaces as page_not_found (not
 /// a parse error) when absent from the index. [`PageId::value`] is always lowercase.
-// hazard 13: Kotlin's `@file:OptIn(ExperimentalUuidApi::class)` has no counterpart, and its hand-written
-// equals/hashCode over `uuid` become these derives.
-// hazard 14: Kotlin's hashCode is `uuid.hashCode()`, an Int. Its value is never observable (page ids key
-// lookup-only hash maps), so the derived Hash replaces it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PageId {
     uuid: Uuid,
 }
 
-impl PageId {
-    /// Parses `text` as a [`PageId`], or returns `None` when it is not a recognizable UUID string.
-    // hazard 9: Kotlin `Uuid.parseOrNull` acceptance is preserved by `kt::uuid_parse_or_null`.
-    pub fn of(text: &str) -> Option<Self> {
-        kt::uuid_parse_or_null(text).map(Self::of_uuid)
-    }
-
-    /// Like [`PageId::of`] but fails on unparseable input.
-    // hazard 11: Kotlin throws IllegalArgumentException. Its one request caller, PlainbaseMcpServer.kt:273,
-    // calls it only after CANONICAL_PAGE_ID (CanonicalIds.kt:4, the 36-character form) matched, so it cannot
-    // throw there; NativeSpike.kt:363 passes constant ids.
-    pub fn require(text: &str) -> Result<Self, PageIdError> {
-        Self::of(text).ok_or_else(|| PageIdError::InvalidUuid(text.to_owned()))
-    }
-
-    /// Wraps an already-constructed `uuid` (for example a UUIDv7 id provider's output). Kotlin's
-    /// `PageId.of(uuid)` overload.
-    pub fn of_uuid(uuid: Uuid) -> Self {
-        Self { uuid }
-    }
-
-    /// Decodes 16 raw `msb||lsb` big-endian `bytes` (the at-rest BLOB form) into a [`PageId`].
-    // hazard 9: Kotlin `Uuid.fromByteArray`, reproduced with its message in `kt::uuid_from_byte_array`.
-    // hazard 11: Kotlin throws IllegalArgumentException for a stored BLOB that is not 16 bytes, and no
-    // caller catches it locally: PageIdColumnAdapter.kt:14 (the SQLDelight decode) and
-    // Fts5SearchProvider.kt:135 and :201 let it out of the query. A search hit (:201) reaches
-    // KtorServer.kt:605's catch-all as a 500 `internal_error`, or PlainbaseMcpServer.kt:346-354 as MCP
-    // `internal`. `indexedState` (:135) under search sync is contained by IndexBuilder.kt:663-671, which logs
-    // it and keeps the published snapshot; under the admin reindex (IndexBuilder.kt:588-592 from
-    // GuardedMutatingFacade.kt:630, which frees its single-flight flag in a finally) it reaches
-    // KtorServer.kt:605. Not traced further: the CLI reindex (ReindexCommand.kt:212) and the callers of the
-    // repository reads that decode through the column adapter.
-    pub fn from_byte_array(bytes: &[u8]) -> Result<Self, PageIdError> {
-        kt::uuid_from_byte_array(bytes)
-            .map(Self::of_uuid)
-            .map_err(PageIdError::WrongByteCount)
-    }
-
-    /// The underlying UUID; the canonical lowercase text is [`PageId::value`], the 16 raw bytes are
-    /// [`PageId::to_byte_array`].
-    pub fn uuid(self) -> Uuid {
-        self.uuid
-    }
-
-    /// The canonical lowercase hyphenated text form.
-    pub fn value(self) -> String {
-        self.to_string()
-    }
-
-    /// The 16 raw bytes, `msb||lsb` big-endian: the at-rest BLOB form.
-    // hazard 9: `Uuid::as_bytes` is RFC byte order, which is Kotlin's `toByteArray` msb||lsb big-endian.
-    pub fn to_byte_array(self) -> [u8; 16] {
-        *self.uuid.as_bytes()
-    }
-}
-
-/// Kotlin `toString()`: the canonical lowercase hyphenated text, as [`PageId::value`].
-impl fmt::Display for PageId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // `Uuid`'s Display is the lowercase hyphenated form, Kotlin `Uuid.toString()` (checked against
-        // kotlin-stdlib 2.4.20).
-        fmt::Display::fmt(&self.uuid, f)
-    }
-}
+uuid_id!(PageId, PageIdError);
 
 /// Why text or bytes are not a [`PageId`]. Each message is the Kotlin exception message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -106,6 +37,13 @@ mod tests {
     use proptest::prelude::*;
 
     const CANONICAL: &str = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
+
+    #[test]
+    fn borrowed_uuid_is_the_stored_identity() {
+        let id = PageId::require(CANONICAL).unwrap();
+        assert!(std::ptr::eq(id.as_uuid(), &id.uuid));
+        assert_eq!(*id.as_uuid(), id.uuid());
+    }
 
     #[test]
     fn canonical_shape_v7_id_parses_and_round_trips_lowercase() {

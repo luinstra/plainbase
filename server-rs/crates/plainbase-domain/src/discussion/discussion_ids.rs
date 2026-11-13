@@ -1,10 +1,9 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/DiscussionIds.kt`.
 
-use std::fmt;
-
 use uuid::Uuid;
 
 use crate::kt;
+use crate::uuid_id::uuid_id;
 
 const CANONICAL_UUID_LENGTH: usize = 36;
 const UUID_VERSION_INDEX: usize = 14;
@@ -16,51 +15,11 @@ pub struct DiscussionId {
     uuid: Uuid,
 }
 
-impl DiscussionId {
-    /// Parses `text` when it is a canonical lowercase UUIDv7 with the RFC variant, or returns `None`.
-    pub fn of(text: &str) -> Option<Self> {
-        parse_canonical_v7(text).map(|uuid| Self { uuid })
-    }
-
-    /// Parses `text` like [`Self::of`].
-    // hazard 11: Kotlin throws; JdbcDiscussionRows.kt:93, :279 and :299 call `DiscussionId.require` on ids read
-    // inside `DiscussionDb.read`, whose `databaseCall` (DiscussionDb.kt:186-190) wraps only SQLException, so this
-    // IllegalArgumentException reaches each caller's `catch (failure: Exception)`. DiscussionReads.kt:102-104,
-    // :169-171, :224-226 and :512-514 mark the root unsynced with `sync.enter(root, message)` and fall back to
-    // reading the files. DiscussionReparser.kt:113-116 returns `ReparseRootResult.Failed(message)`.
-    // AnchorPrecompute.kt:158-159 logs a warning and schedules a retry. The port of JdbcDiscussionRows must not
-    // `.expect()` this `Err`: a malformed id in discussions.db is a contained failure, never a panic.
-    pub fn require(text: &str) -> Result<Self, DiscussionIdError> {
-        Self::of(text).ok_or_else(|| DiscussionIdError::NotValid(text.to_owned()))
-    }
-
-    /// Wraps a UUID after checking its version and variant.
-    // hazard 11: Kotlin `of(uuid)` throws here. The only main-code caller, UuidV7DiscussionIdProvider.kt:11,
-    // passes freshly generated v7 ids, so this `Err` is unreachable from main code. Callers must not `.expect()`
-    // it on untrusted input.
-    pub fn from_uuid(uuid: Uuid) -> Result<Self, DiscussionIdError> {
-        let text = uuid.to_string();
-        if !has_v7_version_and_variant(&text) {
-            return Err(DiscussionIdError::NotCanonicalV7(text));
-        }
-        Ok(Self { uuid })
-    }
-
-    pub fn uuid(&self) -> Uuid {
-        self.uuid
-    }
-
-    /// The canonical lowercase hyphenated UUID text.
-    pub fn value(&self) -> String {
-        self.uuid.to_string()
-    }
-}
-
-impl fmt::Display for DiscussionId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.uuid)
-    }
-}
+uuid_id!(
+    DiscussionId,
+    DiscussionIdError,
+    v7(parse_canonical_v7, has_v7_version_and_variant)
+);
 
 /// A comment identity encoded as canonical lowercase hyphenated UUIDv7 text, distinct from [`DiscussionId`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -68,45 +27,11 @@ pub struct CommentId {
     uuid: Uuid,
 }
 
-impl CommentId {
-    /// Parses `text` when it is a canonical lowercase UUIDv7 with the RFC variant, or returns `None`.
-    pub fn of(text: &str) -> Option<Self> {
-        parse_canonical_v7(text).map(|uuid| Self { uuid })
-    }
-
-    /// Parses `text` like [`Self::of`].
-    // hazard 11: Kotlin throws; no main-code caller of `CommentId.require` was found. The Kotlin `require` callers
-    // are `DiscussionId.require` only (see above). The port of any future caller must not `.expect()` this `Err`.
-    pub fn require(text: &str) -> Result<Self, CommentIdError> {
-        Self::of(text).ok_or_else(|| CommentIdError::NotValid(text.to_owned()))
-    }
-
-    /// Wraps a UUID after checking its version and variant.
-    // hazard 11: Kotlin `of(uuid)` throws here. The only main-code caller, UuidV7DiscussionIdProvider.kt:12,
-    // passes freshly generated v7 ids, so this `Err` is unreachable from main code.
-    pub fn from_uuid(uuid: Uuid) -> Result<Self, CommentIdError> {
-        let text = uuid.to_string();
-        if !has_v7_version_and_variant(&text) {
-            return Err(CommentIdError::NotCanonicalV7(text));
-        }
-        Ok(Self { uuid })
-    }
-
-    pub fn uuid(&self) -> Uuid {
-        self.uuid
-    }
-
-    /// The canonical lowercase hyphenated UUID text.
-    pub fn value(&self) -> String {
-        self.uuid.to_string()
-    }
-}
-
-impl fmt::Display for CommentId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.uuid)
-    }
-}
+uuid_id!(
+    CommentId,
+    CommentIdError,
+    v7(parse_canonical_v7, has_v7_version_and_variant)
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DiscussionIdError {
@@ -165,6 +90,16 @@ mod tests {
     use std::any::Any;
 
     const TEXT: &str = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
+
+    #[test]
+    fn borrowed_uuid_is_the_stored_identity() {
+        let id = DiscussionId::require(TEXT).unwrap();
+        assert!(std::ptr::eq(id.as_uuid(), &id.uuid));
+        assert_eq!(*id.as_uuid(), id.uuid());
+        let id = CommentId::require(TEXT).unwrap();
+        assert!(std::ptr::eq(id.as_uuid(), &id.uuid));
+        assert_eq!(*id.as_uuid(), id.uuid());
+    }
 
     #[test]
     fn a_canonical_v7_id_is_accepted_by_both_factories() {
