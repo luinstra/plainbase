@@ -1335,6 +1335,15 @@ mod tests {
     }
 
     #[test]
+    fn a_connect_deadline_is_definitive_and_later_deadlines_are_ambiguous() {
+        // A connect that never completes sent nothing, as the JVM's ConnectTimeoutException (a ConnectException) said.
+        assert!(deadline_failure(Phase::Connect).is_definitive_pre_send());
+        for phase in [Phase::Tls, Phase::Exchange, Phase::Body] {
+            assert!(!deadline_failure(phase).is_definitive_pre_send());
+        }
+    }
+
+    #[test]
     fn refused_connect_is_definitive_and_preserves_the_io_cause() {
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();

@@ -965,7 +965,11 @@ fn throttle_delay_millis(attempt: usize) -> Result<u64, ClientError> {
 mod tests {
     use super::*;
     use crate::object_io::test_server::{WireRequest, WireServer};
+    use std::net::{Ipv4Addr, TcpListener};
     use std::sync::Mutex;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Instant;
 
     #[derive(Debug)]
     struct FixedClock;
@@ -997,6 +1001,163 @@ mod tests {
 
     fn transport() -> Arc<ObjectIo> {
         Arc::new(ObjectIo::new().unwrap())
+    }
+
+    fn throttle_client(
+        config: S3ClientConfig,
+        io: &Arc<ObjectIo>,
+        sleeps: &Arc<Mutex<Vec<u64>>>,
+    ) -> S3ObjectClient {
+        let sleeps = sleeps.clone();
+        S3ObjectClient::with_clock_and_sleeper(
+            config,
+            io.clone(),
+            Arc::new(FixedClock),
+            Arc::new(move |delay| {
+                sleeps.lock().unwrap().push(delay);
+                Box::pin(async {})
+            }),
+        )
+        .unwrap()
+    }
+
+    fn bounded<F: Future>(io: &ObjectIo, future: F) -> F::Output {
+        let token = CancellationToken::new();
+        let (done, wait) = mpsc::channel();
+        thread::scope(|scope| {
+            let token = &token;
+            scope.spawn(move || {
+                if wait.recv_timeout(Duration::from_secs(30)).is_err() {
+                    token.cancel();
+                }
+            });
+            let result = io.run_cancellable(token, future);
+            let _ = done.send(());
+            result.expect("operation must finish before the watchdog cancels it")
+        })
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum StallPoint {
+        Upload,
+        Response,
+    }
+
+    // The ordinary wire server consumes the whole upload before invoking its handler. This peer
+    // can stop at the headers and observes EOF or reset after the client drops its connection.
+    #[derive(Debug)]
+    struct StalledPeer {
+        port: u16,
+        requests: Arc<Mutex<Vec<WireRequest>>>,
+        ready: mpsc::Receiver<()>,
+        release: mpsc::Sender<()>,
+        closed: mpsc::Receiver<usize>,
+        worker: Option<thread::JoinHandle<()>>,
+    }
+
+    impl StalledPeer {
+        fn start(point: StallPoint) -> Self {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            listener.set_nonblocking(true).unwrap();
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let recorded = requests.clone();
+            let (ready, waiting) = mpsc::channel();
+            let (release, released) = mpsc::channel();
+            let (closed, closing) = mpsc::channel();
+            let worker = thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "client must connect");
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(e) => panic!("test listener: {e}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(20)))
+                    .unwrap();
+                // Read exactly the headers so an upload stall cannot accidentally drain body bytes.
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).unwrap();
+                    bytes.push(byte[0]);
+                    assert!(bytes.len() <= 64 * 1024);
+                }
+                let text = std::str::from_utf8(&bytes).unwrap();
+                let mut lines = text.split("\r\n");
+                let mut start = lines.next().unwrap().split(' ');
+                let mut request = WireRequest {
+                    method: start.next().unwrap().into(),
+                    target: start.next().unwrap().into(),
+                    headers: lines
+                        .filter_map(|s| s.split_once(':'))
+                        .map(|(k, v)| (k.into(), v.trim_ascii().into()))
+                        .collect(),
+                    body: Vec::new(),
+                };
+                if matches!(point, StallPoint::Response) {
+                    let length = request
+                        .header("content-length")
+                        .unwrap_or("0")
+                        .parse()
+                        .unwrap();
+                    request.body.resize(length, 0);
+                    stream.read_exact(&mut request.body).unwrap();
+                }
+                recorded.lock().unwrap().push(request);
+                if ready.send(()).is_err() {
+                    return;
+                }
+                if matches!(point, StallPoint::Upload) {
+                    let _ = released.recv_timeout(Duration::from_secs(20));
+                }
+                let mut unread = 0;
+                let mut buffer = [0; 64 * 1024];
+                loop {
+                    match stream.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(n) => unread += n,
+                        Err(e) if e.kind() == io::ErrorKind::ConnectionReset => break,
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(e) => panic!("client must close its socket: {e}"),
+                    }
+                }
+                let _ = closed.send(unread);
+            });
+            Self {
+                port,
+                requests,
+                ready: waiting,
+                release,
+                closed: closing,
+                worker: Some(worker),
+            }
+        }
+
+        fn config(&self) -> S3ClientConfig {
+            S3ClientConfig::new(
+                format!("http://localhost:{}", self.port),
+                "auto".into(),
+                "scratch".into(),
+                "AKIDTEST".into(),
+                "SECRETTEST".into(),
+            )
+        }
+    }
+
+    impl Drop for StalledPeer {
+        fn drop(&mut self) {
+            let _ = self.release.send(());
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
     }
 
     fn response(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
@@ -1343,6 +1504,358 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn b1_a_throttled_get_503_503_200_succeeds_after_two_bounded_backoffs() {
+        let calls = AtomicUsize::new(0);
+        let peer = WireServer::start(move |_| {
+            if calls.fetch_add(1, Ordering::Relaxed) < 2 {
+                response(503, &[], b"<Error><Code>SlowDown</Code></Error>")
+            } else {
+                response(200, &[("ETag", "\"s1\"")], b"slowed")
+            }
+        });
+        let io = transport();
+        let sleeps = Arc::new(Mutex::new(Vec::new()));
+        let client = throttle_client(config(&peer), &io, &sleeps);
+        assert_eq!(
+            bounded(&io, client.get("throttled.md", None))
+                .unwrap()
+                .unwrap()
+                .bytes,
+            b"slowed"
+        );
+        let requests = peer.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        for request in requests.iter() {
+            verify_signature(request);
+            assert_eq!(request.target, "/scratch/throttled.md");
+        }
+        let sleeps = sleeps.lock().unwrap();
+        assert_eq!(sleeps.len(), 2);
+        assert!((200..=300).contains(&sleeps[0]));
+        assert!((400..=600).contains(&sleeps[1]));
+    }
+
+    #[test]
+    fn b2_a_persistently_throttled_get_exhausts_the_bound_and_throws_every_delay_and_the_total_bounded()
+     {
+        // The injected sleeper returns at once, so an unbounded-retry regression spins rather than
+        // waits: the request count and the 30-second watchdog in `bounded` both observe it.
+        let peer =
+            WireServer::start(|_| response(503, &[], b"<Error><Code>SlowDown</Code></Error>"));
+        let io = transport();
+        let sleeps = Arc::new(Mutex::new(Vec::new()));
+        let client = throttle_client(config(&peer), &io, &sleeps);
+        let error = bounded(&io, client.get("always-throttled.md", None)).unwrap_err();
+        assert!(
+            matches!(error, ClientError::Status { status: 503, .. }),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("503"));
+        assert_eq!(
+            peer.requests.lock().unwrap().len(),
+            1 + S3ObjectClient::THROTTLE_MAX_RETRIES
+        );
+        let sleeps = sleeps.lock().unwrap();
+        assert_eq!(sleeps.len(), S3ObjectClient::THROTTLE_MAX_RETRIES);
+        assert!((200..=300).contains(&sleeps[0]));
+        assert!((400..=600).contains(&sleeps[1]));
+        assert!((800..=1200).contains(&sleeps[2]));
+        assert!(sleeps.iter().sum::<u64>() <= 2100);
+    }
+
+    #[test]
+    fn b3_a_non_throttle_5xx_does_not_retry_a_misconfiguration_must_surface_at_once_not_at_triple_the_latency()
+     {
+        let peer = WireServer::start(|_| response(500, &[], b"boom"));
+        let io = transport();
+        let sleeps = Arc::new(Mutex::new(Vec::new()));
+        let client = throttle_client(config(&peer), &io, &sleeps);
+        assert!(matches!(
+            bounded(&io, client.get("broken.md", None)),
+            Err(ClientError::Status { status: 500, .. })
+        ));
+        assert_eq!(peer.requests.lock().unwrap().len(), 1);
+        assert!(sleeps.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn b4_a_429_retries_exactly_like_a_503() {
+        let calls = AtomicUsize::new(0);
+        let peer = WireServer::start(move |_| {
+            if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                response(429, &[], b"too many")
+            } else {
+                response(200, &[("ETag", "\"s2\"")], b"after 429")
+            }
+        });
+        let io = transport();
+        let sleeps = Arc::new(Mutex::new(Vec::new()));
+        let client = throttle_client(config(&peer), &io, &sleeps);
+        assert_eq!(
+            bounded(&io, client.get("rate-limited.md", None))
+                .unwrap()
+                .unwrap()
+                .bytes,
+            b"after 429"
+        );
+        assert_eq!(peer.requests.lock().unwrap().len(), 2);
+        let sleeps = sleeps.lock().unwrap();
+        assert_eq!(sleeps.len(), 1);
+        assert!((200..=300).contains(&sleeps[0]));
+    }
+
+    #[test]
+    fn a_get_timeout_is_ambiguous_closes_the_connection_and_never_retries() {
+        let peer = StalledPeer::start(StallPoint::Response);
+        let io = transport();
+        let mut config = peer.config();
+        config.request_timeout_millis = 5000;
+        let sleeps = Arc::new(Mutex::new(Vec::new()));
+        let client = throttle_client(config, &io, &sleeps);
+        let error = bounded(&io, client.get("stalled.md", None)).unwrap_err();
+        assert!(
+            matches!(error, ClientError::Timeout(crate::Phase::Exchange)),
+            "{error:?}"
+        );
+        assert!(!error.is_definitive_pre_send());
+        assert!(sleeps.lock().unwrap().is_empty());
+        peer.ready.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(
+            peer.closed.recv_timeout(Duration::from_secs(20)).unwrap(),
+            0
+        );
+        let requests = peer.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "GET");
+        verify_signature(&requests[0]);
+    }
+
+    #[test]
+    fn a_put_timeout_after_the_body_is_ambiguous_and_never_retries() {
+        let peer = StalledPeer::start(StallPoint::Response);
+        let io = transport();
+        let client = client(peer.config(), &io);
+        let error = bounded(
+            &io,
+            client.put(
+                "stalled.md",
+                b"content",
+                PutCondition::None,
+                None,
+                Some(5000),
+            ),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, ClientError::Timeout(crate::Phase::Exchange)),
+            "{error:?}"
+        );
+        assert!(!error.is_definitive_pre_send());
+        peer.ready.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(
+            peer.closed.recv_timeout(Duration::from_secs(20)).unwrap(),
+            0
+        );
+        let requests = peer.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "PUT");
+        assert_eq!(requests[0].body, b"content");
+        verify_signature(&requests[0]);
+    }
+
+    #[test]
+    fn a_refused_connection_stays_definitive_at_the_client_boundary() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let io = transport();
+        let config = S3ClientConfig::new(
+            format!("http://localhost:{port}"),
+            "auto".into(),
+            "scratch".into(),
+            "AKIDTEST".into(),
+            "SECRETTEST".into(),
+        );
+        let sleeps = Arc::new(Mutex::new(Vec::new()));
+        let client = throttle_client(config, &io, &sleeps);
+        let error = bounded(
+            &io,
+            client.put("refused.md", b"content", PutCondition::None, None, None),
+        )
+        .unwrap_err();
+        assert!(matches!(error, ClientError::Connect(_)), "{error:?}");
+        assert!(error.is_definitive_pre_send());
+        assert!(sleeps.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_untrusted_tls_peer_stays_ambiguous_at_the_client_boundary() {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+        let certificate = CertificateDer::from_pem_slice(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/object-io/localhost-cert.pem"
+            ))
+            .as_bytes(),
+        )
+        .unwrap();
+        let key = PrivateKeyDer::from_pem_slice(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/object-io/localhost-key.pem"
+            ))
+            .as_bytes(),
+        )
+        .unwrap();
+        let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate], key)
+        .unwrap();
+        let peer = WireServer::start_tls(Arc::new(tls), |_| {
+            panic!("an untrusted peer cannot receive HTTP")
+        });
+        let io = transport();
+        let mut config = config(&peer);
+        config.endpoint = format!("https://localhost:{}", peer.port);
+        let client = client(config, &io);
+        let error = bounded(
+            &io,
+            client.put("tls.md", b"content", PutCondition::None, None, None),
+        )
+        .unwrap_err();
+        assert!(matches!(error, ClientError::Tls(_)), "{error:?}");
+        assert!(!error.is_definitive_pre_send());
+        assert_eq!(peer.requests.lock().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_dropped_connection_after_an_exclusive_create_body_never_retries() {
+        let peer = WireServer::start(|_| Vec::new());
+        let io = transport();
+        let client = client(config(&peer), &io);
+        let error = bounded(
+            &io,
+            client.put("created.md", b"content", PutCondition::IfAbsent, None, None),
+        )
+        .unwrap_err();
+        assert!(matches!(error, ClientError::Transport(_)), "{error:?}");
+        assert!(!error.is_definitive_pre_send());
+        let requests = peer.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "PUT");
+        assert_eq!(requests[0].header("if-none-match"), Some("*"));
+        assert_eq!(requests[0].body, b"content");
+        verify_signature(&requests[0]);
+    }
+
+    #[test]
+    fn virtual_host_signatures_match_the_actual_encoded_wire_target_and_host() {
+        let peer = WireServer::start(|_| response(200, &[("ETag", "\"v1\"")], b"hello"));
+        let io = transport();
+        let mut config = config(&peer);
+        config.addressing = S3Addressing::VirtualHost;
+        let client = client(config, &io);
+        let signed = client
+            .signed_request(
+                Method::GET,
+                Some("dir/sp ace & ガ.md"),
+                SigningOptions::default(),
+            )
+            .unwrap();
+        let mut request = signed.request(Full::new(Bytes::new())).unwrap();
+        // Route only the TCP connection to localhost. Keep the signed virtual Host and encoded
+        // target intact so this tests real HTTP serialization without public bucket DNS.
+        *request.uri_mut() = peer.url(signed.encoded_path.as_str()).parse().unwrap();
+        let bytes = bounded(
+            &io,
+            client.send(request, None, |response| {
+                read_body(response, "GET", "dir/sp ace & ガ.md", 1024)
+            }),
+        )
+        .unwrap();
+        assert_eq!(bytes, b"hello");
+        let requests = peer.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "GET");
+        assert_eq!(requests[0].target, "/dir/sp%20ace%20%26%20%E3%82%AC.md");
+        assert_eq!(
+            requests[0].header("host"),
+            Some(format!("scratch.localhost:{}", peer.port).as_str())
+        );
+        verify_signature(&requests[0]);
+    }
+
+    fn assert_cancelled_put_closes_connection(point: StallPoint) {
+        let peer = StalledPeer::start(point);
+        let io = transport();
+        let client = client(peer.config(), &io);
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("bundle");
+        let length = if matches!(point, StallPoint::Upload) {
+            64 * 1024 * 1024
+        } else {
+            7
+        };
+        File::create(&source).unwrap().set_len(length).unwrap();
+        let token = CancellationToken::new();
+        thread::scope(|scope| {
+            let (done, finished) = mpsc::channel();
+            let token = &token;
+            let client = &client;
+            let io = &io;
+            let source = &source;
+            let worker = scope.spawn(move || {
+                let result = io.run_cancellable(
+                    token,
+                    client.put_from_file("bundle", source, None, Some(60_000)),
+                );
+                let _ = done.send(result);
+            });
+            peer.ready.recv_timeout(Duration::from_secs(20)).unwrap();
+            // Cancel only after the peer reaches the chosen stall, independent of scheduler speed.
+            // Nothing in the Rust server interrupts threads; disposal must drop the whole exchange.
+            token.cancel();
+            assert!(matches!(
+                finished.recv_timeout(Duration::from_secs(20)).unwrap(),
+                Err(crate::Cancelled)
+            ));
+            let _ = peer.release.send(());
+            let unread = peer.closed.recv_timeout(Duration::from_secs(20)).unwrap();
+            if matches!(point, StallPoint::Upload) {
+                assert!(
+                    (unread as u64) < length,
+                    "upload must end before the whole file is sent"
+                );
+            } else {
+                assert_eq!(unread, 0);
+            }
+            worker.join().unwrap();
+        });
+        let requests = peer.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "PUT");
+        assert_eq!(
+            requests[0].header("content-length"),
+            Some(length.to_string().as_str())
+        );
+        verify_signature(&requests[0]);
+    }
+
+    #[test]
+    fn a_cancelled_streamed_put_closes_a_connection_stalled_during_upload() {
+        assert_cancelled_put_closes_connection(StallPoint::Upload);
+    }
+
+    #[test]
+    fn a_cancelled_streamed_put_closes_a_connection_stalled_waiting_for_response() {
+        assert_cancelled_put_closes_connection(StallPoint::Response);
     }
 
     #[test]
