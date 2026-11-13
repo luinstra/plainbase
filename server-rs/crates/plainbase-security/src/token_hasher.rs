@@ -6,7 +6,7 @@ use subtle::ConstantTimeEq;
 
 /// The at-rest agent-token scheme: raw SHA-256, a 32-byte BLOB, rather than a `sha256:` citation string.
 /// A slow KDF buys nothing for a high-entropy CSPRNG secret. Verification never logs secret material.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct TokenHasher;
 
 impl TokenSecretHasher for TokenHasher {
@@ -15,6 +15,17 @@ impl TokenSecretHasher for TokenHasher {
     }
 
     fn verify(&self, secret: &[u8], stored_hash: Option<&[u8]>) -> bool {
+        self.verify(secret, stored_hash)
+    }
+}
+
+impl TokenHasher {
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// plainbase_security::TokenHasher.verify(b"secret", None);
+    /// ```
+    #[must_use]
+    pub fn verify(&self, secret: &[u8], stored_hash: Option<&[u8]>) -> bool {
         // The schema cannot constrain BLOB length. Normalize absent and malformed rows to the dummy so
         // unknown ids and wrong secrets both hash once and compare exactly 32 bytes without a length oracle.
         let comparison: &[u8; 32] = stored_hash
@@ -46,6 +57,14 @@ mod tests {
         let stored = TokenHasher.hash(b"the-secret");
         assert!(TokenHasher.verify(b"the-secret", Some(&stored)));
         assert!(!TokenHasher.verify(b"wrong", Some(&stored)));
+    }
+
+    #[test]
+    fn domain_trait_verify_accepts_the_correct_secret_and_rejects_a_wrong_one() {
+        let hasher: &dyn TokenSecretHasher = &TokenHasher;
+        let stored = hasher.hash(b"the-secret");
+        assert!(hasher.verify(b"the-secret", Some(&stored)));
+        assert!(!hasher.verify(b"wrong", Some(&stored)));
     }
 
     #[test]

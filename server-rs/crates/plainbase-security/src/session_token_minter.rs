@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use plainbase_domain::principal::{
-    HashCookie, MintedSession, SessionTokenMinter as SessionMinterPort, TokenSecretHasher,
-    encode_token_secret,
+    HashCookie, MintedSession, SessionTokenMinter as SessionMinterPort, encode_token_secret,
 };
+use zeroize::Zeroizing;
 
-use crate::api_token_minter::secure_random;
+use crate::random::secure_random;
 use crate::{RandomBytes, TokenHasher};
 
 /// Mints a session cookie and its independent CSRF token from OS cryptographic randomness by default.
@@ -16,34 +16,42 @@ use crate::{RandomBytes, TokenHasher};
 /// Plaintext cannot be recovered from a row. CSRF is a separate 256-bit value persisted RAW so it can round-trip
 /// through the client and be echoed for the constant-time synchronizer-token check.
 pub struct SessionTokenMinter {
-    hasher: Arc<dyn TokenSecretHasher>,
+    hasher: TokenHasher,
     random: Arc<RandomBytes>,
 }
 
 impl SessionTokenMinter {
-    pub fn new(hasher: Arc<dyn TokenSecretHasher>, random: Arc<RandomBytes>) -> Self {
+    pub fn new(hasher: TokenHasher, random: Arc<RandomBytes>) -> Self {
         Self { hasher, random }
+    }
+}
+
+impl std::fmt::Debug for SessionTokenMinter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionTokenMinter").finish_non_exhaustive()
     }
 }
 
 impl Default for SessionTokenMinter {
     fn default() -> Self {
-        Self::new(Arc::new(TokenHasher), Arc::new(secure_random))
+        Self::new(
+            TokenHasher,
+            Arc::new(|bytes| secure_random(bytes, "cryptographic random source failed")),
+        )
     }
 }
 
 impl SessionMinterPort for SessionTokenMinter {
     fn mint(&self) -> MintedSession {
-        let mut token = [0; 32];
-        let mut csrf = [0; 32];
-        (self.random)(&mut token);
-        (self.random)(&mut csrf);
-        // hazard 9: domain's encoder preserves Kotlin's URL-safe alphabet and absent padding.
-        let plaintext = encode_token_secret(&token);
+        let mut token = Zeroizing::new([0; 32]);
+        let mut csrf = Zeroizing::new([0; 32]);
+        (self.random)(&mut token[..]);
+        (self.random)(&mut csrf[..]);
+        let plaintext = encode_token_secret(&token[..]);
         MintedSession {
             token_hash: self.hasher.hash_cookie(&plaintext),
             plaintext,
-            csrf_token: csrf,
+            csrf_token: *csrf,
         }
     }
 }

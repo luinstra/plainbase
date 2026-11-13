@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use plainbase_domain::principal::{
-    HashCookie, MintedSetupToken, SetupTokenMinter as SetupMinterPort, TokenSecretHasher,
-    encode_token_secret,
+    HashCookie, MintedSetupToken, SetupTokenMinter as SetupMinterPort, encode_token_secret,
 };
+use zeroize::Zeroizing;
 
-use crate::api_token_minter::secure_random;
+use crate::random::secure_random;
 use crate::{RandomBytes, TokenHasher};
 
 /// Mints one-time setup/reset tokens from OS cryptographic randomness by default. The server's other random
@@ -15,28 +15,36 @@ use crate::{RandomBytes, TokenHasher};
 /// raw SHA-256 is the setup_tokens PK, using the same convention as session cookies so consume matches mint.
 /// Plaintext cannot be recovered from a persisted row.
 pub struct SetupTokenMinter {
-    hasher: Arc<dyn TokenSecretHasher>,
+    hasher: TokenHasher,
     random: Arc<RandomBytes>,
 }
 
 impl SetupTokenMinter {
-    pub fn new(hasher: Arc<dyn TokenSecretHasher>, random: Arc<RandomBytes>) -> Self {
+    pub fn new(hasher: TokenHasher, random: Arc<RandomBytes>) -> Self {
         Self { hasher, random }
+    }
+}
+
+impl std::fmt::Debug for SetupTokenMinter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetupTokenMinter").finish_non_exhaustive()
     }
 }
 
 impl Default for SetupTokenMinter {
     fn default() -> Self {
-        Self::new(Arc::new(TokenHasher), Arc::new(secure_random))
+        Self::new(
+            TokenHasher,
+            Arc::new(|bytes| secure_random(bytes, "cryptographic random source failed")),
+        )
     }
 }
 
 impl SetupMinterPort for SetupTokenMinter {
     fn mint(&self) -> MintedSetupToken {
-        let mut token = [0; 32];
-        (self.random)(&mut token);
-        // hazard 9: domain's encoder preserves Kotlin's URL-safe alphabet and absent padding.
-        let plaintext = encode_token_secret(&token);
+        let mut token = Zeroizing::new([0; 32]);
+        (self.random)(&mut token[..]);
+        let plaintext = encode_token_secret(&token[..]);
         MintedSetupToken {
             token_hash: self.hasher.hash_cookie(&plaintext),
             plaintext,

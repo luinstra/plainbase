@@ -9,6 +9,9 @@ use plainbase_domain::{kt, principal::PasswordHasher};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+use crate::RandomBytes;
+use crate::random::secure_random;
+
 const MIN_MEMORY_KB_PER_LANE: i32 = 8;
 const PHC_PART_COUNT: usize = 6;
 // Version 0x13 is the only version emitted or accepted, written as v=19 in PHC strings.
@@ -18,13 +21,11 @@ const PHC_VERSION: i32 = 19;
 const MAX_MEMORY_KB: i32 = 65_536;
 const MAX_ITERATIONS: i32 = 5;
 const MAX_PARALLELISM: i32 = 4;
-const MIN_SALT_BYTES: usize = 8;
-const MAX_SALT_BYTES: usize = 64;
-const MIN_HASH_BYTES: usize = 4;
-const MAX_HASH_BYTES: usize = 64;
+const MIN_SALT_BYTES: i32 = 8;
+const MAX_SALT_BYTES: i32 = 64;
+const MIN_HASH_BYTES: i32 = 4;
+const MAX_HASH_BYTES: i32 = 64;
 const MAX_PHC_CHARS: usize = 512;
-
-type Argon2Random = dyn Fn(&mut [u8]) + Send + Sync;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Argon2PasswordHasherError {
@@ -50,7 +51,14 @@ pub struct Argon2PasswordHasher {
     parallelism: i32,
     salt_length: usize,
     hash_length: usize,
-    random: Arc<Argon2Random>,
+    random: Arc<RandomBytes>,
+}
+
+impl std::fmt::Debug for Argon2PasswordHasher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Argon2PasswordHasher")
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for Argon2PasswordHasher {
@@ -61,12 +69,10 @@ impl Default for Argon2PasswordHasher {
 
 impl Argon2PasswordHasher {
     pub fn new() -> Self {
+        // These fixed defaults satisfy every constructor bound.
         Self::with_params(65_536, 3, 1, 16, 32).expect("valid default Argon2 parameters")
     }
 
-    // hazard 11: Kotlin's require throws; no production caller reaches it (SecurityModule.kt:17 and
-    // AdminCommand.kt:391 pass the defaults, NativeSpike.kt:430 passes 16384 and 2). If one did,
-    // AdminCommand.kt:86-97 would contain it as "admin: unexpected failure".
     pub fn with_params(
         memory_kb: i32,
         iterations: i32,
@@ -87,10 +93,10 @@ impl Argon2PasswordHasher {
         if memory_kb < MIN_MEMORY_KB_PER_LANE * parallelism {
             return Err(E::MemoryPerLane);
         }
-        if !(MIN_SALT_BYTES as i32..=MAX_SALT_BYTES as i32).contains(&salt_length) {
+        if !(MIN_SALT_BYTES..=MAX_SALT_BYTES).contains(&salt_length) {
             return Err(E::SaltLength);
         }
-        if !(MIN_HASH_BYTES as i32..=MAX_HASH_BYTES as i32).contains(&hash_length) {
+        if !(MIN_HASH_BYTES..=MAX_HASH_BYTES).contains(&hash_length) {
             return Err(E::HashLength);
         }
         Ok(Self {
@@ -99,9 +105,7 @@ impl Argon2PasswordHasher {
             parallelism,
             salt_length: salt_length as usize,
             hash_length: hash_length as usize,
-            random: Arc::new(|bytes| {
-                getrandom::fill(bytes).expect("secure randomness unavailable")
-            }),
+            random: Arc::new(|bytes| secure_random(bytes, "secure randomness unavailable")),
         })
     }
 
@@ -110,34 +114,18 @@ impl Argon2PasswordHasher {
         self.random = Arc::new(random);
         self
     }
-}
 
-impl PasswordHasher for Argon2PasswordHasher {
-    fn hash(&self, plain: &[u16]) -> String {
-        let mut salt = vec![0; self.salt_length];
-        (self.random)(&mut salt);
-        let hash = compute(
-            plain,
-            &salt,
-            self.memory_kb,
-            self.iterations,
-            self.parallelism,
-            self.hash_length,
-        );
-        format!(
-            "$argon2id$v={PHC_VERSION}$m={},t={},p={}${}${}",
-            self.memory_kb,
-            self.iterations,
-            self.parallelism,
-            STANDARD_NO_PAD.encode(&salt),
-            STANDARD_NO_PAD.encode(&hash)
-        )
-    }
-
-    fn verify(&self, plain: &[u16], encoded: &str) -> bool {
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// plainbase_security::Argon2PasswordHasher::new().verify(&[], "");
+    /// ```
+    #[must_use]
+    pub fn verify(&self, plain: &[u16], encoded: &str) -> bool {
         let Some(phc) = parse_phc(encoded) else {
             return false;
         };
+        // parse_phc admits only parameters and lengths Argon2 accepts; only allocator failure or a
+        // password over 4 GiB can fail here, and the boolean domain port has no error channel.
         let actual = compute(
             plain,
             &phc.salt,
@@ -145,9 +133,39 @@ impl PasswordHasher for Argon2PasswordHasher {
             phc.iterations,
             phc.parallelism,
             phc.hash.len(),
-        );
+        )
+        .expect("validated Argon2 inputs");
         // Like Bouncy Castle's constantTimeAreEqual, compare the full digest without a data-dependent exit.
-        bool::from(phc.hash.ct_eq(&actual))
+        bool::from(phc.hash.ct_eq(&actual[..]))
+    }
+}
+
+impl PasswordHasher for Argon2PasswordHasher {
+    fn hash(&self, plain: &[u16]) -> String {
+        let mut salt = vec![0; self.salt_length];
+        (self.random)(&mut salt);
+        // The infallible domain port cannot return allocation or Argon2 computation errors.
+        let hash = compute(
+            plain,
+            &salt,
+            self.memory_kb,
+            self.iterations,
+            self.parallelism,
+            self.hash_length,
+        )
+        .expect("validated Argon2 inputs");
+        format!(
+            "$argon2id$v={PHC_VERSION}$m={},t={},p={}${}${}",
+            self.memory_kb,
+            self.iterations,
+            self.parallelism,
+            STANDARD_NO_PAD.encode(&salt),
+            STANDARD_NO_PAD.encode(&hash[..])
+        )
+    }
+
+    fn verify(&self, plain: &[u16], encoded: &str) -> bool {
+        self.verify(plain, encoded)
     }
 }
 
@@ -160,6 +178,7 @@ struct Phc {
     hash: Vec<u8>,
 }
 
+#[must_use]
 fn parse_phc(encoded: &str) -> Option<Phc> {
     // hazard 1: Kotlin's PHC length limit counts UTF-16 units, not UTF-8 bytes.
     if kt::utf16_len(encoded) > MAX_PHC_CHARS {
@@ -185,8 +204,8 @@ fn parse_phc(encoded: &str) -> Option<Phc> {
     }
     let salt = decode_base64(parts[4])?;
     let hash = decode_base64(parts[5])?;
-    if !(MIN_SALT_BYTES..=MAX_SALT_BYTES).contains(&salt.len())
-        || !(MIN_HASH_BYTES..=MAX_HASH_BYTES).contains(&hash.len())
+    if !(MIN_SALT_BYTES..=MAX_SALT_BYTES).contains(&(salt.len() as i32))
+        || !(MIN_HASH_BYTES..=MAX_HASH_BYTES).contains(&(hash.len() as i32))
     {
         return None;
     }
@@ -199,6 +218,7 @@ fn parse_phc(encoded: &str) -> Option<Phc> {
     })
 }
 
+#[must_use]
 fn parse_params(segment: &str) -> Option<[i32; 3]> {
     let mut params = [None; 3];
     for param in segment.split(',') {
@@ -218,6 +238,7 @@ fn parse_params(segment: &str) -> Option<[i32; 3]> {
     Some([params[0]?, params[1]?, params[2]?])
 }
 
+#[must_use]
 fn decode_base64(value: &str) -> Option<Vec<u8>> {
     // hazard 9: Kotlin ABSENT_OPTIONAL emits unpadded standard base64, accepts complete padding,
     // and rejects partial padding and nonzero trailing bits. Indifferent padding would accept AQ=.
@@ -238,18 +259,16 @@ fn compute(
     iterations: i32,
     parallelism: i32,
     hash_length: usize,
-) -> Vec<u8> {
+) -> Result<Zeroizing<Vec<u8>>, argon2::Error> {
     let params = Params::new(
         memory_kb as u32,
         iterations as u32,
         parallelism as u32,
         Some(hash_length),
-    )
-    .expect("validated Argon2 parameters");
+    )?;
     // Encode without an immutable String, which cannot be cleared and would retain the password.
-    // hazard 1: the caller supplies UTF-16, including lone surrogates. JDK UTF-8 encoding replaces
+    // The caller supplies UTF-16, including lone surrogates. JDK UTF-8 encoding replaces
     // malformed units with '?' rather than U+FFFD; valid surrogate pairs encode as one scalar.
-    // hazard 11: Zeroizing clears the intermediate bytes on return and unwind, like Kotlin's finally.
     // Reserve the UTF-16 worst case so reallocations cannot leave uncleared password bytes behind.
     let mut bytes = Zeroizing::new(Vec::with_capacity(plain.len().saturating_mul(3)));
     for decoded in char::decode_utf16(plain.iter().copied()) {
@@ -261,11 +280,10 @@ fn compute(
                 .as_bytes(),
         );
     }
-    let mut out = vec![0; hash_length];
+    let mut out = Zeroizing::new(vec![0; hash_length]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(&bytes, salt, &mut out)
-        .expect("validated Argon2 inputs");
-    out
+        .hash_password_into(&bytes, salt, &mut out)?;
+    Ok(out)
 }
 
 // Kotlin's native tests prove its reflection-sensitive provider survives GraalVM; the same correctness
@@ -273,6 +291,18 @@ fn compute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compute_returns_errors_for_invalid_parameters_and_salt() {
+        assert_eq!(
+            compute(&[], &[0; 8], 0, 1, 1, 32).unwrap_err(),
+            argon2::Error::MemoryTooLittle
+        );
+        assert_eq!(
+            compute(&[], &[], 256, 1, 1, 32).unwrap_err(),
+            argon2::Error::SaltTooShort
+        );
+    }
 
     const PASSWORD: &str = "correct horse battery staple";
     // Generated by the actual Kotlin Argon2PasswordHasher with a SecureRandom that emits 0..saltLength.
@@ -313,6 +343,14 @@ mod tests {
         let hasher = hasher();
         let encoded = hasher.hash(&units(PASSWORD));
         assert!(!hasher.verify(&units("incorrect horse"), &encoded));
+    }
+
+    #[test]
+    fn domain_trait_verify_accepts_the_correct_password_and_rejects_a_wrong_one() {
+        let hasher = fast_hasher();
+        let hasher: &dyn PasswordHasher = &hasher;
+        assert!(hasher.verify(&units(PASSWORD), ASCII_PHC));
+        assert!(!hasher.verify(&units("incorrect horse"), ASCII_PHC));
     }
 
     #[test]

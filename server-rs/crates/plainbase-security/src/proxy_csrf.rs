@@ -8,11 +8,17 @@ use hmac::{Hmac, KeyInit, Mac};
 use plainbase_domain::kt;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
+
+use crate::RandomBytes;
+use crate::random::secure_random;
 
 const NONCE_BYTES: usize = 16;
 const MAC_BYTES: usize = 32; // HMAC-SHA256 output.
 
-type ProxyCsrfRandom = dyn Fn(&mut [u8]) + Send + Sync;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("Empty key")]
+pub struct ProxyCsrfError;
 
 /// Stateless proxy-mode double-submit CSRF: base64url(nonce16 || HMAC-SHA256(serverKey, nonce16)).
 /// Proxy identity is reasserted on each request, so there is no app session to bind a synchronizer token to.
@@ -22,18 +28,26 @@ type ProxyCsrfRandom = dyn Fn(&mut [u8]) + Send + Sync;
 /// The key is secure random persisted in app_meta by the server-key loader and must never be logged.
 /// Kotlin uses the native-safe JDK HMAC primitive; Rust uses the `hmac` and `sha2` crates.
 pub struct ProxyCsrf {
-    key: Vec<u8>,
-    random: Arc<ProxyCsrfRandom>,
+    key: Zeroizing<Vec<u8>>,
+    random: Arc<RandomBytes>,
+}
+
+impl std::fmt::Debug for ProxyCsrf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyCsrf").finish_non_exhaustive()
+    }
 }
 
 impl ProxyCsrf {
-    pub fn new(key: Vec<u8>) -> Self {
-        Self {
-            key,
-            random: Arc::new(|bytes| {
-                getrandom::fill(bytes).expect("secure randomness unavailable")
-            }),
+    pub fn new(key: Vec<u8>) -> Result<Self, ProxyCsrfError> {
+        let key = Zeroizing::new(key);
+        if key.is_empty() {
+            return Err(ProxyCsrfError);
         }
+        Ok(Self {
+            key,
+            random: Arc::new(|bytes| secure_random(bytes, "secure randomness unavailable")),
+        })
     }
 
     /// Supplies the constructor's SecureRandom equivalent; the default uses the OS CSPRNG.
@@ -51,6 +65,12 @@ impl ProxyCsrf {
     }
 
     /// A missing, blank, malformed or wrong-length token is a 403, never an unhandled decode error.
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// plainbase_security::ProxyCsrf::new(vec![1; 32]).unwrap().validate(None, None);
+    /// ```
+    #[must_use]
     pub fn validate(&self, presented_cookie: Option<&str>, presented_header: Option<&str>) -> bool {
         let Some(cookie) = decode(presented_cookie) else {
             return false;
@@ -70,8 +90,7 @@ impl ProxyCsrf {
     }
 
     fn hmac(&self, nonce: &[u8]) -> [u8; MAC_BYTES] {
-        // Kotlin's SecretKeySpec refuses an empty key when HMAC is used, rather than at construction.
-        assert!(!self.key.is_empty(), "Empty key");
+        // HMAC-SHA256 accepts every key length; construction also rejects empty server keys.
         let mut mac =
             Hmac::<Sha256>::new_from_slice(&self.key).expect("HMAC accepts any nonempty key");
         mac.update(nonce);
@@ -79,6 +98,7 @@ impl ProxyCsrf {
     }
 }
 
+#[must_use]
 fn decode(raw: Option<&str>) -> Option<Vec<u8>> {
     let raw = raw?;
     // hazard 5: Kotlin blank includes U+001C..U+001F and excludes U+0085; use its whitespace set.
@@ -99,7 +119,7 @@ mod tests {
     }
 
     fn csrf() -> ProxyCsrf {
-        ProxyCsrf::new(key_a())
+        ProxyCsrf::new(key_a()).unwrap()
     }
 
     #[test]
@@ -154,7 +174,11 @@ mod tests {
     fn a_token_issued_under_key_a_fails_under_key_b_unforgeable_without_the_server_key() {
         let token = csrf().issue();
         let key_b = (1..=32).collect();
-        assert!(!ProxyCsrf::new(key_b).validate(Some(&token), Some(&token)));
+        assert!(
+            !ProxyCsrf::new(key_b)
+                .unwrap()
+                .validate(Some(&token), Some(&token))
+        );
     }
 
     #[test]
@@ -205,17 +229,9 @@ mod tests {
     }
 
     #[test]
-    fn empty_key_fails_only_when_kotlin_would_initialize_hmac() {
-        let csrf = ProxyCsrf::new(vec![]);
-        assert!(!csrf.validate(None, None));
-        assert!(!csrf.validate(Some("AAAA"), Some("AAAA")));
-        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| csrf.issue())).is_err());
-        let token = URL_SAFE_NO_PAD.encode([0; NONCE_BYTES + MAC_BYTES]);
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                || csrf.validate(Some(&token), Some(&token))
-            ))
-            .is_err()
-        );
+    fn empty_key_is_rejected_at_construction() {
+        let error = ProxyCsrf::new(vec![]).unwrap_err();
+        assert_eq!(error, ProxyCsrfError);
+        assert_eq!(error.to_string(), "Empty key");
     }
 }

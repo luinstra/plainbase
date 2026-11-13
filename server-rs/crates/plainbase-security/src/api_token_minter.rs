@@ -5,54 +5,54 @@ use std::sync::Arc;
 use plainbase_domain::principal::{
     MintedToken, TOKEN_PREFIX, TokenMinter, TokenSecretHasher, encode_token_id, encode_token_secret,
 };
+use zeroize::Zeroizing;
 
-use crate::TokenHasher;
-
-/// Injectable equivalent of `SecureRandom.nextBytes`; production callers must supply cryptographic randomness.
-pub type RandomBytes = dyn Fn(&mut [u8]) + Send + Sync;
+use crate::random::secure_random;
+use crate::{RandomBytes, TokenHasher};
 
 /// Mints fresh agent tokens from OS cryptographic randomness by default. Backoff jitter is deliberately
 /// non-cryptographic because it schedules retries rather than protecting secrets.
 /// The public id has 64 bits of entropy, encoded as hex so `_` is an unambiguous boundary. The secret has 256
 /// bits, encoded base64url for a single-line token. Plaintext is returned once and cannot be recovered from its hash.
 pub struct ApiTokenMinter {
-    hasher: Arc<dyn TokenSecretHasher>,
+    hasher: TokenHasher,
     random: Arc<RandomBytes>,
 }
 
 impl ApiTokenMinter {
-    pub fn new(hasher: Arc<dyn TokenSecretHasher>, random: Arc<RandomBytes>) -> Self {
+    pub fn new(hasher: TokenHasher, random: Arc<RandomBytes>) -> Self {
         Self { hasher, random }
+    }
+}
+
+impl std::fmt::Debug for ApiTokenMinter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiTokenMinter").finish_non_exhaustive()
     }
 }
 
 impl Default for ApiTokenMinter {
     fn default() -> Self {
-        Self::new(Arc::new(TokenHasher), Arc::new(secure_random))
+        Self::new(
+            TokenHasher,
+            Arc::new(|bytes| secure_random(bytes, "cryptographic random source failed")),
+        )
     }
 }
 
 impl TokenMinter for ApiTokenMinter {
     fn mint(&self) -> MintedToken {
-        let mut id_bytes = [0; 8];
-        let mut secret = [0; 32];
-        (self.random)(&mut id_bytes);
-        (self.random)(&mut secret);
-        // hazard 9: reuse domain's Kotlin-compatible lowercase hex and unpadded base64url encoders.
-        let id = encode_token_id(&id_bytes);
+        let mut id_bytes = Zeroizing::new([0; 8]);
+        let mut secret = Zeroizing::new([0; 32]);
+        (self.random)(&mut id_bytes[..]);
+        (self.random)(&mut secret[..]);
+        let id = encode_token_id(&id_bytes[..]);
         MintedToken {
-            plaintext: format!("{TOKEN_PREFIX}{id}_{}", encode_token_secret(&secret)),
+            plaintext: format!("{TOKEN_PREFIX}{id}_{}", encode_token_secret(&secret[..])),
             id,
-            secret_hash: self.hasher.hash(&secret),
+            secret_hash: self.hasher.hash(&secret[..]),
         }
     }
-}
-
-pub(crate) fn secure_random(bytes: &mut [u8]) {
-    // hazard 11: Kotlin SecureRandom can throw; KtorServer.kt:605 contains it as a 500, and
-    // AdminCommand.kt:86-97 as "admin: unexpected failure", exit 1. The domain mint is infallible, so this
-    // panics; the CLI keeps exit 1 only if its AdminCommand containment catches the unwind.
-    getrandom::fill(bytes).expect("cryptographic random source failed");
 }
 
 #[cfg(test)]
@@ -118,7 +118,7 @@ mod tests {
         for line in vectors.lines() {
             let fields: Vec<_> = line.split('\t').collect();
             let start: u8 = fields[1].parse().unwrap();
-            let hasher: Arc<dyn TokenSecretHasher> = Arc::new(TokenHasher);
+            let hasher = TokenHasher;
             let random = fixed_random(start);
             let (id, plaintext, hash, csrf) = match fields[0] {
                 "api" => {
