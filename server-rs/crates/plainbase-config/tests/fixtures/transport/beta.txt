@@ -1,0 +1,8 @@
+roots {
+  "beta" {
+    backend = local
+    path = "/tmp/b"
+    editable = true
+    history = off
+  }
+}

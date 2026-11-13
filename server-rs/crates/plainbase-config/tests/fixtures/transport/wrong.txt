@@ -1,0 +1,6 @@
+roots {
+  "wrong" {
+    backend = local
+    path = "/tmp/w"
+  }
+}

@@ -1,0 +1,8 @@
+roots {
+  "alpha" {
+    backend = local
+    path = "/tmp/a"
+    editable = true
+    history = off
+  }
+}
