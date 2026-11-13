@@ -1,73 +1,73 @@
 # Ledger: protocol/protocol
 
-One row per Kotlin test under `server/src/test/kotlin/` or `server/src/nativeTest/kotlin/` that was assessed for pr-errors.
+One row per Kotlin test under `server/src/test/kotlin/` or `server/src/nativeTest/kotlin/` that was assessed for this crate.
 Columns: Kotlin file, Kotlin test name, Rust test (or `deferred` or `not applicable`), reason.
 Test names are verbatim, with em dash punctuation represented by a colon.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
-| frameworks/ktor/WireTypeGoldenTest.kt | treeResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | pageResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | pageHtmlResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
+| frameworks/ktor/WireTypeGoldenTest.kt | treeResponse matches the shared wire golden | deferred | Needs TreeResponse, RootTreeDto and TreeNodeDto (`rest/rest_dtos.rs`, the ktor/dto RestDtos port), not yet ported. |
+| frameworks/ktor/WireTypeGoldenTest.kt | pageResponse matches the shared wire golden | `rest_dtos::tests::page_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
+| frameworks/ktor/WireTypeGoldenTest.kt | pageHtmlResponse matches the shared wire golden | deferred | Needs PageHtmlResponse (`rest/rest_dtos.rs`, the ktor/dto RestDtos port), not yet ported. |
 | frameworks/ktor/WireTypeGoldenTest.kt | errorEnvelope matches the shared wire golden | `error_dtos::tests::error_envelope_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
-| frameworks/ktor/WireTypeGoldenTest.kt | searchResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | writtenResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | writtenButUnindexedResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | degradedToProposalResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | writeConflictEnvelope matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | writeConflictEnvelopeDeleted matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | unsupportedEditEnvelope matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | bodyTooLargeEnvelope matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | pageExistsEnvelope matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | createdResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | createdButUnindexedResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | previewResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | historyResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | diffResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | sessionResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | tokenListResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | createdTokenResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | auditListResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | roleListResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | userListResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | listChangesResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | changeDetail matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | applyResultResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | conflictedResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | rebasedResponse matches the shared wire golden | deferred | Needs unported protocol DTOs assigned to pr-dtos, pr-search-dtos or later write/auth/tree DTO jobs. |
-| frameworks/ktor/WireTypeGoldenTest.kt | createPageRequest carries the client's declared root (multi-root C4) and defaults its other optionals | deferred | Needs unported CreatePageRequest (write DTO job). |
-| frameworks/ktor/WireTypeGoldenTest.kt | an omitted root does NOT decode - a create must SAY where the bytes land, and never be read as 'main' | deferred | Needs unported CreatePageRequest; required-root decoding belongs to the write DTO job. |
-| frameworks/ktor/WireTypeGoldenTest.kt | rejectChangeRequest decodes with the omitted comment null | deferred | Needs unported RejectChangeRequest (proposal REST DTO job). |
-| frameworks/ktor/WireTypeGoldenTest.kt | the fixture's key set equals the covered-entry set : 31 entries, none silently skipped | deferred | Full 31-entry coverage needs the other 28 response shapes and two request DTOs; this job ports the errorEnvelope assertion. |
+| frameworks/ktor/WireTypeGoldenTest.kt | searchResponse matches the shared wire golden | deferred | Needs SearchResponse, SearchHitDto and HighlightDto (`search_dtos.rs`), not yet ported. |
+| frameworks/ktor/WireTypeGoldenTest.kt | writtenResponse matches the shared wire golden | deferred | Needs WrittenResponse (`rest/write_dtos.rs`), not yet ported. |
+| frameworks/ktor/WireTypeGoldenTest.kt | writtenButUnindexedResponse matches the shared wire golden | deferred | Needs WrittenButUnindexedResponse and WriteWarning (`rest/write_dtos.rs`), not yet ported. |
+| frameworks/ktor/WireTypeGoldenTest.kt | degradedToProposalResponse matches the shared wire golden | deferred | Needs DegradedToProposalResponse (`rest/write_dtos.rs`), not yet ported. |
+| frameworks/ktor/WireTypeGoldenTest.kt | writeConflictEnvelope matches the shared wire golden | deferred | Needs WriteConflictEnvelope and WriteConflictBody (`rest/write_dtos.rs`), not yet ported. |
+| frameworks/ktor/WireTypeGoldenTest.kt | writeConflictEnvelopeDeleted matches the shared wire golden | deferred | Needs WriteConflictEnvelope and WriteConflictBody (`rest/write_dtos.rs`), not yet ported. |
+| frameworks/ktor/WireTypeGoldenTest.kt | unsupportedEditEnvelope matches the shared wire golden | deferred | Needs UnsupportedEditEnvelope and UnsupportedEditBody (`rest/write_dtos.rs`), not yet ported. |
+| frameworks/ktor/WireTypeGoldenTest.kt | bodyTooLargeEnvelope matches the shared wire golden | deferred | Needs BodyTooLargeEnvelope and BodyTooLargeBody (`rest/write_dtos.rs`), not yet ported. |
+| frameworks/ktor/WireTypeGoldenTest.kt | pageExistsEnvelope matches the shared wire golden | deferred | Needs PageExistsEnvelope and PageExistsBody (`rest/write_dtos.rs`), not yet ported. |
+| frameworks/ktor/WireTypeGoldenTest.kt | createdResponse matches the shared wire golden | deferred | Needs CreatedResponse (`rest/write_dtos.rs`), not yet ported. |
+| frameworks/ktor/WireTypeGoldenTest.kt | createdButUnindexedResponse matches the shared wire golden | deferred | Needs CreatedButUnindexedResponse and WriteWarning (`rest/write_dtos.rs`), not yet ported. |
+| frameworks/ktor/WireTypeGoldenTest.kt | previewResponse matches the shared wire golden | deferred | Needs PreviewResponse (`rest/preview_dtos.rs`), not yet ported. |
+| frameworks/ktor/WireTypeGoldenTest.kt | historyResponse matches the shared wire golden | `rest::history_dtos::tests::history_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
+| frameworks/ktor/WireTypeGoldenTest.kt | diffResponse matches the shared wire golden | `rest::history_dtos::tests::diff_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
+| frameworks/ktor/WireTypeGoldenTest.kt | sessionResponse matches the shared wire golden | `rest::auth_dtos::tests::session_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
+| frameworks/ktor/WireTypeGoldenTest.kt | tokenListResponse matches the shared wire golden | `rest::auth_dtos::tests::token_list_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
+| frameworks/ktor/WireTypeGoldenTest.kt | createdTokenResponse matches the shared wire golden | `rest::auth_dtos::tests::created_token_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
+| frameworks/ktor/WireTypeGoldenTest.kt | auditListResponse matches the shared wire golden | `rest::auth_dtos::tests::audit_list_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
+| frameworks/ktor/WireTypeGoldenTest.kt | roleListResponse matches the shared wire golden | `rest::auth_dtos::tests::role_list_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
+| frameworks/ktor/WireTypeGoldenTest.kt | userListResponse matches the shared wire golden | `rest::auth_dtos::tests::user_list_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
+| frameworks/ktor/WireTypeGoldenTest.kt | listChangesResponse matches the shared wire golden | `proposal_dtos::tests::list_changes_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
+| frameworks/ktor/WireTypeGoldenTest.kt | changeDetail matches the shared wire golden | `proposal_dtos::tests::change_detail_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
+| frameworks/ktor/WireTypeGoldenTest.kt | applyResultResponse matches the shared wire golden | `rest::proposal_dtos::tests::apply_result_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
+| frameworks/ktor/WireTypeGoldenTest.kt | conflictedResponse matches the shared wire golden | `rest::proposal_dtos::tests::conflicted_response_matches_the_shared_wire_golden` | Ported; Kotlin's omitted `code` is filled by `ConflictedResponse::new`, whose default the JVM corpus pins. |
+| frameworks/ktor/WireTypeGoldenTest.kt | rebasedResponse matches the shared wire golden | `rest::proposal_dtos::tests::rebased_response_matches_the_shared_wire_golden` | Ported; Kotlin's omitted `status` is filled by `RebasedResponse::new`, whose default the JVM corpus pins. |
+| frameworks/ktor/WireTypeGoldenTest.kt | createPageRequest carries the client's declared root (multi-root C4) and defaults its other optionals | deferred | Needs unported CreatePageRequest (write DTO job); the shared decoder's `DefaultEmpty` kind it uses is pinned against the JVM with CreatePageRequest's table in the request corpora. |
+| frameworks/ktor/WireTypeGoldenTest.kt | an omitted root does NOT decode - a create must SAY where the bytes land, and never be read as 'main' | deferred | Needs unported CreatePageRequest; the request corpora already show an omitted `root` refused under its table. |
+| frameworks/ktor/WireTypeGoldenTest.kt | rejectChangeRequest decodes with the omitted comment null | `rest::proposal_dtos::tests::reject_change_request_decodes_with_the_omitted_comment_null` | Ported through the shared REST decoder with the committed fixture entry. |
+| frameworks/ktor/WireTypeGoldenTest.kt | the fixture's key set equals the covered-entry set : 31 entries, none silently skipped | deferred | 16 of the 31 entries are ported (errorEnvelope and the 15 above); the rest need the tree, write, preview, html and search DTOs. |
 | frameworks/ktor/WireTypeGoldenTest.kt | discussion tree setting is optional default-omitted and false round-trips | deferred | Needs unported RootTreeDto and TreeNodeDto; per-field EncodeDefault override belongs to the tree DTO job. |
-| frameworks/ktor/ProposalGoldenTest.kt | propose-edit-pending.json : a 201 ProposeChangeResponse (edit) | deferred | Needs unported proposal request/response DTOs or ProposalStatusWire/ProposalOperationWire, assigned to pr-dtos or the later proposal REST DTO job. |
-| frameworks/ktor/ProposalGoldenTest.kt | propose-create-pending.json : a 201 ProposeChangeResponse (create) | deferred | Needs unported proposal request/response DTOs or ProposalStatusWire/ProposalOperationWire, assigned to pr-dtos or the later proposal REST DTO job. |
-| frameworks/ktor/ProposalGoldenTest.kt | change-detail.json : a get_change ChangeDetail (all fields, decision fields null while pending) | deferred | Needs unported proposal request/response DTOs or ProposalStatusWire/ProposalOperationWire, assigned to pr-dtos or the later proposal REST DTO job. |
-| frameworks/ktor/ProposalGoldenTest.kt | list-changes.json : a list_changes wrapper object {proposals:[…]} | deferred | Needs unported proposal request/response DTOs or ProposalStatusWire/ProposalOperationWire, assigned to pr-dtos or the later proposal REST DTO job. |
-| frameworks/ktor/ProposalGoldenTest.kt | reject-rejected.json : a 200 reject ChangeDetail (status REJECTED, decision fields populated) | deferred | Needs unported proposal request/response DTOs or ProposalStatusWire/ProposalOperationWire, assigned to pr-dtos or the later proposal REST DTO job. |
+| frameworks/ktor/ProposalGoldenTest.kt | propose-edit-pending.json : a 201 ProposeChangeResponse (edit) | `proposal_dtos::tests::propose_edit_pending_json_a_201_propose_change_response_edit` | Ported with the same values; the diff is recomputed with the domain `unified_diff` and substituted into the committed golden. |
+| frameworks/ktor/ProposalGoldenTest.kt | propose-create-pending.json : a 201 ProposeChangeResponse (create) | `proposal_dtos::tests::propose_create_pending_json_a_201_propose_change_response_create` | Ported with the same values and substitution. |
+| frameworks/ktor/ProposalGoldenTest.kt | change-detail.json : a get_change ChangeDetail (all fields, decision fields null while pending) | `proposal_dtos::tests::change_detail_json_a_get_change_change_detail_all_fields_decision_fields_null_while_pending` | Ported with the same values; `base_hash` comes from the domain `CitationFactory`. |
+| frameworks/ktor/ProposalGoldenTest.kt | list-changes.json : a list_changes wrapper object {proposals:[…]} | `proposal_dtos::tests::list_changes_json_a_list_changes_wrapper_object_proposals` | Ported with the same values. |
+| frameworks/ktor/ProposalGoldenTest.kt | reject-rejected.json : a 200 reject ChangeDetail (status REJECTED, decision fields populated) | `proposal_dtos::tests::reject_rejected_json_a_200_reject_change_detail_status_rejected_decision_fields_populated` | Ported with the same values and substitutions. |
 | frameworks/ktor/ProposalGoldenTest.kt | error-invalid-propose-request.json : the 400 invalid_propose_request envelope | `error_dtos::tests::error_invalid_propose_request_json_the_400_invalid_propose_request_envelope` | Ported with identical code/message and the committed REST golden; encoded bytes are also pinned separately against the JVM serializer. |
 | frameworks/ktor/ProposalGoldenTest.kt | error-stale-base.json : the 400 stale_base envelope | `error_dtos::tests::error_stale_base_json_the_400_stale_base_envelope` | Ported with identical code/message and the committed REST golden; encoded bytes are also pinned separately against the JVM serializer. |
 | frameworks/ktor/ProposalGoldenTest.kt | error-not-pending.json : the 409 not_pending envelope | `error_dtos::tests::error_not_pending_json_the_409_not_pending_envelope` | Ported with identical code/message and the committed REST golden; encoded bytes are also pinned separately against the JVM serializer. |
 | frameworks/ktor/ProposalGoldenTest.kt | error-not-found.json : the 404 not_found envelope (reuses ErrorCodes.NOT_FOUND) | `error_dtos::tests::error_not_found_json_the_404_not_found_envelope_reuses_error_codes_not_found` | Ported with identical code/message and the committed REST golden; encoded bytes are also pinned separately against the JVM serializer. |
-| frameworks/ktor/ProposalGoldenTest.kt | apply-applied.json : a 200 ApplyResultResponse (no warnings) | deferred | Needs unported proposal request/response DTOs or ProposalStatusWire/ProposalOperationWire, assigned to pr-dtos or the later proposal REST DTO job. |
-| frameworks/ktor/ProposalGoldenTest.kt | apply-conflicted.json : a 409 ConflictedResponse (code=conflicted + current_hash) | deferred | Needs unported proposal request/response DTOs or ProposalStatusWire/ProposalOperationWire, assigned to pr-dtos or the later proposal REST DTO job. |
+| frameworks/ktor/ProposalGoldenTest.kt | apply-applied.json : a 200 ApplyResultResponse (no warnings) | `rest::proposal_dtos::tests::apply_applied_json_a_200_apply_result_response_no_warnings` | Ported with the same values and substitution. |
+| frameworks/ktor/ProposalGoldenTest.kt | apply-conflicted.json : a 409 ConflictedResponse (code=conflicted + current_hash) | `rest::proposal_dtos::tests::apply_conflicted_json_a_409_conflicted_response_code_conflicted_current_hash` | Ported with the same values; the default `code` comes from `ConflictedResponse::new`. |
 | frameworks/ktor/ProposalGoldenTest.kt | apply-not-pending.json : the 409 not_pending envelope (the double-approve loser / already-terminal) | `error_dtos::tests::apply_not_pending_json_the_409_not_pending_envelope_the_double_approve_loser_already_terminal` | Ported with identical code/message and the committed REST golden; encoded bytes are also pinned separately against the JVM serializer. |
 | frameworks/ktor/ProposalGoldenTest.kt | apply-failed.json : the 422 apply_failed envelope (STABLE 'unreadable' message, no raw cause) | `error_dtos::tests::apply_failed_json_the_422_apply_failed_envelope_stable_unreadable_message_no_raw_cause` | Ported with identical code/message and the committed REST golden; encoded bytes are also pinned separately against the JVM serializer. |
 | frameworks/ktor/ProposalGoldenTest.kt | apply-not-found.json : the 404 not_found envelope (apply of an unknown id) | `error_dtos::tests::apply_not_found_json_the_404_not_found_envelope_apply_of_an_unknown_id` | Ported with identical code/message and the committed REST golden; encoded bytes are also pinned separately against the JVM serializer. |
 | frameworks/ktor/ProposalGoldenTest.kt | invalid-create-content.json : the 400 invalid_create_content envelope (a create blob the patcher refused) | `error_dtos::tests::invalid_create_content_json_the_400_invalid_create_content_envelope_a_create_blob_the_patcher_refused` | Ported with identical code/message and the committed REST golden; encoded bytes are also pinned separately against the JVM serializer. |
-| frameworks/ktor/ProposalGoldenTest.kt | rebase-pending.json : a 200 RebasedResponse (status=PENDING, re-pinned base + recomputed diff) | deferred | Needs unported proposal request/response DTOs or ProposalStatusWire/ProposalOperationWire, assigned to pr-dtos or the later proposal REST DTO job. |
+| frameworks/ktor/ProposalGoldenTest.kt | rebase-pending.json : a 200 RebasedResponse (status=PENDING, re-pinned base + recomputed diff) | `rest::proposal_dtos::tests::rebase_pending_json_a_200_rebased_response_status_pending_re_pinned_base_recomputed_diff` | Ported with the same values and substitutions; the default `status` comes from `RebasedResponse::new`. |
 | frameworks/ktor/ProposalGoldenTest.kt | rebase-not-conflicted.json : the 409 not_conflicted envelope | `error_dtos::tests::rebase_not_conflicted_json_the_409_not_conflicted_envelope` | Ported with identical code/message and the committed REST golden; encoded bytes are also pinned separately against the JVM serializer. |
 | frameworks/ktor/ProposalGoldenTest.kt | rebase-gone.json : the 422 apply_failed envelope for a deleted rebase target | `error_dtos::tests::rebase_gone_json_the_422_apply_failed_envelope_for_a_deleted_rebase_target` | Ported with identical code/message and the committed REST golden; encoded bytes are also pinned separately against the JVM serializer. |
-| frameworks/ktor/ProposalGoldenTest.kt | the status string set is the frozen append-only six | deferred | Needs unported proposal request/response DTOs or ProposalStatusWire/ProposalOperationWire, assigned to pr-dtos or the later proposal REST DTO job. |
-| frameworks/ktor/ProposalGoldenTest.kt | operation casing round-trips wire <-> domain <-> wire for BOTH edit and create | deferred | Needs unported proposal request/response DTOs or ProposalStatusWire/ProposalOperationWire, assigned to pr-dtos or the later proposal REST DTO job. |
+| frameworks/ktor/ProposalGoldenTest.kt | the status string set is the frozen append-only six | `proposal_dtos::tests::the_status_string_set_is_the_frozen_append_only_six` | Ported; also pins the order and that each domain status maps to its own name. |
+| frameworks/ktor/ProposalGoldenTest.kt | operation casing round-trips wire <-> domain <-> wire for BOTH edit and create | `proposal_dtos::tests::operation_casing_round_trips_wire_domain_wire_for_both_edit_and_create` | Ported through the shared REST decoder and the domain `value_of`. |
 | frameworks/ktor/WriteGoldenTest.kt | a created-but-unindexed 201 carries url:null (no fabricated /docs/… from the raw path) | deferred | Pins RestJson's present-null encoding through the unported CreatedButUnindexedResponse (write DTO job). |
 | frameworks/ktor/ReadAuthzRouteTest.kt | get_page_metadata happy path: id/path/url/permalink/content_hash/commit/title/headings, headings document order | deferred | Its present `commit` key relies on RestJson's explicit nulls, but it runs through the real metadata route and index harness (http). |
 | frameworks/ktor/WriteGoldenTest.kt | the drift reason enum is EXACTLY {content_changed, page_moved, page_deleted}; id_changed is NOT a member | `write_conflict_reason::tests::the_drift_reason_enum_is_exactly_content_changed_page_moved_page_deleted_id_changed_is_not_a_member` | Ported with identical set membership and forbidden reason. |
 | nativeTest/frameworks/protocol/ProposeCommandParserNativeTest.kt | canonical id grammar accepts uppercase hyphenated and rejects compact malformed forms | `canonical_ids::tests::canonical_id_grammar_accepts_uppercase_hyphenated_and_rejects_compact_malformed_forms` | Ported with the identical uppercase, compact and malformed inputs, including shared matcher identity. |
-| nativeTest/frameworks/protocol/ProposeCommandParserNativeTest.kt | command parsing preserves compact ids roots paths precedence and UTF-8 bytes | deferred | Needs unported ProposeChangeRequest and parseProposeCommand, assigned to pr-dtos; the separate canonical grammar test is ported here. |
+| nativeTest/frameworks/protocol/ProposeCommandParserNativeTest.kt | command parsing preserves compact ids roots paths precedence and UTF-8 bytes | `propose_command_parser::tests::command_parsing_preserves_compact_ids_roots_paths_precedence_and_utf_8_bytes` | Ported with the same inputs and expected values. |
 | frameworks/ktor/RestGoldenTest.kt | error envelopes match the frozen goldens (§A4 codes; regex decides 400-vs-404, never JDK leniency) | deferred | Needs the real HTTP routes and goldenTest harness; route rows are assigned to http. |
 | frameworks/ktor/RestGoldenTest.kt | an UPPERCASE {id} path parameter resolves to the same page; the response carries lowercase | deferred | Needs real HTTP route resolution and seeded page harness; canonical uppercase acceptance is pinned separately in this job. |
-| frameworks/mcp/McpSurfaceTest.kt | propose_change is STRUCTURAL parity with POST /api/v1/changes (all fields except the freshly minted id) | deferred | Canonical proposal shape assertion runs through real MCP and HTTP adapters plus unported proposal DTOs. |
+| frameworks/mcp/McpSurfaceTest.kt | propose_change is STRUCTURAL parity with POST /api/v1/changes (all fields except the freshly minted id) | deferred | Canonical proposal shape assertion runs through the real MCP and HTTP adapters and McpHarness, not yet ported. |
 | frameworks/mcp/McpSurfaceTest.kt | page tools reject missing, non-string, and non-canonical ids with the frozen invalid_page_id envelope | deferred | Needs unported real MCP adapter and transport harness. |
 | frameworks/mcp/McpSurfaceTest.kt | get_change distinguishes malformed ids from well-formed unknown ids | deferred | Needs unported real MCP adapter and transport harness. |
 | ChokePointArchitectureTest.kt | the scan sees every expected file in every registered root | not applicable | Inventory scanner explicitly lists the Kotlin protocol filenames; checks Kotlin source layout, not Rust behavior. |
@@ -84,8 +84,8 @@ and RestJson source match this worktree; the compiled ErrorCodes lacks five late
 checked against this worktree's Kotlin source instead. No Gradle or HTTP/MCP harness was run.
 
 The JVM oracle also decoded `{}` through the compiled nullable-default RejectChangeRequest serializer and re-encoded
-`{"comment":null}`. A test-only serializer probe in rest_json.rs pins these same bytes without claiming the unported
-RejectChangeRequest production DTO is available.
+`{"comment":null}`. A test-only serializer probe in rest_json.rs pins these same bytes. RejectChangeRequest is now
+ported as a decode-only request DTO (`rest/proposal_dtos.rs`), whose `{}` decoding is in the REST request corpus.
 
 Validation mutation: temporarily renamed ErrorBody.message to `description` with serde rename. The test
 `error_dtos::tests::error_encoding_matches_jvm_bytes_for_order_and_escaping` failed on the first byte comparison.
@@ -161,3 +161,106 @@ doc comment, and every code the parser uses is in both.
 Validation mutation: the offset grammar accepted `-0`. The corpus test failed on its first `-0` row
 (`preview`, `block_start:-0`: Rust `ok ... blockStart=0`, JVM `refused 400 invalid_request_body Invalid block
 offset`). The Kotlin offset test lists no `-0`, so only the corpus catches it. The mutation was removed by editing.
+
+## Request and response DTOs
+
+Rust files: `discussion_dtos.rs`, `discussion_transport_facade.rs`, `proposal_dtos.rs`, `read_dtos.rs`, `rest_dtos.rs`,
+`propose_command_parse.rs`, `propose_command_parser.rs`, `rest/auth_dtos.rs`, `rest/history_dtos.rs`,
+`rest/proposal_dtos.rs`, and the shared request decoder in `rest_json.rs`. The WireTypeGoldenTest and ProposalGoldenTest
+rows for these DTOs are updated in place above. Response DTOs derive only `Serialize` (production only encodes them),
+so a Kotlin encode-then-decode round trip is ported as the encoding compared byte for byte with the JVM's encoding of
+the same value. Request DTOs have no encoder, so a Kotlin round trip of a request is ported as decoding the JVM's
+encoding of the same value. Route-level tests are listed only where their assertion is about these DTOs' output.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/ktor/routes/ProposeCommandParserTest.kt | Ok edit: a valid edit yields ProposeCommand.Edit with the UTF-8 proposed_content bytes | `propose_command_parser::tests::ok_edit_a_valid_edit_yields_propose_command_edit_with_the_utf_8_proposed_content_bytes` | Ported with the same inputs and expected values. |
+| frameworks/ktor/routes/ProposeCommandParserTest.kt | an unknown root on a CREATE is invalid_root - and the CODE rides on the parse, so both surfaces answer it | `propose_command_parser::tests::an_unknown_root_on_a_create_is_invalid_root_and_the_code_rides_on_the_parse_so_both_surfaces_answer_it` | Ported with the same inputs and expected values. |
+| frameworks/ktor/routes/ProposeCommandParserTest.kt | an OMITTED root on a CREATE is invalid_root - never a silent proposal into main | `propose_command_parser::tests::an_omitted_root_on_a_create_is_invalid_root_never_a_silent_proposal_into_main` | Ported with the same inputs and expected values. |
+| frameworks/ktor/routes/ProposeCommandParserTest.kt | an EDIT with NO root still parses - the pin is optional, and omitted means resolve from the page id | `propose_command_parser::tests::an_edit_with_no_root_still_parses_the_pin_is_optional_and_omitted_means_resolve_from_the_page_id` | Ported with the same inputs and expected values. |
+| frameworks/ktor/routes/ProposeCommandParserTest.kt | an ILLEGAL-SLUG root is the SAME invalid_root, never a 500 - a wire string can fail two ways, one answer | `propose_command_parser::tests::an_illegal_slug_root_is_the_same_invalid_root_never_a_500_a_wire_string_can_fail_two_ways_one_answer` | Ported with the same inputs and expected values. |
+| frameworks/ktor/routes/ProposeCommandParserTest.kt | a create into a REGISTERED extra root parses to that root | `propose_command_parser::tests::a_create_into_a_registered_extra_root_parses_to_that_root` | Ported with the same inputs and expected values. |
+| frameworks/ktor/routes/ProposeCommandParserTest.kt | every OTHER malformed field keeps its EXISTING code byte-for-byte (the new code is additive, not a reshape) | `propose_command_parser::tests::every_other_malformed_field_keeps_its_existing_code_byte_for_byte_the_new_code_is_additive_not_a_reshape` | Ported with the same inputs and expected values. |
+| frameworks/ktor/routes/ProposeCommandParserTest.kt | an EDIT root pin is GRAMMAR-only here: an unregistered-but-legal slug parses (no pre-auth leak); a malformed one is invalid_root | `propose_command_parser::tests::an_edit_root_pin_is_grammar_only_here_an_unregistered_but_legal_slug_parses_no_pre_auth_leak_a_malformed_one_is_invalid_root` | Ported with the same inputs and expected values. |
+| frameworks/ktor/routes/ProposeCommandParserTest.kt | Ok create: a valid create yields ProposeCommand.Create with the target path + bytes | `propose_command_parser::tests::ok_create_a_valid_create_yields_propose_command_create_with_the_target_path_bytes` | Ported with the same inputs and expected values. |
+| frameworks/ktor/routes/ProposeCommandParserTest.kt | Invalid shared-field rows | `propose_command_parser::tests::invalid_shared_field_rows` | Ported with the same inputs and expected values. |
+| frameworks/ktor/routes/ProposeCommandParserTest.kt | Invalid edit rows | `propose_command_parser::tests::invalid_edit_rows` | Ported with the same inputs and expected values. |
+| frameworks/ktor/routes/ProposeCommandParserTest.kt | Invalid create rows | `propose_command_parser::tests::invalid_create_rows` | Ported with the same inputs and expected values. |
+| frameworks/ktor/routes/ProposeCommandParserTest.kt | validation precedence preserves the first invalid field and exact code/message | `propose_command_parser::tests::validation_precedence_preserves_the_first_invalid_field_and_exact_code_message` | Ported with the same twelve cases. |
+| frameworks/ktor/routes/ProposeCommandParserTest.kt | Invalid target_path rows reject traversal / absolute / empty-segment for BOTH edit and create | `propose_command_parser::tests::invalid_target_path_rows_reject_traversal_absolute_empty_segment_for_both_edit_and_create` | Ported with the same inputs and expected values. |
+| nativeTest/frameworks/ktor/ProposalDtoNativeTest.kt | the PB-PROPOSE-1 request DTOs DECODE through RestJson natively (E3) | `proposal_dtos::tests::the_pb_propose_1_request_dtos_decode_through_rest_json_natively_e3` | Ported with the same text (including the trimIndent newline and leading space) through the shared REST decoder. |
+| nativeTest/frameworks/ktor/ProposalDtoNativeTest.kt | the PB-PROPOSE-1 response DTOs ENCODE+DECODE round-trip through RestJson natively | `proposal_dtos::tests::the_pb_propose_1_response_dtos_encode_decode_round_trip_through_rest_json_natively` | Ported with the same values as an exact JVM byte comparison; response DTOs are encode-only. |
+| nativeTest/frameworks/ktor/ProposalDtoNativeTest.kt | checkApprove enforced deny+allow holds natively | not applicable | Its subject is the domain PolicyService over the SQLite repositories, not a DTO. |
+| nativeTest/frameworks/ktor/ProposalDtoNativeTest.kt | the proposals table exists in the migrated native DB | not applicable | Its subject is the store migration. |
+| nativeTest/frameworks/ktor/ProposalDtoNativeTest.kt | the P1b apply-decision core + apply-rebase DTOs are native-proven (dispositionOf + reflection-free round-trip) | `rest::proposal_dtos::tests::the_p1b_apply_decision_core_apply_rebase_dtos_are_native_proven_disposition_of_reflection_free_round_trip` | The ApplyResultResponse, ConflictedResponse and RebasedResponse half is ported as exact JVM bytes; `dispositionOf` is a domain subject and DegradedToProposalResponse belongs to the write DTOs (`rest/write_dtos.rs`, not yet ported). |
+| nativeTest/frameworks/ktor/ProposalDtoNativeTest.kt | unifiedDiff completes on a large input under the image (no OOM, no stall) | not applicable | Its subject is the domain `unified_diff`. |
+| nativeTest/frameworks/ktor/ReadDtoNativeTest.kt | tree discussion false round-trips and default true stays omitted in native | deferred | Needs RootTreeDto and TreeNodeDto (`rest/rest_dtos.rs`, the ktor/dto RestDtos port). |
+| nativeTest/frameworks/ktor/ReadDtoNativeTest.kt | the PB-READ-2 response DTOs ENCODE+DECODE round-trip through RestJson natively | `read_dtos::tests::the_pb_read_2_response_dtos_encode_decode_round_trip_through_rest_json_natively` | Ported with the same values as an exact JVM byte comparison; response DTOs are encode-only. |
+| nativeTest/frameworks/ktor/ReadDtoNativeTest.kt | the PRODUCTION permalink emitter is rooted in-image | not applicable | Its subject is the domain `Permalink` and `RootedPageId`. |
+| frameworks/ktor/dto/AuthDtoRoundTripTest.kt | LoginRequest round-trips through RestJson | `rest::auth_dtos::tests::login_request_round_trips_through_rest_json` | The encode half is the JVM's encoding of the same value, decoded by the shared REST decoder. |
+| frameworks/ktor/dto/AuthDtoRoundTripTest.kt | LoginResponse + SessionResponse use snake_case csrf_token and round-trip | `rest::auth_dtos::tests::login_response_session_response_use_snake_case_csrf_token_and_round_trip` | Ported with the same values and substring checks; the decode half is an exact JVM byte comparison. |
+| frameworks/ktor/dto/AuthDtoRoundTripTest.kt | the setup/reset/change/admin DTOs round-trip with their snake_case wire fields | `rest::auth_dtos::tests::the_setup_reset_change_admin_dtos_round_trip_with_their_snake_case_wire_fields` | The four request DTOs decode the JVM's encoding of the same values; the snake_case checks run on that text. |
+| frameworks/ktor/dto/AuthDtoRoundTripTest.kt | the user list/create responses never carry a password/hash field | `rest::auth_dtos::tests::the_user_list_create_responses_never_carry_a_password_hash_field` | Ported with the same values, plus an exact JVM byte comparison. |
+| frameworks/ktor/dto/AuthDtoRoundTripTest.kt | a malformed LoginRequest body throws SerializationException (the route's 400, never 500) | `rest::auth_dtos::tests::a_malformed_login_request_body_throws_serialization_exception_the_routes_400_never_500` | Ported with the same body. |
+| nativeTest/frameworks/ktor/AuthDtoContentNegotiationNativeTest.kt | native setup and reset reject plain media then consume the same token as JSON | deferred | Runs through the real auth routes and services (http). |
+| nativeTest/frameworks/ktor/AuthDtoContentNegotiationNativeTest.kt | valid plain form credentials cannot mint a native login cookie | deferred | Runs through the real auth routes and services (http). |
+| nativeTest/frameworks/ktor/AuthDtoContentNegotiationNativeTest.kt | native login accepts JSON charset without Origin with the same valid credentials | deferred | Runs through the real auth routes and services (http). |
+| nativeTest/frameworks/ktor/AuthDtoContentNegotiationNativeTest.kt | login + session DTOs round-trip through RestJson natively with no reflect-config triple | deferred | Runs through the real auth routes and services (http); the DTO decode and encode are pinned here. |
+| nativeTest/frameworks/ktor/AuthDtoContentNegotiationNativeTest.kt | the A4b admin token + audit + role DTOs round-trip through RestJson natively | deferred | Runs through the real proxy routes (http); the DTO decode and encode are pinned here. |
+| frameworks/ktor/ProposalRouteTest.kt | F4 matrix: every invalid combination maps to its pinned code/status and persists nothing | deferred | Runs through the proposal routes and store (http); the parser messages and codes it pins are ported in ProposeCommandParserTest and the propose corpus. |
+| frameworks/ktor/ProposalRouteTest.kt | reject requires JSON and rejects a malformed body | deferred | Runs through the proposal routes (http); RejectChangeRequest refusals are in the REST corpus. |
+| frameworks/ktor/ReadGoldenTest.kt | validate-links-broken.json : the PINNED 2-unresolved + 1-broken-anchor gate (master §2.6 acceptance 3) | deferred | Runs through the real page routes, link checker and index (http). |
+| frameworks/ktor/ReadGoldenTest.kt | validate-links-clean.json : a page whose every link + anchor resolves reports `{broken:[]}` | deferred | Runs through the real page routes, link checker and index (http). |
+| frameworks/ktor/ReadGoldenTest.kt | page-metadata.json : a get_page_metadata projection (id/path/url/content_hash/commit/title/headings) | deferred | Runs through the real page routes and index (http). |
+| frameworks/ktor/RestGoldenTest.kt | GET /api/v1/pages/{id} matches the frozen golden (deploy-guide) | deferred | Runs through the real page routes and index (http). |
+| frameworks/ktor/RestGoldenTest.kt | GET /api/v1/pages/{id} matches the frozen golden (index.md) | deferred | Runs through the real page routes and index (http). |
+| frameworks/ktor/RestGoldenTest.kt | GET /api/v1/pages/by-path/{path} returns the IDENTICAL shape and values as by-id | deferred | Runs through the real page routes and index (http). |
+| frameworks/ktor/DiscussionRoutesTest.kt | real HTTP writes publish immediately and preserve mutation nulls | deferred | Runs through the discussion routes and stores (http); the mutation, list, detail and preview DTO encodings are in the JVM response corpus. |
+| frameworks/discussion/DiscussionWireGoldenTest.kt | page-level list and detail preserve null wire fields and raw Markdown safety | deferred | Its list encoding goes through DiscussionReadProjection (http); the DiscussionListDto present-null encoding is in the JVM response corpus. |
+| nativeTest/frameworks/mcp/McpErrorContainmentNativeTest.kt | toolResult contains failures and still encodes direct success in the native image | deferred | Needs the MCP `toolResult` helper (`PlainbaseMcpServer.kt`; `plainbase-http` `mcp/plainbase_mcp_server.rs` is still a stub). Its success half asserts that `ListChangesResponse` with no proposals encodes as `{"proposals":[]}`, which the JVM response corpus does not pin. |
+
+Rust-only checks, each against the JVM through an oracle beside its corpus (kotlinx.serialization 1.11.0, kotlin-stdlib
+2.4.20, and the compiled Kotlin classes of the main checkout, whose sources for these files and every domain type they
+reach match this worktree and predate their classes; `WriteDtos.kt` is newer than its classes, but the compiled
+CreatePageRequest has the source's six fields and the corpus shows its declared defaults):
+
+- `rest_json::tests::the_jvm_rest_corpus_matches_decode_from_string_for_every_request_dto`: 725 cases in
+  `tests/fixtures/request-decoding/rest.tsv`. The full mutation set on ProposeChangeRequest and on CreatePageRequest's
+  table (the one class with all three field kinds) covers absent, null and wrong-typed values, duplicates in every
+  order, unknown, empty, mis-cased and escaped keys, comma forms, ten whitespace classes at every token boundary, null
+  boundaries, every raw control, escapes and unpaired surrogates, top-level shapes and trailing text. Every other REST
+  request DTO gets the present, absent, null and number pins.
+- `rest_json::tests::the_jvm_mcp_corpus_matches_decode_from_json_element`: 659 cases in `mcp.tsv`, the same texts
+  through `parseToJsonElement` then `decodeFromJsonElement`. The tree here is RestJson's; the real MCP tree comes from
+  the SDK's lenient JSON, which the MCP transport unit owns.
+- `propose_command_parser::tests::the_jvm_propose_corpus_matches_parse_propose_command`: 269 cases in `propose.tsv`
+  through the compiled Kotlin parser: Kotlin's whitespace set at every blank check, UUID and hash grammar edges, NFC and
+  traversal target paths, root grammar and registration, and unpaired surrogates in every field.
+- `rest_json::tests::the_jvm_response_corpus_matches_rest_json_bytes` and the per-file mapping tests: 64 cases in
+  `tests/fixtures/response-encoding/responses.tsv`, exact `encodeToString` bytes for every response DTO. Kotlin defaults
+  come from the generated default constructors, and the `map.` rows run Kotlin's own domain-to-DTO functions, so
+  Kotlin's `Instant.toString` renders their timestamps.
+- `discussion_transport_facade::tests::the_facade_is_object_safe_and_shareable` and
+  `read_dtos::tests::the_metadata_and_link_report_mappings_project_the_domain_fields`.
+
+Falsification: the REST corpus run once against a throwaway serde-derive decoder (`deny_unknown_fields`, `Option` with
+`default`) went red on 56 of its 344 ProposeChangeRequest rows: 15 duplicate-key rows, 3 missing-comma rows, the
+top-level array, 5 unpaired-surrogate rows and 32 raw-control rows. The throwaway test was removed.
+
+Recorded fail-closed deviation: `parse_propose_command` converts every field as Kotlin's `encodeToByteArray()` writes it,
+so an unpaired surrogate becomes `?`, which is exactly Kotlin's bytes for `proposed_content` and every message. A
+`target_path` holding an unpaired surrogate is refused, on edit and create, as `target_path is not a valid
+content-relative path: '<path with ?>'` (`invalid_propose_request`), before the `?` conversion could make it pass.
+Kotlin accepts it at propose time (`TreePath.of` takes the segment; a create row is stored) and the JDK refuses it at
+the first filesystem use (`Path.resolve("a\uD800.md")` threw `InvalidPathException` on JDK 25). Rust refuses it up
+front so it never writes a path the client did not send. `rationale` is still a recorded deviation: Kotlin keeps the
+unpaired surrogate, Rust holds `?`. Responses carry `rationale` only as read back from the stored row, and the parsed copy
+goes only to the repository insert (`ProposalService`), where xerial binds UTF-8 and writes `?` too, so no
+client-visible difference is reachable.
+Test: `propose_command_parser::tests::a_lone_surrogate_target_path_is_refused_on_edit_and_create_never_rewritten_to_a_question_mark`.
+
+Validation mutations, each removed by editing:
+- The ChangeSummary mapping emitted its instant with fixed milliseconds. `proposal_dtos::tests::the_summary_and_detail_mappings_match_the_jvm_mapping_bytes`
+  failed on its first row (`created_at` Rust `2023-11-14T22:13:20.000Z`, JVM `2023-11-14T22:13:20Z`).
+- The REST decoder refused a duplicate key. `rest_json::tests::the_jvm_rest_corpus_matches_decode_from_string_for_every_request_dto`
+  failed on its first duplicate row (`"operation"` twice: Rust `refused`, JVM `ok operation=second`).

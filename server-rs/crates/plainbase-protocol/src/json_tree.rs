@@ -143,9 +143,11 @@ impl JsonTree {
     }
 }
 
-struct Reader<'a> {
-    raw: &'a [u16],
-    at: usize,
+/// The UTF-16 lexer shared by the tree reader and the streaming request decoder in `rest_json`, which reads keys,
+/// strings and whitespace exactly as kotlinx's string lexer does for both entry points.
+pub(crate) struct Reader<'a> {
+    pub(crate) raw: &'a [u16],
+    pub(crate) at: usize,
 }
 
 enum Container {
@@ -245,7 +247,7 @@ impl Reader<'_> {
         }
     }
 
-    fn peek(&mut self) -> Option<u16> {
+    pub(crate) fn peek(&mut self) -> Option<u16> {
         // hazard 5: JSON whitespace is exactly SP, TAB, CR and LF, not Kotlin trim or Rust whitespace.
         while self.raw.get(self.at).is_some_and(|c| is_json_space(*c)) {
             self.at += 1;
@@ -253,7 +255,7 @@ impl Reader<'_> {
         self.raw.get(self.at).copied()
     }
 
-    fn key(&mut self) -> Result<JsonText, JsonTreeError> {
+    pub(crate) fn key(&mut self) -> Result<JsonText, JsonTreeError> {
         if self.peek() != Some(0x22) {
             return Err(JsonTreeError::Syntax(self.at));
         }
@@ -265,7 +267,8 @@ impl Reader<'_> {
         Ok(key)
     }
 
-    fn string(&mut self) -> Result<JsonText, JsonTreeError> {
+    /// Reads the quoted string at the cursor, which must be on its opening quote.
+    pub(crate) fn string(&mut self) -> Result<JsonText, JsonTreeError> {
         self.at += 1;
         let mut text = Vec::new();
         while let Some(&unit) = self.raw.get(self.at) {
@@ -309,7 +312,8 @@ fn is_json_space(unit: u16) -> bool {
     matches!(unit, 9 | 10 | 13 | 32)
 }
 
-fn is_delimiter(unit: u16) -> bool {
+/// kotlinx's token classes other than `TC_OTHER`: a literal such as `null` ends at one of these.
+pub(crate) fn is_delimiter(unit: u16) -> bool {
     unit <= 32 || matches!(unit, 0x22 | 0x5c | 0x2c | 0x3a | 0x7b | 0x7d | 0x5b | 0x5d)
 }
 
