@@ -54,6 +54,12 @@ pub struct ProposalService {
     proposal_eligibility: ProposalEligibility,
 }
 
+impl std::fmt::Debug for ProposalService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProposalService").finish_non_exhaustive()
+    }
+}
+
 /// The shared proposal visibility predicate `ProposalService` consults before recovering a row.
 type ProposalEligibility = Box<dyn Fn(&ProposalGuard) -> Result<bool, ServiceError> + Send + Sync>;
 
@@ -209,12 +215,9 @@ impl ProposalService {
             self.clock.now(),
         )?;
         if updated {
-            // hazard 11: Kotlin's `requireNotNull` throws IllegalArgumentException; nothing between
-            // GuardedProposalFacade.kt:200 and the edge catches it, so KtorServer.kt:605-614 answers the 500 (MCP:
-            // `internal`). A panic here gets the same 500.
-            let view = self
-                .get(id, &|_| Ok(true))?
-                .unwrap_or_else(|| panic!("rejected proposal {id} vanished"));
+            let view = self.get(id, &|_| Ok(true))?.ok_or_else(|| {
+                ServiceError::Internal(format!("rejected proposal {id} vanished").into())
+            })?;
             return Ok(RejectOutcome::Rejected {
                 view: Box::new(view),
             });
@@ -256,13 +259,9 @@ impl ProposalService {
         }
 
         // (2) now APPLYING; page_id is set (an edit resolves its path; a create carries the propose-time id).
-        // hazard 11: Kotlin's `requireNotNull` throws IllegalArgumentException outside the recovery block below, so the
-        // row stays APPLYING, as here; GuardedProposalFacade.kt:262 does not catch it and the edge answers 500, as it
-        // answers this panic.
-        let row = self
-            .repository
-            .find_by_id(id)?
-            .unwrap_or_else(|| panic!("claimed proposal {id} vanished"));
+        let row = self.repository.find_by_id(id)?.ok_or_else(|| {
+            ServiceError::Internal(format!("claimed proposal {id} vanished").into())
+        })?;
         let proposer = CommitIdentity {
             name: row.author_label.clone(),
             email: synthetic_email(&row.author_issuer, &row.author_external_id),
@@ -386,11 +385,9 @@ impl ProposalService {
         };
 
         // (6) re-read for the wire body (reflects the winning stamp) and return the typed outcome.
-        // hazard 11: Kotlin's `requireNotNull` throws IllegalArgumentException after the stamp landed, outside the
-        // recovery block; the edge answers 500, as it answers this panic.
-        let view = self
-            .get(id, &|_| Ok(true))?
-            .unwrap_or_else(|| panic!("applied proposal {id} vanished"));
+        let view = self.get(id, &|_| Ok(true))?.ok_or_else(|| {
+            ServiceError::Internal(format!("applied proposal {id} vanished").into())
+        })?;
         Ok(match disposition {
             ApplyDisposition::Applied {
                 new_hash,
@@ -432,13 +429,12 @@ impl ProposalService {
         if row.status != ProposalStatus::Conflicted {
             return Ok(RebaseOutcome::NotConflicted);
         }
-        // A CONFLICTED row is ALWAYS an EDIT (creates never enter APPLYING, so never CONFLICTED), so page_id is set by
-        // construction; assert the invariant rather than silently treat an impossible `None` as Gone.
-        // hazard 11: Kotlin's `requireNotNull` throws IllegalArgumentException; GuardedProposalFacade.kt:281 does not
-        // catch it and the edge answers 500, as it answers this panic.
-        let page_id = row.page_id.unwrap_or_else(|| {
-            panic!("CONFLICTED proposal {id} must be an edit with a non-null page_id")
-        });
+        // A CONFLICTED row is always an edit, so a missing page_id is a corrupt row, never a deleted target (Gone).
+        let page_id = row.page_id.ok_or_else(|| {
+            ServiceError::Internal(
+                format!("CONFLICTED proposal {id} must be an edit with a non-null page_id").into(),
+            )
+        })?;
         // Resolved IN THE ROW'S OWN ROOT: a rebase re-pins `base_hash` and recomputes the diff a human then approves, so
         // resolving across roots would silently re-point the whole review at another repository's file.
         // A `None` from path_of needs NO classification, and the proof is worth stating: path_of is SNAPSHOT-derived, so
@@ -501,11 +497,9 @@ impl ProposalService {
                 .repository
                 .rebase_to_pending(id, &new_base_hash, &new_diff, &target.path)?
             {
-                // hazard 11: Kotlin's `requireNotNull` throws IllegalArgumentException; the edge answers 500, as it
-                // answers this panic.
-                let view = self
-                    .get(id, &|_| Ok(true))?
-                    .unwrap_or_else(|| panic!("rebased proposal {id} vanished"));
+                let view = self.get(id, &|_| Ok(true))?.ok_or_else(|| {
+                    ServiceError::Internal(format!("rebased proposal {id} vanished").into())
+                })?;
                 RebaseOutcome::Rebased {
                     view: Box::new(view),
                 }
@@ -599,13 +593,13 @@ impl ProposalService {
         // target_path: a fresh page is not in the index or id map after a crash, so path_of would wrongly miss a landed
         // create. Both operations carry a page_id (the edit invariant, the propose-time mint).
         let target = match row.operation {
-            // hazard 11: Kotlin's `requireNotNull` throws IllegalArgumentException. From `apply` it replaces the apply
-            // failure; from the boot reconcile Application.kt:527 records it as the boot's failure. A panic here
-            // propagates the same way.
             ProposalOperation::Edit => self.base_reader.path_of(
                 &row.root,
-                row.page_id
-                    .unwrap_or_else(|| panic!("APPLYING edit {} must carry a page_id", row.id)),
+                row.page_id.ok_or_else(|| {
+                    ServiceError::Internal(
+                        format!("APPLYING edit {} must carry a page_id", row.id).into(),
+                    )
+                })?,
             ),
             ProposalOperation::Create => Some(RootedPath {
                 root: row.root.clone(),
@@ -1220,6 +1214,7 @@ mod tests {
     #[derive(Default)]
     struct MemRepo {
         rows: Mutex<Vec<ProposalRow>>,
+        delete_after_status: Mutex<Option<ProposalStatus>>,
     }
 
     impl MemRepo {
@@ -1231,18 +1226,20 @@ mod tests {
             mutate: impl FnOnce(&mut ProposalRow),
         ) -> Result<bool, StoreError> {
             let mut rows = self.rows.lock().unwrap();
-            Ok(
-                match rows
-                    .iter_mut()
-                    .find(|row| row.id == id && row.status == from)
-                {
-                    Some(row) => {
-                        mutate(row);
-                        true
+            let updated = match rows
+                .iter_mut()
+                .find(|row| row.id == id && row.status == from)
+            {
+                Some(row) => {
+                    mutate(row);
+                    if *self.delete_after_status.lock().unwrap() == Some(row.status) {
+                        rows.retain(|row| row.id != id);
                     }
-                    None => false,
-                },
-            )
+                    true
+                }
+                None => false,
+            };
+            Ok(updated)
         }
 
         /// Kotlin's `findById(id)!!`.
@@ -1706,6 +1703,104 @@ mod tests {
             ServiceError::Internal(cause) => cause.to_string(),
             other => panic!("expected Internal, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn reject_returns_internal_when_the_rejected_row_is_deleted() {
+        let (svc, _, repo) = edit_service();
+        let id = pending_edit(&svc);
+        *repo.delete_after_status.lock().unwrap() = Some(ProposalStatus::Rejected);
+        assert_eq!(
+            internal_text(failure(svc.reject(
+                &approve_grant_for_tests(),
+                id,
+                &approver(),
+                None
+            ))),
+            format!("rejected proposal {id} vanished")
+        );
+        assert!(repo.find_by_id(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn apply_returns_internal_when_the_claimed_row_is_deleted() {
+        let (svc, _, repo) = edit_service();
+        let id = pending_edit(&svc);
+        *repo.delete_after_status.lock().unwrap() = Some(ProposalStatus::Applying);
+        assert_eq!(
+            internal_text(failure(svc.apply(
+                &approve_grant_for_tests(),
+                id,
+                &approver(),
+                &FakeWriter::new(written("hash", "abc"))
+            ))),
+            format!("claimed proposal {id} vanished")
+        );
+        assert!(repo.find_by_id(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn apply_returns_internal_when_the_applied_row_is_deleted() {
+        let (svc, _, repo) = edit_service();
+        let id = pending_edit(&svc);
+        *repo.delete_after_status.lock().unwrap() = Some(ProposalStatus::Applied);
+        assert_eq!(
+            internal_text(failure(svc.apply(
+                &approve_grant_for_tests(),
+                id,
+                &approver(),
+                &FakeWriter::new(written("hash", "abc"))
+            ))),
+            format!("applied proposal {id} vanished")
+        );
+        assert!(repo.find_by_id(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn rebase_returns_internal_when_the_rebased_row_is_deleted() {
+        let (svc, _, repo) = edit_service();
+        let id = pending_edit(&svc);
+        svc.apply(
+            &approve_grant_for_tests(),
+            id,
+            &approver(),
+            &FakeWriter::new(drift_conflict()),
+        )
+        .unwrap();
+        *repo.delete_after_status.lock().unwrap() = Some(ProposalStatus::Pending);
+        assert_eq!(
+            internal_text(failure(svc.rebase(&approve_grant_for_tests(), id))),
+            format!("rebased proposal {id} vanished")
+        );
+        assert!(repo.find_by_id(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn rebase_returns_internal_when_the_stored_page_id_is_missing() {
+        let (svc, _, repo) = edit_service();
+        let id = pending_edit(&svc);
+        {
+            let mut rows = repo.rows.lock().unwrap();
+            rows[0].status = ProposalStatus::Conflicted;
+            rows[0].page_id = None;
+        }
+        assert_eq!(
+            internal_text(failure(svc.rebase(&approve_grant_for_tests(), id))),
+            format!("CONFLICTED proposal {id} must be an edit with a non-null page_id")
+        );
+        assert_eq!(repo.row(id).status, ProposalStatus::Conflicted);
+    }
+
+    #[test]
+    fn reconcile_returns_internal_when_the_stored_page_id_is_missing() {
+        let (svc, _, repo) = edit_service();
+        let id = insert_applying(&repo, PROPOSED);
+        repo.rows.lock().unwrap()[0].page_id = None;
+        assert_eq!(
+            internal_text(failure(svc.reconcile_applying())),
+            format!("APPLYING edit {id} must carry a page_id")
+        );
+        assert_eq!(repo.row(id).status, ProposalStatus::Applying);
     }
 
     /// Inserts a fresh PENDING edit row, then claims it APPLYING (a crash mid-apply, no terminal stamp).

@@ -64,6 +64,18 @@ pub enum SelectionResult {
     Refused(SelectionRefusal),
 }
 
+/// A failed quote capture or an inconsistent match list.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SelectionError {
+    #[error(transparent)]
+    Capture(#[from] QuoteCaptureError),
+    #[error("List is empty.")]
+    EmptyOccurrences,
+    #[error("List has more than one element.")]
+    MultipleOccurrences,
+}
+
+#[derive(Debug)]
 pub struct SelectionResolver;
 
 impl SelectionResolver {
@@ -73,13 +85,13 @@ impl SelectionResolver {
     /// precondition. When there are no blocks, a strict UTF-8 body can still resolve Agent quotes; SPA requests
     /// and non-strict bodies return `SelectionRefusal::InvalidAnchor`.
     ///
-    /// An `Err` is the `QuoteCapture::at` failure that Kotlin throws from here; see the comments at its call sites.
+    /// An `Err` is a `QuoteCapture::at` failure, or a match list that disagrees with its count.
     pub fn resolve(
         raw: &[u8],
         blocks: &[SourceBlock],
         headings: &[Heading],
         request: &SelectionRequest,
-    ) -> Result<SelectionResult, QuoteCaptureError> {
+    ) -> Result<SelectionResult, SelectionError> {
         let body_start = FrontmatterBlock::detect(raw).body_start();
         if blocks.is_empty()
             && (matches!(request, SelectionRequest::Spa(_))
@@ -110,7 +122,7 @@ fn resolve_agent(
     body_start: usize,
     headings: &[Heading],
     selected: &[u8],
-) -> Result<SelectionResult, QuoteCaptureError> {
+) -> Result<SelectionResult, SelectionError> {
     if selected.len() > AnchorLimits::MAX_QUOTE_BYTES {
         return refused(SelectionRefusal::AnchorTooLarge);
     }
@@ -127,7 +139,7 @@ fn resolve_agent(
     if occurrences.count > 1 {
         return refused(SelectionRefusal::AnchorNotUnique);
     }
-    let start = single(&occurrences.first);
+    let start = single(&occurrences.first)?;
     let end = start + selected.len();
     // hazard 11: Kotlin throws from `QuoteCapture.at` here (SelectionResolver.kt:82). GuardedDiscussionFacade.kt:359
     // has no catch around it, so KtorServer.kt:605-614 answers it as a 500 `internal_error` (REST), and
@@ -143,7 +155,7 @@ fn resolve_spa(
     headings: &[Heading],
     request: &Spa,
     selected: &[u8],
-) -> Result<SelectionResult, QuoteCaptureError> {
+) -> Result<SelectionResult, SelectionError> {
     // hazard 8: Kotlin widens each `Int` bound to `Long` and compares exactly (SelectionResolver.kt:93-94). A requested
     // value that equals no block bound, including a negative or out-of-range one, finds no block.
     let start_block = blocks
@@ -172,7 +184,7 @@ fn resolve_spa(
     } else {
         let occurrences = KmpMatcher::scan(raw, start, end, selected, AnchorLimits::MAX_CANDIDATES);
         if occurrences.count == 1 {
-            let found = single(&occurrences.first);
+            let found = single(&occurrences.first)?;
             (found, found + selected.len(), AnchorSelection::Narrowed)
         } else {
             (start, end, AnchorSelection::Snapped)
@@ -195,17 +207,15 @@ fn body_is_strict_utf8(raw: &[u8], body_start: usize) -> bool {
     std::str::from_utf8(&raw[body_start..]).is_ok()
 }
 
-fn refused(refusal: SelectionRefusal) -> Result<SelectionResult, QuoteCaptureError> {
+fn refused(refusal: SelectionRefusal) -> Result<SelectionResult, SelectionError> {
     Ok(SelectionResult::Refused(refusal))
 }
 
-/// Kotlin `List.single()`: the only element, or a panic with the message Kotlin's exception carries. Both callers
-/// have just seen a count of exactly one, and the scan keeps that occurrence, so neither panic is reachable.
-fn single(list: &[usize]) -> usize {
+fn single(list: &[usize]) -> Result<usize, SelectionError> {
     match list {
-        [only] => *only,
-        [] => panic!("List is empty."),
-        _ => panic!("List has more than one element."),
+        [only] => Ok(*only),
+        [] => Err(SelectionError::EmptyOccurrences),
+        _ => Err(SelectionError::MultipleOccurrences),
     }
 }
 
@@ -236,7 +246,7 @@ mod tests {
         })
     }
 
-    fn resolved(result: Result<SelectionResult, QuoteCaptureError>) -> QuoteCapture {
+    fn resolved(result: Result<SelectionResult, SelectionError>) -> QuoteCapture {
         match result {
             Ok(SelectionResult::Resolved(capture)) => capture,
             Ok(SelectionResult::Refused(refusal)) => {
@@ -246,7 +256,7 @@ mod tests {
         }
     }
 
-    fn refuses(result: Result<SelectionResult, QuoteCaptureError>, expected: SelectionRefusal) {
+    fn refuses(result: Result<SelectionResult, SelectionError>, expected: SelectionRefusal) {
         assert_eq!(result, Ok(SelectionResult::Refused(expected)));
     }
 
@@ -554,20 +564,10 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. The messages are what kotlin-stdlib 2.4.20's `List.single()` throws for an empty and
-    // for a two-element list.
     #[test]
-    fn single_panics_with_the_kotlin_list_single_messages() {
-        let message = |list: Vec<usize>| {
-            let payload = std::panic::catch_unwind(|| single(&list)).expect_err("single panics");
-            payload
-                .downcast_ref::<&str>()
-                .map(|text| (*text).to_owned())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .expect("a text payload")
-        };
-        assert_eq!(single(&[7]), 7);
-        assert_eq!(message(Vec::new()), "List is empty.");
-        assert_eq!(message(vec![7, 9]), "List has more than one element.");
+    fn single_returns_typed_errors_for_invalid_match_lists() {
+        assert_eq!(single(&[7]), Ok(7));
+        assert_eq!(single(&[]), Err(SelectionError::EmptyOccurrences));
+        assert_eq!(single(&[7, 9]), Err(SelectionError::MultipleOccurrences));
     }
 }

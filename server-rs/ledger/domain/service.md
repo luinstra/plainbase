@@ -2140,7 +2140,7 @@ port fakes.
 | domain/service/DiscussionWriterTest.kt | reattach refuses resolved and page-level discussions before reading the page | deferred | `LocalDiscussionStore` (T2). Fake half, without the page-read count: `the_refusal_codes_follow_the_discussion_state_and_the_relied_identities` |
 | domain/service/DiscussionWriterTest.kt | a body change between read and replace is stale discussion | deferred | `ScriptedDiscussionStore` delegates to `LocalDiscussionStore` (T2). The shared `persist` arm is in `every_store_write_arm_maps_to_its_refusal` |
 | domain/service/DiscussionWriterTest.kt | a refused edit restores raw CRLF bytes with an unknown key before format | deferred | `LocalDiscussionStore` (T2). Fake half, same raw bytes: `a_refused_commit_writes_back_the_exact_prior_comment_bytes` |
-| domain/service/DiscussionWriterTest.kt | start onto an existing id is an internal error | deferred | `LocalDiscussionStore` answers `Exists` (T2). Fake half: `a_start_onto_an_existing_id_panics` (Kotlin's IllegalStateException is a panic with its message) |
+| domain/service/DiscussionWriterTest.kt | start onto an existing id is an internal error | deferred | `LocalDiscussionStore` answers `Exists` (T2). Fake half: `a_start_onto_an_existing_id_returns_internal` (Kotlin's IllegalStateException is an `Internal` error with its message) |
 | domain/service/DiscussionWriterTest.kt | purge publishes the surviving comments | deferred | `LocalDiscussionStore` (T2) |
 | domain/service/DiscussionWriterTest.kt | purge removes the malformed comment that made a discussion unreadable | deferred | `LocalDiscussionStore` (T2) |
 | domain/service/DiscussionWriterTest.kt | purge needs the marker file but does not decode it | deferred | writes the files directly (T2). Fake half: `every_store_read_arm_maps_to_its_refusal` (marker bytes `[0xff]`) |
@@ -2264,7 +2264,7 @@ entry (the assembly's second `take` panicked).
 - `discussion_writer::tests::oversized_records_are_refused_before_storage`
 - `discussion_writer::tests::a_record_that_cannot_be_read_back_is_an_internal_error_before_any_write`
 - `discussion_writer::tests::a_grant_for_another_action_panics`
-- `discussion_writer::tests::a_start_onto_an_existing_id_panics`
+- `discussion_writer::tests::a_start_onto_an_existing_id_returns_internal`
 - `discussion_writer::tests::concurrent_starts_at_199_admit_exactly_one`: the shared monitor serializes writes
 - `discussion_writer::tests::store_answers_render_as_the_kotlin_data_class_text`: the logged `StoreWrite` text, including
   the two strings DiscussionWriterTest asserts (:1363, :1407)

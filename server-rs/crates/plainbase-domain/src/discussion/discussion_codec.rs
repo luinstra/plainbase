@@ -62,10 +62,13 @@ impl UnreadableReason {
     }
 }
 
-/// The `require` failures of the encoders, each with Kotlin's message. A decoded record never carries extras that
-/// fail them; only extras built through `FrontmatterExtras::new` or `from_parts` can.
+/// Failures encoding caller-supplied extras or timestamps.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DiscussionCodecError {
+    /// A non-UTC timestamp whose UTC instant is outside the `time` year range. The writer rebuilds its timestamps in
+    /// UTC and the decoder reads UTC, so only a record built elsewhere can hold one.
+    #[error("the UTC instant is outside the `time` year range")]
+    TimestampOutOfRange,
     /// Leading or trailing extras hold a carriage return that is not part of a CRLF.
     #[error("Failed requirement.")]
     CarriageReturn,
@@ -261,6 +264,7 @@ const RETRACTION_GROUP: &[&str] = &[
 ];
 
 /// Encodes and decodes the two on-disk record formats: the discussion marker and a comment.
+#[derive(Debug)]
 pub struct DiscussionCodec;
 
 impl DiscussionCodec {
@@ -279,11 +283,11 @@ impl DiscussionCodec {
         append_string(&mut out, "page_id", &record.page.page_id.value());
         append_string(&mut out, "page_path", &record.page.path.value());
         append_string(&mut out, "status", record.status.wire());
-        append_string(&mut out, "created", &format_time(record.created));
+        append_string(&mut out, "created", &format_time(record.created)?);
         append_author(&mut out, "started_by", &record.started_by);
         if let Some(change) = &record.status_change {
             append_actor(&mut out, "status_changed_by", &change.by);
-            append_string(&mut out, "status_changed_at", &format_time(change.at));
+            append_string(&mut out, "status_changed_at", &format_time(change.at)?);
         }
         let anchor_kind = match record.anchor {
             Anchor::Page { .. } => "page",
@@ -303,7 +307,7 @@ impl DiscussionCodec {
         }
         if let Some(reattachment) = &record.reattachment {
             append_actor(&mut out, "reattached_by", &reattachment.by);
-            append_string(&mut out, "reattached_at", &format_time(reattachment.at));
+            append_string(&mut out, "reattached_at", &format_time(reattachment.at)?);
             append_string(
                 &mut out,
                 "reattach_content_hash",
@@ -328,13 +332,13 @@ impl DiscussionCodec {
         append_string(&mut out, "id", &record.id.value());
         append_string(&mut out, "discussion_id", &record.discussion_id.value());
         append_author(&mut out, "author", &record.author);
-        append_string(&mut out, "created", &format_time(record.created));
+        append_string(&mut out, "created", &format_time(record.created)?);
         if let Some(edited_at) = record.edited_at {
-            append_string(&mut out, "edited_at", &format_time(edited_at));
+            append_string(&mut out, "edited_at", &format_time(edited_at)?);
         }
         if let Some(retraction) = &record.retraction {
             append_actor(&mut out, "retracted_by", &retraction.by);
-            append_string(&mut out, "retracted_at", &format_time(retraction.at));
+            append_string(&mut out, "retracted_at", &format_time(retraction.at)?);
         }
         append_trailing(&mut out, record.extras.trailing(), COMMENT_KEYS)?;
         out.push_str("---\n");
@@ -1111,26 +1115,23 @@ fn instant(value: &str) -> Option<OffsetDateTime> {
     let date = Date::from_calendar_date(year, month, day).ok()?;
     let time = Time::from_hms_milli(hour, minute, second, millisecond).ok()?;
     let result = PrimitiveDateTime::new(date, time).assume_utc();
-    (format_time(result) == value).then_some(result)
+    (format_time(result).ok()? == value).then_some(result)
 }
 
 /// Kotlin's `formatTime`: the instant truncated to epoch milliseconds, as `uuuu-MM-dd'T'HH:mm:ss.SSS'Z'` in UTC.
-fn format_time(value: OffsetDateTime) -> String {
+fn format_time(value: OffsetDateTime) -> Result<String, DiscussionCodecError> {
     // Kotlin formats `Instant.ofEpochMilli(toEpochMilliseconds())`: floor to the millisecond, then read in UTC, so
     // the offset of `value` does not matter.
     let millis = value.unix_timestamp_nanos().div_euclid(1_000_000);
-    // `time` keeps years within -9999 to 9999 in the value's own offset. A value at that edge with a non-UTC offset
-    // has a UTC instant outside the range and panics here, where Kotlin's wider `Instant` would format it; the clock
-    // and the decoder only produce in-range UTC values.
     let utc = OffsetDateTime::from_unix_timestamp_nanos(millis * 1_000_000)
-        .expect("the UTC instant is inside the `time` year range");
+        .map_err(|_| DiscussionCodecError::TimestampOutOfRange)?;
     // `uuuu` pads to four digits and signs only a negative year or one past four digits (SignStyle.EXCEEDS_PAD).
     let year = match utc.year() {
         year if year < 0 => format!("-{:04}", -year),
         year if year > 9_999 => format!("+{year}"),
         year => format!("{year:04}"),
     };
-    format!(
+    Ok(format!(
         "{year}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
         u8::from(utc.month()),
         utc.day(),
@@ -1138,7 +1139,7 @@ fn format_time(value: OffsetDateTime) -> String {
         utc.minute(),
         utc.second(),
         utc.millisecond()
-    )
+    ))
 }
 
 fn optional_commit(values: &Values, key: &str) -> Option<String> {
@@ -3804,22 +3805,67 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         // Expected text from `uuuu-MM-dd'T'HH:mm:ss.SSS'Z'` on JDK 25.0.2: a negative year is signed and padded, and
         // the instant is floored to the millisecond.
         assert_eq!(
-            format_time(utc((-1, Month::January, 1), 0, 0, 0, 0)),
+            format_time(utc((-1, Month::January, 1), 0, 0, 0, 0)).unwrap(),
             "-0001-01-01T00:00:00.000Z"
         );
         assert_eq!(
-            format_time(utc((0, Month::January, 1), 0, 0, 0, 0)),
+            format_time(utc((0, Month::January, 1), 0, 0, 0, 0)).unwrap(),
             "0000-01-01T00:00:00.000Z"
         );
         assert_eq!(
-            format_time(utc((-9999, Month::January, 1), 0, 0, 0, 0)),
+            format_time(utc((-9999, Month::January, 1), 0, 0, 0, 0)).unwrap(),
             "-9999-01-01T00:00:00.000Z"
         );
         let before_epoch = OffsetDateTime::from_unix_timestamp_nanos(-1).unwrap();
-        assert_eq!(format_time(before_epoch), "1969-12-31T23:59:59.999Z");
+        assert_eq!(
+            format_time(before_epoch).unwrap(),
+            "1969-12-31T23:59:59.999Z"
+        );
         let offset = utc((2026, Month::September, 23), 12, 0, 0, 0)
             .to_offset(time::UtcOffset::from_hms(5, 30, 0).unwrap());
-        assert_eq!(format_time(offset), "2026-09-23T12:00:00.000Z");
+        assert_eq!(format_time(offset).unwrap(), "2026-09-23T12:00:00.000Z");
+    }
+
+    #[test]
+    fn encoders_return_typed_errors_for_timestamps_outside_the_utc_range() {
+        let east = time::UtcOffset::from_hms(1, 0, 0).unwrap();
+        let west = time::UtcOffset::from_hms(-1, 0, 0).unwrap();
+        for at in [
+            PrimitiveDateTime::MIN.assume_offset(east),
+            PrimitiveDateTime::MAX.assume_offset(west),
+        ] {
+            for field in ["created", "status_changed_at", "reattached_at"] {
+                let record = with(&quote_record(), |it| match field {
+                    "created" => it.created = at,
+                    "status_changed_at" => it.status_change.as_mut().unwrap().at = at,
+                    _ => {
+                        it.reattachment = Some(Reattachment {
+                            by: actor("u-1", "Ada", "builtin"),
+                            at,
+                            anchor: quote_anchor_of_quote_record(),
+                        })
+                    }
+                });
+                assert_eq!(
+                    DiscussionCodec::encode_discussion(&record),
+                    Err(DiscussionCodecError::TimestampOutOfRange),
+                    "{field}"
+                );
+            }
+            for field in ["created", "edited_at", "retracted_at"] {
+                let mut record = retracted_comment_record();
+                match field {
+                    "created" => record.created = at,
+                    "edited_at" => record.edited_at = Some(at),
+                    _ => record.retraction.as_mut().unwrap().at = at,
+                }
+                assert_eq!(
+                    DiscussionCodec::encode_comment(&record),
+                    Err(DiscussionCodecError::TimestampOutOfRange),
+                    "{field}"
+                );
+            }
+        }
     }
 
     #[test]

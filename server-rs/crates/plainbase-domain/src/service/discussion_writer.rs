@@ -201,6 +201,12 @@ pub struct DiscussionWriter {
     hasher: Hasher,
 }
 
+impl std::fmt::Debug for DiscussionWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiscussionWriter").finish_non_exhaustive()
+    }
+}
+
 /// One accepted change: the history change set, and how to undo the store write if the commit is refused.
 struct Mutation {
     id: DiscussionId,
@@ -768,9 +774,9 @@ impl DiscussionWriter {
     ) -> Result<DiscussionWriteOutcome, ServiceError> {
         match write {
             StoreWrite::Written(stored) => self.commit(root, mutation, stored),
-            // hazard 11: Kotlin throws IllegalStateException, which no caller catches (the catch-all 500 on `write`).
-            // The id was minted just before, so a collision is a bug, and this panics with the same message.
-            StoreWrite::Exists => panic!("discussion id already exists: {}", mutation.id.value()),
+            StoreWrite::Exists => Err(ServiceError::Internal(
+                format!("discussion id already exists: {}", mutation.id.value()).into(),
+            )),
             StoreWrite::Missing | StoreWrite::Mismatch { .. } => {
                 Ok(refused(409, "stale_discussion"))
             }
@@ -3208,20 +3214,24 @@ mod tests {
             .write(&grant, edit(comment_id(), "changed"));
     }
 
-    // Not in the Kotlin suite: Kotlin's IllegalStateException (DiscussionWriter.kt:447), after DiscussionWriterTest's
-    // "start onto an existing id is an internal error".
     #[test]
-    #[should_panic(expected = "discussion id already exists: 01900000-0000-7000-8000-000000000101")]
-    fn a_start_onto_an_existing_id_panics() {
+    fn a_start_onto_an_existing_id_returns_internal() {
         let fixture = Fixture::new();
         fixture
             .store
             .answer("create_files", || Ok(StoreWrite::Exists));
-        let _ = write(
+        let failure = write(
             &fixture.writer(),
             start(page_anchor(), "body"),
             ReliedOn::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(&failure, ServiceError::Internal(_)), "{failure:?}");
+        assert_eq!(
+            failure.to_string(),
+            format!("discussion id already exists: {}", start_id().value())
         );
+        assert_eq!(fixture.requests(), 0);
     }
 
     // Not in the Kotlin suite: writes serialize on the shared monitor, so of concurrent starts at 199 discussions only
