@@ -352,3 +352,68 @@ Known representation limit: Rust's existing `OffsetDateTime` domain type has a n
 Stored timestamps outside that range, or a session idle-expiry addition outside it, return StoreError instead of
 representing Kotlin's wider instant. Ordinary epoch-millisecond values and submillisecond boundary behavior are tested.
 
+## Dirty-page, URL alias and page checkpoint repositories
+
+Same inputs and assertions as Kotlin, over an AppDb on a disposable copy of schema/18.db instead of DatabaseFactory's
+private in-memory database (DatabaseFactory is not ported). `shouldContainExactlyInAnyOrder` is ported as a length
+check plus set equality. These rows resolve the adapter-deferred rows in `ledger/domain/repository.md` (the
+DirtyPage, UrlAlias and PageCheckpoint adapter tests, and the adapter half named in the R18 row) and
+`ledger/domain/model.md` (the canonical-shadow row); both files now point here.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/sqldelight/SqlDelightDirtyPageRepositoryTest.kt | mark/all/get round-trip the root | `sql_delight_dirty_page_repository::tests::mark_all_get_round_trip_the_root` | Ported. |
+| frameworks/sqldelight/SqlDelightDirtyPageRepositoryTest.kt | get/clear are root-scoped: the same id under another root is a different journal key | `sql_delight_dirty_page_repository::tests::get_clear_are_root_scoped_the_same_id_under_another_root_is_a_different_journal_key` | Ported. |
+| frameworks/sqldelight/SqlDelightDirtyPageRepositoryTest.kt | isDirty is root-scoped: the same relative path under another root does not match | `sql_delight_dirty_page_repository::tests::is_dirty_is_root_scoped_the_same_relative_path_under_another_root_does_not_match` | Ported. |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | register/find round-trip and aliases() | `sql_delight_url_alias_repository::tests::register_find_round_trip_and_aliases` | Ported. |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | a cross-root target round-trips its OWN root, not the alias path's root (C2) | `sql_delight_url_alias_repository::tests::a_cross_root_target_round_trips_its_own_root_not_the_alias_paths_root_c2` | Ported. |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | chain-collapse on write: after two moves both old paths point at the page id, one hop each | `sql_delight_url_alias_repository::tests::chain_collapse_on_write_after_two_moves_both_old_paths_point_at_the_page_id_one_hop_each` | Ported. |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | re-registering a path re-points it (one row per rooted path) | `sql_delight_url_alias_repository::tests::re_registering_a_path_re_points_it_one_row_per_rooted_path` | Ported. |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | re-pointing an alias to a target in a DIFFERENT root carries the new target_root (FIX BLOCKING 1) | `sql_delight_url_alias_repository::tests::re_pointing_an_alias_to_a_target_in_a_different_root_carries_the_new_target_root_fix_blocking_1` | Ported. |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | the same alias path in two roots is two independent rows (per-root URL space, C2) | `sql_delight_url_alias_repository::tests::the_same_alias_path_in_two_roots_is_two_independent_rows_per_root_url_space_c2` | Ported. |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | canonical-shadow drop: the shadowed alias is removed and recorded as a redirect_conflict issue | `sql_delight_url_alias_repository::tests::canonical_shadow_drop_the_shadowed_alias_is_removed_and_recorded_as_a_redirect_conflict_issue` | Ported with the real `SqlDelightIdMapRepository` on the same AppDb. |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | dropShadowed only drops its own root's row (a cross-root canonical never sheds another root's alias) | `sql_delight_url_alias_repository::tests::drop_shadowed_only_drops_its_own_roots_row_a_cross_root_canonical_never_sheds_another_roots_alias` | Ported. |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | dropShadowed is null when no alias claims the canonical path | `sql_delight_url_alias_repository::tests::drop_shadowed_is_null_when_no_alias_claims_the_canonical_path` | Ported. |
+| frameworks/sqldelight/SqlDelightUrlAliasRepositoryTest.kt | binary at rest: every stored url_alias.id is exactly 16 bytes (direct SQL, below the adapter) | `sql_delight_url_alias_repository::tests::binary_at_rest_every_stored_url_alias_id_is_exactly_16_bytes_direct_sql_below_the_adapter` | Ported; direct SQL through `AppDb::read`. |
+| frameworks/sqldelight/SqlDelightPageCheckpointRepositoryTest.kt | R18: replaceFrom retains a DOWN root's (root, id) checkpoint when a LIVE root holds the SAME id | `sql_delight_page_checkpoint_repository::tests::r18_replace_from_retains_a_down_roots_root_id_checkpoint_when_a_live_root_holds_the_same_id` | Ported against the real adapter, through `replace_from` on `dyn PageCheckpointRepository`. Pins the `(root, id)` key the in-memory domain port could not. |
+| frameworks/sqldelight/SqlDelightPageCheckpointRepositoryTest.kt | replace/load round-trip the rooted key, including a null urlPath (collision loser) | `sql_delight_page_checkpoint_repository::tests::replace_load_round_trip_the_rooted_key_including_a_null_url_path_collision_loser` | Ported. |
+| frameworks/sqldelight/SqlDelightPageCheckpointRepositoryTest.kt | a corrupt root name degrades load() to the empty checkpoint (§B3 advisory, never a startup failure) | `sql_delight_page_checkpoint_repository::tests::a_corrupt_root_name_degrades_load_to_the_empty_checkpoint_b3_advisory_never_a_startup_failure` | Ported with the same UPDATE. |
+| nativeTest frameworks/runtime/ContentRepositoriesNativeTest.kt | content repositories are stable and usable over the supplied driver | deferred | Its subject is `ContentRepositories`, the runtime composition group (not ported), and the driver's statement counts. Its one adapter assertion, `SqlDelightDirtyPageRepository.get` after `mark` (:51-56), is the round trip `sql_delight_dirty_page_repository::tests::mark_all_get_round_trip_the_root` pins. |
+
+No test the job entry assigns is deferred or not applicable; the ContentRepositories row above records a fixture use for
+its one adapter assertion. Other files that reference these adapters build them as fixtures for
+another subject (IndexBuilder, WritePipeline, retirement, search, object store, CLI recovery and the REST harnesses) or
+belong to other units: RetirementCrossRootIsolationTest, SearchRetirementQueriesNativeTest and the SqlDelightIdMapRepositoryTest
+proof-retire row go to the cross-adapter tests; AppDbMigrationTest and AppDbMigrationNativeTest to round 2. Their rows
+stay in the domain ledgers and the sections above.
+
+Rust-only checks:
+
+- `sql_delight_dirty_page_repository::tests::a_re_mark_replaces_path_hash_and_stage_of_the_same_rooted_page`
+- `sql_delight_dirty_page_repository::tests::an_unknown_stored_stage_is_a_store_error_with_kotlins_value_of_message`
+- `sql_delight_dirty_page_repository::tests::wrong_storage_classes_coerce_as_xerial_does_before_every_column_adapter`
+- `sql_delight_url_alias_repository::tests::wrong_storage_classes_coerce_as_xerial_does_before_every_column_adapter`
+- `sql_delight_page_checkpoint_repository::tests::one_undecodable_column_beside_a_valid_row_empties_the_whole_load`
+  (corrupt url_path, IndexBuilderCheckpointTest's 3-byte id BLOB, corrupt root; each beside a valid row, so skipping
+  only the bad row fails)
+- `sql_delight_page_checkpoint_repository::tests::a_sql_failure_degrades_load_to_the_empty_checkpoint`
+- `sql_delight_page_checkpoint_repository::tests::an_unreadable_checkpoint_logs_one_warning_with_kotlins_message_and_its_cause`
+- `sql_delight_page_checkpoint_repository::tests::wrong_storage_classes_coerce_as_xerial_does_and_a_repeated_key_keeps_its_first_position_with_the_last_value`
+- `sql_delight_page_checkpoint_repository::tests::a_failed_insert_rolls_replace_back_to_the_previous_complete_checkpoint`
+- `sql_delight_dirty_page_repository::tests::all_decodes_every_row_before_any_stage_so_a_later_corrupt_root_outranks_an_earlier_bogus_stage`
+  (Rust-only: Kotlin error precedence when two fields are corrupt; executeAsList decodes every row before Stage.valueOf)
+- `sql_delight_url_alias_repository::tests::aliases_decodes_the_id_before_the_target_root_so_a_bad_id_outranks_a_bad_target_root`
+  (Rust-only: Kotlin error precedence when two fields are corrupt; the SELECT * mapper decodes id before target_root)
+
+Wrong-storage and corrupt rows live in `tests/fixtures/pages/`; tests assert their row counts. The read sites use the
+shared `text`, `required_text` and `bytes` readers, which the 11-case xerial oracle in `tests/fixtures/joinable/` pins.
+
+The required mutation let a corrupt url_path escape the checkpoint's containment: once as `.expect` (load panics) and
+once as `.ok()` (the corrupt path read as a collision loser's `None`). Both times
+`one_undecodable_column_beside_a_valid_row_empties_the_whole_load` failed on the `'a//b'` case; editing back restored
+green. No mutation remains.
+
+Not reproduced exactly: a `load` from inside a write on the same thread gets the pool's same-thread `Err`, so the empty
+checkpoint, where Kotlin would join the open transaction and read it. No production caller loads inside a transaction
+(IndexBuilder.kt:169 and `replace_from` call it bare).
+
