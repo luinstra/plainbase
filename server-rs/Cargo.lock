@@ -660,6 +660,7 @@ dependencies = [
  "plainbase-domain",
  "plainbase-fs",
  "plainbase-lifecycle",
+ "plainbase-objectstore",
 ]
 
 [[package]]

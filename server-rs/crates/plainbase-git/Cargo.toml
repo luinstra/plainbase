@@ -12,3 +12,4 @@ workspace = true
 plainbase-domain.workspace = true
 plainbase-lifecycle.workspace = true
 plainbase-fs.workspace = true
+plainbase-objectstore.workspace = true
