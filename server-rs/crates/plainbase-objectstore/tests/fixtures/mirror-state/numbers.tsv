@@ -1,0 +1,20 @@
+# JSON version token	decoded-int-or-error
+1	1
+"1"	1
+1e0	1
+1.0	error
+"+1"	error
+"01"	1
+"1e0"	1
+10e-1	1
+11e-1	error
+1e-1	error
+2147483648	error
+" 1"	error
+"١"	error
+true	error
+null	error
+-1	-1
+-0	0
+0e99	0
+1e2147483648	error
