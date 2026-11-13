@@ -1,0 +1,8 @@
+stale	discarding a EPOCH proof for root '{root}': it was minted under observation {minted}/binding-epoch 0, and the root is now at {current} - the view it was minted from has been revoked or a binding it covers was re-created, so it authorizes nothing{suffix}
+unavailable	discarding a EPOCH proof for root '{root}': the root has been marked unavailable since this pass gathered its evidence, so that evidence proves nothing about the tree that is there now{suffix}
+refuted	root '{root}''s EPOCH proof is REFUTED in full: this observation READ every id it covers, and a page we are looking at is not a page that is absent{suffix}
+refusal	refusing {delta} binding(s) of root '{root}''s EPOCH proof: this observation READ those ids somewhere, so they are not gone{suffix}
+withheld	withholding a GIT checkpoint advance for root '{root}': it was marked unavailable since the range was read, and a consumed range is never re-examined{suffix}
+advance-stale	discarding a GIT checkpoint advance for root '{root}': it was minted under observation {minted}/binding-epoch 0, and the root is now at {current} - the view it was minted from has been revoked or a binding was re-created, so it advances nothing{suffix}
+summary	applied {proofs} absence proof(s): {applied} binding(s) retired{advances}
+overflow	suppressed {suppressed} deferred log record(s) with new keys: this pass reached the 64-key cap

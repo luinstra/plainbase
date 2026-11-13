@@ -182,3 +182,38 @@ Rust-only checks for SqlDelightRootTopologyRepository:
 - `sql_delight_root_topology_repository::tests::observation_increment_wraps_like_kotlin_long`
 - `sql_delight_root_topology_repository::tests::failed_revocation_rolls_back_the_binding_and_emits_no_rebind_warning`
 - `sql_delight_root_topology_repository::tests::invalid_rows_in_other_roots_fail_before_snapshot_filtering`
+
+## Retirement adapter
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/sqldelight/DeferredProofLogEmissionTest.kt | byte identity at one occurrence: every record renders exactly the text the in-transaction call wrote | `sql_delight_retirement_repository::tests::byte_identity_at_one_occurrence_every_record_renders_exactly_the_text_the_in_transaction_call_wrote` | Ported with identical roots, ids, stamps, advances, witnesses and six exact messages. Expected templates are frozen in retirement/log-templates.tsv. |
+| frameworks/sqldelight/DeferredProofLogEmissionTest.kt | dedupe suffix: proofs sharing one key render ONE line carrying the occurrence count | `sql_delight_retirement_repository::tests::dedupe_suffix_proofs_sharing_one_key_render_one_line_carrying_the_occurrence_count` | Ported, same three proofs and exact occurrence suffix. |
+| frameworks/sqldelight/DeferredProofLogEmissionTest.kt | refusal summing: several partial refutations of one root and source render one SUMMED line | `sql_delight_retirement_repository::tests::refusal_summing_several_partial_refutations_of_one_root_and_source_render_one_summed_line` | Ported, same three partially refuted two-cover proofs, summed delta and occurrence count. |
+| frameworks/sqldelight/DeferredProofLogEmissionTest.kt | cap overflow: the budget is JOINT across notes and refusals, and the overflow is announced | `sql_delight_retirement_repository::tests::cap_overflow_the_budget_is_joint_across_notes_and_refusals_and_the_overflow_is_announced` | Ported, same 63 distinct note keys followed by two refusal keys; 64 records, overflow and summary. |
+| frameworks/sqldelight/DeferredProofLogEmissionTest.kt | null-token staleness is dropped at ACCUMULATION, so it never spends a budget slot | `sql_delight_retirement_repository::tests::null_token_staleness_is_dropped_at_accumulation_so_it_never_spends_a_budget_slot` | Ported, same 64 rowless fillers and rowful positive control. |
+| frameworks/sqldelight/DeferredProofLogEmissionTest.kt | a rolled-back transaction emits nothing, and the same batch that commits emits its records | `sql_delight_retirement_repository::tests::a_rolled_back_transaction_emits_nothing_and_the_same_batch_that_commits_emits_its_records` | Adapted: concrete Rust HashSet cannot throw from contains. A NULL observation on the second proof fails decoding after the first note accumulates; repair it and the identical batch emits the same three messages. The commit half passes an empty witness set where Kotlin passes a non-empty set that never matches; both leave each proof whole. A separate trigger failure proves all durable retirement changes roll back too. |
+| frameworks/sqldelight/DeferredProofLogEmissionTest.kt | levels off at CONSTRUCTION accumulate nothing, even when the level is turned on inside the transaction | `sql_delight_retirement_repository::tests::levels_off_at_construction_accumulate_nothing_even_when_the_level_is_turned_on_inside_the_transaction` | Ported, same four-record control and measured batches; scoped tracing subscriber changes levels in the availability callback and verifies the flip. |
+| frameworks/sqldelight/DeferredProofLogEmissionTest.kt | emission order: notes, then refusal totals, then the overflow notice, then the pass summary | `sql_delight_retirement_repository::tests::emission_order_notes_then_refusal_totals_then_the_overflow_notice_then_the_pass_summary` | Ported, same 65 proofs and ordered advance; compares the entire 66-message vector. |
+| frameworks/sqldelight/RetirementCrossRootIsolationTest.kt | retiring (main, X) reaps only main's dirty_page + page_checkpoint rows; extra's same-id rows survive | deferred | Assigned to the cross-adapter tests; needs the unported IdMap and page adapters. The Rust-only ordered-retirement check covers rooted SQL deletes directly without claiming this test is ported. |
+| nativeTest frameworks/sqldelight/TransactionLogEmissionNativeTest.kt | a blocked log consumer does not hold the write lock through a stale proof | deferred | The round 1 plan (section 4.2) assigns the whole file to the cross-adapter tests. This row builds only this adapter, so no unported dependency blocks it. Partial coverage here: every captured emission takes BEGIN IMMEDIATE on a second AppDb, but no consumer is held blocked across the commit. |
+| nativeTest frameworks/sqldelight/TransactionLogEmissionNativeTest.kt | a blocked log consumer does not hold the write lock through a revoke | deferred | Same plan assignment and no unported dependency. Revokes in this file's fixtures pass the per-emission BEGIN IMMEDIATE check, but no Rust test asserts the revoke line's text. |
+
+Every EPOCH fixture earns its confirmation through the public ObservationEpoch API on a separate token store, keeping
+Kotlin's root, source, stamps, cover order and values without widening the production proof mint.
+Every captured emission also acquires BEGIN IMMEDIATE on a distinct AppDb with a zero busy timeout, proving the consumer
+runs after the app-DB write lock is released.
+
+Additional Rust checks cover in-transaction availability (one read), BEGIN-before-observation ordering, ordered retirement,
+root isolation, original tombstone timestamps, one clock read, pre-epoch millisecond flooring, atomic recovery deletion,
+rollback after a failing advance, advances-only calls, the eight-plus-one log sample, missing-row advance deduplication,
+empty calls, stale binding stamps, unavailable evidence, observation defaults/wrapping and binding-epoch preservation.
+
+The 12-case JVM corpus retirement/columns.tsv was generated by the adjacent ColumnOracle.java with sqlite-jdbc 3.53.4.0.
+It pins getBytes/getString/getLong/getBoolean on nonmatching storage classes, malformed UTF-8, numeric prefixes, REALs,
+overflow, low-32-bit Boolean conversion and NULL. All repository read sites use ValueRef then the JDBC conversion before
+the existing domain adapters. A TEXT id containing 16 bytes is retired as a valid id, a BLOB head becomes text, and a BLOB
+root is decoded by observations. The plan's proposed strict REAL epoch rejection differs from the installed Kotlin JDBC
+cursor, which truncates REALs through sqlite3_column_int64. This port follows Kotlin coercion, including for binding_epoch.
+No DeferredProofLogEmissionTest row is deferred or not applicable. Broader absence-world and cross-adapter scenarios retain their
+existing deferred entries in the domain ledger and remain with their assigned integration units.
