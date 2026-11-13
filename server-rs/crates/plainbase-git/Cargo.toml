@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+indexmap.workspace = true
 plainbase-domain.workspace = true
 plainbase-lifecycle.workspace = true
 plainbase-fs.workspace = true

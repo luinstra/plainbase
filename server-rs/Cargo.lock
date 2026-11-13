@@ -818,6 +818,7 @@ dependencies = [
 name = "plainbase-git"
 version = "0.0.0"
 dependencies = [
+ "indexmap",
  "plainbase-domain",
  "plainbase-fs",
  "plainbase-lifecycle",

@@ -11,7 +11,7 @@ this module by the layout) is ported as `history/history_providers.rs`; its rows
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | frameworks/git/DiscussionCommitTest.kt | put history changes compare byte content | `history_provider::tests::put_history_changes_compare_byte_content` | ported, same path and bytes (a second buffer with the same content, as `bytes.copyOf()`). Kotlin's `hashCode()` equality becomes equal hashes under one `RandomState` |
-| frameworks/git/NoOpHistoryProviderTest.kt | no .git is created and every op is a no-op | deferred | its subject, `NoOpHistoryProvider`, is declared in `frameworks/git/NoOpHistoryProvider.kt`, outside this unit (the git adapter crate). It calls `commit` and `log` through Kotlin's default arguments, which are explicit `None` arguments in the Rust port |
+| frameworks/git/NoOpHistoryProviderTest.kt | no .git is created and every op is a no-op | not applicable | its subject, `NoOpHistoryProvider`, is declared in `frameworks/git/NoOpHistoryProvider.kt`, outside this unit. It is ported in the git adapter crate as `plainbase-git` `no_op_history_provider::tests::no_git_is_created_and_every_op_is_a_no_op` (row in `ledger/git/git.md`), with `commit` and `log`'s Kotlin default arguments as explicit `None` arguments |
 
 ## Rust-only tests in this unit
 
