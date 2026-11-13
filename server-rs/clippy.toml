@@ -1,0 +1,12 @@
+# Blocking work enters and leaves the async edge only through the admission hop and owned-thread modules, and host
+# names resolve only inside the object store's private runtime. Tests may opt out with
+# `#[expect(clippy::disallowed_methods, reason = "...")]` under a crate's `tests/` directory (intake enforces the place).
+disallowed-methods = [
+    { path = "tokio::task::spawn_blocking", reason = "blocking work goes through the admission hop", allow-invalid = true },
+    { path = "tokio::task::block_in_place", reason = "never block a runtime worker", allow-invalid = true },
+    { path = "tokio::runtime::Handle::block_on", reason = "only owned-thread modules may block on a runtime", allow-invalid = true },
+    { path = "tokio::net::lookup_host", reason = "name resolution runs only in the object store's private runtime", allow-invalid = true },
+    { path = "tokio::sync::mpsc::Sender::blocking_send", reason = "never block a runtime worker", allow-invalid = true },
+    { path = "tokio::runtime::Handle::spawn_blocking", reason = "blocking work goes through the admission hop", allow-invalid = true },
+    { path = "tokio::runtime::Runtime::spawn_blocking", reason = "blocking work goes through the admission hop", allow-invalid = true },
+]

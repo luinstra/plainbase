@@ -42,11 +42,16 @@ arc-swap = "=1.9.5"
 argon2 = "=0.6.0"
 base16ct = { version = "=1.0.0", features = ["alloc"] }
 base64 = "=0.22.1"
+bytes = "=1.12.1"
 clap = { version = "=4.6.7", features = ["derive"] }
 dispatch2 = { version = "=0.3.1", default-features = false, features = ["std"] }
 getrandom = "=0.4.3"
 hashlink = "=0.12.2"
 hmac = "=0.13.0"
+http = "=1.5.0"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.12.0", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
 indexmap = "=2.14.2"
 inotify = { version = "=0.11.5", default-features = false }
 ipnet = "=2.12.2"
@@ -59,6 +64,8 @@ regex = "=1.13.1"
 roxmltree = "=0.21.2"
 rusqlite = { version = "=0.42.0", features = ["bundled"] }
 rustix = { version = "=1.1.6", features = ["fs", "event"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
+rustls-native-certs = "=0.8.5"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["preserve_order", "raw_value"] }
 sha2 = "=0.11.1"
@@ -67,6 +74,9 @@ subtle = "=2.6.1"
 tempfile = "=3.27.0"
 thiserror = "=2.0.21"
 time = "=0.3.55"
+tokio = { version = "=1.54.1", default-features = false, features = ["rt-multi-thread", "net", "time"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
+tokio-util = "=0.7.20"
 tracing = "=0.1.44"
 # Compile-fail probes for the D10 capabilities (round 6 plan Q2): stable rustdoc does not check a doctest's error code.
 trybuild = "=1.0.122"
