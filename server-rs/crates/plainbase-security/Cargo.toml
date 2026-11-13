@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 plainbase-domain.workspace = true
-argon2.workspace = true
+argon2 = { workspace = true, features = ["zeroize"] }
 base64.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
