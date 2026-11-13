@@ -188,3 +188,50 @@ the glob escape set failed `escaped-close-then-class-error` (index 12, expected 
 of after translation failed `backslash-range-missing-bracket`; disabling the refusal failed the refused-family,
 message-layout and eager-construction tests; restoring the always-present caret failed on `[a-`; padding tabs with
 spaces failed on `[!-` TAB `p-h]`.
+
+## DataDirLock
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| DataDirLockTest.kt | close is idempotent, and the lock is genuinely released - a re-acquire still succeeds | `data_dir_lock::tests::close_is_idempotent_and_the_lock_is_genuinely_released_a_re_acquire_still_succeeds` | Same acquire, second-acquire refusal and successful reacquire after release. Consuming `release(self)` makes repeated explicit release unrepresentable; its following Drop is a no-op. |
+| DataDirLockTest.kt | should close the real channel when tryLock fails with an Error | not applicable | JVM Error injection seam is excluded. Rust propagates `io::Error` and File ownership closes on acquisition failure. |
+| DataDirLockTest.kt | should preserve an Error when closing the real failed-acquisition channel also throws | not applicable | JVM Error identity and suppressed cleanup exception seam is excluded. File Drop cannot throw or report close errors. |
+| DataDirLockNativeTest.kt | real failed acquisition closes its channel while preserving Error identity | not applicable | Same JVM Error cleanup seam; no JVM/native-image runtime in this crate. |
+| frameworks/git/HistoryGateCheckTest.kt | DataDirLock is reacquirable after its holder closes | `data_dir_lock::tests::close_is_idempotent_and_the_lock_is_genuinely_released_a_re_acquire_still_succeeds` | Same inputs and expected values: a fresh DATA_DIR, `plainbase.lock` acquired, released, then reacquired successfully. The Rust test also checks the in-process refusal between them. |
+
+Rust-only coverage: both markers, same-process and symlink-alias contention, independent Rust subprocesses in both
+directions with release controls, duplicate opens followed by an independent child probe, independent fcntl probes in
+both directions, and JDK FileChannel.tryLock in both directions (explicitly ignored until a JDK is selected). The source
+scan reads Rust files under all workspace crates and requires the lock module as a positive control. Additional checks
+pin parent creation, preservation of existing marker bytes and inode, propagation of filesystem failures, simultaneous
+duplicate opens, independent markers and reverse nested release order. LockProbe.java is the spike's JDK primitive,
+loaded from the fixture directory; it has direct execution instructions. No frozen oracle corpus is used.
+
+Remaining integration coverage: admin, reindex and root-command exit codes/messages belong to their command adapters;
+DATA_DIR exclusion by readers/walkers/watchers belongs to the composition root; real Kotlin/Rust server and CLI binary
+interoperability belongs to the conformance harness; desktop owner-PID checks belong to desktop acceptance. Safe marker
+identity, launch coordination and custody locks are outside this standard-tier implementation.
+
+Error routing: acquisition and explicit release keep `io::Error` rather than converting to a domain Internal error.
+Kotlin callers include AdminCommand.run's catch-all (logs `admin command failed`, reports `admin: unexpected failure`,
+exit 1), ReindexCommand.run's catch-all (logs `reindex failed`, exit 1), RootCommand.runControlled's catch-all
+(logs `root failed`, exit 1), and runServer's Throwable rethrow. AdoptCommand.run (RECORD and MATERIALIZE) has no
+catch around the acquisition; like runServer's rethrow, the failure leaves `main` uncaught, so the JVM prints the
+exception (its message names the path it failed on) on stderr and exits 1.
+Those caller adapters retain their existing policies when ported. This module's `io::Error` carries no path. Kotlin's
+exception names the marker for an open failure (read-only marker: `java.nio.file.AccessDeniedException:
+<DATA_DIR>/plainbase.lock`) and the directory being created for a create failure (`FileSystemException:
+<path>: Not a directory`, `FileAlreadyExistsException: <path>`), while Rust's reads `Permission denied (os error 13)`.
+Caller adapters add the DATA_DIR or marker path where Kotlin's printed or logged exception showed it. Explicit release
+reports unlock errors; safe File
+destruction cannot report close errors. Drop ignores cleanup errors and never panics.
+
+Observed on macOS: removing the registry made the close/reacquire port and same-process/duplicate-open checks fail at
+the second-acquire refusal assertion. Closing rather than parking on a registry hit made
+`data_dir_lock_second_acquire_does_not_release_the_first_process_lock` fail: the independent fcntl child returned HELD
+instead of REFUSED. The wrong-family flock mutation passed all 11 active lock tests and the selected JDK test on macOS,
+which cannot distinguish the primitives; the coordinator must
+run the independent fcntl and JDK cases with that mutation on Linux, on ext4 and overlayfs. The standard implementation
+uses fcntl after restoration by editing. Observed on Linux (`plainbase-rs-gate:r2`) with the flock mutation: the
+independent fcntl, second-acquire, concurrent-duplicate and distinct-markers tests failed on overlayfs `/tmp` (child
+HELD instead of REFUSED), and the JDK test failed on an ext4 named volume (the JVM probe was not refused).

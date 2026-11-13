@@ -1,1 +1,550 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/DataDirLock.kt`.
+
+use rustix::fs::{FlockOperation, fcntl_lock};
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::sync::Mutex;
+
+// Classic record locks belong to the process. Closing ANY descriptor of a held inode
+// releases its lock, so duplicate opens must stay parked until the owner releases it.
+// No other code may open these markers, including walkers, readers and backup routines.
+// Spawn children through Command (fork followed by exec), never fork without exec.
+static HELD: Mutex<BTreeMap<(u64, u64), Vec<File>>> = Mutex::new(BTreeMap::new());
+
+/// Independent coordination markers within the application's state directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Marker {
+    /// Excludes concurrent server and offline database/index writers.
+    DataDir,
+    /// Serializes roots configuration read-modify-write operations. Legacy root commands
+    /// take only this lock and publish no database/index changes. Inspection may still
+    /// refuse an active writer's journal, so concurrent staging is not guaranteed.
+    Roots,
+}
+
+impl Marker {
+    /// The on-disk name, also used in callers' refusal messages.
+    pub const fn file_name(self) -> &'static str {
+        match self {
+            Self::DataDir => "plainbase.lock",
+            Self::Roots => "roots.lock",
+        }
+    }
+}
+
+/// A cross-process advisory lock enforcing one writer per state directory.
+/// SQLite's WAL and busy timeout prevent corruption, but cannot stop an offline reindex
+/// from publishing an older generation over one the live server just synced.
+///
+/// The server retains this for its lifetime; offline commands acquire before writing.
+/// The marker is separate from SQLite's files and may linger after release: the OS lock,
+/// not the marker's presence, excludes contenders. DATA_DIR must use a filesystem that
+/// enforces record locks; Docker Desktop host shares do not, and NFS/SMB are unverified.
+///
+/// Acquire database authority before roots authority and release in reverse order.
+/// Locals drop in reverse declaration order; a holder struct must declare roots before
+/// database authority. Do not collect locks in a Vec, which drops them front first.
+#[derive(Debug)]
+pub struct DataDirLock {
+    file: Option<File>,
+    key: (u64, u64),
+}
+
+impl DataDirLock {
+    /// Creates the directory and opens the marker for writing, following symlinks without
+    /// truncating, replacing or unlinking it. OpenOptions sets close-on-exec implicitly.
+    /// Returns None on contention, including another holder in this process.
+    /// Retry deadlines and the meaning of contention belong to the caller.
+    ///
+    /// Filesystem and locking failures remain I/O errors for the caller's error handler.
+    pub fn try_acquire(data_dir: &Path, marker: Marker) -> io::Result<Option<Self>> {
+        fs::create_dir_all(data_dir)?;
+        let path = data_dir.join(marker.file_name());
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)?;
+        // File::metadata uses fstat: key the opened inode, including a symlink's target,
+        // rather than a path observation that can describe a different inode.
+        let metadata = file.metadata()?;
+        let key = (metadata.dev(), metadata.ino());
+        let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(parked) = held.get_mut(&key) {
+            parked.push(file);
+            // Preserve the historical diagnostic text for operators of mixed fleets.
+            tracing::debug!(
+                "DATA_DIR lock {} is already held in this JVM",
+                path.display()
+            );
+            return Ok(None);
+        }
+        match fcntl_lock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => {
+                held.insert(key, Vec::new());
+                Ok(Some(Self {
+                    file: Some(file),
+                    key,
+                }))
+            }
+            Err(error)
+                if error == rustix::io::Errno::AGAIN
+                    || error == rustix::io::Errno::ACCESS
+                    || error == rustix::io::Errno::WOULDBLOCK =>
+            {
+                drop(file);
+                tracing::debug!(
+                    "DATA_DIR lock {} is held by another process",
+                    path.display()
+                );
+                Ok(None)
+            }
+            Err(error) => {
+                drop(file);
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Releases authority and closes all retained descriptors, returning an unlock error.
+    /// Consuming ownership replaces the JVM's idempotent close guard: shutdown and final
+    /// cleanup cannot release the same owner twice, and Drop after release does nothing.
+    /// File's safe destructor cannot report close errors.
+    pub fn release(mut self) -> io::Result<()> {
+        self.release_inner()
+    }
+
+    fn release_inner(&mut self) -> io::Result<()> {
+        if let Some(file) = self.file.take() {
+            let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let parked = held.remove(&self.key);
+            let result = fcntl_lock(&file, FlockOperation::Unlock).map_err(io::Error::from);
+            // Keep the mutex through every close. Otherwise a contender could acquire
+            // after unlock and lose its new lock when an old parked descriptor closes.
+            drop(file);
+            drop(parked);
+            return result;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for DataDirLock {
+    fn drop(&mut self) {
+        let _ = self.release_inner();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustix::fs::{FlockOperation, fcntl_lock};
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc::{self, Receiver};
+    use std::thread::{self, JoinHandle};
+    use std::time::{Duration, Instant};
+
+    const MARKERS: [Marker; 2] = [Marker::DataDir, Marker::Roots];
+    const CHILD_TEST: &str = "data_dir_lock::tests::data_dir_lock_child";
+    const TIMEOUT: Duration = Duration::from_secs(30);
+
+    struct LockChild {
+        child: Child,
+        lines: Receiver<String>,
+        reader: Option<JoinHandle<()>>,
+    }
+
+    impl LockChild {
+        fn spawn(command: &mut Command) -> Self {
+            let mut child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap();
+            let stdout = child.stdout.take().unwrap();
+            let (sender, lines) = mpsc::channel();
+            let reader = thread::spawn(move || {
+                for line in BufReader::new(stdout).lines() {
+                    let Ok(line) = line else { break };
+                    if sender.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+            Self {
+                child,
+                lines,
+                reader: Some(reader),
+            }
+        }
+
+        fn outcome(&self) -> String {
+            let deadline = Instant::now() + TIMEOUT;
+            loop {
+                let line = self
+                    .lines
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("lock child did not report before the deadline");
+                if line.starts_with("HELD")
+                    || line.starts_with("REFUSED")
+                    || line.starts_with("ACQUIRED")
+                {
+                    return line;
+                }
+            }
+        }
+
+        fn finish(mut self) {
+            drop(self.child.stdin.take());
+            let deadline = Instant::now() + TIMEOUT;
+            loop {
+                if let Some(status) = self.child.try_wait().unwrap() {
+                    assert!(status.success(), "lock child failed: {status}");
+                    break;
+                }
+                assert!(Instant::now() < deadline, "lock child failed to exit");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    impl Drop for LockChild {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            if let Some(reader) = self.reader.take() {
+                let _ = reader.join();
+            }
+        }
+    }
+
+    fn rust_child(data: &Path, marker: Marker, mode: &str) -> LockChild {
+        LockChild::spawn(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", CHILD_TEST, "--nocapture"])
+                .env("PLAINBASE_LOCK_CHILD", mode)
+                .env("PLAINBASE_LOCK_DATA", data)
+                .env("PLAINBASE_LOCK_MARKER", marker.file_name()),
+        )
+    }
+
+    fn probe(data: &Path, marker: Marker, mode: &str, expected: &str) {
+        let child = rust_child(data, marker, mode);
+        assert_eq!(child.outcome(), expected, "{marker:?}, {mode}");
+        child.finish();
+    }
+
+    #[test]
+    fn data_dir_lock_child() {
+        let Ok(mode) = std::env::var("PLAINBASE_LOCK_CHILD") else {
+            return;
+        };
+        let data = PathBuf::from(std::env::var_os("PLAINBASE_LOCK_DATA").unwrap());
+        let name = std::env::var("PLAINBASE_LOCK_MARKER").unwrap();
+        let marker = MARKERS
+            .into_iter()
+            .find(|marker| marker.file_name() == name)
+            .unwrap();
+        let module;
+        let primitive;
+        let held = if mode.starts_with("module-") {
+            module = DataDirLock::try_acquire(&data, marker).unwrap();
+            module.is_some()
+        } else {
+            assert!(mode.starts_with("fcntl-"));
+            primitive = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(data.join(marker.file_name()))
+                .unwrap();
+            match fcntl_lock(&primitive, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => true,
+                Err(error)
+                    if error == rustix::io::Errno::AGAIN
+                        || error == rustix::io::Errno::ACCESS
+                        || error == rustix::io::Errno::WOULDBLOCK =>
+                {
+                    false
+                }
+                Err(error) => panic!("independent fcntl probe failed: {error}"),
+            }
+        };
+        println!("{}", if held { "HELD" } else { "REFUSED" });
+        io::stdout().flush().unwrap();
+        if held && mode.ends_with("-hold") {
+            let mut line = String::new();
+            io::stdin().read_line(&mut line).unwrap();
+        }
+    }
+
+    #[test]
+    fn close_is_idempotent_and_the_lock_is_genuinely_released_a_re_acquire_still_succeeds() {
+        let data = tempfile::tempdir().unwrap();
+        let lock = DataDirLock::try_acquire(data.path(), Marker::DataDir)
+            .unwrap()
+            .unwrap();
+        assert!(
+            DataDirLock::try_acquire(data.path(), Marker::DataDir)
+                .unwrap()
+                .is_none()
+        );
+        // Consuming release makes a second release unrepresentable; Drop after release is a no-op.
+        lock.release().unwrap();
+        DataDirLock::try_acquire(data.path(), Marker::DataDir)
+            .unwrap()
+            .unwrap()
+            .release()
+            .unwrap();
+    }
+
+    #[test]
+    fn data_dir_lock_same_process_and_symlinked_marker_are_refused_until_release() {
+        for marker in MARKERS {
+            let data = tempfile::tempdir().unwrap();
+            let alias = tempfile::tempdir().unwrap();
+            let lock = DataDirLock::try_acquire(data.path(), marker)
+                .unwrap()
+                .unwrap();
+            symlink(
+                data.path().join(marker.file_name()),
+                alias.path().join(marker.file_name()),
+            )
+            .unwrap();
+            assert!(
+                DataDirLock::try_acquire(data.path(), marker)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                DataDirLock::try_acquire(alias.path(), marker)
+                    .unwrap()
+                    .is_none()
+            );
+            lock.release().unwrap();
+            DataDirLock::try_acquire(alias.path(), marker)
+                .unwrap()
+                .unwrap()
+                .release()
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn data_dir_lock_second_acquire_does_not_release_the_first_process_lock() {
+        for marker in MARKERS {
+            let data = tempfile::tempdir().unwrap();
+            let alias = tempfile::tempdir().unwrap();
+            let lock = DataDirLock::try_acquire(data.path(), marker)
+                .unwrap()
+                .unwrap();
+            symlink(
+                data.path().join(marker.file_name()),
+                alias.path().join(marker.file_name()),
+            )
+            .unwrap();
+            assert!(
+                DataDirLock::try_acquire(data.path(), marker)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                DataDirLock::try_acquire(alias.path(), marker)
+                    .unwrap()
+                    .is_none()
+            );
+            probe(data.path(), marker, "fcntl-probe", "REFUSED");
+            lock.release().unwrap();
+            probe(data.path(), marker, "fcntl-probe", "HELD");
+        }
+    }
+
+    fn assert_cross_process_exclusion(peer: &str) {
+        for marker in MARKERS {
+            let data = tempfile::tempdir().unwrap();
+            let lock = DataDirLock::try_acquire(data.path(), marker)
+                .unwrap()
+                .unwrap();
+            probe(data.path(), marker, &format!("{peer}-probe"), "REFUSED");
+            lock.release().unwrap();
+            let child = rust_child(data.path(), marker, &format!("{peer}-hold"));
+            assert_eq!(child.outcome(), "HELD");
+            assert!(
+                DataDirLock::try_acquire(data.path(), marker)
+                    .unwrap()
+                    .is_none()
+            );
+            child.finish();
+            let lock = DataDirLock::try_acquire(data.path(), marker)
+                .unwrap()
+                .unwrap();
+            drop(lock);
+            probe(data.path(), marker, &format!("{peer}-probe"), "HELD");
+        }
+    }
+
+    #[test]
+    fn data_dir_lock_rust_processes_exclude_each_other_in_both_directions() {
+        assert_cross_process_exclusion("module");
+    }
+
+    #[test]
+    fn data_dir_lock_independent_fcntl_excludes_in_both_directions() {
+        assert_cross_process_exclusion("fcntl");
+    }
+
+    #[test]
+    fn data_dir_lock_preserves_existing_marker_bytes_and_inode_and_creates_parents() {
+        for marker in MARKERS {
+            let data = tempfile::tempdir().unwrap();
+            let nested = data.path().join("absent").join("state");
+            let lock = DataDirLock::try_acquire(&nested, marker).unwrap().unwrap();
+            let path = nested.join(marker.file_name());
+            let metadata = fs::metadata(&path).unwrap();
+            assert_eq!(metadata.len(), 0);
+            lock.release().unwrap();
+            let bytes = include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/lock/marker-content.txt"
+            ));
+            fs::write(&path, bytes).unwrap();
+            let lock = DataDirLock::try_acquire(&nested, marker).unwrap().unwrap();
+            assert!(DataDirLock::try_acquire(&nested, marker).unwrap().is_none());
+            lock.release().unwrap();
+            assert_eq!(fs::metadata(&path).unwrap().ino(), metadata.ino());
+            assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn data_dir_lock_io_failures_are_errors_rather_than_contention() {
+        for marker in MARKERS {
+            let data = tempfile::tempdir().unwrap();
+            let parent_file = data.path().join("file");
+            fs::write(&parent_file, "").unwrap();
+            assert!(DataDirLock::try_acquire(&parent_file.join("state"), marker).is_err());
+            fs::create_dir(data.path().join(marker.file_name())).unwrap();
+            assert!(DataDirLock::try_acquire(data.path(), marker).is_err());
+        }
+    }
+
+    #[test]
+    fn data_dir_lock_concurrent_duplicate_opens_remain_parked_until_owner_drops() {
+        for marker in MARKERS {
+            let data = tempfile::tempdir().unwrap();
+            let lock = DataDirLock::try_acquire(data.path(), marker)
+                .unwrap()
+                .unwrap();
+            thread::scope(|scope| {
+                for _ in 0..16 {
+                    let data = data.path();
+                    scope.spawn(move || {
+                        assert!(DataDirLock::try_acquire(data, marker).unwrap().is_none());
+                    });
+                }
+            });
+            probe(data.path(), marker, "fcntl-probe", "REFUSED");
+            drop(lock);
+            probe(data.path(), marker, "fcntl-probe", "HELD");
+        }
+    }
+
+    #[test]
+    fn data_dir_lock_distinct_markers_are_independent_and_nested_owners_release_roots_first() {
+        let data = tempfile::tempdir().unwrap();
+        let database = DataDirLock::try_acquire(data.path(), Marker::DataDir)
+            .unwrap()
+            .unwrap();
+        {
+            let _roots = DataDirLock::try_acquire(data.path(), Marker::Roots)
+                .unwrap()
+                .unwrap();
+            probe(data.path(), Marker::DataDir, "fcntl-probe", "REFUSED");
+            probe(data.path(), Marker::Roots, "fcntl-probe", "REFUSED");
+        }
+        probe(data.path(), Marker::Roots, "fcntl-probe", "HELD");
+        probe(data.path(), Marker::DataDir, "fcntl-probe", "REFUSED");
+        database.release().unwrap();
+        probe(data.path(), Marker::DataDir, "fcntl-probe", "HELD");
+    }
+
+    #[test]
+    #[ignore = "needs a JDK: set PLAINBASE_TEST_JAVA, run with: cargo test -p plainbase-fs data_dir_lock -- --ignored"]
+    fn data_dir_lock_jdk_file_channel_excludes_in_both_directions() {
+        let java = std::env::var_os("PLAINBASE_TEST_JAVA")
+            .expect("set PLAINBASE_TEST_JAVA to a JDK java executable");
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("LockProbe.java");
+        fs::write(
+            &source,
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/lock/LockProbe.java"
+            )),
+        )
+        .unwrap();
+        for marker in MARKERS {
+            let data = tempfile::tempdir().unwrap();
+            let path = data.path().join(marker.file_name());
+            let lock = DataDirLock::try_acquire(data.path(), marker)
+                .unwrap()
+                .unwrap();
+            let child = LockChild::spawn(Command::new(&java).arg(&source).arg("try").arg(&path));
+            assert!(child.outcome().starts_with("REFUSED jvm"));
+            child.finish();
+            lock.release().unwrap();
+            let child = LockChild::spawn(Command::new(&java).arg(&source).arg("hold").arg(&path));
+            assert!(child.outcome().starts_with("HELD jvm"));
+            assert!(
+                DataDirLock::try_acquire(data.path(), marker)
+                    .unwrap()
+                    .is_none()
+            );
+            child.finish();
+            DataDirLock::try_acquire(data.path(), marker)
+                .unwrap()
+                .unwrap()
+                .release()
+                .unwrap();
+            let child = LockChild::spawn(Command::new(&java).arg(&source).arg("try").arg(&path));
+            assert!(child.outcome().starts_with("ACQUIRED jvm"));
+            child.finish();
+        }
+    }
+
+    fn marker_sources(directory: &Path, found: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                marker_sources(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let source = fs::read_to_string(&path).unwrap();
+                if MARKERS
+                    .into_iter()
+                    .any(|marker| source.contains(marker.file_name()))
+                {
+                    found.push(path);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn data_dir_lock_marker_names_only_occur_in_the_lock_module_with_positive_control() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut found = Vec::new();
+        marker_sources(crates, &mut found);
+        assert_eq!(
+            found,
+            vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src/data_dir_lock.rs")]
+        );
+    }
+}
