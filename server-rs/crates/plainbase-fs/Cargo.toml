@@ -11,3 +11,9 @@ workspace = true
 [dependencies]
 plainbase-domain.workspace = true
 plainbase-lifecycle.workspace = true
+libc.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
