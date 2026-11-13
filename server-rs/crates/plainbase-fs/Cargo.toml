@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 plainbase-domain.workspace = true
 plainbase-lifecycle.workspace = true
+indexmap.workspace = true
 libc.workspace = true
 rustix.workspace = true
 tempfile.workspace = true

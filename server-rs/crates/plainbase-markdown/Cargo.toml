@@ -12,6 +12,7 @@ workspace = true
 plainbase-domain.workspace = true
 pulldown-cmark.workspace = true
 indexmap.workspace = true
+htmlize.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 
