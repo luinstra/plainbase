@@ -269,8 +269,8 @@ const TABLES: &[Table] = &[
 pub struct InstallationSchema;
 
 impl InstallationSchema {
-    // hazard 11: Kotlin throws SQL failures; InstallationOrigin.kt:56-85 contains them as
-    // Indeterminate for origin inspection or null for topology. Keep the app-DB capability error.
+    // Installation-origin inspection handles SQL failures as Indeterminate, or as no topology,
+    // as the JVM server does. Keep the app-DB capability error for that caller.
     pub fn matches(connection: &Connection, version: i64) -> Result<bool, StoreError> {
         inspect(connection, version)
             .map_err(|failure| StoreError::caused_by(failure.to_string(), failure))
@@ -328,7 +328,7 @@ fn inspect(connection: &Connection, version: i64) -> rusqlite::Result<bool> {
             }
             keys.push(names.join(","));
         }
-        // hazard 2: Kotlin sorts key strings by UTF-16 units, including unexpected stored identifiers.
+        // Sort key strings by UTF-16 units, including unexpected stored identifiers, as the JVM server does.
         keys.sort_by(|left, right| kt::cmp_utf16(left, right));
         if columns != table.columns || keys.join("|") != table.unique_keys {
             return Ok(false);

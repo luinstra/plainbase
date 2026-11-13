@@ -170,7 +170,7 @@ fn setup_over(db: &Arc<AppDb>, sessions: &Arc<SessionService>) -> SetupService {
     SetupService::new(ports(db, sessions))
 }
 
-// SetupServiceTest.kt
+// Bootstrap conflicts must roll back token consumption.
 
 #[test]
 fn a_bootstrap_consume_with_an_already_taken_username_username_exists_409_not_a_500_and_the_token_is_not_burned_on_sqlite()
@@ -199,11 +199,11 @@ fn a_bootstrap_consume_with_an_already_taken_username_username_exists_409_not_a_
     Ok(())
 }
 
-// RevokeAllOnPasswordChangeTest.kt
+// A failed session revocation must roll back the password change.
 
 /// Wraps the database's runner and hands each body a scope whose `sessions().revoke_all_for_user` fails.
-// hazard 12: Kotlin injects the failure through a held SessionRepository, which joins the open transaction through the
-// driver's ThreadLocal connection. Here only the scope's repositories join, so the failure is injected into the scope.
+// The JVM server injects the failure through a held SessionRepository on its thread-local transaction connection.
+// Here only the scope's repositories join, so inject the failure into the scope.
 struct FailingRevoke(Arc<AppDb>);
 
 impl TransactionRunner for FailingRevoke {
@@ -296,7 +296,7 @@ fn change_password_rolls_both_writes_back_when_revoke_fails_the_old_hash_the_old
     Ok(())
 }
 
-// LoginRaceDisableTest.kt
+// Disabling a user during password verification must prevent a new session.
 
 /// Wraps the real Argon2 hasher; the first `verify` call parks on `entered` and `release` (the open verify window).
 /// Later calls pass straight through, as Kotlin's spent latches let them.
@@ -367,8 +367,8 @@ fn a_disable_revoke_committed_during_the_verify_window_leaves_no_valid_session_f
         blocking.entered.wait(); // the login is now parked inside verify, user still enabled
         // Commit the disable and revoke entirely INSIDE the verify window (the adversary
         // GuardedAdminFacade.disableUser shape: set_disabled and revoke_all_for_user, atomic).
-        // hazard 12: Kotlin's bare `users.setDisabled` joins this transaction through the driver's ThreadLocal
-        // connection; a bare call here is refused on the transaction's thread, so both writes go through the scope.
+        // The JVM server's bare users.setDisabled joins its thread-local transaction connection.
+        // A bare call here is refused on the transaction's thread, so both writes go through the scope.
         let adversary = transactions.in_transaction(|uow| {
             uow.users()
                 .set_disabled(&user_id, true, SystemClock.now())?;

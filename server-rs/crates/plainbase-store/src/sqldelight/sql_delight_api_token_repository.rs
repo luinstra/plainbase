@@ -31,8 +31,8 @@ impl SqlDelightApiTokenRepository {
     }
 }
 
-// hazard 11: Kotlin throws SQL/decode failures; KtorServer.kt:605-614 contains them as REST internal_error,
-// PlainbaseMcpServer.kt:346-356 as MCP internal, and AdminCommand.kt:86-97 as unexpected failure.
+// Callers handle SQL and decode failures as REST internal_error, MCP internal or an unexpected
+// admin-command failure, as the JVM server does.
 impl ApiTokenRepository for SqlDelightApiTokenRepository {
     fn insert(&self, row: ApiTokenRow) -> Result<(), StoreError> {
         self.db.autocommit(|c| {
@@ -133,7 +133,7 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
 
     fn all(&self) -> Result<Vec<ApiTokenMeta>, StoreError> {
         self.db.autocommit(|c| {
-            // hazard 2: SQLite owns created_at ordering, with no added tie-break. This projection never reads secrets.
+            // SQLite owns created_at ordering, with no added tie-break. This projection never reads secrets.
             let mut statement = c
                 .prepare_cached(query("ApiTokens", "selectAllMeta")?)
                 .map_err(store_error)?;

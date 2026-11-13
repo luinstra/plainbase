@@ -48,8 +48,8 @@ impl SqlDelightIdMapRepository {
     }
 }
 
-// hazard 11: Kotlin throws SQL/decode failures; KtorServer.kt:605-614 contains them as internal_error,
-// PlainbaseMcpServer.kt:346-356 as internal, and AdminCommand.kt:86-97 as unexpected failure.
+// Callers handle SQL and decode failures as REST internal_error, MCP internal or an unexpected
+// admin-command failure, as the JVM server does.
 // Keep capability errors here; AppDb rolls back both returned errors and unwinds before releasing its connection.
 impl IdMapRepository for SqlDelightIdMapRepository {
     fn find(&self, path: &RootedPath) -> Result<Option<IdBinding>, StoreError> {
@@ -271,7 +271,7 @@ impl IdMapRepository for SqlDelightIdMapRepository {
     }
 
     fn roots(&self) -> Result<IndexSet<RootName>, StoreError> {
-        // hazard 3: Kotlin toSet retains distinct-root query order.
+        // Preserve distinct-root query order when collecting the set, as the JVM server does.
         self.db.autocommit(|c| {
             Ok(
                 select(c, "IdMap", "selectDistinctRoots", [], |r| read_root(c, r))?
@@ -326,7 +326,7 @@ fn check_confirmation_epoch(
         Some(format!("binding_epoch has SQLite type '{kind}'"))
     } else if epoch < 0 {
         Some(format!("binding_epoch {epoch} is negative"))
-    // hazard 14: Kotlin checks Long.MAX_VALUE - count before adding, avoiding numeric overflow.
+    // Check i64::MAX - count before adding to avoid numeric overflow, as the JVM server does.
     } else if epoch > i64::MAX - count {
         Some(format!("binding_epoch {epoch} overflows by {count}"))
     } else {
@@ -378,7 +378,7 @@ fn retired_at(
     )?)
 }
 
-// hazard 2: use the authoritative labeled SQL verbatim and preserve returned row order; unordered
+// Use the authoritative labeled SQL verbatim and preserve returned row order; unordered
 // SELECTs deliberately retain SQLite's planner order, with no Rust sorting or UTF-8/UTF-16 comparison.
 fn select<T>(
     c: &Connection,
@@ -422,17 +422,17 @@ fn read_root(c: &Connection, row: &Row<'_>) -> Result<RootName, StoreError> {
 }
 
 fn read_bool(c: &Connection, row: &Row<'_>, name: &str) -> Result<bool, StoreError> {
-    // hazard 14: JdbcCursor.getBoolean calls xerial getInt, so nonzero means the low 32 bits, not Long.
+    // Match the JVM server's JDBC boolean coercion: test the low 32 bits for nonzero, not the full i64.
     Ok(required_long(c, row, name)? as i32 != 0)
 }
 
 fn read_path(c: &Connection, row: &Row<'_>) -> Result<TreePath, StoreError> {
-    // hazard 4: canonical paths normalize through the adapter, never the raw collision filename.
+    // Canonical paths normalize through the adapter, never the raw collision filename.
     TreePathColumnAdapter::decode(&xerial_required_text(c, row, "path")?).map_err(store_error)
 }
 
 fn read_id(c: &Connection, row: &Row<'_>, name: &str) -> Result<PageId, StoreError> {
-    // hazard 9: decode accepts exactly Kotlin's 16-byte representation, including coerced TEXT.
+    // Decode accepts exactly the JVM server's 16-byte representation, including coerced TEXT.
     PageIdColumnAdapter::decode(&xerial_required_bytes(c, row, name)?).map_err(store_error)
 }
 
@@ -541,7 +541,7 @@ fn read_issue(c: &Connection, row: &Row<'_>) -> Result<IdentityIssue, StoreError
         _ => Some(xerial_required_text(c, row, "message")?),
     };
     let required = || StoreError::new("Required value was null.");
-    // hazard 13: Kotlin's Kind.valueOf refusal names the enum's qualified JVM class, reproduced here verbatim;
+    // The Kind.valueOf refusal preserves the enum's qualified JVM class name verbatim;
     // the match is strict, with no case folding or unknown-kind fallback.
     Ok(match kind.as_str() {
         "DUPLICATE_ID" => IdentityIssue::DuplicateId(DuplicateId {
@@ -2071,7 +2071,7 @@ mod tests {
         // would queue every bare-id read behind any writer and spend the busy budget. Hold that lock from a
         // second AppDb on the same file: a bare read shares it, a transaction waits out the timeout and fails.
         // The statement count reds the other back-out: a read split into two auto-commit SELECTs.
-        // hazard 12: Kotlin's driver confines a transaction's connection to its thread; the Rust same-thread
+        // The JVM server confines a transaction's connection to its thread; the Rust same-thread
         // guard is per AppDb instance, so this thread can hold one instance's write while the repository reads.
         let holder = open(&f.file);
         statements.lock().unwrap().clear();
@@ -2325,7 +2325,7 @@ mod tests {
         };
         let id = "x'00000000000000000000000000000000'";
 
-        // hazard 2: plan wording changes between SQLite versions, so only substrings are asserted, as Kotlin does.
+        // SQLite query-plan wording varies by version, so assert only substrings, as the JVM server's tests do.
         // Both retired_binding shapes use the named index we own, never a SCAN.
         for sql in [
             format!("SELECT root FROM retired_binding WHERE id = {id}"),

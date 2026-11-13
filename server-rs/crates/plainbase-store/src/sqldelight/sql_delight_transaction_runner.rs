@@ -9,7 +9,7 @@ use super::{AppDb, query};
 
 /// All four repository views borrow the same connection, so bootstrap consumes the token, inserts the user and
 /// grants ADMIN atomically. A failed body rolls every write back.
-// hazard 12: Kotlin joins through a thread-local connection; the borrowed scope cannot escape this transaction.
+// The JVM server joins through a thread-local connection; this borrowed scope cannot escape the transaction.
 pub struct Bound<'a> {
     pub connection: &'a Connection,
 }
@@ -36,8 +36,8 @@ impl UnitOfWork for Bound<'_> {
 }
 
 impl TransactionRunner for AppDb {
-    // hazard 11: Kotlin throws; SetupService.kt:88 and GuardedAdminFacade.kt:76 catch duplicates after rollback.
-    // Other failures reach KtorServer.kt:605-614 as internal_error. AppDb also rolls back during unwind.
+    // Setup and admin services handle duplicate usernames after rollback; other failures reach the HTTP layer
+    // as internal_error. AppDb also rolls back during unwind.
     fn run(&self, body: TransactionBody<'_>) -> Result<(), StoreError> {
         enum End {
             Rollback,
@@ -90,7 +90,7 @@ pub(crate) fn read_all<T>(
         .map_err(store_error)?;
     let mut rows = statement.query(params).map_err(store_error)?;
     let mut result = Vec::new();
-    // hazard 2: preserve SQLite's ORDER BY and its unspecified order for equal timestamps, without a Rust sort.
+    // Preserve SQLite's ORDER BY and its unspecified order for equal timestamps, without a Rust sort.
     while let Some(row) = rows.next().map_err(store_error)? {
         result.push(decode(row)?);
     }
@@ -105,7 +105,7 @@ pub(crate) fn read_one<T>(
     decode: impl FnMut(&Row<'_>) -> Result<T, StoreError>,
 ) -> Result<Option<T>, StoreError> {
     let mut result = read_all(c, source, label, params, decode)?;
-    // hazard 11: Kotlin's executeAsOneOrNull check throws; KtorServer.kt:605-614 contains it as internal_error.
+    // Multiple rows are a store failure that the HTTP layer answers with internal_error, as in the JVM server.
     // Every caller selects by a primary key, a unique column or an aggregate, so no input yields a second row.
     if result.len() > 1 {
         return Err(StoreError::new("ResultSet returned more than 1 row"));

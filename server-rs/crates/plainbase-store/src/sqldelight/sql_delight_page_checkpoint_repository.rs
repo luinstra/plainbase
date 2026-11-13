@@ -41,20 +41,17 @@ impl SqlDelightPageCheckpointRepository {
 
 impl PageCheckpointRepository for SqlDelightPageCheckpointRepository {
     fn load(&self) -> IndexMap<RootedPageId, Option<TreePath>> {
-        // hazard 11: Kotlin's broad catch (SqlDelightPageCheckpointRepository.kt:23-30) turns every SQL failure and
-        // every decode failure, a single undecodable row included, into the warned empty checkpoint. Kotlin rethrows
-        // only JVM Errors; a Rust panic propagates the same way, so there is no catch_unwind. A call from inside a
-        // write on this thread is the pool's same-thread `Err`, so it takes the same arm.
-        // hazard 12: that catch would also swallow an interrupt, which has no counterpart: nothing in the Rust server
-        // interrupts threads.
+        // Every SQL or decode failure, including a single undecodable row, yields a warning and empty checkpoint.
+        // The JVM server rethrows only JVM Errors; a Rust panic propagates the same way, so there is no catch_unwind.
+        // A call from inside a write on this thread is the pool's same-thread `Err`, so it takes the same arm.
+        // The JVM server also catches interrupts; the Rust server does not interrupt threads.
         let rows = self
             .db
             .autocommit(|c| read_all(c, "PageCheckpoint", "selectAll", [], |r| read_row(c, r)));
         match rows {
-            // hazard 3: Kotlin `associate` fills a LinkedHashMap in row order, so a repeated key keeps its first
-            // position with its last value; collecting into an IndexMap does the same. Two stored keys can decode to
-            // one when a root or id is stored with another storage class.
-            // hazard 2: `selectAll` has no ORDER BY; rows keep SQLite's scan order, with no Rust sort.
+            // Preserve row order and a repeated key's first position with its last value, as the JVM server does.
+            // Two stored keys can decode to one when a root or id is stored with another storage class.
+            // `selectAll` has no ORDER BY; rows keep SQLite's scan order, with no Rust sort.
             Ok(rows) => rows.into_iter().collect(),
             Err(failure) => {
                 // Logged after the connection is back in the pool.
@@ -67,8 +64,8 @@ impl PageCheckpointRepository for SqlDelightPageCheckpointRepository {
         }
     }
 
-    // hazard 11: Kotlin throws a store failure out of `replace`; IndexBuilder.kt:663-672 contains it by logging
-    // "publication listener failed; the published snapshot stands" and running the remaining listeners.
+    // The index builder handles a replace failure by logging "publication listener failed; the published
+    // snapshot stands" and running the remaining listeners.
     fn replace(
         &self,
         url_paths: &IndexMap<RootedPageId, Option<TreePath>>,
@@ -96,10 +93,10 @@ impl PageCheckpointRepository for SqlDelightPageCheckpointRepository {
 // is its text); the shared readers reproduce that before each column adapter runs. A NULL url_path is a slug-collision
 // loser's `None`.
 fn read_row(c: &Connection, row: &Row<'_>) -> Result<(RootedPageId, Option<TreePath>), StoreError> {
-    // hazard 9: the adapters keep Kotlin's exact 16-byte id and slug acceptance.
+    // The adapters preserve the JVM server's exact 16-byte id and slug acceptance.
     let id = PageIdColumnAdapter::decode(&named_bytes(c, row, "id")?).map_err(store_error)?;
     let root = RootNameColumnAdapter::decode(&named_text(c, row, "root")?).map_err(store_error)?;
-    // hazard 4: the url path decodes through TreePath's NFC normalization.
+    // The url path decodes through TreePath's NFC normalization.
     let url_path = xerial_text(c, row, "url_path")?
         .map(|raw| TreePathColumnAdapter::decode(&raw))
         .transpose()

@@ -70,9 +70,9 @@ impl SetupTokenRepository for Bound<'_> {
             named_params! { ":tokenHash": hash },
             |r| {
                 let name = named_text(self.connection, r, "purpose")?;
-                // hazard 9: Kotlin valueOf accepts only exact enum names; do not fold case or accept aliases.
-                // hazard 13: preserve the JVM enum class name in the failure text without reflection.
-                // hazard 11: Kotlin valueOf throws; KtorServer.kt:605-614 contains corrupt purposes as internal_error.
+                // Match the JVM server's exact enum names; do not fold case or accept aliases.
+                // Preserve the JVM enum class name in the failure text without reflection.
+                // The HTTP layer answers corrupt stored purposes with internal_error.
                 let purpose = SetupTokenPurpose::value_of(&name).ok_or_else(|| {
                     StoreError::new(format!(
                         "No enum constant com.plainbase.domain.repository.SetupTokenPurpose.{name}"

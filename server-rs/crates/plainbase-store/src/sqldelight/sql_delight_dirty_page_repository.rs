@@ -36,11 +36,10 @@ impl SqlDelightDirtyPageRepository {
     }
 }
 
-// hazard 11: Kotlin throws SQL and decode failures out of every method. The boot reconcile reads `all()` at
-// WritePipeline.kt:385, outside its per-page catch, so Application.kt:527 records it as the boot's failure; the write
-// path's `get` (WritePipeline.kt:94) reaches KtorServer.kt:605-614 as REST internal_error and
-// PlainbaseMcpServer.kt:346-356 as MCP internal. The object-mode `dirtyPaths` closures over `all()` and their
-// containment are traced on plainbase-domain's `Stage::value_of`. Keep the capability error for those callers.
+// SQL and decode failures leave every method. Boot reconciliation reads `all()` outside its per-page error
+// handling, so a failure aborts startup. The write path's `get` failures become REST internal_error or MCP internal.
+// The object-mode `dirtyPaths` closures over `all()` and their error handling are described on plainbase-domain's
+// `Stage::value_of`. Keep the capability error for those callers.
 // Each statement runs in autocommit, as the Kotlin queries outside `db.transaction` do.
 impl DirtyPageRepository for SqlDelightDirtyPageRepository {
     fn mark(
@@ -68,7 +67,7 @@ impl DirtyPageRepository for SqlDelightDirtyPageRepository {
     }
 
     fn all(&self) -> Result<Vec<DirtyPage>, StoreError> {
-        // hazard 2: `selectAll` has no ORDER BY; rows keep SQLite's scan order, with no Rust sort.
+        // `selectAll` has no ORDER BY; rows keep SQLite's scan order, with no Rust sort.
         // Kotlin's executeAsList decodes every row before any stage is parsed, so a later corrupt row wins.
         self.db.autocommit(|c| {
             read_all(c, "DirtyPage", "selectAll", [], |r| read_dirty_row(c, r))?
@@ -144,7 +143,7 @@ struct DirtyPageRow {
 
 impl DirtyPageRow {
     fn into_dirty_page(self) -> Result<DirtyPage, StoreError> {
-        // hazard 13: Kotlin's `Stage.valueOf` refusal names the enum's canonical JVM class, reproduced verbatim; the match
+        // The `Stage.valueOf` refusal preserves the enum's canonical JVM class name verbatim; the match
         // is exact, with no case folding.
         let stage = Stage::value_of(&self.stage).ok_or_else(|| {
             StoreError::new(format!(
@@ -165,8 +164,8 @@ impl DirtyPageRow {
 }
 
 fn read_dirty_row(c: &Connection, row: &Row<'_>) -> Result<DirtyPageRow, StoreError> {
-    // hazard 9: the adapters keep Kotlin's exact 16-byte id, slug and path acceptance.
-    // hazard 4: the path decodes through TreePath's NFC normalization.
+    // The adapters preserve the JVM server's exact 16-byte id, slug and path acceptance.
+    // The path decodes through TreePath's NFC normalization.
     let page_id = PageIdColumnAdapter::decode(&named_bytes(c, row, "id")?).map_err(store_error)?;
     let root = RootNameColumnAdapter::decode(&named_text(c, row, "root")?).map_err(store_error)?;
     let path = TreePathColumnAdapter::decode(&named_text(c, row, "path")?).map_err(store_error)?;

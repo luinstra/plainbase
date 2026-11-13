@@ -102,9 +102,9 @@ impl SessionRepository for Bound<'_> {
     ) -> Result<bool, StoreError> {
         // Exactly one affected row means the session was still valid when the conditional UPDATE committed: the
         // atomic gate, with no skip window.
-        // hazard 14: add the full duration before reducing to milliseconds, preserving submillisecond carries.
+        // Add the full duration before reducing to milliseconds, preserving submillisecond carries.
         // Kotlin clamps an out-of-range sum to its Instant bounds; here it is a StoreError. The idle TTL is the
-        // fixed 7-day default (SessionService.kt:92), so no configured value reaches year 9999.
+        // fixed 7-day default, so no configured value reaches year 9999.
         let expires = now
             .checked_add(
                 time::Duration::try_from(idle_ttl)

@@ -7,11 +7,10 @@ use plainbase_domain::content::{TreePath, TreePathError};
 pub struct TreePathColumnAdapter;
 
 impl TreePathColumnAdapter {
-    // hazard 4: TreePath applies the domain's Kotlin-compatible NFC normalization on decode.
-    // hazard 11: Kotlin throws on corrupt paths; SqlDelightPageCheckpointRepository.kt:23-30 contains
-    // them as a warning and empty checkpoint. Other callers were not traced; an uncaught request-path
-    // failure reaches KtorServer.kt:605-614 as internal_error, or PlainbaseMcpServer.kt:346-356 as
-    // MCP internal. Keep the typed error for the caller that owns that decision.
+    // TreePath applies the domain's JVM-compatible NFC normalization on decode.
+    // The checkpoint repository handles corrupt paths with a warning and empty checkpoint.
+    // An uncaught request-path decode failure becomes REST internal_error or MCP internal;
+    // keep the typed error for callers to handle. Other callers' handling has not been verified.
     pub fn decode(database_value: &str) -> Result<TreePath, TreePathError> {
         TreePath::require(database_value)
     }

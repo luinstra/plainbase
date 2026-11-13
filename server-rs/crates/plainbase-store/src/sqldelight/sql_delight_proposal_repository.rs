@@ -36,8 +36,8 @@ impl SqlDelightProposalRepository {
         Self { db }
     }
 
-    // hazard 11: Kotlin throws SQL/decode failures; KtorServer.kt:605-614 contains them as
-    // internal_error, PlainbaseMcpServer.kt:346-356 as internal, and Application.kt:527 as boot failure.
+    // Callers handle SQL and decode failures as REST internal_error, MCP internal or startup failure,
+    // as the JVM server does.
     // Keep StoreError until those callers choose containment.
     fn execute(&self, label: &str, parameters: &[(&str, &dyn ToSql)]) -> Result<usize, StoreError> {
         self.db.autocommit(|connection| {
@@ -111,7 +111,7 @@ impl ProposalRepository for SqlDelightProposalRepository {
 
     fn all(&self) -> Result<Vec<ProposalSummaryRow>, StoreError> {
         // The SQL projection excludes content and diff so listing never loads their heavyweight bytes.
-        // hazard 2: preserve SQLite's created_at DESC, id DESC tie-break without Rust text sorting.
+        // Preserve SQLite's created_at DESC, id DESC tie-break without Rust text sorting.
         self.select("selectAllSummary", &[], |row| row.to_summary())
     }
 
@@ -140,7 +140,7 @@ impl ProposalRepository for SqlDelightProposalRepository {
     }
 
     fn reconcile_applying_to_pending(&self) -> Result<i32, StoreError> {
-        // hazard 14: Kotlin Long.toInt truncates to the low 32 bits, rather than refusing overflow.
+        // Match the JVM server's integer narrowing: keep the low 32 bits rather than refusing overflow.
         Ok(self.execute("reconcileApplyingToPending", &[])? as i32)
     }
 
@@ -226,7 +226,7 @@ impl ProposalRepository for SqlDelightProposalRepository {
     }
 
     fn all_applying(&self) -> Result<Vec<ProposalRow>, StoreError> {
-        // hazard 2: selectApplying has no ORDER BY, so Kotlin returns SQLite's scan order and nothing promises one.
+        // selectApplying has no ORDER BY; preserve SQLite's scan order without promising a particular order.
         self.select("selectApplying", &[], |row| row.to_row())
     }
 }
@@ -264,14 +264,14 @@ impl ProposalRead<'_> {
     }
 
     // Read ValueRef before adapting: JDBC coerces wrong storage classes instead of rejecting them.
-    // hazard 9: the domain column adapters retain Kotlin's UUID, path and root acceptance rules.
-    // hazard 4: TreePath's adapter performs the same NFC normalization as Kotlin.
+    // The domain column adapters retain the JVM server's UUID, path and root acceptance rules.
+    // TreePath's adapter performs the same NFC normalization as the JVM server.
     fn to_summary(&self) -> Result<ProposalSummaryRow, StoreError> {
         let operation = self.text("operation")?;
         let status = self.text("status")?;
         Ok(ProposalSummaryRow {
             id: ProposalIdColumnAdapter::decode(&self.bytes("id")?).map_err(store_error)?,
-            // hazard 13: Kotlin valueOf's message names the enum's JVM class; both enum messages repeat it.
+            // Preserve the JVM enum class name in both enum failure messages.
             operation: ProposalOperation::value_of(&operation).ok_or_else(|| {
                 StoreError::new(format!(
                     "No enum constant com.plainbase.domain.repository.ProposalOperation.{operation}"

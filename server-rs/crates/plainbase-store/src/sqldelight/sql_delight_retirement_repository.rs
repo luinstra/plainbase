@@ -87,7 +87,7 @@ impl SqlDelightRetirementRepository {
         if refused != 0 {
             log.refused_bindings(minted.root(), minted.source(), refused);
         }
-        // hazard 3: Kotlin mapNotNullTo(mutableSetOf()) preserves cover order and deduplicates rooted ids.
+        // Preserve cover order while deduplicating rooted ids, as the JVM server does.
         let mut applied = IndexSet::new();
         for binding in proof.covers() {
             if let Some(id) = self.retire_binding(c, &proof, binding, retired_at)? {
@@ -116,13 +116,13 @@ impl SqlDelightRetirementRepository {
                     // SQLDelight decodes the whole row, even fields used only as lookup predicates.
                     RootNameColumnAdapter::decode(&column_text(c, row, "root")?)
                         .map_err(decode_error)?;
-                    // hazard 4: the shared TreePath decoder retains Kotlin's NFC normalization and validation.
+                    // The shared TreePath decoder retains the JVM server's NFC normalization and validation.
                     TreePathColumnAdapter::decode(&column_text(c, row, "path")?)
                         .map_err(decode_error)?;
-                    // hazard 9: the domain adapter accepts exactly Kotlin's big-endian 16-byte UUID encoding.
+                    // The domain adapter accepts exactly the JVM server's big-endian 16-byte UUID encoding.
                     let id = PageIdColumnAdapter::decode(&column_bytes(c, row, "id")?)
                         .map_err(decode_error)?;
-                    // hazard 14: JDBC getBoolean reads a 32-bit SQLite int and tests nonzero, including truncation.
+                    // JDBC getBoolean reads a 32-bit SQLite int and tests nonzero, including truncation.
                     Ok((id, column_long(c, row, "materialized")? as i32 != 0))
                 },
             )
@@ -210,8 +210,8 @@ impl SqlDelightRetirementRepository {
     }
 }
 
-// hazard 11: Kotlin throws; RebuildScheduler.kt:84-90 contains failures as "scheduled rebuild failed", and
-// AdminCommand.kt:86-97 as "admin: unexpected failure". Keep the port's StoreError until those catches.
+// The rebuild scheduler logs failures as "scheduled rebuild failed"; the admin command reports
+// "admin: unexpected failure". Keep the port's StoreError for those callers to handle.
 impl RetirementRepository for SqlDelightRetirementRepository {
     /// Unbounded batch: write-lock hold is linear in covers and exceeds the measured budget at 150k bindings
     /// (`docs/reports/issue-23-write-lock-hold-measurement-report.md`).
@@ -236,7 +236,7 @@ impl RetirementRepository for SqlDelightRetirementRepository {
             // A caller closing over an earlier snapshot would merely relocate the freshness bug.
             let unavailable = unavailable_now();
             let retired_at = epoch_milliseconds(self.clock.now());
-            // hazard 3: flatMapTo(mutableSetOf()) keeps proof order, then cover order.
+            // Preserve proof order, then cover order, when deduplicating, as the JVM server does.
             let mut applied = IndexSet::new();
             for proof in proofs {
                 applied.extend(self.apply_proof(
@@ -296,8 +296,8 @@ impl RetirementRepository for SqlDelightRetirementRepository {
                 .prepare_cached(query("RootObservation", "selectAllObservations")?)
                 .map_err(store_error)?;
             let mut rows = statement.query([]).map_err(store_error)?;
-            // hazard 2: no ORDER BY in the Kotlin query; retain scan order without promising a sorted result.
-            // hazard 3: associate retains first insertion order, replacing duplicate values in place.
+            // Match the JVM server's query without ORDER BY; retain scan order without promising a sorted result.
+            // Retain first insertion order, replacing duplicate values in place.
             let mut observations = IndexMap::new();
             while let Some(row) = rows.next().map_err(store_error)? {
                 let root = RootNameColumnAdapter::decode(
@@ -434,7 +434,7 @@ struct RefusalTotal {
 struct DeferredProofLog {
     info_enabled: bool,
     warn_enabled: bool,
-    // hazard 3: LinkedHashMaps emit notes and refusal totals in their own first-occurrence order.
+    // Emit notes and refusal totals in their own first-occurrence order, as the JVM server's LinkedHashMaps do.
     notes: IndexMap<ProofNoteKey, i32>,
     refusals: IndexMap<RefusalKey, RefusalTotal>,
     advances: Vec<GitCheckpointAdvance>,
@@ -461,7 +461,7 @@ impl DeferredProofLog {
         } {
             return;
         }
-        // hazard 14: Kotlin Int counters wrap, including repeated keys and cap-overflow records.
+        // Match the JVM server's wrapping 32-bit counters, including repeated keys and cap-overflow records.
         if let Some(count) = self.notes.get_mut(&key) {
             *count = count.wrapping_add(1);
         } else if self.admits() {
@@ -496,7 +496,7 @@ impl DeferredProofLog {
             root: root.clone(),
             source,
         };
-        // hazard 14: Kotlin promotes the proof's Int delta to Long, then wraps both counters on overflow.
+        // Widen the proof's signed 32-bit delta to 64 bits, then wrap both counters on overflow, as the JVM server does.
         let delta = i64::from(delta as i32);
         if let Some(total) = self.refusals.get_mut(&key) {
             total.delta = total.delta.wrapping_add(delta);

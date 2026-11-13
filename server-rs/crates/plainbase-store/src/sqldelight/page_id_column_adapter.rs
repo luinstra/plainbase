@@ -8,11 +8,10 @@ use plainbase_domain::page::{PageId, PageIdError};
 pub struct PageIdColumnAdapter;
 
 impl PageIdColumnAdapter {
-    // hazard 9: PageId owns Kotlin's exact 16-byte UUID acceptance and big-endian byte layout.
-    // hazard 11: Kotlin throws on corrupt BLOBs; SqlDelightPageCheckpointRepository.kt:23-30 contains
-    // decode failures as a warning and empty checkpoint. Other callers were not traced; an uncaught
-    // request-path failure reaches KtorServer.kt:605-614 as internal_error, or
-    // PlainbaseMcpServer.kt:346-356 as MCP internal. Keep the typed error for those callers to contain.
+    // PageId preserves the JVM server's exact 16-byte UUID acceptance and big-endian byte layout.
+    // The checkpoint repository handles corrupt BLOBs with a warning and empty checkpoint.
+    // An uncaught request-path decode failure becomes REST internal_error or MCP internal;
+    // keep the typed error for callers to handle. Other callers' handling has not been verified.
     pub fn decode(database_value: &[u8]) -> Result<PageId, PageIdError> {
         PageId::from_byte_array(database_value)
     }

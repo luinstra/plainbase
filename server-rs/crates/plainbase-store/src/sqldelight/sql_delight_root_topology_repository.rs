@@ -35,10 +35,10 @@ impl SqlDelightRootTopologyRepository {
     }
 }
 
-// hazard 11: Kotlin throws SQL/column decode failures; Application.kt:527-532 contains observeBinding
-// as construction failure. RebuildScheduler.kt:84-90 contains BindingLatch's rebuild calls as
-// scheduled rebuild failed; WritePipeline.kt:262-269 as written but unindexed;
-// request-path failures reach KtorServer.kt:605-614 as internal_error. Keep StoreError for those callers.
+// SQL and column decode failures from observeBinding abort application construction. BindingLatch's
+// rebuild failures are logged by the scheduler as "scheduled rebuild failed"; the write pipeline
+// reports written but unindexed, and the HTTP layer answers request-path failures with internal_error.
+// Keep StoreError for those callers to handle.
 impl RootTopologyRepository for SqlDelightRootTopologyRepository {
     fn topology(&self, root: &RootName) -> Result<Option<RootTopology>, StoreError> {
         self.db.autocommit(|connection| {
@@ -70,9 +70,9 @@ impl RootTopologyRepository for SqlDelightRootTopologyRepository {
         let error_enabled = tracing::enabled!(tracing::Level::ERROR);
         let mut rebind = None;
         let mut decode_failure = None;
-        // hazard 12: Kotlin's ThreadLocal connection would join a transaction already open on this
-        // thread; its one caller (BindingLatch.observe, Application.kt:668) opens none, and AppDb
-        // refuses same-thread reentry with Err instead of joining.
+        // The JVM server joins an existing same-thread transaction through its thread-local connection.
+        // The sole caller, BindingLatch.observe during application startup, opens none;
+        // AppDb refuses same-thread reentry with Err instead of joining.
         let topology = self.db.write(|connection| {
             let existing = select_topology(connection, root)?;
             if let Some(existing) = &existing
@@ -232,7 +232,7 @@ struct Rebind {
 
 const AT_RISK_VERSION: i32 = 1;
 
-// hazard 9: these are two plain JSON classes, with no discriminator. Kotlin rejects unknown fields
+// These are two plain JSON classes, with no discriminator. The JVM server rejects unknown fields
 // at both levels and requires every field; serde must not silently discard a future safety rule.
 // serde is stricter than kotlinx's default Json, which also accepts duplicate keys (last wins),
 // quoted, leading-zero and exponent integers, and raw control characters (NUL aside, which
@@ -262,7 +262,7 @@ fn encode(refs: &IndexSet<BindingRef>) -> Result<String, StoreError> {
             id: binding.id.value(),
         })
         .collect();
-    // hazard 2: Kotlin explicitly uses RawByteOrder, not its default UTF-16 string comparator.
+    // Match the JVM server's explicit raw byte ordering rather than its default UTF-16 string ordering.
     bindings.sort_by(|left, right| RawByteOrder::compare(&left.path, &right.path));
     serde_json::to_string(&AtRiskDocument {
         version: AT_RISK_VERSION,
@@ -289,10 +289,10 @@ fn decode(raw: &str) -> (AtRisk, Option<DecodeFailure>) {
             Some(DecodeFailure::WrongVersion(document.version)),
         );
     }
-    // hazard 3: Kotlin toSet keeps the first occurrence's order and removes duplicates.
+    // Preserve first-occurrence order while removing duplicates, as the JVM server does.
     let mut refs = IndexSet::new();
     for binding in document.bindings {
-        // hazard 4, hazard 9: use the domain's NFC TreePath and Kotlin PageId acceptance rules.
+        // Use the domain's NFC TreePath and JVM-compatible PageId acceptance rules.
         let path = TreePath::of(&binding.path);
         let id = PageId::of(&binding.id);
         let (Some(path), Some(id)) = (path, id) else {

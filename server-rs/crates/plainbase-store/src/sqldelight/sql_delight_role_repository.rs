@@ -86,10 +86,10 @@ impl RoleRepository for Bound<'_> {
 }
 
 fn role_value(name: &str) -> Result<Role, StoreError> {
-    // hazard 9: Kotlin valueOf accepts only exact enum names; the domain parser keeps that acceptance set.
-    // hazard 13: retain the JVM enum class name in the failure text without Rust type-name reflection.
-    // hazard 11: Kotlin valueOf throws; KtorServer.kt:605-614, PlainbaseMcpServer.kt:346-356 and
-    // AdminCommand.kt:86-97 contain it as an internal failure, not an absent identity.
+    // Match the JVM server's exact enum names, with no aliases or case folding.
+    // Retain the JVM enum class name in the failure text without Rust type-name reflection.
+    // HTTP, MCP and admin-command callers handle an invalid stored role as an internal failure,
+    // not an absent identity.
     Role::value_of(name).ok_or_else(|| {
         StoreError::new(format!(
             "No enum constant com.plainbase.domain.repository.Role.{name}"

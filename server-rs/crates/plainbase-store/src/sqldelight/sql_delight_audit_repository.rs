@@ -29,8 +29,8 @@ impl SqlDelightAuditRepository {
     }
 }
 
-// hazard 11: Kotlin throws SQL/decode failures; KtorServer.kt:605-614 contains them as REST internal_error,
-// PlainbaseMcpServer.kt:346-356 as MCP internal, and AdminCommand.kt:86-97 as unexpected failure.
+// Callers handle SQL and decode failures as REST internal_error, MCP internal or an unexpected
+// admin-command failure, as the JVM server does.
 impl AuditRepository for SqlDelightAuditRepository {
     fn record(&self, entry: AuditEntry) -> Result<(), StoreError> {
         self.db.autocommit(|c| {
@@ -49,8 +49,8 @@ impl AuditRepository for SqlDelightAuditRepository {
 
     fn recent(&self, limit: i32) -> Result<Vec<AuditEntry>, StoreError> {
         self.db.autocommit(|c| {
-            // hazard 8: Kotlin Int.toLong is signed widening; negative limits retain SQLite's unbounded meaning.
-            // hazard 2: preserve SQLite ORDER BY ts DESC, id DESC, including its deterministic tie-break.
+            // Widen the signed limit as the JVM server does; negative limits retain SQLite's unbounded meaning.
+            // Preserve SQLite ORDER BY ts DESC, id DESC, including its deterministic tie-break.
             let mut statement = c
                 .prepare_cached(query("AuditLog", "selectRecent")?)
                 .map_err(store_error)?;

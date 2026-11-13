@@ -33,12 +33,10 @@ impl SqlDelightUrlAliasRepository {
     }
 }
 
-// hazard 11: Kotlin throws SQL and decode failures. UrlAliasRegistry.kt:29 loads `aliases()` in its constructor, which
-// ReindexCommand.kt:109 contains as exit status 1 and Application.kt:527 as a failed startup; `register` and
-// `dropShadowed` (UrlAliasRegistry.kt:39, :51) leave IndexBuilder's alias pass, contained by RebuildScheduler.kt:84 as a
-// logged error, WritePipeline.kt:234 as `WrittenButUnindexed` and ReindexCommand.kt:109 as exit status 1. `find` has no
-// production caller: the registry is the repository's only consumer (ContentRepositories.kt:20, RepositoryModule.kt:57,
-// IndexRuntimeFactory.kt:58) and answers from its in-memory view. Keep the capability error for those callers.
+// SQL and decode failures from loading `aliases()` in the registry constructor cause reindex exit status 1 or failed
+// startup. Failures from `register` and `dropShadowed` leave the index builder's alias pass as a scheduler-logged error,
+// `WrittenButUnindexed` from the write pipeline or reindex exit status 1. `find` has no production caller: the registry
+// is the repository's only consumer and answers from its in-memory view. Keep the capability error for those callers.
 impl UrlAliasRepository for SqlDelightUrlAliasRepository {
     fn register(&self, path: &RootedPath, target: &RootedPageId) -> Result<(), StoreError> {
         self.db.autocommit(|c| {
@@ -62,11 +60,11 @@ impl UrlAliasRepository for SqlDelightUrlAliasRepository {
     }
 
     fn aliases(&self) -> Result<Vec<UrlAlias>, StoreError> {
-        // hazard 2: `selectAllAliases` has no ORDER BY; rows keep SQLite's scan order, with no Rust sort.
+        // `selectAllAliases` has no ORDER BY; rows keep SQLite's scan order, with no Rust sort.
         self.db.autocommit(|c| {
             read_all(c, "IdMap", "selectAllAliases", [], |r| {
                 let root = read_root(c, r, "root")?;
-                // hazard 4: the alias path decodes through TreePath's NFC normalization.
+                // The alias path decodes through TreePath's NFC normalization.
                 let path = TreePathColumnAdapter::decode(&named_text(c, r, "path")?)
                     .map_err(store_error)?;
                 // Kotlin's generated mapper decodes `id` before `target_root` for this query.
@@ -125,7 +123,7 @@ fn find_target(c: &Connection, path: &RootedPath) -> Result<Option<RootedPageId>
 // text); the shared readers reproduce that before each column adapter runs.
 fn read_target(c: &Connection, row: &Row<'_>) -> Result<RootedPageId, StoreError> {
     let root = read_root(c, row, "target_root")?;
-    // hazard 9: the adapter keeps Kotlin's exact 16-byte id acceptance.
+    // The adapter preserves the JVM server's exact 16-byte id acceptance.
     let id = PageIdColumnAdapter::decode(&named_bytes(c, row, "id")?).map_err(store_error)?;
     Ok(RootedPageId { root, id })
 }

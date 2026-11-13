@@ -42,10 +42,9 @@ use crate::sqldelight::{self, store_error};
 /// `WEIGHT_TITLE` to `WEIGHT_OWNER` column weights: pinned-but-reviewable values, tuned against the BM25 golden query
 /// set, explicitly NOT frozen. Ordering is fully deterministic via the explicit tiebreak (score DESC, root, page_id,
 /// heading_id).
-// hazard 11: every Kotlin throw in this adapter (SQLException, and the IllegalArgumentException or
-// NullPointerException of a stored value that does not decode) is an Err here; the containment points are recorded on
-// each `SearchProvider` method and, for a stored page id, on `PageId::from_byte_array`.
-// hazard 12: `SearchDb::write` serializes every writer call, as Kotlin's `synchronized(writer)` does.
+// SQL failures and invalid or null stored values return Err. Each `SearchProvider` method describes its caller's
+// error handling; `PageId::from_byte_array` describes it for stored page ids.
+// `SearchDb::write` serializes every writer call, as the JVM server's writer monitor does.
 pub struct Fts5SearchProvider {
     db: Arc<SearchDb>,
 }
@@ -89,8 +88,8 @@ struct FtsIndex {
 }
 
 impl FtsIndex {
-    // hazard 14: Kotlin interpolates each Double with Double.toString ("10.0"); Rust's Debug text is the same for these
-    // values, where Display would print "10".
+    // Debug preserves the JVM server's floating-point SQL text ("10.0") for these weights;
+    // Display would print "10".
     fn weights_sql(&self) -> String {
         self.weights
             .iter()
@@ -189,7 +188,7 @@ impl SearchProvider for Fts5SearchProvider {
                 // database written by the historical multi-transaction rebuild). Clearing them first means the
                 // (generation, root, page_id) key below can never collide.
                 delete_generations(connection, "!= ?", active)?;
-                // hazard 14: Kotlin's Long addition wraps at Long.MAX_VALUE; a plain `+` would panic in a debug build.
+                // Match the JVM server's wrapping i64 addition; plain `+` would panic on overflow in a debug build.
                 let next = active.wrapping_add(1);
                 if let Some(retired) = &retired {
                     Fts5RebuildExclusions::stage(connection, retired)?;
@@ -231,8 +230,8 @@ impl SearchProvider for Fts5SearchProvider {
             let mut rows = statement
                 .query([active_generation(connection)?])
                 .map_err(store_error)?;
-            // hazard 2: no ORDER BY, as in Kotlin: the map takes SQLite's row order for the same SQL.
-            // hazard 3: IndexMap keeps that order; `insert` on a repeated key keeps the first position, as `put` does.
+            // Match the JVM server's query without ORDER BY, preserving SQLite's row order.
+            // IndexMap retains the first position of a repeated key while replacing its value.
             let mut state = IndexMap::new();
             while let Some(row) = rows.next().map_err(store_error)? {
                 let key = RootedPageId {
@@ -311,7 +310,7 @@ fn run_query(
 
     // `d.root` is part of the hit, not decoration: the row says which root's bytes produced this snippet, and assembly
     // can only tell a stale-root hit from an honest one by comparing it to the snapshot.
-    // hazard 2: SQLite orders every tiebreak column (BINARY collation for text) on both sides of the port.
+    // SQLite orders every tiebreak column, using BINARY collation for text, as in the JVM server.
     let mut statement = connection
         .prepare_cached(&format!(
             "SELECT d.page_id, d.heading_id,\n       \
@@ -328,7 +327,7 @@ fn run_query(
         ))
         .map_err(store_error)?;
     let next = bind_predicates(&mut statement, matched, query)?;
-    // hazard 14: limit and offset bind as the Kotlin Ints they are, unclamped.
+    // Bind limit and offset as signed 32-bit integers without clamping, as the JVM server does.
     statement
         .raw_bind_parameter(next, query.limit)
         .map_err(store_error)?;
@@ -388,7 +387,7 @@ fn with_body_fallbacks(
     index: &FtsIndex,
     hits: Vec<SearchHit>,
 ) -> Result<Vec<SearchHit>, StoreError> {
-    // hazard 5: Kotlin isBlank counts U+001C to U+001F as whitespace and U+0085 as not, which `kt::is_blank` keeps.
+    // Blank uses the JVM server's whitespace set: U+001C to U+001F count, U+0085 does not.
     // The SQL trim below deliberately strips only tab, newline and space.
     if !hits.iter().any(|hit| kt::is_blank(&hit.snippet)) {
         return Ok(hits);
@@ -510,7 +509,7 @@ fn insert_page(
     generation: i64,
     page: &PageDocuments,
 ) -> Result<(), StoreError> {
-    // hazard 9: the page id binds as its 16 msb||lsb bytes, a BLOB, as Kotlin's setBytes does.
+    // Bind the page id as its 16 msb||lsb bytes, a BLOB, as the JVM server does.
     let page_id = page.page_id.to_byte_array();
     let root = page.root.value();
     connection
@@ -607,8 +606,8 @@ fn delete_generations(
     Ok(())
 }
 
-// hazard 9: xerial getBytes and getString coerce a wrong storage class (a 16-byte TEXT page_id is a valid id to
-// Kotlin), so the stored columns go through the shared xerial readers before the domain decode.
+// The JVM server's xerial getBytes and getString coerce wrong storage classes, accepting a 16-byte TEXT page_id.
+// Use the shared xerial readers before domain decoding to preserve that acceptance.
 fn stored_page_id(connection: &Connection, row: &Row<'_>) -> Result<PageId, StoreError> {
     PageId::from_byte_array(&sqldelight::named_bytes(connection, row, "page_id")?)
         .map_err(store_error)
@@ -667,8 +666,8 @@ impl MatchExpression {
     // Java-whitespace but not Unicode White_Space, so the splitter would leave them INSIDE a quoted token where
     // unicode61 reads them as phrase adjacency ("a b", not AND).
     fn tokens(text: &str) -> Option<Vec<String>> {
-        // hazard 1: Kotlin filters UTF-16 units and this filters chars; they drop the same units, because every unit
-        // below U+0020 is a whole BMP char and no surrogate unit is below U+0020.
+        // Filtering chars matches the JVM server's UTF-16 filtering: every unit below U+0020 is a whole BMP char,
+        // and no surrogate unit is below U+0020.
         let stripped: String = text
             .chars()
             .filter(|&c| !(c < ' ' && c != '\t' && c != '\n'))
@@ -684,7 +683,7 @@ impl MatchExpression {
 
 /// Unicode whitespace, Kotlin's `Regex("(?U)\\s+")`: `(?U)` because plain `\s` is ASCII-only and U+00A0 etc. must
 /// split too. Java's `(?U)\s` is the White_Space property, which is neither `\s` nor Kotlin `isWhitespace`.
-// hazard 5: this set includes U+0085 and excludes U+001C to U+001F, unlike `kt::is_whitespace`. It is JDK 25's set,
+// This set includes U+0085 and excludes U+001C to U+001F, unlike `kt::is_whitespace`. It is JDK 25's set,
 // read from the JDK by the oracle beside `tests/fixtures/fts5/unicode-whitespace.txt`.
 fn is_unicode_white_space(c: char) -> bool {
     matches!(
@@ -717,7 +716,7 @@ pub struct SnippetMarkers;
 impl SnippetMarkers {
     pub fn to_highlights(marked: &str) -> (String, Vec<Highlight>) {
         let mut text = String::with_capacity(marked.len());
-        // hazard 1: offsets count UTF-16 code units, as Kotlin's StringBuilder length does, because they reach the
+        // Offsets count UTF-16 code units, as the JVM server's StringBuilder length does, because they reach the
         // wire. Each char adds its whole UTF-16 width, so every offset is a code-point boundary. Kotlin also snaps an
         // offset that falls between a surrogate pair outward; that needs a lone surrogate around a sentinel, which a
         // `&str` cannot hold (and FTS5's UTF-8 output never puts a one-byte sentinel inside a code point), so there is
@@ -780,7 +779,7 @@ fn merge(ranges: Vec<(usize, usize)>) -> Vec<Highlight> {
         .collect()
 }
 
-// hazard 14: Kotlin offsets are Ints; a snippet is bounded by SQLite's 1,000,000,000-byte MAX_LENGTH, so it has fewer
+// Wire offsets are signed 32-bit integers; a snippet is bounded by SQLite's 1,000,000,000-byte MAX_LENGTH, so it has fewer
 // than 2^31 UTF-16 units and the conversion cannot fail.
 fn utf16_offset(units: usize) -> i32 {
     i32::try_from(units)

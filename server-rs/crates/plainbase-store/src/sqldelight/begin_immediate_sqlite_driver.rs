@@ -10,8 +10,8 @@ use plainbase_domain::repository::StoreError;
 use rusqlite::{Connection, Statement, TransactionBehavior};
 
 thread_local! {
-    // hazard 12: Kotlin's ThreadLocal connection joins every statement on the thread to its open transaction
-    // (BeginImmediateSqliteDriver.kt:197-221); this records the open write and refuses a same-thread checkout.
+    // The JVM server joins same-thread statements to its open transaction through a thread-local connection.
+    // Record the open write to refuse a same-thread checkout instead.
     static WRITING: RefCell<Vec<*const AppDb>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -43,8 +43,8 @@ impl std::fmt::Debug for AppDb {
     }
 }
 
-// hazard 3, hazard 12: Kotlin keeps query listeners in insertion-ordered maps and sets under a monitor
-// (BeginImmediateSqliteDriver.kt:83-107); nothing in Rust subscribes to queries, so there is no order or lock to keep.
+// The JVM server keeps query listeners in insertion-ordered maps and sets under a monitor.
+// There are no Rust query subscribers, so no listener order or lock is needed.
 
 impl AppDb {
     pub fn new(
@@ -69,8 +69,8 @@ impl AppDb {
 
     /// Commits an `Ok` body, rolls back an `Err` body, and rolls back on unwind before continuing the panic.
     /// A failed rollback replaces the body's error and the connection is discarded, never pooled.
-    // hazard 11: Kotlin throws; KtorServer.kt:605-614 contains SQL failures as REST internal_error,
-    // PlainbaseMcpServer.kt:346-356 as MCP internal, and AdminCommand.kt:86-97 as unexpected failure.
+    // Callers handle SQL failures as REST internal_error, MCP internal or an unexpected admin-command failure,
+    // as the JVM server does.
     pub fn write<T, E: From<StoreError>>(
         &self,
         body: impl FnOnce(&Connection) -> Result<T, E>,
@@ -88,7 +88,7 @@ impl AppDb {
         WRITING.with(|writing| writing.borrow_mut().push(self));
         checked.guard = Some(WriteGuard(self));
 
-        // hazard 11: BEGIN can succeed before statement close fails. Cleanup must roll back BEFORE releasing
+        // BEGIN can succeed before statement close fails. Cleanup must roll back BEFORE releasing
         // the guard/connection, preserving the original BEGIN failure even if that best-effort rollback fails.
         // Testing finalization separately preserves the Kotlin JDBC close-failure recovery falsifier.
         let began = (|| {
@@ -105,7 +105,7 @@ impl AppDb {
             "ROLLBACK TRANSACTION"
         };
         if let Err(failure) = checked.connection().execute_batch(end) {
-            // hazard 11: SQLDelight 2.3.2 runs END or ROLLBACK outside its catch; that failure replaces the body's.
+            // Match SQLDelight 2.3.2: an END or ROLLBACK failure replaces the body's error.
             checked.reusable = false;
             return Err(store_error(failure).into());
         }
@@ -113,9 +113,9 @@ impl AppDb {
     }
 
     fn checkout(&self) -> Result<CheckedOut<'_>, StoreError> {
-        // hazard 11: Kotlin's close-time `check` (BeginImmediateSqliteDriver.kt:216) throws for a connection closed
-        // off its opening thread; a checkout here is a local returned by its own Drop, so that failure cannot occur.
-        // hazard 13: Kotlin's ThreadLocals belong to one driver instance; this guard keys on the AppDb's identity.
+        // The JVM server rejects closing a connection off its opening thread. Here a checkout is a local
+        // returned by its own Drop, so that failure cannot occur.
+        // Key the guard on AppDb identity, matching the JVM server's per-driver thread-local state.
         if WRITING.with(|writing| writing.borrow().contains(&(self as *const Self))) {
             return Err(StoreError::new(
                 "same-thread app database checkout during a write",
@@ -174,8 +174,8 @@ impl Drop for CheckedOut<'_> {
         let Some(connection) = self.connection.take() else {
             return;
         };
-        // hazard 11: Rust unwinding must perform Kotlin's finally cleanup too. A failed rollback can leave
-        // a live transaction, so discard it even for memory openers (Kotlin's static connection could retain it).
+        // Unwinding must still clean up the transaction. A failed rollback can leave a live transaction,
+        // so discard it even for memory openers, where the JVM server's static connection could retain it.
         // guard drops AFTER this rollback and pool/connection cleanup, on every exit including a failed BEGIN.
         let clean =
             connection.is_autocommit() || connection.execute_batch("ROLLBACK TRANSACTION").is_ok();

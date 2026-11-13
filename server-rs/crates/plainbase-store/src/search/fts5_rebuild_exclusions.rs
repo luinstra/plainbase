@@ -16,14 +16,13 @@ use rusqlite::{Connection, params};
 /// Call both operations on the writer inside the rebuild transaction: stage resets and populates
 /// the table; clear runs after carry/publication work, before a successful commit. A rollback
 /// restores the TEMP table to its pre-rebuild state.
-// hazard 12: TEMP state stays on the supplied connection; SearchDb::write serializes its writer.
+// TEMP state stays on the supplied connection; SearchDb::write serializes its writer.
 #[derive(Debug)]
 pub struct Fts5RebuildExclusions;
 
 impl Fts5RebuildExclusions {
-    // hazard 11: Kotlin throws through Fts5SearchProvider.kt:75 and SearchIndexer.kt:75;
-    // IndexBuilder.kt:591 propagates it to ReindexCommand.kt:109-121 (exit 1) or the REST
-    // catch-all KtorServer.kt:605-614 (500). Keep the SQL cause as StoreError until that boundary.
+    // SQL failures propagate through the search provider, indexer and index builder to the reindex
+    // command (exit 1) or the HTTP layer (500). Keep the SQL cause as StoreError until that boundary.
     pub fn stage(
         connection: &Connection,
         retired: &IndexSet<RootedPageId>,
@@ -44,10 +43,10 @@ impl Fts5RebuildExclusions {
         let mut statement = connection
             .prepare_cached("INSERT INTO temp.rebuild_exclusion(root, page_id) VALUES (?, ?)")
             .map_err(store_error)?;
-        // hazard 3: Kotlin iterates the supplied set without sorting; IndexSet retains that order.
+        // Preserve the supplied set's iteration order without sorting, as the JVM server does.
         for rooted in retired {
-            // hazard 9: Kotlin binds id.toByteArray(), the 16 msb||lsb bytes, with setBytes as a BLOB;
-            // to_byte_array yields the same bytes and [u8; 16] binds as a BLOB, never UUID text.
+            // Match the JVM server's 16 msb||lsb bytes: to_byte_array yields that layout and
+            // [u8; 16] binds as a BLOB, never UUID text.
             statement
                 .execute(params![rooted.root.value(), rooted.id.to_byte_array()])
                 .map_err(store_error)?;
@@ -55,8 +54,8 @@ impl Fts5RebuildExclusions {
         Ok(())
     }
 
-    // hazard 11: Kotlin throws through Fts5SearchProvider.kt:86, contained at the same rebuild
-    // boundary as stage; the caller's transaction owns rollback, including TEMP-table restoration.
+    // SQL failures propagate through the search provider to the same rebuild boundary as stage;
+    // the caller's transaction owns rollback, including TEMP-table restoration.
     pub fn clear(connection: &Connection) -> Result<(), StoreError> {
         connection
             .prepare_cached("DELETE FROM temp.rebuild_exclusion")

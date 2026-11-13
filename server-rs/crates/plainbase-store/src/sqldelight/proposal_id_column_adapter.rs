@@ -8,11 +8,10 @@ use plainbase_domain::page::{ProposalId, ProposalIdError};
 pub struct ProposalIdColumnAdapter;
 
 impl ProposalIdColumnAdapter {
-    // hazard 9: ProposalId owns Kotlin's exact 16-byte UUID acceptance and big-endian byte layout.
-    // hazard 11: Kotlin throws on corrupt BLOBs; proposal repository reads let it reach the request
-    // catch-all in KtorServer.kt:605-614 as internal_error, or, from MCP list_changes and get_change,
-    // toolResult (PlainbaseMcpServer.kt:330-333) and mcpFailureResult (:346-356) as MCP internal.
-    // Keep the domain error until the repository.
+    // ProposalId preserves the JVM server's exact 16-byte UUID acceptance and big-endian byte layout.
+    // Corrupt BLOBs from proposal reads reach the HTTP catch-all as internal_error, or the MCP
+    // list_changes and get_change tool-result handlers as internal. Keep the domain error until
+    // the repository so those callers can handle it.
     pub fn decode(database_value: &[u8]) -> Result<ProposalId, ProposalIdError> {
         ProposalId::from_byte_array(database_value)
     }

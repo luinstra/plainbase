@@ -48,7 +48,7 @@ impl GuardedAdminFacade {
 
     /// A throwaway high-entropy passphrase for a not-yet-activated user, never conveyed and never usable to log in.
     fn unusable_password(&self) -> Vec<u16> {
-        // hazard 1: Kotlin's `toCharArray` gives the UTF-16 code units of the id text; `encode_utf16` gives the same.
+        // Passwords use the id text's UTF-16 code units, as the JVM server does.
         self.ports
             .id_provider
             .next()
@@ -58,8 +58,8 @@ impl GuardedAdminFacade {
     }
 }
 
-// hazard 11: every store failure below escapes Kotlin's facade uncaught; KtorServer.kt:605-614 contains it as a 500
-// `internal_error`. Here it leaves as `ServiceError::Internal` through `From<StoreError>`.
+// Store failures leave the facade as `ServiceError::Internal` through `From<StoreError>`;
+// the HTTP layer answers them with a 500 `internal_error`, as the JVM server does.
 impl AdminFacade for GuardedAdminFacade {
     fn create_user(
         &self,
@@ -80,8 +80,8 @@ impl AdminFacade for GuardedAdminFacade {
         // response conveys that token ONCE and the new user logs in by consuming it. The hash runs before the
         // transaction opens: the write lock is taken at BEGIN, and an argon2 hash inside it would hold the lock.
         let password_hash = self.ports.password_hasher.hash(&self.unusable_password());
-        // hazard 12: Kotlin's `users` and `roles` join this transaction through the driver's ThreadLocal connection;
-        // here only `uow`'s repositories join, and the held ones would be refused inside the body.
+        // Use `uow`'s users and roles to share the transaction, as the JVM server's thread-local connection does;
+        // the held repositories would be refused inside the body.
         let inserted = self.ports.transactions.in_transaction(|uow| {
             let id = self.ports.id_provider.next().value();
             let now = self.ports.clock.now();
@@ -98,8 +98,8 @@ impl AdminFacade for GuardedAdminFacade {
                 .upsert(SessionService::BUILTIN_ISSUER, &id, role, now)?;
             Ok(id)
         });
-        // hazard 11: Kotlin catches only DuplicateUsernameException, around the whole `inTransaction` call (:76), so
-        // after the rollback. Any other failure, a failed rollback included, escapes as the store error.
+        // Handle only duplicate usernames after the whole transaction has rolled back, as the JVM server does.
+        // Any other failure, a failed rollback included, escapes as the store error.
         let user_id = match inserted {
             Ok(id) => id,
             Err(UserInsertError::DuplicateUsername { .. }) => {
@@ -109,7 +109,7 @@ impl AdminFacade for GuardedAdminFacade {
         };
         // `mint_reset_token` issues a RESET token and revokes sessions (none yet): the new user has no usable password
         // until they consume it. Present because the user was just inserted.
-        // hazard 11: a store failure here escapes after the create committed, as Kotlin's (:81): the user exists
+        // A store failure here escapes after the create committed, as in the JVM server: the user exists
         // without a conveyed token and the caller sees the 500.
         let reset_token = self
             .ports
@@ -125,7 +125,7 @@ impl AdminFacade for GuardedAdminFacade {
 
     fn list_users(&self, principal: &Principal) -> Result<Vec<UserMeta>, ServiceError> {
         self.ports.policy.check_manage(principal)?;
-        // hazard 2: no sort here; the order is the store's `ORDER BY created_at`.
+        // Preserve the store's `ORDER BY created_at` without an additional sort.
         Ok(self.ports.users.all()?)
     }
 
@@ -140,8 +140,7 @@ impl AdminFacade for GuardedAdminFacade {
         // session-row touch), so revocation is what kills a disabled user's live sessions. A crash between the two
         // writes would leave the user disabled with live sessions, so they MUST commit together (all or nothing): the
         // revoke's failure leaves the body as `Err`, which rolls the flag back.
-        // hazard 12: Kotlin's `users` and `sessions` join this transaction through the driver's ThreadLocal connection;
-        // here only `uow`'s repositories join.
+        // Use `uow`'s users and sessions to share the transaction, as the JVM server's thread-local connection does.
         self.ports.transactions.in_transaction(|uow| {
             uow.users()
                 .set_disabled(user_id, true, self.ports.clock.now())?;
@@ -186,7 +185,7 @@ impl AdminFacade for GuardedAdminFacade {
 
     fn list_tokens(&self, principal: &Principal) -> Result<Vec<ApiTokenMeta>, ServiceError> {
         self.ports.policy.check_manage(principal)?;
-        // hazard 2: no sort here; the order is the store's `ORDER BY created_at`.
+        // Preserve the store's `ORDER BY created_at` without an additional sort.
         Ok(self.ports.tokens.list()?)
     }
 
@@ -216,13 +215,13 @@ impl AdminFacade for GuardedAdminFacade {
         limit: i32,
     ) -> Result<Vec<AuditEntry>, ServiceError> {
         self.ports.policy.check_manage(principal)?;
-        // hazard 2: no sort here; the order is the store's `ORDER BY ts DESC, id DESC`.
+        // Preserve the store's `ORDER BY ts DESC, id DESC` without an additional sort.
         Ok(self.ports.audit.recent(limit)?)
     }
 
     fn list_roles(&self, principal: &Principal) -> Result<Vec<SubjectRoleRow>, ServiceError> {
         self.ports.policy.check_manage(principal)?;
-        // hazard 2: no sort here; the order is the store's `ORDER BY created_at`.
+        // Preserve the store's `ORDER BY created_at` without an additional sort.
         Ok(self.ports.roles.all()?)
     }
 }
@@ -892,9 +891,9 @@ mod tests {
 
     /// Runs each body in the store's real transaction, handing it a [`ThrowingRevokeRepo`] over that transaction's unit of
     /// work.
-    // hazard 12: Kotlin decorates the session service's held repository, which joins the transaction through the
-    // driver's ThreadLocal connection. The facade here revokes through the unit of work's sessions, so the fault sits on
-    // the scope the runner hands the body; a decorated held repository would never be called.
+    // The JVM server injects this failure through a held repository on its thread-local transaction connection.
+    // Here the facade revokes through the unit of work's sessions, so inject the fault into the runner's scope;
+    // a decorated held repository would never be called.
     struct ThrowingRevokeRunner(Arc<AppDb>);
 
     impl TransactionRunner for ThrowingRevokeRunner {

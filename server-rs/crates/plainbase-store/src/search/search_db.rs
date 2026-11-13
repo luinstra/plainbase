@@ -62,7 +62,7 @@ impl SearchDbCleanupFailure {
     }
 
     fn suppress(&mut self, failure: Arc<StoreError>) {
-        // hazard 13: Kotlin's !== prevents self-suppression; compare the shared failure identity.
+        // Compare shared failure identity to prevent self-suppression, as the JVM server does.
         if !Arc::ptr_eq(&self.primary, &failure) {
             self.suppressed.push(failure);
         }
@@ -157,7 +157,7 @@ impl SearchDb {
         path: &Path,
         mut connection_opener: impl FnMut(&Path) -> Result<Box<dyn SearchDbConnection>, Arc<StoreError>>,
     ) -> Result<Self, StoreError> {
-        // hazard 10: create only the parent directories; native Path preserves filesystem names.
+        // Create only the parent directories; native Path preserves filesystem names.
         if let Some(parent) = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -175,7 +175,7 @@ impl SearchDb {
             Ok::<_, SearchDbCleanupFailure>(())
         })();
         if let Err(mut failure) = construction {
-            // hazard 11: close each earlier acquisition once, in acquisition order, and keep the
+            // Close each earlier acquisition once, in acquisition order, and keep the
             // construction failure primary even when cleanup also fails.
             for connection in acquired {
                 if let Err(cleanup) = connection.close() {
@@ -200,9 +200,8 @@ impl SearchDb {
     }
 
     /// Runs the block on the single serialized writer connection.
-    // hazard 12: synchronized(writer) serializes writes. The engine takes the monitor only at its
-    // entry, never recursively (Fts5SearchProvider.kt:51, :61, :67, :127); recover poisoned locks
-    // because Kotlin's monitor is released, without poisoning, when a block throws.
+    // The engine takes the writer lock only at entry, never recursively. Recover poisoned locks
+    // to match the JVM server's monitor, which is released without poisoning when a block throws.
     pub fn write<T, E: From<StoreError>>(
         &self,
         block: impl FnOnce(&Connection) -> Result<T, E>,
@@ -224,7 +223,7 @@ impl SearchDb {
             db: self,
             connection: Some(self.take_reader()?),
         };
-        // hazard 11: the loan returns the reader on both Err and unwinding, as Kotlin's finally does.
+        // The loan returns the reader on both Err and unwinding, as the JVM server's finally cleanup does.
         block(
             loan.connection
                 .as_ref()
@@ -287,7 +286,7 @@ impl SearchDb {
         if let Some(writer) = writer.take() {
             collect_close_failure(&mut primary, writer.close());
         }
-        // hazard 11: a failed reader close must not skip later readers or the writer; the first
+        // A failed reader close must not skip later readers or the writer; the first
         // failure remains primary and later distinct failures are retained in close order.
         match primary {
             None => Ok(()),
@@ -416,7 +415,7 @@ fn ensure_schema(connection: &dyn SearchDbConnection) -> Result<(), SearchDbClea
 /// passes until every user table is gone, refusing a reset that cannot make progress.
 fn drop_all_tables(connection: &dyn SearchDbConnection) -> Result<(), SearchDbCleanupFailure> {
     loop {
-        // hazard 2: retain SQLite's query order without adding an ORDER BY; shadow tables may need
+        // Retain SQLite's query order without adding an ORDER BY; shadow tables may need
         // another pass after their owning virtual table has been dropped.
         let tables = connection
             .connection()
@@ -520,7 +519,7 @@ pub fn transaction<T, E: From<StoreError>>(
     connection
         .execute_batch("BEGIN DEFERRED")
         .map_err(store_error)?;
-    // hazard 11: Kotlin's finally restores autoCommit even after a throwing block/commit/rollback;
+    // Match the JVM server's cleanup: restore autoCommit even after a failed body, commit or rollback;
     // a failed rollback replaces the body failure, and a failed restoration replaces either.
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         let result = block().and_then(|value| {
