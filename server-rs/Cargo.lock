@@ -1011,6 +1011,9 @@ dependencies = [
  "plainbase-fs",
  "plainbase-lifecycle",
  "plainbase-objectstore",
+ "rustix",
+ "thiserror",
+ "tracing",
 ]
 
 [[package]]
