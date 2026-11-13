@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 plainbase-domain.workspace = true
+pulldown-cmark.workspace = true
 indexmap.workspace = true
 tracing.workspace = true
 thiserror.workspace = true

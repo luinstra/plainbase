@@ -60,6 +60,7 @@ objc2-core-foundation = { version = "=0.3.2", default-features = false, features
 objc2-core-services = { version = "=0.3.2", default-features = false, features = ["std", "FSEvents", "dispatch2"] }
 percent-encoding = "=2.3.2"
 proptest = "=1.12.0"
+pulldown-cmark = "=0.13.6"
 regex = "=1.13.1"
 roxmltree = "=0.21.2"
 rusqlite = { version = "=0.42.0", features = ["bundled"] }
