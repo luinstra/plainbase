@@ -40,3 +40,97 @@ are JVM-specific and are not reproduced. No timing claim is based on wall-clock 
 Validation mutation: removed `TOKEN_PREFIX` from the API mint's formatting expression. The focused
 `fixed_random_bytes_match_jvm_token_text_hash_and_csrf` test failed (exit 101) on the first Kotlin vector's plaintext,
 with `0001020304050607_...` rather than `pb_0001020304050607_...`. Restored the expression by editing.
+
+# Ledger: security/security
+
+One row per Kotlin test exercising this job. Names are verbatim; Rust names drop punctuation.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| nativeTest/frameworks/security/Argon2PasswordHasherTest.kt | hash then verify round-trips | `argon2_password_hasher::tests::hash_then_verify_round_trips` | ported, same password and 8192 KiB/one-pass parameters |
+| nativeTest/frameworks/security/Argon2PasswordHasherTest.kt | wrong password is rejected | `argon2_password_hasher::tests::wrong_password_is_rejected` | ported, same input |
+| nativeTest/frameworks/security/Argon2PasswordHasherTest.kt | same password hashes to different encodings (salted) | `argon2_password_hasher::tests::same_password_hashes_to_different_encodings_salted` | ported, two real CSPRNG salts |
+| nativeTest/frameworks/security/Argon2PasswordHasherTest.kt | hashing zeroes nothing in the caller's CharArray but still verifies a copy | `argon2_password_hasher::tests::hashing_zeroes_nothing_in_the_callers_char_array_but_still_verifies_a_copy` | ported, same input and caller clearing; also asserts caller unchanged |
+| nativeTest/frameworks/security/Argon2PasswordHasherTest.kt | wrong-version hash is rejected | `argon2_password_hasher::tests::wrong_version_hash_is_rejected` | ported, v=16 mutation |
+| nativeTest/frameworks/security/Argon2PasswordHasherTest.kt | missing or malformed version segment is rejected | `argon2_password_hasher::tests::missing_or_malformed_version_segment_is_rejected` | ported, same three replacements |
+| nativeTest/frameworks/security/Argon2PasswordHasherTest.kt | tampered hash segment is rejected | `argon2_password_hasher::tests::tampered_hash_segment_is_rejected` | ported, first digest character flipped |
+| nativeTest/frameworks/security/Argon2PasswordHasherTest.kt | tampered salt segment is rejected | `argon2_password_hasher::tests::tampered_salt_segment_is_rejected` | ported, first salt character flipped |
+| nativeTest/frameworks/security/Argon2PasswordHasherTest.kt | structurally invalid encodings are rejected, not thrown | `argon2_password_hasher::tests::structurally_invalid_encodings_are_rejected_not_thrown` | ported, same ten malformed strings |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for wrong algorithm | `argon2_password_hasher::tests::should_return_false_without_throwing_for_wrong_algorithm` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for wrong version | `argon2_password_hasher::tests::should_return_false_without_throwing_for_wrong_version` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for missing version prefix | `argon2_password_hasher::tests::should_return_false_without_throwing_for_missing_version_prefix` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for missing memory parameter | `argon2_password_hasher::tests::should_return_false_without_throwing_for_missing_memory_parameter` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for missing iteration parameter | `argon2_password_hasher::tests::should_return_false_without_throwing_for_missing_iteration_parameter` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for missing parallelism parameter | `argon2_password_hasher::tests::should_return_false_without_throwing_for_missing_parallelism_parameter` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for nonnumeric parameter | `argon2_password_hasher::tests::should_return_false_without_throwing_for_nonnumeric_parameter` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for zero parameter | `argon2_password_hasher::tests::should_return_false_without_throwing_for_zero_parameter` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for negative parameter | `argon2_password_hasher::tests::should_return_false_without_throwing_for_negative_parameter` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for overflowed parameter | `argon2_password_hasher::tests::should_return_false_without_throwing_for_overflowed_parameter` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for memory above the verification cap | `argon2_password_hasher::tests::should_return_false_without_throwing_for_memory_above_the_verification_cap` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for iterations above the verification cap | `argon2_password_hasher::tests::should_return_false_without_throwing_for_iterations_above_the_verification_cap` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for parallelism above the verification cap | `argon2_password_hasher::tests::should_return_false_without_throwing_for_parallelism_above_the_verification_cap` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for insufficient memory per lane | `argon2_password_hasher::tests::should_return_false_without_throwing_for_insufficient_memory_per_lane` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for invalid salt base64 | `argon2_password_hasher::tests::should_return_false_without_throwing_for_invalid_salt_base64` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for invalid hash base64 | `argon2_password_hasher::tests::should_return_false_without_throwing_for_invalid_hash_base64` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for empty salt | `argon2_password_hasher::tests::should_return_false_without_throwing_for_empty_salt` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for empty hash | `argon2_password_hasher::tests::should_return_false_without_throwing_for_empty_hash` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for salt shorter than 8 bytes | `argon2_password_hasher::tests::should_return_false_without_throwing_for_salt_shorter_than_8_bytes` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for hash shorter than 4 bytes | `argon2_password_hasher::tests::should_return_false_without_throwing_for_hash_shorter_than_4_bytes` | ported, same string |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for salt longer than 64 bytes | `argon2_password_hasher::tests::should_return_false_without_throwing_for_salt_longer_than_64_bytes` | ported, same 87-character salt |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for hash longer than 64 bytes | `argon2_password_hasher::tests::should_return_false_without_throwing_for_hash_longer_than_64_bytes` | ported, same 87-character hash |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should return false without throwing for PHC string longer than 512 characters | `argon2_password_hasher::tests::should_return_false_without_throwing_for_phc_string_longer_than_512_characters` | ported, same 513-character salt |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should reject a duplicate parameter | `argon2_password_hasher::tests::should_reject_a_duplicate_parameter` | ported, appends m=256 to a real PHC |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should reject an unknown parameter | `argon2_password_hasher::tests::should_reject_an_unknown_parameter` | ported, appends x=1 to a real PHC |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should accept the required parameters in a different order | `argon2_password_hasher::tests::should_accept_the_required_parameters_in_a_different_order` | ported, same p,t,m order |
+| frameworks/security/Argon2PasswordHasherMalformedPhcTest.kt | should reject constructor settings that the verifier would refuse | `argon2_password_hasher::tests::should_reject_constructor_settings_that_the_verifier_would_refuse` | ported, same six settings |
+| frameworks/security/ProxyCsrfTest.kt | an issued token validates against itself (cookie == header, HMAC re-derives) | `proxy_csrf::tests::an_issued_token_validates_against_itself_cookie_header_hmac_re_derives` | ported, key bytes 0..31 |
+| frameworks/security/ProxyCsrfTest.kt | cookie ≠ header → false (double-submit equality) | `proxy_csrf::tests::cookie_header_false_double_submit_equality` | ported, two fresh tokens |
+| frameworks/security/ProxyCsrfTest.kt | a missing cookie OR a missing header → false | `proxy_csrf::tests::a_missing_cookie_or_a_missing_header_false` | ported, all three absent-side combinations |
+| frameworks/security/ProxyCsrfTest.kt | a blank cookie/header → false | `proxy_csrf::tests::a_blank_cookie_header_false` | ported, same blank inputs |
+| frameworks/security/ProxyCsrfTest.kt | a malformed-base64 value → false, never an unhandled exception (MINOR fold-in) | `proxy_csrf::tests::a_malformed_base64_value_false_never_an_unhandled_exception_minor_fold_in` | ported, same invalid string and AAAA short decode |
+| frameworks/security/ProxyCsrfTest.kt | a tampered token (flipped nonce char) → false (HMAC tail no longer re-derives) | `proxy_csrf::tests::a_tampered_token_flipped_nonce_char_false_hmac_tail_no_longer_re_derives` | ported, same first-character flip |
+| frameworks/security/ProxyCsrfTest.kt | a token issued under key A fails under key B (unforgeable without the server key) | `proxy_csrf::tests::a_token_issued_under_key_a_fails_under_key_b_unforgeable_without_the_server_key` | ported, same two keys |
+| frameworks/ktor/ProxyCsrfRouteTest.kt | a proxy-Human GET /session issues a token + a pb_proxy_csrf cookie; auth_mode=proxy, authenticated=true | deferred | needs unported HTTP session route, cookie client and enforced proxy-auth harness |
+| frameworks/ktor/ProxyCsrfRouteTest.kt | a proxy-Human mutation with the matching double-submit passes CSRF | deferred | needs unported HTTP/admin routes and enforced proxy-auth harness |
+| frameworks/ktor/ProxyCsrfRouteTest.kt | a proxy-Human mutation WITHOUT an X-CSRF-Token → 403 csrf_failed | deferred | needs unported HTTP CSRF guard and enforced proxy-auth harness |
+| frameworks/ktor/ProxyCsrfRouteTest.kt | a proxy-Human mutation with a WRONG X-CSRF-Token → 403 | deferred | needs unported HTTP CSRF guard and enforced proxy-auth harness |
+| frameworks/ktor/ProxyCsrfRouteTest.kt | a cross-site forged mutation (no pb_proxy_csrf cookie to echo) → 403 | deferred | needs unported HTTP CSRF guard, routes and cookie client |
+| frameworks/ktor/ProxyCsrfRouteTest.kt | a pb_ bearer mutation in proxy mode is STILL CSRF-exempt (regression) | deferred | needs unported HTTP CSRF guard, auth extraction and mutation routes |
+| RuntimeCompositionArchitectureTest.kt | ServingRuntime has one declaration, one scoped construction, and a concrete projection | not applicable | scans Kotlin composition source, including ProxyCsrf construction sites, rather than crypto behavior |
+
+DummyPasswordHash.kt has no dedicated Kotlin test. Its Rust-only test records exactly one hash of the fixed passphrase
+and verifies a real dummy PHC with the supplied parameters. Service and route harnesses that merely construct these
+adapters as fixtures for other subjects are not crypto test ports. This includes KoinResourceInstallerTest's
+"effectful ProxyCsrf admission waits for held app_meta work before service drain", which tests admission/draining.
+
+Rust-only controls (inline goldens are generated from the actual Kotlin classes using Kotlin 2.4.20 and Bouncy Castle
+1.86, compiled directly with K2JVMCompiler, without Gradle):
+
+- `kotlin_known_answers_verify_and_rust_emits_the_same_phc`: empty, ASCII, non-ASCII/supplementary, unpaired UTF-16
+  surrogates and embedded NUL passwords; deterministic salt bytes 0..15. Tests both verification and exact Rust emission.
+- `kotlin_known_answers_cover_lanes_memory_rounding_and_output_bounds`: minimum salt/hash, four lanes, a nonmultiple
+  memory cost, two passes and maximum salt/hash sizes. Verifies with a differently configured hasher.
+- `phc_accepts_complete_padding_but_rejects_partial_padding_and_trailing_bits`: optional complete padding, partial and
+  excessive padding, invalid trailing bits, alphabets and whitespace. The selected engines reject Kotlin's AQ= case.
+- `phc_matches_kotlin_prefix_unicode_numbers_and_utf16_length_limit`: unchecked prefix, literal v=, signed/Unicode
+  numeric parameters, malformed parameter syntax and exact UTF-16 length boundary.
+- `constructor_errors_preserve_kotlin_messages_and_validation_order`: error text, check order and default parameters.
+- `phc_resource_envelope_is_checked_before_computation`: directly checks the production parser's refusal of out-of-range
+  work factors and decode lengths, since verifying an unrelated digest would return false even after expensive work.
+- `deterministic_issue_matches_kotlin_hmac_and_base64url_golden`: Kotlin CSRF HMAC/encoding golden and decode policy.
+- `validation_rejects_changed_mac_and_every_wrong_decoded_length`: digest tampering, lengths on either side of 48,
+  and fresh nonces.
+- `decoder_preserves_kotlin_blank_alphabet_padding_and_trailing_bits_rules`: URL-safe ABSENT decoding and blank input.
+- `empty_key_fails_only_when_kotlin_would_initialize_hmac`: JDK rejects empty HMAC keys at use, not construction.
+
+The native Kotlin test's GraalVM reflection rationale is platform-specific. Rust executes the same hashing assertions
+directly; it does not reproduce the JVM closed-world provider machinery. SecureRandom's entropy stream is not copied;
+the default Rust generators use the OS CSPRNG, and injected fixed bytes pin the wire formats.
+
+Mutation evidence: changing the padded-engine selection from `contains('=')` to `ends_with("===")` refused the
+complete padding Kotlin accepts. `phc_accepts_complete_padding_but_rejects_partial_padding_and_trailing_bits` failed
+at `assert!(hasher.verify(&plain, &padded))` (one failed, 52 filtered out). Restored by editing the condition back.
+
+Reverse check: the Rust hasher wrote 28 PHCs to an oracle input (the seven inline golden vectors, each in original,
+fully padded, malformed-version and noncanonical trailing-bit forms). The compiled Kotlin hasher matched all 28
+expected verification results, including non-ASCII, unpaired surrogates and NUL passwords.

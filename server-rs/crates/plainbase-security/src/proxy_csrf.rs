@@ -1,1 +1,221 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/security/ProxyCsrf.kt`.
+
+use std::sync::Arc;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{Hmac, KeyInit, Mac};
+use plainbase_domain::kt;
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
+
+const NONCE_BYTES: usize = 16;
+const MAC_BYTES: usize = 32; // HMAC-SHA256 output.
+
+type ProxyCsrfRandom = dyn Fn(&mut [u8]) + Send + Sync;
+
+/// Stateless proxy-mode double-submit CSRF: base64url(nonce16 || HMAC-SHA256(serverKey, nonce16)).
+/// Proxy identity is reasserted on each request, so there is no app session to bind a synchronizer token to.
+/// Store no session row: set the token as the readable (HttpOnly=false) pb_proxy_csrf cookie and echo it
+/// as X-CSRF-Token. Same-origin policy prevents another origin reading the cookie to echo it; the HMAC
+/// prevents shared-domain siblings from forging a cookie. Both protections are required.
+/// The key is secure random persisted in app_meta by the server-key loader and must never be logged.
+/// Kotlin uses the native-safe JDK HMAC primitive; Rust uses the `hmac` and `sha2` crates.
+pub struct ProxyCsrf {
+    key: Vec<u8>,
+    random: Arc<ProxyCsrfRandom>,
+}
+
+impl ProxyCsrf {
+    pub fn new(key: Vec<u8>) -> Self {
+        Self {
+            key,
+            random: Arc::new(|bytes| {
+                getrandom::fill(bytes).expect("secure randomness unavailable")
+            }),
+        }
+    }
+
+    /// Supplies the constructor's SecureRandom equivalent; the default uses the OS CSPRNG.
+    pub fn with_random(mut self, random: impl Fn(&mut [u8]) + Send + Sync + 'static) -> Self {
+        self.random = Arc::new(random);
+        self
+    }
+
+    pub fn issue(&self) -> String {
+        let mut bytes = [0; NONCE_BYTES + MAC_BYTES];
+        (self.random)(&mut bytes[..NONCE_BYTES]);
+        let tail = self.hmac(&bytes[..NONCE_BYTES]);
+        bytes[NONCE_BYTES..].copy_from_slice(&tail);
+        URL_SAFE_NO_PAD.encode(bytes)
+    }
+
+    /// A missing, blank, malformed or wrong-length token is a 403, never an unhandled decode error.
+    pub fn validate(&self, presented_cookie: Option<&str>, presented_header: Option<&str>) -> bool {
+        let Some(cookie) = decode(presented_cookie) else {
+            return false;
+        };
+        let Some(header) = decode(presented_header) else {
+            return false;
+        };
+        if !bool::from(cookie.ct_eq(&header)) || cookie.len() != NONCE_BYTES + MAC_BYTES {
+            return false;
+        }
+        // Double-submit equality alone is insufficient: rederive the HMAC to prove server minting.
+        // The equal cookie and header allow deriving from either; use the cookie.
+        bool::from(
+            self.hmac(&cookie[..NONCE_BYTES])
+                .ct_eq(&cookie[NONCE_BYTES..]),
+        )
+    }
+
+    fn hmac(&self, nonce: &[u8]) -> [u8; MAC_BYTES] {
+        // Kotlin's SecretKeySpec refuses an empty key when HMAC is used, rather than at construction.
+        assert!(!self.key.is_empty(), "Empty key");
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(&self.key).expect("HMAC accepts any nonempty key");
+        mac.update(nonce);
+        mac.finalize().into_bytes().into()
+    }
+}
+
+fn decode(raw: Option<&str>) -> Option<Vec<u8>> {
+    let raw = raw?;
+    // hazard 5: Kotlin blank includes U+001C..U+001F and excludes U+0085; use its whitespace set.
+    if kt::is_blank(raw) {
+        return None;
+    }
+    // hazard 9: Kotlin URL-safe ABSENT rejects padding, standard-alphabet symbols and nonzero trailing bits.
+    // hazard 11: Kotlin runCatching contains decode errors so malformed tokens fail validation.
+    URL_SAFE_NO_PAD.decode(raw).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key_a() -> Vec<u8> {
+        (0..32).collect()
+    }
+
+    fn csrf() -> ProxyCsrf {
+        ProxyCsrf::new(key_a())
+    }
+
+    #[test]
+    fn an_issued_token_validates_against_itself_cookie_header_hmac_re_derives() {
+        let csrf = csrf();
+        let token = csrf.issue();
+        assert!(csrf.validate(Some(&token), Some(&token)));
+    }
+
+    #[test]
+    fn cookie_header_false_double_submit_equality() {
+        let csrf = csrf();
+        assert!(!csrf.validate(Some(&csrf.issue()), Some(&csrf.issue())));
+    }
+
+    #[test]
+    fn a_missing_cookie_or_a_missing_header_false() {
+        let csrf = csrf();
+        let token = csrf.issue();
+        assert!(!csrf.validate(None, Some(&token)));
+        assert!(!csrf.validate(Some(&token), None));
+        assert!(!csrf.validate(None, None));
+    }
+
+    #[test]
+    fn a_blank_cookie_header_false() {
+        let csrf = csrf();
+        let token = csrf.issue();
+        assert!(!csrf.validate(Some(""), Some(&token)));
+        assert!(!csrf.validate(Some(&token), Some("   ")));
+    }
+
+    #[test]
+    fn a_malformed_base64_value_false_never_an_unhandled_exception_minor_fold_in() {
+        let csrf = csrf();
+        assert!(!csrf.validate(Some("not valid base64 !!!"), Some("not valid base64 !!!")));
+        // Valid base64 of the wrong decoded length must fail cleanly too.
+        assert!(!csrf.validate(Some("AAAA"), Some("AAAA")));
+    }
+
+    #[test]
+    fn a_tampered_token_flipped_nonce_char_false_hmac_tail_no_longer_re_derives() {
+        let csrf = csrf();
+        let token = csrf.issue();
+        // Flip a nonce character, with equal cookie/header, so only HMAC rederivation can reject it.
+        let flipped = if token.starts_with('A') { "B" } else { "A" };
+        let tampered = format!("{flipped}{}", &token[1..]);
+        assert!(!csrf.validate(Some(&tampered), Some(&tampered)));
+    }
+
+    #[test]
+    fn a_token_issued_under_key_a_fails_under_key_b_unforgeable_without_the_server_key() {
+        let token = csrf().issue();
+        let key_b = (1..=32).collect();
+        assert!(!ProxyCsrf::new(key_b).validate(Some(&token), Some(&token)));
+    }
+
+    #[test]
+    fn deterministic_issue_matches_kotlin_hmac_and_base64url_golden() {
+        // Minted by the actual Kotlin ProxyCsrf with key 0..31 and nonce 0..15.
+        let csrf = csrf().with_random(|bytes| {
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                *byte = index as u8;
+            }
+        });
+        let golden = "AAECAwQFBgcICQoLDA0OD9i5nycJo8p0Fyy-k4JMHymyOgwenCG9hR_y0sOdvvFO";
+        assert_eq!(csrf.issue(), golden);
+        assert!(csrf.validate(Some(golden), Some(golden)));
+        assert!(!csrf.validate(Some(golden), Some(&format!("{golden}="))));
+        assert!(!csrf.validate(Some(golden), Some(&golden.replace('-', "+"))));
+    }
+
+    #[test]
+    fn validation_rejects_changed_mac_and_every_wrong_decoded_length() {
+        let csrf = csrf();
+        let token = csrf.issue();
+        let mut bytes = URL_SAFE_NO_PAD.decode(&token).unwrap();
+        bytes[NONCE_BYTES] ^= 1;
+        let changed = URL_SAFE_NO_PAD.encode(&bytes);
+        assert!(!csrf.validate(Some(&changed), Some(&changed)));
+        for length in [0, 1, 15, 16, 31, 32, 47, 49, 64] {
+            let wrong = URL_SAFE_NO_PAD.encode(vec![0; length]);
+            assert!(!csrf.validate(Some(&wrong), Some(&wrong)), "{length}");
+        }
+        assert_ne!(csrf.issue(), csrf.issue());
+    }
+
+    #[test]
+    fn decoder_preserves_kotlin_blank_alphabet_padding_and_trailing_bits_rules() {
+        assert!(decode(Some("\u{1c}\u{1f}")).is_none());
+        assert!(decode(Some("\u{85}")).is_none());
+        for (raw, accepted) in [
+            ("AQ", true),
+            ("AR", false),
+            ("AQ=", false),
+            ("AQ==", false),
+            ("-_8", true),
+            ("+/8", false),
+            ("AQ\n", false),
+        ] {
+            assert_eq!(decode(Some(raw)).is_some(), accepted, "{raw}");
+        }
+    }
+
+    #[test]
+    fn empty_key_fails_only_when_kotlin_would_initialize_hmac() {
+        let csrf = ProxyCsrf::new(vec![]);
+        assert!(!csrf.validate(None, None));
+        assert!(!csrf.validate(Some("AAAA"), Some("AAAA")));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| csrf.issue())).is_err());
+        let token = URL_SAFE_NO_PAD.encode([0; NONCE_BYTES + MAC_BYTES]);
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || csrf.validate(Some(&token), Some(&token))
+            ))
+            .is_err()
+        );
+    }
+}
