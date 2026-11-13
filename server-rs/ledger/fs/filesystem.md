@@ -137,8 +137,8 @@ One row per Kotlin test assigned to or directly exercising this unit. Parameteri
 | test/.../filesystem/LocalContentStoreTest.kt | dot-prefixed entries and .git directories are excluded from the scan | deferred | Requires the unported LocalContentStore scan and policy. Rust-only rule fixtures test the dot-entry decision directly. |
 | test/.../filesystem/LocalContentStoreTest.kt | content.ignore globs exclude matching paths | deferred | Requires the unported LocalContentStore scan. Rust-only rule fixtures use the same drafts and drafts/** patterns and keep.md and drafts/wip.md paths. |
 | test/.../filesystem/LocalContentStoreTest.kt | read/stat/list on a gitignored .git path return null/empty (never the on-disk bytes) | deferred | Requires the unported LocalContentStore read, stat and list paths. |
-| test/.../filesystem/LocalContentStoreTest.kt | createExclusive rejects exactly the segment names scan skips (_folder.yaml, dotfile, ignore glob) | deferred | Requires the unported LocalContentStore and CreateGates. _folder.yaml is not an IgnoreRules responsibility. |
-| test/.../filesystem/LocalContentPolicyTest.kt | file eligibility independently enforces configured and legacy ancestor exclusions | deferred | Requires the unported localContentPathPolicy and its ancestor traversal. |
+| test/.../filesystem/LocalContentStoreTest.kt | createExclusive rejects exactly the segment names scan skips (_folder.yaml, dotfile, ignore glob) | deferred | Requires the unported LocalContentStore createExclusive (fs-store-write); CreateGates is ported. Direct gate rejections for the same three kinds of name (sidecar, dotfile, ignore glob; different spellings) run in `create_gates::tests::gates_reject_with_exact_text_and_leave_missing_parents_untouched`. _folder.yaml is not an IgnoreRules responsibility. |
+| test/.../filesystem/LocalContentPolicyTest.kt | file eligibility independently enforces configured and legacy ancestor exclusions | `local_content_policy::tests::file_eligibility_independently_enforces_configured_and_legacy_ancestor_exclusions` | Ported with localContentPathPolicy; see the content policy section below. |
 | test/.../filesystem/FileWatcherTest.kt | a legacy ignore glob matching the empty relative path does not skip the root registration | deferred | Requires the unported FileWatcher registration harness. The matcher corpus separately pins that * matches the empty path. |
 | nativeTest/.../objectstore/S3WireKeyTreePathTest.kt | a dot-prefixed segment is ineligible - skipped by the funnel, never admitted | deferred | Requires the unported MirrorKeyFunnel adapter to exercise the real funnel. |
 | test/.../objectstore/ObjectListReadCompletenessTest.kt | should retire prior pages while excluding assets and ignored or metadata descendants | deferred | Requires the unported ObjectContentStore poll path and ObjectAbsenceWorld harness. Its `.hidden.md` exclusion from the listed manifest is IgnoreRules.isIgnored's dot rule, reached through MirrorKeyFunnel. |
@@ -235,3 +235,56 @@ run the independent fcntl and JDK cases with that mutation on Linux, on ext4 and
 uses fcntl after restoration by editing. Observed on Linux (`plainbase-rs-gate:r2`) with the flock mutation: the
 independent fcntl, second-acquire, concurrent-duplicate and distinct-markers tests failed on overlayfs `/tmp` (child
 HELD instead of REFUSED), and the JDK test failed on an ext4 named volume (the JVM probe was not refused).
+
+## Content policy and read-only create gates
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| LocalContentPolicyTest.kt | wildcard exclude prefixes do not prune unrelated traversal | `local_content_policy::tests::wildcard_exclude_prefixes_do_not_prune_unrelated_traversal` | Same patterns, paths and decisions from the policy fixture. |
+| LocalContentPolicyTest.kt | file eligibility independently enforces configured and legacy ancestor exclusions | `local_content_policy::tests::file_eligibility_independently_enforces_configured_and_legacy_ancestor_exclusions` | Same configured excludes and legacy ignores on ancestor paths. |
+| LocalContentPolicyTest.kt | literal subtree optimization prunes traversal without changing JDK file-match semantics | `local_content_policy::tests::literal_subtree_optimization_prunes_traversal_without_changing_jdk_file_match_semantics` | Same separate traversal/file decisions for secret and its child. |
+| LocalContentPolicyTest.kt | a non-recursive include prunes child-directory traversal while retaining root files | `local_content_policy::tests::a_non_recursive_include_prunes_child_directory_traversal_while_retaining_root_files` | Same bounded include and paths. |
+| LocalContentPolicyTest.kt | bounded includes keep JDK file matching and only their needed ancestors | `local_content_policy::tests::bounded_includes_keep_jdk_file_matching_and_only_their_needed_ancestors` | All eight configurations and all 36 file/traversal assertions. File expectations generated by BoundedOracle.java; malformed slash-in-class pattern still refuses. |
+| LocalContentPolicyTest.kt | degenerate admitted globs retain their existing prefix semantics | `local_content_policy::tests::degenerate_admitted_globs_retain_their_existing_prefix_semantics` | Same repeated-slash and dot-slash patterns. |
+| LocalContentPolicyTest.kt | hidden authorization requires the full literal prefix through the hidden segment | `local_content_policy::tests::hidden_authorization_requires_the_full_literal_prefix_through_the_hidden_segment` | Same explicit and wildcard hidden prefixes. |
+| LocalContentPolicyTest.kt | the reserved directory is never content even when an include names it | `local_content_policy::tests::the_reserved_directory_is_never_content_even_when_an_include_names_it` | Same reserved and permitted dot directories. |
+| LocalContentPolicyTest.kt | metadata follows folder reachability but honors an explicit sidecar exclusion | `local_content_policy::tests::metadata_follows_folder_reachability_but_honors_an_explicit_sidecar_exclusion` | Same reachable folder and sidecar exclusion. |
+| LocalContentPolicyTest.kt | shared policy construction excludes a DATA_DIR nested under the local root | `local_content_policy::tests::shared_policy_construction_excludes_a_data_dir_nested_under_the_local_root` | Configuration cut takes registry, explicit main path and data directory instead of PlainbaseConfig; same decisions. |
+| LocalContentPolicyTest.kt | shared policy construction maps an object primary to ALL | `local_content_policy::tests::shared_policy_construction_maps_an_object_primary_to_all` | Configuration cut takes explicit paths; same shared ALL instance. |
+| LocalContentPolicyTest.kt | production policy and store exclude a physical DATA_DIR through a symlinked root | deferred | RootStoreFactory and LocalContentStore read/write implementation are unported. Physical policy mapping separately covered by `physical_alias_exclusions_keep_declared_spelling_and_missing_tails`; full integration remains with RootStoreFactory. |
+| nativeTest/LocalContentPolicyNativeTest.kt | jdk glob semantics are preserved for immediate and top-level files | `local_content_policy::tests::jdk_glob_semantics_are_preserved_for_immediate_and_top_level_files` | Same includes and three paths; cargo test executes native machine code. |
+| nativeTest/LocalContentPolicyNativeTest.kt | bounded traversal keeps an eligible parent but prunes beyond the file boundary | `local_content_policy::tests::bounded_traversal_keeps_an_eligible_parent_but_prunes_beyond_the_file_boundary` | Same includes and six decisions. |
+| CreateGatesTest.kt | resolveParent reports the existing prefix + missing tail without creating anything | `create_gates::tests::resolve_parent_reports_the_existing_prefix_missing_tail_without_creating_anything` | Same a/b/c/page.md tree, existing a, missing b/c, and no directory creation. |
+| CreateGatesTest.kt | an unavailable root is deferred to the store root-loss classifier | `create_gates::tests::an_unavailable_root_is_deferred_to_the_store_root_loss_classifier` | Same absent-root gate result and absence after the call. |
+| CreateGatesTest.kt | a rejected create with missing parents leaves no directories behind (the gates never mutate) | deferred | Needs LocalContentStore.createExclusive, assigned to fs-store-write. Direct gate no-side-effect assertions added separately. |
+| CreateGatesTest.kt | a case alias of an excluded existing parent is rejected before mutation on case-insensitive filesystems | deferred | Needs LocalContentStore.createExclusive, assigned to fs-store-write. Direct gate alias check added separately and executes only when the filesystem provides the alias. |
+| CreateGatesTest.kt | a parent segment occupied by a FILE reports occupiedByFile; end-to-end the create refuses with nothing written | deferred | Full row needs LocalContentStore.createExclusive, assigned to fs-store-write. The direct occupiedByFile and unchanged-file assertions run in `gates_reject_with_exact_text_and_leave_missing_parents_untouched`. |
+| CreateGatesTest.kt | a bounded include rejects directory access beyond its root-file boundary | deferred | Full row needs LocalContentStore.createExclusive, assigned to fs-store-write. Direct directory/file gate assertions added separately. |
+
+The four deferred CreateGates rows contain five createExclusive call sites. No assigned Kotlin row is not applicable.
+The thirteen LocalContentPolicy domain-ledger deferrals that can run without a store are discharged here, and their rows
+in `ledger/domain/content.md` (and the reserved-directory row in `ledger/domain/discussion.md`) point to these tests; the
+combined RootStoreFactory row remains deferred.
+
+Configuration glob errors remain LocalContentPolicyError::Glob until boot/offline configuration handling; IO errors
+remain LocalContentPolicyError::Io. Kotlin ConfigDecoder validates globs before RootBootPreparation constructs the
+policies. An unexpected construction failure propagates through RootBootPreparation into serve cleanup, while offline
+admin/reindex catch and log boot failures. Directory iteration returns io::Error at open and per entry, so callers can
+retain their best-effort or root-loss classification. The glob overload also retains a distinct construction error;
+GitBundleDr cleanup callers must preserve the IO-only best-effort boundary.
+
+Rust-only coverage: exact refusal strings, symlinked parent into a live in-root directory, NFC raw-parent reuse and
+byte-order collision winners, excluded/ignored/non-content candidates, legal symlinked roots, ancestor DATA_DIR,
+case aliases, bounded directory access, missing containment targets, glob directory filtering and typed IO errors,
+empty includes, .git refusal, map order and explicit primary path, physical exclusions with absent tails and duplicates,
+literal-prefix normalization, same-tree blankness, absent-root first bind, changed blank-tree loss, concurrent populated
+rebind notification, followed file keys, ignored-entry blankness and read/execute-only traversal.
+Undecodable-name behavior follows the agreed filesystem adaptation: skip non-UTF-8 candidates rather than creating
+lossy aliases. APFS refuses such names at creation, so the actual invalid-byte fixture is Linux-only. NFC collision
+winner assertions with both forms run only when the volume permits both raw spellings. The case-alias assertion runs
+only on case-insensitive volumes. Real mid-walk unmount/permission revocation and a symlink swap timed between stat
+and canonicalization were not induced; the code retains per-entry IO errors and fail-closed canonical containment.
+
+Validation mutation: filtering out the symlink-ancestor rejection let alias/page.md pass through an in-root directory
+link. `create_gates::tests::symlinked_parent_is_rejected_even_when_it_points_inside_the_root` went red with actual None
+and the exact symlink rejection expected. Restored by editing; the same test then passed.

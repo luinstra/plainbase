@@ -1,0 +1,10 @@
+# requested path	directory	expected rejection
+new/sub/.secret.md	false	segment '.secret.md' is excluded by the root content policy
+new/_folder.yaml	false	segment '_folder.yaml' is excluded by the root content policy
+archive/page.md	false	segment 'archive' is excluded by the root content policy
+state/page.md	false	target lies under an excluded subtree (DATA_DIR)
+a/page.md	false	an existing ancestor path is a file, not a directory
+link/page.md	false	an existing ancestor directory is a symlink (links are not content)
+link	true	an indexed directory became a symlink (links are not content)
+dangling.md	false	the target's effective on-disk path could not be resolved
+leaf.md	false	segment '.private.md' is excluded by the root content policy
