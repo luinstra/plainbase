@@ -110,3 +110,54 @@ Known type limit: the domain uses time::OffsetDateTime without large-dates, whic
 Kotlin Instant.fromEpochMilliseconds accepts the entire i64 millisecond range. A stored timestamp outside the Rust
 range returns StoreError instead of Kotlin's successful decode; the corrupt-row corpus pins that refusal. Exact parity
 there needs a coordinator-owned domain timestamp decision, not a repository-local replacement type.
+
+## Token and audit repositories
+
+Kotlin names below replace an em dash with a colon. Tests retain the Kotlin inputs and assertions.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/sqldelight/SqlDelightApiTokenRepositoryTest.kt | insert then findById returns the row; an unknown id is null | `sql_delight_api_token_repository::tests::insert_then_find_by_id_returns_the_row_an_unknown_id_is_null` | Ported over in-memory AppDb with the authoritative SQL table definition and statements. |
+| frameworks/sqldelight/SqlDelightApiTokenRepositoryTest.kt | touchIfActive stamps last-used and reports a row was updated; revoke sets revoked_at | `sql_delight_api_token_repository::tests::touch_if_active_stamps_last_used_and_reports_a_row_was_updated_revoke_sets_revoked_at` | Ported with the same two epoch-millisecond instants. |
+| frameworks/sqldelight/SqlDelightApiTokenRepositoryTest.kt | touchIfActive is a no-op (false, no stamp) once the row is revoked: the TOCTOU-safe conditional | `sql_delight_api_token_repository::tests::touch_if_active_is_a_no_op_false_no_stamp_once_the_row_is_revoked_the_toctou_safe_conditional` | Ported; the conditional SQL update supplies the affected-row count. |
+| frameworks/sqldelight/SqlDelightApiTokenRepositoryTest.kt | touchIfActive is a no-op (false) once the row is expired at the stamp instant | `sql_delight_api_token_repository::tests::touch_if_active_is_a_no_op_false_once_the_row_is_expired_at_the_stamp_instant` | Ported with the same expiry and stamp. |
+| frameworks/sqldelight/SqlDelightApiTokenRepositoryTest.kt | touchIfActive on an unknown id reports false | `sql_delight_api_token_repository::tests::touch_if_active_on_an_unknown_id_reports_false` | Ported. |
+| frameworks/sqldelight/SqlDelightApiTokenRepositoryTest.kt | modeOf returns null once the row is expired at the query instant (the live active-predicate) | `sql_delight_api_token_repository::tests::mode_of_returns_null_once_the_row_is_expired_at_the_query_instant_the_live_active_predicate` | Ported. |
+| frameworks/sqldelight/SqlDelightApiTokenRepositoryTest.kt | all() returns the inserted rows' metadata, ordered by created_at | `sql_delight_api_token_repository::tests::all_returns_the_inserted_rows_metadata_ordered_by_created_at` | Ported with the same a/b ids and timestamps. |
+| frameworks/sqldelight/SqlDelightApiTokenRepositoryTest.kt | the list metadata type exposes no secret_hash property (a future leak the return type forbids) | `plainbase_domain::repository::api_token_repository::tests::the_list_metadata_type_exposes_no_secret_hash_property_a_future_leak_the_return_type_forbids` | Already ported in the domain crate and recorded in its repository ledger. Checks derived Debug field names instead of Kotlin property reflection. No duplicate test here. |
+| frameworks/sqldelight/SqlDelightAuditRepositoryTest.kt | record then recent returns the entry with no field loss (human + anonymous) | `sql_delight_audit_repository::tests::record_then_recent_returns_the_entry_with_no_field_loss_human_anonymous` | Ported; full row equality also asserts id and nullable fields. |
+| frameworks/sqldelight/SqlDelightAuditRepositoryTest.kt | recent returns newest-first, capped at the limit | `sql_delight_audit_repository::tests::recent_returns_newest_first_capped_at_the_limit` | Ported with old/mid/new at 1000/2000/3000. |
+| frameworks/sqldelight/SqlDelightAuditRepositoryTest.kt | rows sharing a ts are ordered deterministically by id DESC (no nondeterministic tie-break) | `sql_delight_audit_repository::tests::rows_sharing_a_ts_are_ordered_deterministically_by_id_desc_no_nondeterministic_tie_break` | Ported with aaa/ccc/bbb at 5000. |
+| domain/service/ApiTokenServiceTest.kt | mint then authenticate resolves to Agent and stamps last-used to the clock | deferred | Real-adapter integration needs `ApiTokenMinter` and `TokenHasher`. Both are ported in plainbase-security, but plainbase-store has no dependency on plainbase-security (store precedes security in the crate order, so store may not depend on it, and only a scaffold edits `Cargo.toml`), so the test ports where both crates are reachable, such as guard, whose planned dev-dependencies include both. The domain ledger records its fake-backed port; the SQL active predicate and the millisecond round trip are covered here by Rust-only tests. |
+| domain/service/ApiTokenServiceTest.kt | a wrong secret resolves to Anonymous | deferred | Same missing plainbase-security dependency; fake-backed domain test already exists. |
+| domain/service/ApiTokenServiceTest.kt | an unknown but well-formed prefix resolves to Anonymous | deferred | Same missing plainbase-security dependency; fake-backed domain test already exists. |
+| domain/service/ApiTokenServiceTest.kt | a revoked token resolves to Anonymous | deferred | Same missing plainbase-security dependency; fake-backed domain test already exists. |
+| domain/service/ApiTokenServiceTest.kt | an expired token resolves to Anonymous once the clock passes expires_at | deferred | Same missing plainbase-security dependency; fake-backed domain test already exists. |
+| domain/service/ApiTokenServiceTest.kt | authenticate routes success through the conditional update: a lost TOCTOU race yields Anonymous | deferred | Same missing plainbase-security dependency; fake-backed domain test already exists. |
+| domain/service/SecretHygieneTest.kt | mint and authenticate never log the plaintext or the secret segment | deferred | Needs plainbase-security's minter and hasher (ported, but not a dependency of this crate) and a Rust log-capture harness, which does not exist yet. Store code never logs secret material. |
+| nativeTest/frameworks/cli/MintTokenCommandNativeTest.kt | admin mint-token prints a recoverable token whose plaintext is never persisted | deferred | Needs unported AdminCommand and configuration/provisioning, plainbase-security's minter and hasher (not a dependency of this crate), plus native CLI capture. |
+| domain/service/PolicyServiceTest.kt | checkEdit returns a grant on allow and audits exactly one 'allowed' row; checkRead audits nothing | deferred | Real-adapter audit assertion needs SqlDelightRoleRepository and the policy harness. Domain fake-backed policy tests already exist. |
+| domain/service/PolicyServiceTest.kt | a denied mutating check audits exactly one 'denied' row before throwing | deferred | Same unported role adapter and policy harness. |
+| domain/service/CheckApproveMatrixTest.kt | ADMIN gets an ApproveGrant and the audit row is action=APPROVE decision=allowed | deferred | Same unported role adapter and policy harness. |
+| domain/service/CheckApproveMatrixTest.kt | VIEWER, EDITOR, every agent mode, and Anonymous are DENIED: the deny row is written BEFORE the throw | deferred | Same unported role adapter and policy harness; seeding agents also needs plainbase-security's `TokenHasher`, which this crate does not depend on. |
+| domain/service/DiscussionPolicyTest.kt | viewer ownership allows only matching mutations and records one decision | deferred | Real-adapter audit assertion needs the unported role adapter and discussion policy harness. |
+| domain/service/DiscussionPolicyTest.kt | human discussion matrix keeps edits author-owned and viewer status starter-owned | deferred | Same unported role adapter and discussion policy harness. |
+| domain/service/DiscussionPolicyTest.kt | off-mode anonymous bypasses ownership and purge with no relied fact | deferred | Same unported role adapter and discussion policy harness. |
+| domain/service/DiscussionPolicyTest.kt | off-mode agents still require live tokens and discussion mode capability | deferred | Same unported role adapter and discussion policy harness; seeding agents also needs plainbase-security's `TokenHasher`, which this crate does not depend on. |
+| domain/service/DiscussionPolicyTest.kt | configured disable precedes mode role and ownership for every known-root write | deferred | Same unported role adapter and discussion policy harness; seeding agents also needs plainbase-security's `TokenHasher`, which this crate does not depend on. |
+| domain/service/DiscussionPolicyTest.kt | null-root missing facts preserve caller permissions without consulting topology | deferred | Same unported role adapter and discussion policy harness. |
+
+Fixture-only uses excluded: IndexHarness, IndexBuilderCheckpointTest, DiscussionWriterTest,
+NativeRestWiring, ProposalDtoNativeTest, BearerExtractionTest and TokenAntiEnumerationTest.
+Policy/approval matrix cases without audit or store-output assertions test policy decisions, not this adapter.
+Route, facade and MCP tests (for example AuthMatrixTest and WriteAuthzOrderAndAuditOnceTest, which read
+`audit.recent(50)` to count decision rows) take these adapters from IndexHarness through RestHarness,
+AuthRouteHarness, MultiRootRestHarness or McpDiscussionFixture. Their subject is the route or facade, and they move
+with those unported harnesses.
+
+Rust-only checks cover every mode and optional timestamp, negative fractional-millisecond flooring,
+the exact expiry boundary, live revocation, label lookup after expiry/revocation, repeated/unknown revokes,
+duplicate ids, invalid stored enum names, every token read projection with wrong SQLite storage classes,
+audit wrong storage classes, zero/negative/extreme signed LIMIT values and duplicate audit ids.
+Wrong-storage fixture rows are in `tests/fixtures/tokens-audit/coercions.sql`, with asserted row counts.
+
