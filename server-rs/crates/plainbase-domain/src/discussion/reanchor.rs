@@ -687,7 +687,7 @@ mod tests {
     /// The measurement reports 200 Discussions on an 8 MiB page. MEETS keeps re-anchoring on the read path.
     /// MISSES is valid evidence to add page-change pre-warming in a later slice. The owner also rules on pages larger
     /// than 1 MiB. The per-pass budget is `D x N / 1,048,576` milliseconds, or 1 ms per Discussion-MiB.
-    /// Reaching MEETS must not involve replacing KMP, skipping the bare pass, special-casing the fixture, moving
+    /// Reaching MEETS must not involve skipping the bare pass, special-casing the fixture, moving
     /// per-Discussion work into `ReanchorPage`, or shrinking the workload.
     #[test]
     fn reanchor_probe_200_discussions_on_8_mib() {

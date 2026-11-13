@@ -256,14 +256,13 @@ pub fn strict_utf8(value: &str) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::discussion::kmp_matcher::tests::KotlinRandom;
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    type CaptureCase = (String, usize, usize, String, String, String, i64, i64);
 
     fn narrowed(raw: &[u8], start: usize, end: usize) -> QuoteCapture {
         QuoteCapture::at(raw, start, end, &[], AnchorSelection::Narrowed).unwrap()
-    }
-
-    fn index(value: i32) -> usize {
-        usize::try_from(value).expect("a Kotlin size or index is not negative")
     }
 
     /// The SelectionResolverTest helper: the byte length a UTF-8 lead byte announces.
@@ -296,7 +295,7 @@ mod tests {
             .expect("a previous character")
     }
 
-    // The next three tests are SelectionResolverTest cases whose subject is `QuoteCapture.at`.
+    // These SelectionResolverTest cases exercise `QuoteCapture.at`.
 
     #[test]
     fn prefix_never_includes_frontmatter() {
@@ -316,60 +315,104 @@ mod tests {
         assert_eq!(capture.fields().quote, "All.");
     }
 
+    fn assert_context_clipping(raw: &[u8], start: usize, end: usize) -> QuoteCapture {
+        let body_start = FrontmatterBlock::detect(raw).body_start();
+        let capture = narrowed(raw, start, end);
+        let prefix = capture.fields().prefix.as_bytes();
+        let quote = capture.fields().quote.as_bytes();
+        let suffix = capture.fields().suffix.as_bytes();
+        let prefix_start = start - prefix.len();
+        let suffix_end = end + suffix.len();
+        assert_eq!(
+            std::str::from_utf8(prefix),
+            Ok(capture.fields().prefix.as_str())
+        );
+        assert_eq!(
+            std::str::from_utf8(suffix),
+            Ok(capture.fields().suffix.as_str())
+        );
+        assert_eq!(&raw[prefix_start..start], prefix);
+        assert_eq!(&raw[end..suffix_end], suffix);
+        assert!(prefix.len() <= AnchorLimits::MAX_CONTEXT_BYTES);
+        assert!(suffix.len() <= AnchorLimits::MAX_CONTEXT_BYTES);
+        if prefix_start > body_start {
+            let previous_character_size =
+                previous_utf8_character_length(raw, prefix_start, body_start);
+            assert!(
+                prefix.len() + previous_character_size > AnchorLimits::MAX_CONTEXT_BYTES
+                    || prefix_start < body_start + previous_character_size,
+                "context must be maximal within the byte limit"
+            );
+        }
+        if suffix_end < raw.len() {
+            let next_character_size = utf8_character_length(raw[suffix_end]);
+            assert!(
+                suffix.len() + next_character_size > AnchorLimits::MAX_CONTEXT_BYTES
+                    || suffix_end + next_character_size > raw.len(),
+                "context must be maximal within the byte limit"
+            );
+        }
+        assert_eq!(&raw[start..end], quote);
+        assert_eq!(quote.len(), end - start);
+        capture
+    }
+
     #[test]
     fn context_clipping_keeps_whole_characters() {
-        let alphabet = ["a", "é", "漢", "😀", "\n"];
-        let frontmatter = b"---\ntitle: Context\n---\n";
-        for seed in 0..1_000 {
-            let mut random = KotlinRandom::new(seed);
-            let count = random.next_int_between(1, 301);
-            let tokens: Vec<&str> = (0..count)
-                .map(|_| alphabet[index(random.next_int_until(alphabet.len() as i32))])
-                .collect();
-            let page = tokens.concat();
-            let raw = [frontmatter.as_slice(), page.as_bytes()].concat();
-            let body_start = FrontmatterBlock::detect(&raw).body_start();
-            let start_token = random.next_int_until(count);
-            let end_token = random.next_int_between(start_token + 1, count + 1);
-            let start = body_start + tokens[..index(start_token)].concat().len();
-            let end = body_start + tokens[..index(end_token)].concat().len();
-            let capture = narrowed(&raw, start, end);
-            let prefix = capture.fields().prefix.as_bytes();
-            let quote = capture.fields().quote.as_bytes();
-            let suffix = capture.fields().suffix.as_bytes();
-            let prefix_start = start - prefix.len();
-            let suffix_end = end + suffix.len();
+        // The Kotlin test's `Random(seed)` inputs and their captures, frozen; the row index is the seed.
+        let cases: Vec<CaptureCase> = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/discussion/kotlin_capture.jsonl"
+        ))
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+        assert_eq!(cases.len(), 1000);
+        for (seed, (raw, start, end, prefix, quote, suffix, body_start, line)) in
+            cases.into_iter().enumerate()
+        {
+            let capture = assert_context_clipping(raw.as_bytes(), start, end);
             assert_eq!(
-                std::str::from_utf8(prefix),
-                Ok(capture.fields().prefix.as_str())
+                capture.fields(),
+                &QuoteCaptureFields {
+                    quote: quote.to_owned(),
+                    prefix: prefix.to_owned(),
+                    suffix: suffix.to_owned(),
+                    byte_start: start as i64,
+                    byte_end: end as i64,
+                    body_start,
+                    line,
+                    selection: AnchorSelection::Narrowed,
+                    heading_path: HeadingPath::EMPTY,
+                },
+                "seed {seed}"
             );
-            assert_eq!(
-                std::str::from_utf8(suffix),
-                Ok(capture.fields().suffix.as_str())
-            );
-            assert_eq!(&raw[prefix_start..start], prefix);
-            assert_eq!(&raw[end..suffix_end], suffix);
-            assert!(prefix.len() <= AnchorLimits::MAX_CONTEXT_BYTES);
-            assert!(suffix.len() <= AnchorLimits::MAX_CONTEXT_BYTES);
-            if prefix_start > body_start {
-                let previous_character_size =
-                    previous_utf8_character_length(&raw, prefix_start, body_start);
-                assert!(
-                    prefix.len() + previous_character_size > AnchorLimits::MAX_CONTEXT_BYTES
-                        || prefix_start < body_start + previous_character_size,
-                    "seed {seed}"
-                );
-            }
-            if suffix_end < raw.len() {
-                let next_character_size = utf8_character_length(raw[suffix_end]);
-                assert!(
-                    suffix.len() + next_character_size > AnchorLimits::MAX_CONTEXT_BYTES
-                        || suffix_end + next_character_size > raw.len(),
-                    "seed {seed}"
-                );
-            }
-            assert_eq!(&raw[start..end], quote);
-            assert_eq!(quote.len(), end - start);
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 1000,
+            rng_seed: RngSeed::Fixed(0),
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn generated_context_clipping_keeps_whole_characters(
+            tokens in proptest::collection::vec(
+                proptest::sample::select(vec!["a", "é", "漢", "😀", "\n"]), 1..301,
+            ),
+            start_choice in any::<usize>(),
+            end_choice in any::<usize>(),
+        ) {
+            let frontmatter = "---\ntitle: Context\n---\n";
+            let raw = format!("{frontmatter}{}", tokens.concat());
+            let start_token = start_choice % tokens.len();
+            let end_token = start_token + 1 + end_choice % (tokens.len() - start_token);
+            let start = frontmatter.len() + tokens[..start_token].concat().len();
+            let end = frontmatter.len() + tokens[..end_token].concat().len();
+            assert_context_clipping(raw.as_bytes(), start, end);
         }
     }
 
