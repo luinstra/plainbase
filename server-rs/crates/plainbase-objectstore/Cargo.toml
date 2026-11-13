@@ -13,3 +13,9 @@ plainbase-domain.workspace = true
 plainbase-lifecycle.workspace = true
 plainbase-fs.workspace = true
 plainbase-config.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
