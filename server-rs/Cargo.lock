@@ -985,6 +985,7 @@ dependencies = [
  "inotify",
  "libc",
  "plainbase-domain",
+ "plainbase-fsevents",
  "plainbase-lifecycle",
  "proptest",
  "rustix",
