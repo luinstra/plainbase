@@ -1,6 +1,5 @@
 mod begin_immediate_sqlite_driver;
 mod database_factory;
-mod installation_origin;
 mod installation_schema;
 mod page_id_column_adapter;
 mod proposal_id_column_adapter;
@@ -30,8 +29,6 @@ pub use begin_immediate_sqlite_driver::*;
 pub(crate) use begin_immediate_sqlite_driver::tests;
 #[allow(unused_imports)]
 pub use database_factory::*;
-#[allow(unused_imports)]
-pub use installation_origin::*;
 #[allow(unused_imports)]
 pub use installation_schema::*;
 #[allow(unused_imports)]

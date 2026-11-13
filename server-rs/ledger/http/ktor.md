@@ -4,6 +4,11 @@ One row per Kotlin test that exercises these files. An em dash in a Kotlin test 
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
+| HttpStartPolicyTest.kt | unconfigured and held admission refuse then explicit ordinary or durable pending publication opens once | not applicable | dropped by the 2026-11-13 ruling. Pending-launch publication is removed. |
+| HttpStartPolicyTest.kt | failed publication stays held until terminal cleanup and never admits a request | not applicable | dropped by the 2026-11-13 ruling. Pending-launch publication is removed. |
+| HttpStartPolicyTest.kt | ready adapter claims once and disposes one handle even if a fetched callback is delivered after close | not applicable | dropped by the 2026-11-13 ruling. OwnedServerReady fences a Ktor ApplicationStarted subscription absent from the Rust accept loop. |
+| HttpStartPolicyTest.kt | terminal cleanup racing registration disposes a late returned handle and fences its fetched callback | not applicable | dropped by the 2026-11-13 ruling. OwnedServerReady fences a Ktor ApplicationStarted subscription absent from the Rust accept loop. |
+| HttpStartPolicyTest.kt | synchronous delivery before handle publication disposes the returned handle once | not applicable | dropped by the 2026-11-13 ruling. OwnedServerReady fences a Ktor ApplicationStarted subscription absent from the Rust accept loop. |
 | LoginRateLimiterTest.kt | repeated failures past the threshold for one (IP, username) → Throttle | `login_rate_limiter::tests::repeated_failures_past_the_threshold_for_one_ip_username_throttle` | ported, same inputs and assertions with a deterministic monotonic clock |
 | LoginRateLimiterTest.kt | a DIFFERENT IP for the SAME username is Allowed: never a global per-username lockout | `login_rate_limiter::tests::a_different_ip_for_the_same_username_is_allowed_never_a_global_per_username_lockout` | ported, same inputs and assertions with a deterministic monotonic clock |
 | LoginRateLimiterTest.kt | the SAME IP across DIFFERENT usernames is throttled by the per-IP key | `login_rate_limiter::tests::the_same_ip_across_different_usernames_is_throttled_by_the_per_ip_key` | ported, same inputs and assertions with a deterministic monotonic clock |
