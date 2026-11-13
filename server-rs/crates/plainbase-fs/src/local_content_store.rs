@@ -2,11 +2,560 @@
 
 mod write;
 
-use std::path::Path;
-use std::sync::Mutex;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+
+use indexmap::IndexMap;
+use plainbase_domain::content::{
+    ContentEntry, ContentFile, ContentFolder, ContentPathPolicy, ContentStat, FolderMeta,
+    RawByteOrder, ScanIssue, ScanResult, StoreRead, TreePath,
+};
+use plainbase_domain::kt;
+use plainbase_domain::service::RootStoreError;
+
+use crate::{
+    CreateGates, IgnoreRules, absolute_normalized, effective_excluded_directories, is_within_root,
+    with_directory_stream,
+};
+
+type RootProbe = Box<dyn Fn(&Path) -> Result<bool, RootStoreError> + Send + Sync>;
+type RootLossCallback = Box<dyn Fn() -> Result<(), RootStoreError> + Send + Sync>;
+
+/// Local content reads are visible only through the most recent immutable scan snapshot.
+/// Raw names are retained in both directions, so NFC paths reach the exact collision winner,
+/// including through decomposed ancestor names. Skipped entries never become readable content.
+/// Reads recheck no-follow containment because a symlink can replace an entry after scanning.
+pub struct LocalContentStore {
+    root: PathBuf,
+    ignore_rules: IgnoreRules,
+    // App-owned state must neither become downloadable assets nor trigger watches of our own writes.
+    // Only strict descendants count; an exclusion at or above the root is a no-op.
+    excluded_dirs: Vec<PathBuf>,
+    policy: Arc<ContentPathPolicy>,
+    gates: CreateGates,
+    probe_root: Option<RootProbe>,
+    default_probe_root: RootProbe,
+    // Publish loss before answering it, so other readers cannot keep serving a supposedly live root.
+    on_root_unavailable: RootLossCallback,
+    // Build off to the side, then swap one Arc. Readers retain one complete old or new snapshot.
+    snapshot: RwLock<Arc<IndexSnapshot>>,
+}
+
+impl std::fmt::Debug for LocalContentStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalContentStore")
+            .field("root", &self.root)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Default)]
+struct IndexSnapshot {
+    files: IndexMap<TreePath, ContentFile>,
+    dirs: IndexMap<TreePath, ContentFolder>,
+    children: IndexMap<TreePath, Vec<ContentEntry>>,
+    root_children: Vec<ContentEntry>,
+    dir_raw_names: IndexMap<TreePath, String>,
+}
+
+impl IndexSnapshot {
+    fn of(result: &ScanResult, dir_raw_names: IndexMap<TreePath, String>) -> Self {
+        let mut snapshot = Self {
+            files: result
+                .files
+                .iter()
+                .map(|file| (file.path.clone(), file.clone()))
+                .collect(),
+            dirs: result
+                .folders
+                .iter()
+                .map(|dir| (dir.path.clone(), dir.clone()))
+                .collect(),
+            dir_raw_names,
+            ..Self::default()
+        };
+        // Group in discovery order, with every folder before every file, as list promises.
+        for entry in result
+            .folders
+            .iter()
+            .cloned()
+            .map(ContentEntry::Folder)
+            .chain(result.files.iter().cloned().map(ContentEntry::File))
+        {
+            if let Some(parent) = entry.path().parent() {
+                snapshot.children.entry(parent).or_default().push(entry);
+            } else {
+                snapshot.root_children.push(entry);
+            }
+        }
+        snapshot
+    }
+}
+
+#[derive(Debug)]
+struct ScanAccumulator {
+    files: Vec<ContentFile>,
+    folders: Vec<ContentFolder>,
+    issues: Vec<ScanIssue>,
+    dir_names: IndexMap<TreePath, String>,
+    // A listed but unstatable child may hide a whole subtree. It cannot grant deletion authority.
+    complete: bool,
+}
+
+#[derive(Debug)]
+struct Candidate {
+    raw_name: String,
+    os_path: PathBuf,
+    tree_path: TreePath,
+    is_directory: bool,
+}
+
+impl LocalContentStore {
+    pub fn new(root: PathBuf) -> io::Result<Self> {
+        Self::with_options(
+            root,
+            IgnoreRules::default(),
+            &[],
+            Arc::new(ContentPathPolicy::legacy()),
+        )
+    }
+
+    pub fn with_options(
+        root: PathBuf,
+        ignore_rules: IgnoreRules,
+        exclusions: &[PathBuf],
+        policy: Arc<ContentPathPolicy>,
+    ) -> io::Result<Self> {
+        let excluded_dirs = effective_excluded_directories(&root, exclusions)?;
+        let gates = CreateGates::with_policy(
+            root.clone(),
+            ignore_rules.clone(),
+            excluded_dirs.clone(),
+            Arc::clone(&policy),
+        );
+        let probe = root_liveness_probe(&root, || {});
+        Ok(Self {
+            root,
+            ignore_rules,
+            excluded_dirs,
+            policy,
+            gates,
+            probe_root: None,
+            default_probe_root: Box::new(move |path| Ok(probe(path))),
+            on_root_unavailable: Box::new(|| Ok(())),
+            snapshot: RwLock::new(Arc::new(IndexSnapshot::default())),
+        })
+    }
+
+    /// The probe can report publication failures as well as liveness, without hiding them as IO.
+    pub fn with_probe_root(
+        mut self,
+        probe: impl Fn(&Path) -> Result<bool, RootStoreError> + Send + Sync + 'static,
+    ) -> Self {
+        self.probe_root = Some(Box::new(probe));
+        self
+    }
+
+    pub fn with_on_root_unavailable(
+        mut self,
+        callback: impl Fn() -> Result<(), RootStoreError> + Send + Sync + 'static,
+    ) -> Self {
+        self.on_root_unavailable = Box::new(callback);
+        self
+    }
+
+    /// A healthy replacement must revoke observations of the old inodes before it keeps serving.
+    pub fn with_on_identity_rebind(mut self, callback: impl Fn() + Send + Sync + 'static) -> Self {
+        let probe = root_liveness_probe(&self.root, callback);
+        self.default_probe_root = Box::new(move |path| Ok(probe(path)));
+        self
+    }
+
+    pub fn available(&self) -> Result<bool, RootStoreError> {
+        (self.probe_root.as_ref().unwrap_or(&self.default_probe_root))(&self.root)
+    }
+
+    fn current_snapshot(&self) -> Arc<IndexSnapshot> {
+        Arc::clone(
+            &self
+                .snapshot
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
+
+    pub fn scan(&self) -> Result<ScanResult, RootStoreError> {
+        let mut acc = ScanAccumulator {
+            files: Vec::new(),
+            folders: Vec::new(),
+            issues: Vec::new(),
+            dir_names: IndexMap::new(),
+            complete: true,
+        };
+        self.scan_dir(&self.root, None, &mut acc)?;
+        let result = ScanResult {
+            files: acc.files,
+            folders: acc.folders,
+            issues: acc.issues,
+            complete: acc.complete,
+        };
+        let snapshot = Arc::new(IndexSnapshot::of(&result, acc.dir_names));
+        *self
+            .snapshot
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = snapshot;
+        tracing::info!(
+            "Scanned {}: {} file(s), {} folder(s), {} issue(s)",
+            self.root.display(),
+            result.files.len(),
+            result.folders.len(),
+            result.issues.len()
+        );
+        Ok(result)
+    }
+
+    fn scan_dir(
+        &self,
+        dir: &Path,
+        dir_path: Option<&TreePath>,
+        acc: &mut ScanAccumulator,
+    ) -> Result<(), RootStoreError> {
+        if !self.policy.may_traverse(dir_path) {
+            return Ok(());
+        }
+        let candidates = self.collect_candidates(dir, dir_path, acc)?;
+        // Grouping must preserve the directory stream's discovery order, not a hash-table order.
+        let mut groups: IndexMap<TreePath, Vec<Candidate>> = IndexMap::new();
+        for candidate in candidates {
+            groups
+                .entry(candidate.tree_path.clone())
+                .or_default()
+                .push(candidate);
+        }
+        for (tree_path, group) in groups {
+            let winner = Self::resolve_collision(&tree_path, group, &mut acc.issues)?;
+            if winner.is_directory {
+                acc.folders.push(ContentFolder {
+                    path: tree_path.clone(),
+                    raw_name: winner.raw_name.clone(),
+                    meta: self.read_folder_meta(&winner.os_path, &tree_path)?,
+                });
+                acc.dir_names.insert(tree_path.clone(), winner.raw_name);
+                self.scan_dir(&winner.os_path, Some(&tree_path), acc)?;
+            } else {
+                acc.files.push(ContentFile {
+                    path: tree_path,
+                    raw_name: winner.raw_name,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_candidates(
+        &self,
+        dir: &Path,
+        dir_path: Option<&TreePath>,
+        acc: &mut ScanAccumulator,
+    ) -> Result<Vec<Candidate>, RootStoreError> {
+        // A mid-iteration fault is an ordinary IO error and fails the entire scan, never a partial success.
+        let dir = std::path::absolute(dir).map_err(RootStoreError::Io)?;
+        let children =
+            with_directory_stream(&dir, |entries| entries.collect::<io::Result<Vec<_>>>())
+                .map_err(|error| path_io_error(&dir, error))?;
+        let mut candidates = Vec::new();
+        for child in children {
+            let Some(name) = child.file_name() else {
+                continue;
+            };
+            // The JVM server decoded undecodable filenames with replacement characters. Preserve that
+            // scan spelling, even though such a path may not resolve back to the original on-disk bytes.
+            let raw_name = kt::decode_to_string(name.as_bytes());
+            let relative =
+                dir_path.map_or_else(|| raw_name.clone(), |parent| format!("{parent}/{raw_name}"));
+            if raw_name == FOLDER_META_NAME {
+                continue;
+            }
+            if self
+                .excluded_dirs
+                .contains(&absolute_normalized(&child).map_err(RootStoreError::Io)?)
+            {
+                tracing::debug!("Skipping excluded app-owned subtree: {relative}");
+                continue;
+            }
+            // One no-follow stat decides both type questions. A failed stat cannot turn a directory into a file.
+            let attrs = match child.symlink_metadata() {
+                Ok(attrs) => attrs,
+                Err(error) => {
+                    acc.complete = false;
+                    tracing::warn!(
+                        "could not stat {relative} during the scan of {}: it is skipped, and this walk is INCOMPLETE - the root keeps serving what it can read, and nothing may be deleted for what it cannot: {error}",
+                        self.root.display()
+                    );
+                    continue;
+                }
+            };
+            // Links can cycle indefinitely or escape the root; they never count as content.
+            if attrs.is_symlink() {
+                tracing::warn!("Skipping symlink (policy: links are not content): {relative}");
+                continue;
+            }
+            let tree_path = TreePath::child_of(dir_path, &raw_name)
+                .map_err(|error| RootStoreError::Other(Box::new(error)))?;
+            let eligible = if attrs.is_dir() {
+                self.policy.may_traverse(Some(&tree_path))
+            } else {
+                self.policy.allows_file(&tree_path)
+            };
+            if !eligible
+                || self
+                    .ignore_rules
+                    .is_glob_ignored(&relative)
+                    .map_err(|error| RootStoreError::Other(Box::new(error)))?
+            {
+                continue;
+            }
+            candidates.push(Candidate {
+                raw_name,
+                os_path: child,
+                tree_path,
+                is_directory: attrs.is_dir(),
+            });
+        }
+        Ok(candidates)
+    }
+
+    fn resolve_collision(
+        tree_path: &TreePath,
+        mut group: Vec<Candidate>,
+        issues: &mut Vec<ScanIssue>,
+    ) -> Result<Candidate, RootStoreError> {
+        // Collision winners use unsigned UTF-8 filename bytes, not UTF-16 text order or locale collation.
+        group.sort_by(|left, right| RawByteOrder::compare(&left.raw_name, &right.raw_name));
+        let mut sorted = group.into_iter();
+        let winner = sorted
+            .next()
+            .ok_or_else(|| RootStoreError::Other("empty collision group".into()))?;
+        for loser in sorted {
+            tracing::warn!(
+                "NFC path collision at '{tree_path}': winner raw='{}', loser raw='{}' excluded from index",
+                winner.raw_name,
+                loser.raw_name
+            );
+            issues.push(ScanIssue::PathCollision {
+                path: tree_path.clone(),
+                winner_raw_name: winner.raw_name.clone(),
+                loser_raw_name: loser.raw_name,
+            });
+        }
+        Ok(winner)
+    }
+
+    fn read_folder_meta(
+        &self,
+        dir: &Path,
+        dir_path: &TreePath,
+    ) -> Result<Option<FolderMeta>, RootStoreError> {
+        if !self.policy.allows_metadata(dir_path)
+            || self
+                .gates
+                .access_rejection_reason(dir_path, dir, true)
+                .is_some()
+        {
+            return Ok(None);
+        }
+        let meta_file =
+            std::path::absolute(dir.join(FOLDER_META_NAME)).map_err(RootStoreError::Io)?;
+        // A metadata link can disclose an out-of-root file just as a content link can.
+        if meta_file.is_symlink() {
+            tracing::warn!(
+                "Skipping symlink {FOLDER_META_NAME} (policy: links are not content) at '{dir_path}'"
+            );
+            return Ok(None);
+        }
+        if !meta_file
+            .symlink_metadata()
+            .is_ok_and(|attrs| attrs.is_file())
+        {
+            return Ok(None);
+        }
+        let bytes = std::fs::read(&meta_file).map_err(|error| path_io_error(&meta_file, error))?;
+        let Ok(body) = std::str::from_utf8(&bytes) else {
+            // Malformed UTF-8 is tolerated like malformed metadata lines, without aborting the tree scan.
+            tracing::warn!(
+                "Ignoring non-UTF-8 {FOLDER_META_NAME} at '{dir_path}': treating folder meta as absent"
+            );
+            return Ok(None);
+        };
+        Ok(Some(FolderMeta::parse(
+            body,
+            &format!("{dir_path}/{FOLDER_META_NAME}"),
+        )))
+    }
+
+    pub fn read(&self, path: &TreePath) -> Result<Option<Vec<u8>>, RootStoreError> {
+        let snap = self.current_snapshot();
+        if !self.policy.allows_file(path) || !snap.files.contains_key(path) {
+            return Ok(None);
+        }
+        let os_path = self.resolve_on_disk(path, &snap);
+        if self
+            .gates
+            .access_rejection_reason(path, &os_path, false)
+            .is_some()
+            || !os_path
+                .symlink_metadata()
+                .is_ok_and(|attrs| attrs.is_file())
+        {
+            return Ok(None);
+        }
+        if !is_within_root(&self.root, &os_path) {
+            tracing::warn!(
+                "Refusing read of '{path}': resolved path escapes content root (links are not content)"
+            );
+            return Ok(None);
+        }
+        let os_path = std::path::absolute(os_path).map_err(RootStoreError::Io)?;
+        std::fs::read(&os_path)
+            .map(Some)
+            .map_err(|error| path_io_error(&os_path, error))
+    }
+
+    pub fn read_classified(&self, path: &TreePath) -> Result<StoreRead, RootStoreError> {
+        let outcome = match self.read(path) {
+            Ok(Some(bytes)) => Ok(StoreRead::Bytes(bytes)),
+            Ok(None) => Ok(StoreRead::NoBytes),
+            // A file can disappear between the regular-file probe and read. Only the exit probe
+            // distinguishes that ordinary deletion race from a lost root.
+            Err(RootStoreError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                Ok(StoreRead::NoBytes)
+            }
+            Err(error) => Err(error),
+        };
+        self.classify_read_exit(outcome)
+    }
+
+    fn classify_read_exit(
+        &self,
+        outcome: Result<StoreRead, RootStoreError>,
+    ) -> Result<StoreRead, RootStoreError> {
+        // Only IO and NoBytes are ambiguous. Publication faults and other genuine errors stay typed.
+        // A successful read never probes. NoBytes observes missing bytes, never proves a page deleted.
+        if matches!(
+            &outcome,
+            Ok(StoreRead::NoBytes) | Err(RootStoreError::Io(_))
+        ) && !self.available()?
+        {
+            (self.on_root_unavailable)()?;
+            return Ok(StoreRead::RootDown);
+        }
+        outcome
+    }
+
+    #[must_use]
+    pub fn stat(&self, path: &TreePath) -> Option<ContentStat> {
+        let snap = self.current_snapshot();
+        let os_path = self.resolve_on_disk(path, &snap);
+        if (!snap.files.contains_key(path) && !snap.dirs.contains_key(path))
+            || !self.policy.may_traverse(path.parent().as_ref())
+            || (!self.policy.allows_file(path) && !snap.dirs.contains_key(path))
+        {
+            return None;
+        }
+        // Establish existence without following links, then prove containment before reading returned attributes.
+        let attrs = os_path.symlink_metadata().ok()?;
+        if self
+            .gates
+            .access_rejection_reason(path, &os_path, attrs.is_dir())
+            .is_some()
+        {
+            return None;
+        }
+        if !is_within_root(&self.root, &os_path) {
+            tracing::warn!(
+                "Refusing stat of '{path}': resolved path escapes content root (links are not content)"
+            );
+            return None;
+        }
+        // IO races map to absent stat metadata; non-regular entries keep a zero size.
+        let attrs = os_path.symlink_metadata().ok()?;
+        Some(ContentStat {
+            path: path.clone(),
+            is_directory: attrs.is_dir(),
+            size_bytes: if attrs.is_file() {
+                attrs.len() as i64
+            } else {
+                0
+            },
+        })
+    }
+
+    pub fn list(&self, dir: Option<&TreePath>) -> Vec<ContentEntry> {
+        let snap = self.current_snapshot();
+        if !self.policy.may_traverse(dir) || dir.is_some_and(|dir| !snap.dirs.contains_key(dir)) {
+            return Vec::new();
+        }
+        // Never enumerate disk here: doing so could reveal ignored or newly symlinked siblings.
+        match dir {
+            None => snap.root_children.clone(),
+            Some(dir) => snap.children.get(dir).cloned().unwrap_or_default(),
+        }
+    }
+
+    fn resolve_on_disk(&self, path: &TreePath, snap: &IndexSnapshot) -> PathBuf {
+        let raw_leaf = snap
+            .files
+            .get(path)
+            .map(|file| file.raw_name.as_str())
+            .or_else(|| snap.dir_raw_names.get(path).map(String::as_str))
+            .unwrap_or_else(|| path.name());
+        match path.parent() {
+            Some(parent) => self.resolve_on_disk(&parent, snap).join(raw_leaf),
+            None => self.root.join(raw_leaf),
+        }
+    }
+
+    /// Resolves the current mirror target without touching disk; new segments fall back to NFC.
+    pub fn on_disk_target(&self, path: &TreePath) -> PathBuf {
+        self.resolve_on_disk(path, &self.current_snapshot())
+    }
+
+    /// Git must stage retained raw names, otherwise its path and path-keyed citations can name a phantom file.
+    /// Kept off the content-store port: staging Git paths over the served directory is a local-filesystem
+    /// concern, so history wiring binds to this concrete adapter.
+    pub fn resolve_repo_relative_path(&self, path: &TreePath) -> String {
+        let snap = self.current_snapshot();
+        let mut segments = Vec::new();
+        let mut current = Some(path.clone());
+        while let Some(path) = current {
+            segments.push(
+                snap.files
+                    .get(&path)
+                    .map(|file| file.raw_name.clone())
+                    .or_else(|| snap.dir_raw_names.get(&path).cloned())
+                    .unwrap_or_else(|| path.name().to_owned()),
+            );
+            current = path.parent();
+        }
+        segments.reverse();
+        // shortcut: externally added decomposed parents use NFC until the next scan, revisit if staging needs live resolution.
+        segments.join("/")
+    }
+}
 
 /// Shared by scan and create gates so metadata sidecars never become content candidates.
 pub const FOLDER_META_NAME: &str = "_folder.yaml";
+
+fn path_io_error(path: &Path, error: io::Error) -> RootStoreError {
+    let kind = error.kind();
+    let message = match kind {
+        io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound => path.display().to_string(),
+        _ => format!("{}: {error}", path.display()),
+    };
+    RootStoreError::Io(io::Error::new(kind, message))
+}
 
 /// Traversal requires read and execute permissions, never write permission.
 #[must_use]
@@ -175,5 +724,1212 @@ mod tests {
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(!root_is_traversable(&root.join(".ignored")));
         assert!(!root_is_traversable(&base.path().join("absent")));
+    }
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::*;
+    use plainbase_domain::root::{HistoryMode, Root, RootBackend, RootName};
+    use std::fs;
+    #[cfg(target_os = "linux")]
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    fn path(value: &str) -> TreePath {
+        TreePath::require(value).unwrap()
+    }
+
+    fn unescape(value: &str) -> String {
+        value.replace("\\n", "\n").replace("\\t", "\t")
+    }
+
+    fn populate(root: &Path, scenario: &str) {
+        let data = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/store-read/trees.tsv"
+        ));
+        let mut count = 0;
+        let mut selected = 0;
+        for line in data.lines().filter(|line| !line.starts_with('#')) {
+            count += 1;
+            let fields: Vec<_> = line.split('\t').collect();
+            assert_eq!(fields.len(), 4);
+            if fields[0] != scenario {
+                continue;
+            }
+            selected += 1;
+            let target = root.join(unescape(fields[2]));
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            match fields[1] {
+                "D" => fs::create_dir_all(target).unwrap(),
+                "F" => fs::write(target, unescape(fields[3])).unwrap(),
+                "B" => fs::write(
+                    target,
+                    fields[3]
+                        .as_bytes()
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|pair| {
+                            u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap(),
+                _ => panic!("unknown fixture kind"),
+            }
+        }
+        assert_eq!(count, 64);
+        assert!(selected > 0, "missing scenario {scenario}");
+    }
+
+    fn store(root: &Path) -> LocalContentStore {
+        LocalContentStore::new(root.to_owned()).unwrap()
+    }
+
+    fn configured(
+        root: &Path,
+        includes: &str,
+        excludes: &str,
+        exclusions: &[PathBuf],
+    ) -> LocalContentStore {
+        let mut config = Root::new(
+            RootName::PRIMARY,
+            RootBackend::Local {
+                path: root.to_owned(),
+            },
+            true,
+            HistoryMode::Off,
+        );
+        config.includes =
+            (!includes.is_empty()).then(|| includes.split('|').map(str::to_owned).collect());
+        config.excludes = excludes
+            .split('|')
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let rules = IgnoreRules::default();
+        let policy = crate::local_content_path_policy(&config, root, &rules, exclusions).unwrap();
+        LocalContentStore::with_options(root.to_owned(), rules, exclusions, Arc::new(policy))
+            .unwrap()
+    }
+
+    fn files(scan: &ScanResult) -> Vec<String> {
+        scan.files.iter().map(|file| file.path.value()).collect()
+    }
+
+    fn listed(store: &LocalContentStore, dir: Option<&TreePath>) -> Vec<String> {
+        store
+            .list(dir)
+            .iter()
+            .map(|entry| entry.path().value())
+            .collect()
+    }
+
+    fn demo_docs() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/demo-docs")
+    }
+
+    fn collision_rows() -> Vec<(&'static str, &'static str)> {
+        let data = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/store-read/collisions.tsv"
+        ));
+        let rows: Vec<_> = data
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| line.split_once('\t').unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, "re\u{301}union.md");
+        assert_eq!(rows[1].0, "r\u{e9}union.md");
+        rows
+    }
+
+    #[test]
+    fn scanning_demo_docs_finds_exactly_the_committed_md_set_plus_the_asset_and_sidecar() {
+        let scan = store(&demo_docs()).scan().unwrap();
+        assert_eq!(
+            scan.files
+                .iter()
+                .filter(|file| file.path.name().ends_with(".md"))
+                .count(),
+            41
+        );
+        assert_eq!(scan.files.len(), 43);
+        assert!(files(&scan).contains(&"infra/assets/diagram.svg".to_owned()));
+        assert!(files(&scan).contains(&"infra/assets/diagram.svg.meta.yaml".to_owned()));
+        assert!(
+            scan.files
+                .iter()
+                .all(|file| file.path.name() != FOLDER_META_NAME)
+        );
+    }
+
+    #[test]
+    fn dot_prefixed_entries_and_git_directories_are_excluded_from_the_scan() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "ignore");
+        let scan = store(root.path()).scan().unwrap();
+        assert_eq!(files(&scan), vec!["page.md"]);
+        assert!(
+            scan.folders
+                .iter()
+                .all(|folder| !folder.path.value().starts_with('.'))
+        );
+    }
+
+    #[test]
+    fn a_nested_data_dir_is_excluded_from_the_scan_app_owned_databases_are_never_indexed_or_served()
+    {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "data");
+        let store = LocalContentStore::with_options(
+            root.path().to_owned(),
+            IgnoreRules::default(),
+            &[root.path().join("data")],
+            Arc::new(ContentPathPolicy::legacy()),
+        )
+        .unwrap();
+        let scan = store.scan().unwrap();
+        assert_eq!(files(&scan), vec!["page.md"]);
+        assert!(scan.folders.is_empty());
+        assert_eq!(store.read(&path("data/plainbase.db")).unwrap(), None);
+    }
+
+    #[test]
+    fn a_nested_data_dir_subdirectory_is_excluded_from_the_scan() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "themes");
+        let store = LocalContentStore::with_options(
+            root.path().to_owned(),
+            IgnoreRules::default(),
+            &[root.path().join("data")],
+            Arc::new(ContentPathPolicy::legacy()),
+        )
+        .unwrap();
+        let scan = store.scan().unwrap();
+        assert_eq!(files(&scan), vec!["page.md"]);
+        assert!(scan.folders.is_empty());
+        assert!(
+            scan.files
+                .iter()
+                .all(|file| !file.path.value().starts_with("data/themes"))
+        );
+    }
+
+    #[test]
+    fn a_data_dir_spelled_through_a_root_alias_is_excluded_from_a_physical_root() {
+        alias_exclusion(false);
+    }
+
+    #[test]
+    fn a_prospective_data_dir_through_an_alias_is_excluded_before_it_exists() {
+        alias_exclusion(true);
+    }
+
+    fn alias_exclusion(future: bool) {
+        let base = tempfile::tempdir().unwrap();
+        let real = base.path().join("real");
+        fs::create_dir(&real).unwrap();
+        let alias = base.path().join("alias");
+        symlink(&real, &alias).unwrap();
+        let name = if future { "future-state" } else { "state" };
+        if !future {
+            populate(&real, "alias");
+        }
+        let store = configured(&real, "", "", &[alias.join(name)]);
+        if future {
+            populate(&real, "future-alias");
+        }
+        assert!(
+            !store
+                .policy
+                .allows_file(&path(&format!("{name}/plainbase.db")))
+        );
+        assert!(!store.policy.may_traverse(Some(&path(name))));
+        assert_eq!(files(&store.scan().unwrap()), vec!["page.md"]);
+        assert_eq!(
+            store.read(&path(&format!("{name}/plainbase.db"))).unwrap(),
+            None
+        );
+        assert_eq!(
+            fs::read_to_string(real.join(name).join("plainbase.db")).unwrap(),
+            if future {
+                "future database sentinel"
+            } else {
+                "database sentinel"
+            }
+        );
+    }
+
+    #[test]
+    fn content_ignore_globs_exclude_matching_paths() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "glob");
+        let store = LocalContentStore::with_options(
+            root.path().to_owned(),
+            IgnoreRules::new("drafts|drafts/**".split('|').map(str::to_owned).collect()).unwrap(),
+            &[],
+            Arc::new(ContentPathPolicy::legacy()),
+        )
+        .unwrap();
+        assert_eq!(files(&store.scan().unwrap()), vec!["keep.md"]);
+    }
+
+    #[test]
+    fn configured_membership_scans_admitted_pages_and_assets_without_opening_nested_hidden_paths() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "membership");
+        let scan = configured(root.path(), "docs/**|.crew/**", ".crew/reviews/**", &[])
+            .scan()
+            .unwrap();
+        let mut actual = files(&scan);
+        actual.sort();
+        assert_eq!(
+            actual,
+            vec![".crew/plan.md", "docs/diagram.svg", "docs/page.md"]
+        );
+    }
+
+    #[test]
+    fn bounded_configured_membership_scans_and_lists_only_admitted_subtrees() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "bounded");
+        let store = configured(root.path(), "*.md|docs/**|.crew/**", "", &[]);
+        let scan = store.scan().unwrap();
+        let mut actual = files(&scan);
+        actual.sort();
+        assert_eq!(actual, vec![".crew/plan.md", "README.md", "docs/page.md"]);
+        let mut folders: Vec<_> = scan
+            .folders
+            .iter()
+            .map(|folder| folder.path.value())
+            .collect();
+        folders.sort();
+        assert_eq!(folders, vec![".crew", "docs"]);
+        let mut entries = listed(&store, None);
+        entries.sort();
+        assert_eq!(entries, vec![".crew", "README.md", "docs"]);
+        assert_eq!(listed(&store, Some(&path("docs"))), vec!["docs/page.md"]);
+        let boundary = configured(root.path(), "*/README.md", "", &[]);
+        boundary.scan().unwrap();
+        fs::create_dir(root.path().join("a")).unwrap();
+        fs::write(root.path().join("a/README.md"), "# Boundary\n").unwrap();
+        boundary.scan().unwrap();
+        assert!(boundary.stat(&path("a/README.md")).is_some());
+        assert_eq!(listed(&boundary, Some(&path("a"))), vec!["a/README.md"]);
+    }
+
+    #[test]
+    fn a_post_scan_in_root_ancestor_symlink_cannot_redirect_reads_stats_or_cas_into_an_excluded_path()
+     {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "ancestor");
+        let store = configured(root.path(), "docs/**", "", &[]);
+        store.scan().unwrap();
+        fs::remove_file(root.path().join("docs/page.md")).unwrap();
+        fs::remove_dir(root.path().join("docs")).unwrap();
+        symlink(root.path().join("private"), root.path().join("docs")).unwrap();
+        let page = path("docs/page.md");
+        assert_eq!(store.read(&page).unwrap(), None);
+        assert_eq!(store.read_classified(&page).unwrap(), StoreRead::NoBytes);
+        assert_eq!(store.stat(&page), None);
+        assert_eq!(
+            fs::read_to_string(root.path().join("private/page.md")).unwrap(),
+            "# Private secret\n"
+        );
+    }
+
+    #[test]
+    fn an_nfd_named_file_scans_to_an_nfc_tree_path_and_reads_back_via_the_retained_raw_name() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "nfd");
+        let actual = fs::read_dir(root.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .file_name()
+            .into_string()
+            .unwrap();
+        let store = store(root.path());
+        let scan = store.scan().unwrap();
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(scan.files[0].path.value(), "r\u{e9}union.md");
+        assert_eq!(scan.files[0].raw_name, actual);
+        assert_eq!(
+            store.read(&path("r\u{e9}union.md")).unwrap().unwrap(),
+            "RÉUNION-CONTENT".as_bytes()
+        );
+    }
+
+    #[test]
+    fn a_file_whose_name_contains_a_legal_control_char_tab_scans_without_throwing_the_rebuild() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "control");
+        let store = store(root.path());
+        let scan = store.scan().unwrap();
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(scan.files[0].raw_name, "ta\tb.md");
+        assert_eq!(
+            store.read(&scan.files[0].path).unwrap().unwrap(),
+            b"TAB-CONTENT"
+        );
+    }
+
+    #[test]
+    fn nfd_and_nfc_byte_forms_colliding_byte_order_winner_indexed_content_served_issue_recorded() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, body) in collision_rows() {
+            fs::write(root.path().join(name), body).unwrap();
+        }
+        let on_disk = fs::read_dir(root.path()).unwrap().count();
+        let store = store(root.path());
+        let scan = store.scan().unwrap();
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(scan.files[0].path, path("r\u{e9}union.md"));
+        if on_disk == 2 {
+            assert_eq!(scan.files[0].raw_name, "re\u{301}union.md");
+            assert_eq!(
+                store.read(&path("r\u{e9}union.md")).unwrap().unwrap(),
+                b"NFD-CONTENT"
+            );
+            assert_eq!(
+                scan.issues,
+                vec![ScanIssue::PathCollision {
+                    path: path("r\u{e9}union.md"),
+                    winner_raw_name: "re\u{301}union.md".to_owned(),
+                    loser_raw_name: "r\u{e9}union.md".to_owned()
+                }]
+            );
+        } else {
+            assert_eq!(on_disk, 1);
+            assert!(scan.issues.is_empty());
+            assert!(store.read(&path("r\u{e9}union.md")).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn raw_byte_order_compares_filename_bytes_as_unsigned_the_b3_a4_winner_rule() {
+        let rows = collision_rows();
+        assert!(RawByteOrder::compare(rows[0].0, rows[1].0).is_lt());
+        assert!(RawByteOrder::compare(rows[1].0, rows[0].0).is_gt());
+    }
+
+    #[test]
+    fn collision_resolution_picks_the_raw_name_winner_on_every_filesystem() {
+        // Constructing candidates tests the collision policy even when the host merges NFC and NFD names.
+        let candidates = collision_rows()
+            .into_iter()
+            .rev()
+            .map(|(name, _)| Candidate {
+                raw_name: name.to_owned(),
+                os_path: PathBuf::from(name),
+                tree_path: path(name),
+                is_directory: false,
+            })
+            .collect();
+        let mut issues = Vec::new();
+        let winner =
+            LocalContentStore::resolve_collision(&path("r\u{e9}union.md"), candidates, &mut issues)
+                .unwrap();
+        assert_eq!(winner.raw_name, "re\u{301}union.md");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(
+            issues[0],
+            ScanIssue::PathCollision {
+                path: path("r\u{e9}union.md"),
+                winner_raw_name: "re\u{301}union.md".to_owned(),
+                loser_raw_name: "r\u{e9}union.md".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn the_guides_folder_yaml_yields_title_guides_order_1_slug_null() {
+        let scan = store(&demo_docs()).scan().unwrap();
+        let meta = scan
+            .folders
+            .iter()
+            .find(|folder| folder.path.value() == "guides")
+            .unwrap()
+            .meta
+            .as_ref()
+            .unwrap();
+        assert_eq!(meta.title.as_deref(), Some("Guides"));
+        assert_eq!(meta.order, Some(1));
+        assert_eq!(meta.slug, None);
+    }
+
+    #[test]
+    fn a_runtime_folder_yaml_with_a_slug_parses_and_round_trips() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "slug");
+        let scan = store(root.path()).scan().unwrap();
+        let meta = scan
+            .folders
+            .iter()
+            .find(|folder| folder.path.value() == "section")
+            .unwrap()
+            .meta
+            .as_ref()
+            .unwrap();
+        assert_eq!(meta.title.as_deref(), Some("My Section"));
+        assert_eq!(meta.order, Some(3));
+        assert_eq!(meta.slug.as_deref(), Some("my-section"));
+    }
+
+    #[test]
+    fn configured_exclusions_suppress_folder_metadata_while_admitted_metadata_still_loads() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "metadata");
+        let scan = configured(
+            root.path(),
+            "visible/**|docs/**|private/**",
+            "docs/_folder.yaml|private/**",
+            &[],
+        )
+        .scan()
+        .unwrap();
+        assert_eq!(
+            scan.folders
+                .iter()
+                .find(|folder| folder.path.value() == "visible")
+                .unwrap()
+                .meta
+                .as_ref()
+                .unwrap()
+                .title
+                .as_deref(),
+            Some("Visible title")
+        );
+        assert_eq!(
+            scan.folders
+                .iter()
+                .find(|folder| folder.path.value() == "docs")
+                .unwrap()
+                .meta,
+            None
+        );
+        assert!(
+            scan.folders
+                .iter()
+                .all(|folder| folder.path.value() != "private")
+        );
+        let mut names = files(&scan);
+        names.sort();
+        assert_eq!(names, vec!["docs/page.md", "visible/page.md"]);
+    }
+
+    #[test]
+    fn a_file_under_an_nfd_named_directory_reads_back_via_the_nfc_tree_path() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "nfd-dir");
+        let store = store(root.path());
+        store.scan().unwrap();
+        assert_eq!(
+            store.read(&path("r\u{e9}union/note.md")).unwrap().unwrap(),
+            b"NESTED-CONTENT"
+        );
+        let raw_dir = fs::read_dir(root.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .file_name()
+            .into_string()
+            .unwrap();
+        assert_eq!(
+            store.resolve_repo_relative_path(&path("r\u{e9}union/note.md")),
+            format!("{raw_dir}/note.md")
+        );
+        assert_eq!(
+            store.on_disk_target(&path("r\u{e9}union/new.md")),
+            root.path().join(raw_dir).join("new.md")
+        );
+        assert_eq!(
+            store.resolve_repo_relative_path(&path("new/page.md")),
+            "new/page.md"
+        );
+    }
+
+    #[test]
+    fn a_non_utf_8_folder_yaml_is_tolerated_scan_completes_and_the_folder_meta_is_null() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "bad-meta");
+        let scan = store(root.path()).scan().unwrap();
+        assert_eq!(files(&scan), vec!["section/page.md"]);
+        let sections: Vec<_> = scan
+            .folders
+            .iter()
+            .filter(|folder| folder.path.value() == "section")
+            .collect();
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].meta, None);
+        assert!(scan.complete);
+    }
+
+    #[test]
+    fn a_symlink_is_skipped_not_followed_by_the_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        populate(root.path(), "real");
+        fs::write(outside.path().join("escaped.md"), "escaped").unwrap();
+        symlink(
+            outside.path().join("escaped.md"),
+            root.path().join("link.md"),
+        )
+        .unwrap();
+        symlink(outside.path(), root.path().join("linkdir")).unwrap();
+        let scan = store(root.path()).scan().unwrap();
+        assert_eq!(files(&scan), vec!["real.md"]);
+        assert!(
+            scan.folders
+                .iter()
+                .all(|folder| folder.path.value() != "linkdir")
+        );
+    }
+
+    #[test]
+    fn list_returns_the_immediate_children_of_a_directory_folders_then_files() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "list");
+        let store = store(root.path());
+        store.scan().unwrap();
+        assert_eq!(listed(&store, None), vec!["sub", "top.md"]);
+        assert_eq!(listed(&store, Some(&path("sub"))), vec!["sub/child.md"]);
+    }
+
+    #[test]
+    fn list_resolves_an_nfc_nfd_collision_the_same_way_scan_does_winner_only_no_issue_surfaced() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, body) in collision_rows() {
+            fs::write(root.path().join(name), &body[..3]).unwrap();
+        }
+        let on_disk = fs::read_dir(root.path()).unwrap().count();
+        let store = store(root.path());
+        store.scan().unwrap();
+        assert_eq!(listed(&store, None), vec!["r\u{e9}union.md"]);
+        if on_disk == 2 {
+            let ContentEntry::File(file) = &store.list(None)[0] else {
+                panic!("expected file")
+            };
+            assert_eq!(file.raw_name, "re\u{301}union.md");
+        } else {
+            assert_eq!(on_disk, 1);
+        }
+    }
+
+    #[test]
+    fn stat_reports_directory_regular_file_size_and_null_for_an_unindexed_path() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "stat");
+        let store = store(root.path());
+        store.scan().unwrap();
+        assert_eq!(
+            store.stat(&path("page.md")),
+            Some(ContentStat {
+                path: path("page.md"),
+                is_directory: false,
+                size_bytes: 5
+            })
+        );
+        assert_eq!(
+            store.stat(&path("folder")),
+            Some(ContentStat {
+                path: path("folder"),
+                is_directory: true,
+                size_bytes: 0
+            })
+        );
+        assert_eq!(store.stat(&path("missing.md")), None);
+    }
+
+    #[test]
+    fn stat_requires_scan_membership_for_in_root_symlinks_metadata_and_post_scan_files() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "stat-membership");
+        symlink(root.path().join("real.md"), root.path().join("link.md")).unwrap();
+        let store = store(root.path());
+        store.scan().unwrap();
+        fs::write(root.path().join("late.md"), "late").unwrap();
+        assert_eq!(store.stat(&path("link.md")), None);
+        assert_eq!(store.stat(&path("section/_folder.yaml")), None);
+        assert_eq!(store.stat(&path("late.md")), None);
+        assert!(store.stat(&path("real.md")).is_some());
+    }
+
+    #[test]
+    fn read_stat_list_on_a_gitignored_git_path_return_null_empty_never_the_on_disk_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "git");
+        let store = store(root.path());
+        store.scan().unwrap();
+        assert_eq!(store.read(&path(".git/config")).unwrap(), None);
+        assert_eq!(store.stat(&path(".git/config")), None);
+        assert_eq!(store.stat(&path(".git")), None);
+        assert!(store.list(Some(&path(".git"))).is_empty());
+        assert_eq!(listed(&store, None), vec!["page.md"]);
+    }
+
+    #[test]
+    fn read_stat_list_on_a_obsidian_dir_and_a_dotfile_return_null_empty() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "dot");
+        let store = store(root.path());
+        store.scan().unwrap();
+        assert_eq!(store.read(&path(".DS_Store")).unwrap(), None);
+        assert_eq!(store.stat(&path(".DS_Store")), None);
+        assert_eq!(store.read(&path(".obsidian/workspace.json")).unwrap(), None);
+        assert_eq!(store.stat(&path(".obsidian")), None);
+        assert!(store.list(Some(&path(".obsidian"))).is_empty());
+    }
+
+    #[test]
+    fn read_of_a_symlink_pointing_out_of_root_returns_null_not_the_target_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        populate(root.path(), "real");
+        populate(outside.path(), "secret");
+        symlink(
+            outside.path().join("secret.md"),
+            root.path().join("link.md"),
+        )
+        .unwrap();
+        let store = store(root.path());
+        store.scan().unwrap();
+        assert_eq!(store.read(&path("link.md")).unwrap(), None);
+        assert_eq!(store.stat(&path("link.md")), None);
+        assert_eq!(store.read(&path("real.md")).unwrap().unwrap(), b"real");
+    }
+
+    #[test]
+    fn read_through_a_directory_symlink_evil_outside_returns_null() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        populate(root.path(), "real");
+        populate(outside.path(), "outside-dir");
+        symlink(outside.path(), root.path().join("evil")).unwrap();
+        let store = store(root.path());
+        store.scan().unwrap();
+        assert_eq!(store.read(&path("evil/etc/passwd.md")).unwrap(), None);
+        assert_eq!(store.stat(&path("evil/etc/passwd.md")), None);
+        assert_eq!(store.stat(&path("evil")), None);
+        assert!(store.list(Some(&path("evil"))).is_empty());
+    }
+
+    #[test]
+    fn stat_of_an_indexed_entry_replaced_post_scan_by_a_dangling_or_escaping_symlink_returns_null()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        populate(root.path(), "swapped");
+        populate(outside.path(), "secret");
+        let store = store(root.path());
+        store.scan().unwrap();
+        fs::remove_file(root.path().join("dangling.md")).unwrap();
+        fs::remove_file(root.path().join("escaping.md")).unwrap();
+        symlink(
+            outside.path().join("no-such-target.md"),
+            root.path().join("dangling.md"),
+        )
+        .unwrap();
+        symlink(
+            outside.path().join("secret.md"),
+            root.path().join("escaping.md"),
+        )
+        .unwrap();
+        assert_eq!(store.stat(&path("dangling.md")), None);
+        assert_eq!(store.stat(&path("escaping.md")), None);
+    }
+
+    #[test]
+    fn stat_of_an_indexed_entry_deleted_post_scan_returns_null_merely_missing_no_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "page");
+        let store = store(root.path());
+        store.scan().unwrap();
+        fs::remove_file(root.path().join("page.md")).unwrap();
+        assert_eq!(store.stat(&path("page.md")), None);
+    }
+
+    #[test]
+    fn a_symlinked_folder_yaml_is_not_followed_folder_meta_is_null_no_out_of_root_content_read() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        populate(root.path(), "meta-link");
+        populate(outside.path(), "outside-meta");
+        symlink(
+            outside.path().join("evil-folder.yaml"),
+            root.path().join("section/_folder.yaml"),
+        )
+        .unwrap();
+        let scan = store(root.path()).scan().unwrap();
+        assert_eq!(files(&scan), vec!["section/page.md"]);
+        let sections: Vec<_> = scan
+            .folders
+            .iter()
+            .filter(|folder| folder.path.value() == "section")
+            .collect();
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].meta, None);
+    }
+
+    struct RestorePermissions(PathBuf, fs::Permissions);
+
+    impl RestorePermissions {
+        fn set(path: &Path, mode: u32) -> Self {
+            let old = fs::metadata(path).unwrap().permissions();
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            Self(path.to_owned(), old)
+        }
+    }
+
+    impl Drop for RestorePermissions {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, self.1.clone());
+        }
+    }
+
+    #[test]
+    fn scan_permission_failure_names_the_absolute_directory_under_a_live_root() {
+        if rustix::process::geteuid().is_root() {
+            // Mode 000 does not refuse access when running as root.
+            eprintln!("skipping: mode 000 does not refuse access when running as root");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let blocked = root.path().join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        let store = store(root.path());
+        let _perms = RestorePermissions::set(&blocked, 0);
+        assert!(store.available().unwrap());
+        let RootStoreError::Io(error) = store.scan().unwrap_err() else {
+            panic!("expected an IO failure");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(error.to_string(), blocked.display().to_string());
+    }
+
+    #[test]
+    fn io_failure_text_matches_jdk_form_and_preserves_the_kind() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("missing");
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::NotFound,
+            io::ErrorKind::Other,
+        ] {
+            let RootStoreError::Io(error) = path_io_error(&target, io::Error::new(kind, "reason"))
+            else {
+                panic!("expected an IO failure");
+            };
+            assert_eq!(error.kind(), kind);
+            let expected = if kind == io::ErrorKind::Other {
+                format!("{}: reason", target.display())
+            } else {
+                target.display().to_string()
+            };
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn unreadable_folder_metadata_names_the_absolute_sidecar_under_a_live_root() {
+        if rustix::process::geteuid().is_root() {
+            // Mode 000 does not refuse access when running as root.
+            eprintln!("skipping: mode 000 does not refuse access when running as root");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "metadata");
+        let sidecar = root.path().join("visible/_folder.yaml");
+        let _perms = RestorePermissions::set(&sidecar, 0);
+        let store = store(root.path());
+        assert!(store.available().unwrap());
+        let RootStoreError::Io(error) = store.scan().unwrap_err() else {
+            panic!("expected an IO failure");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(error.to_string(), sidecar.display().to_string());
+    }
+
+    fn marked_store(root: &Path) -> (LocalContentStore, Arc<AtomicUsize>) {
+        populate(root, "page");
+        let marks = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&marks);
+        let store = store(root).with_on_root_unavailable(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        store.scan().unwrap();
+        (store, marks)
+    }
+
+    #[test]
+    fn a_read_that_throws_on_a_gone_root_is_root_down_and_the_store_marks_on_the_way_out() {
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (store, marks) = marked_store(root.path());
+        let _page_perms = RestorePermissions::set(&root.path().join("page.md"), 0);
+        // Searching a child requires execute on its parent, but the root's read permission is gone.
+        let _root_perms = RestorePermissions::set(root.path(), 0o100);
+        assert_eq!(
+            store.read_classified(&path("page.md")).unwrap(),
+            StoreRead::RootDown
+        );
+        assert!(marks.load(Ordering::SeqCst) > 0);
+    }
+
+    #[test]
+    fn a_read_that_throws_on_a_live_root_rethrows_the_genuine_fault_never_a_false_root_unavailable()
+    {
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (store, marks) = marked_store(root.path());
+        let _perms = RestorePermissions::set(&root.path().join("page.md"), 0);
+        let RootStoreError::Io(error) = store.read_classified(&path("page.md")).unwrap_err() else {
+            panic!("expected an IO failure");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            error.to_string(),
+            root.path().join("page.md").display().to_string()
+        );
+        assert_eq!(marks.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_page_deleted_under_a_live_root_is_no_bytes_and_that_is_the_whole_of_what_a_store_may_say_c1()
+     {
+        let root = tempfile::tempdir().unwrap();
+        let (store, marks) = marked_store(root.path());
+        fs::remove_file(root.path().join("page.md")).unwrap();
+        assert_eq!(
+            store.read_classified(&path("page.md")).unwrap(),
+            StoreRead::NoBytes
+        );
+        assert_eq!(marks.load(Ordering::SeqCst), 0);
+    }
+
+    fn unmount(root: &Path) {
+        // Keep the old tree alive so the filesystem cannot reuse its inode for the blank mount point.
+        fs::rename(root, root.with_file_name("volume")).unwrap();
+        fs::create_dir(root).unwrap();
+    }
+
+    #[test]
+    fn an_unmounted_root_is_gone_not_empty_a_different_tree_at_the_same_path_is_never_available() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let (store, _) = marked_store(&root);
+        assert!(store.available().unwrap());
+        unmount(&root);
+        assert!(!store.available().unwrap());
+    }
+
+    #[test]
+    fn a_read_through_an_unmounted_root_is_root_down_and_the_store_marks_it_never_the_404_that_says_the_page_is_gone()
+     {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let (store, marks) = marked_store(&root);
+        unmount(&root);
+        assert_eq!(
+            store.read_classified(&path("page.md")).unwrap(),
+            StoreRead::RootDown
+        );
+        assert!(marks.load(Ordering::SeqCst) > 0);
+    }
+
+    #[test]
+    fn a_replaced_tree_with_content_is_a_deploy_not_a_loss_the_probe_rebinds_and_the_root_keeps_serving()
+     {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let (store, marks) = marked_store(&root);
+        let rebinds = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&rebinds);
+        let store = store.with_on_identity_rebind(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        unmount(&root);
+        fs::write(root.join("page.md"), "# Page, redeployed\n").unwrap();
+        assert!(store.available().unwrap());
+        assert_eq!(marks.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            store.read_classified(&path("page.md")).unwrap(),
+            StoreRead::Bytes(b"# Page, redeployed\n".to_vec())
+        );
+        assert_eq!(rebinds.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_rebind_sticks_the_redeployed_tree_can_then_be_emptied_in_place_and_that_is_a_live_empty_root_not_a_loss()
+     {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let (store, marks) = marked_store(&root);
+        unmount(&root);
+        fs::write(root.join("page.md"), "# Page, redeployed\n").unwrap();
+        assert!(store.available().unwrap());
+        fs::remove_file(root.join("page.md")).unwrap();
+        assert!(store.available().unwrap());
+        assert_eq!(marks.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_read_only_root_is_not_root_loss_reads_still_serve_and_a_write_is_content_unreadable_never_marked()
+     {
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (store, marks) = marked_store(root.path());
+        let _perms = RestorePermissions::set(root.path(), 0o500);
+        assert_eq!(
+            store.read_classified(&path("page.md")).unwrap(),
+            StoreRead::Bytes(b"# Page\n".to_vec())
+        );
+        assert_eq!(marks.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn successful_reads_do_not_probe_and_loss_publication_precedes_root_down() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "page");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probes = Arc::clone(&calls);
+        let published = Arc::clone(&calls);
+        let store = store(root.path())
+            .with_probe_root(move |_| {
+                assert_eq!(probes.fetch_add(1, Ordering::SeqCst), 0);
+                Ok(false)
+            })
+            .with_on_root_unavailable(move || {
+                assert_eq!(published.fetch_add(1, Ordering::SeqCst), 1);
+                Ok(())
+            });
+        store.scan().unwrap();
+        assert!(matches!(
+            store.read_classified(&path("page.md")).unwrap(),
+            StoreRead::Bytes(_)
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        fs::remove_file(root.path().join("page.md")).unwrap();
+        assert_eq!(
+            store.read_classified(&path("page.md")).unwrap(),
+            StoreRead::RootDown
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn an_explicit_root_probe_wins_in_both_builder_orders() {
+        let root = tempfile::tempdir().unwrap();
+        for explicit_first in [true, false] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&calls);
+            let probe = move |_: &Path| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok(false)
+            };
+            let rebind = || panic!("explicit probes must not invoke the default rebind callback");
+            let store = if explicit_first {
+                store(root.path())
+                    .with_probe_root(probe)
+                    .with_on_identity_rebind(rebind)
+            } else {
+                store(root.path())
+                    .with_on_identity_rebind(rebind)
+                    .with_probe_root(probe)
+            };
+            assert!(!store.available().unwrap());
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn root_probe_and_publication_failures_remain_other_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path())
+            .with_probe_root(|_| Err(RootStoreError::Other("probe publication failed".into())));
+        assert!(
+            matches!(store.read_classified(&path("absent.md")), Err(RootStoreError::Other(error)) if error.to_string() == "probe publication failed")
+        );
+        let store = store
+            .with_probe_root(|_| Ok(false))
+            .with_on_root_unavailable(|| Err(RootStoreError::Other("mark failed".into())));
+        assert!(
+            matches!(store.read_classified(&path("absent.md")), Err(RootStoreError::Other(error)) if error.to_string() == "mark failed")
+        );
+    }
+
+    #[test]
+    fn snapshot_membership_and_listing_wait_for_a_successful_rescan() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path());
+        assert!(store.list(None).is_empty());
+        populate(root.path(), "page");
+        assert_eq!(store.read(&path("page.md")).unwrap(), None);
+        store.scan().unwrap();
+        fs::remove_file(root.path().join("page.md")).unwrap();
+        assert_eq!(listed(&store, None), vec!["page.md"]);
+        store.scan().unwrap();
+        assert!(store.list(None).is_empty());
+    }
+
+    #[test]
+    fn readers_racing_concurrent_rescans_always_see_a_complete_old_or_new_snapshot() {
+        let base_count = 40;
+        let extra_count = 40;
+        let root = tempfile::tempdir().unwrap();
+        for index in 0..base_count {
+            fs::write(
+                root.path().join(format!("page-{index:03}.md")),
+                format!("# Page {index}\n"),
+            )
+            .unwrap();
+        }
+        let store = store(root.path());
+        store.scan().unwrap();
+        let stop = AtomicBool::new(false);
+        let started = Barrier::new(5);
+        let reads = AtomicUsize::new(0);
+        let anchor = path("page-000.md");
+        std::thread::scope(|scope| {
+            let readers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut failures = Vec::new();
+                        started.wait();
+                        while !stop.load(Ordering::SeqCst) {
+                            let listed = store.list(None).len();
+                            if listed != base_count && listed != base_count + extra_count {
+                                failures.push(format!("listed {listed} entries"));
+                            }
+                            if !matches!(store.read(&anchor), Ok(Some(_))) {
+                                failures.push("anchor page unreadable".to_owned());
+                            }
+                            if store.stat(&anchor).is_none() {
+                                failures.push("anchor page unstat-able".to_owned());
+                            }
+                            reads.fetch_add(1, Ordering::SeqCst);
+                        }
+                        failures
+                    })
+                })
+                .collect();
+            started.wait();
+            let rescans = (0..6).try_for_each(|round| {
+                for index in 0..extra_count {
+                    let target = root.path().join(format!("extra-{index:03}.md"));
+                    if round % 2 == 0 {
+                        fs::write(target, format!("# Extra {index}\n"))
+                    } else {
+                        fs::remove_file(target)
+                    }
+                    .map_err(RootStoreError::Io)?;
+                }
+                store.scan().map(|_| ())
+            });
+            stop.store(true, Ordering::SeqCst);
+            for reader in readers {
+                let failures = reader.join().unwrap();
+                assert!(failures.is_empty(), "{failures:?}");
+            }
+            rescans.unwrap();
+        });
+        assert!(reads.load(Ordering::SeqCst) > 0);
+    }
+
+    #[test]
+    fn a_failed_scan_keeps_the_previous_snapshot() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        fs::create_dir(&root).unwrap();
+        populate(&root, "page");
+        let store = store(&root);
+        store.scan().unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(matches!(store.scan(), Err(RootStoreError::Io(_))));
+        assert_eq!(listed(&store, None), vec!["page.md"]);
+    }
+
+    #[test]
+    fn a_listed_child_that_disappears_before_stat_makes_the_scan_incomplete() {
+        let root = tempfile::tempdir().unwrap();
+        populate(root.path(), "disappearing");
+        let directory = root.path().to_owned();
+        let policy = ContentPathPolicy::create(
+            move |path| {
+                // Children are already enumerated. Remove the other one after the first is statted,
+                // reproducing a concurrent deletion without depending on filesystem iteration order.
+                let sibling = if path.name() == "first.md" {
+                    "second.md"
+                } else {
+                    "first.md"
+                };
+                fs::remove_file(directory.join(sibling)).unwrap();
+                true
+            },
+            |_| true,
+            |_| true,
+        );
+        let store = LocalContentStore::with_options(
+            root.path().to_owned(),
+            IgnoreRules::default(),
+            &[],
+            Arc::new(policy),
+        )
+        .unwrap();
+        let scan = store.scan().unwrap();
+        assert!(!scan.complete);
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(store.list(None).len(), 1);
+    }
+
+    // APFS refuses undecodable names outright, so only Linux can hold the fixture.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_undecodable_name_keeps_the_jvm_replacement_spelling_without_reading_other_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let corpus = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/store-read/undecodable.hex"
+        ));
+        assert_eq!(corpus.lines().count(), 1);
+        let bytes = corpus
+            .lines()
+            .next()
+            .unwrap()
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(kt::decode_to_string(&bytes), "\u{fffd}");
+        let name = std::ffi::OsString::from_vec(bytes);
+        fs::write(root.path().join(name), "inaccessible raw name")
+            .expect("cannot create undecodable filename fixture");
+        let store = store(root.path());
+        let scan = store.scan().unwrap();
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(scan.files[0].raw_name, "\u{fffd}");
+        assert_eq!(scan.files[0].path, path("\u{fffd}"));
+        assert_eq!(store.read(&scan.files[0].path).unwrap(), None);
     }
 }
