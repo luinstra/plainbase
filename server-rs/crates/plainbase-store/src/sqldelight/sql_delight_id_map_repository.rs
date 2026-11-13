@@ -623,6 +623,9 @@ const NO_PAGE_ID: &[u8] = &[];
 mod tests {
     use std::time::Duration;
 
+    use plainbase_domain::content::ContentPathPolicy;
+    use plainbase_domain::root::{HistoryMode, Root, RootBackend, RootRegistry};
+    use plainbase_domain::service::{IdResolution, PageRootResolver};
     use serde::Deserialize;
     use serde_json::Value;
     use time::OffsetDateTime;
@@ -1805,5 +1808,521 @@ mod tests {
         assert_eq!(f.epoch(), epoch);
         assert_eq!(f.number("SELECT count(*) FROM writes"), 0);
         assert_eq!(f.observation(), 41);
+    }
+
+    fn uuid(text: &str) -> PageId {
+        PageId::require(text).unwrap()
+    }
+
+    fn rooted_path(root: &RootName, path: &str) -> RootedPath {
+        RootedPath {
+            root: root.clone(),
+            path: TreePath::require(path).unwrap(),
+        }
+    }
+
+    impl Fixture {
+        fn upsert_observation(&self, root: &RootName, observation_id: i64) {
+            self.repo
+                .db
+                .read::<_, StoreError>(|c| {
+                    execute(
+                        c,
+                        "RootObservation",
+                        "upsertObservation",
+                        named_params! {":root": root.value(), ":observationId": observation_id},
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        /// `(observation_id, binding_epoch)` through the labeled query. `query_row` fails on no row, as `executeAsOne`
+        /// does, but takes the first of several; the root primary key rules out a second row.
+        fn observation_and_epoch(&self, root: &RootName) -> (i64, i64) {
+            self.repo
+                .db
+                .read::<_, StoreError>(|c| {
+                    c.query_row(
+                        query("RootObservation", "selectObservationAndEpoch")?,
+                        named_params! {":root": root.value()},
+                        |r| Ok((r.get("observation_id")?, r.get("binding_epoch")?)),
+                    )
+                    .map_err(store_error)
+                })
+                .unwrap()
+        }
+    }
+
+    #[test]
+    fn same_binding_preserves_state_while_every_bound_bind_advances_the_epoch_in_image() {
+        let f = Fixture::new();
+        let root = RootName::PRIMARY;
+        let path = rooted_path(&root, "guides/a.md");
+        let new_path = rooted_path(&root, "guides/new.md");
+        let id = uuid("01010101-0101-0101-0101-010101010101");
+        let new_row_id = uuid("02020202-0202-0202-0202-020202020202");
+        let replacement_id = uuid("03030303-0303-0303-0303-030303030303");
+        let none = Supersession::none();
+
+        f.upsert_observation(&root, 41);
+        assert_eq!(f.observation_and_epoch(&root), (41, 0));
+
+        assert_eq!(
+            f.repo.bind(&path, id, true, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        let (_, before_repeat) = f.observation_and_epoch(&root);
+        assert_eq!(before_repeat, 1);
+
+        assert_eq!(
+            f.repo.bind(&path, id, true, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        assert_eq!(f.observation_and_epoch(&root), (41, before_repeat + 1));
+        assert_eq!(f.repo.find(&path).unwrap().unwrap().id, id);
+        assert!(f.repo.find(&path).unwrap().unwrap().materialized);
+
+        assert_eq!(
+            f.repo.bind(&path, id, false, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        assert!(!f.repo.find(&path).unwrap().unwrap().materialized);
+        assert_eq!(f.observation_and_epoch(&root).1, 3);
+
+        assert_eq!(
+            f.repo.bind(&path, id, true, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        assert!(f.repo.find(&path).unwrap().unwrap().materialized);
+        assert_eq!(f.observation_and_epoch(&root).1, 4);
+
+        assert_eq!(
+            f.repo.bind(&new_path, new_row_id, false, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        assert_eq!(f.repo.find(&new_path).unwrap().unwrap().id, new_row_id);
+
+        assert_eq!(
+            f.repo.bind(&path, replacement_id, true, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        assert_eq!(f.repo.find(&path).unwrap().unwrap().id, replacement_id);
+        let tombstone = f.repo.retired_at(&root, id).unwrap().unwrap();
+        assert_eq!(tombstone.id, id);
+        assert_eq!(tombstone.path, path);
+    }
+
+    #[test]
+    fn roots_holding_id_retired_roots_holding_id_and_retired_at_round_trip_in_image() {
+        // Each of these three claimant queries crosses the typed-column seam both ways: a root column out, a 16-byte
+        // id BLOB in. The tombstone is minted as production mints one, by a second bind at the same (root, path) that
+        // displaces the first id. No raw SQL, so the test exercises the adapter rather than a hand-built row.
+        let f = Fixture::new();
+        let path = rooted_path(&RootName::PRIMARY, "guides/a.md");
+        let displaced = uuid("01010101-0101-0101-0101-010101010101");
+        let successor = uuid("02020202-0202-0202-0202-020202020202");
+        let unknown = uuid("03030303-0303-0303-0303-030303030303");
+
+        f.repo
+            .bind(&path, displaced, true, &Supersession::none())
+            .unwrap();
+        assert_eq!(
+            f.repo.roots_holding_id(displaced).unwrap(),
+            vec![RootName::PRIMARY]
+        );
+        assert!(
+            f.repo
+                .retired_roots_holding_id(displaced)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            f.repo.retired_at(&RootName::PRIMARY, displaced).unwrap(),
+            None
+        );
+
+        // Displaces and tombstones `displaced`.
+        f.repo
+            .bind(&path, successor, true, &Supersession::none())
+            .unwrap();
+        assert_eq!(
+            f.repo.roots_holding_id(successor).unwrap(),
+            vec![RootName::PRIMARY]
+        );
+        assert!(f.repo.roots_holding_id(displaced).unwrap().is_empty());
+        assert_eq!(
+            f.repo.retired_roots_holding_id(displaced).unwrap(),
+            vec![RootName::PRIMARY]
+        );
+        let tombstone = f
+            .repo
+            .retired_at(&RootName::PRIMARY, displaced)
+            .unwrap()
+            .unwrap();
+        assert_eq!(tombstone.id, displaced);
+        assert_eq!(tombstone.path, path);
+        // The (root, id) key is exact: the tombstone does not answer under a root that never held it.
+        assert_eq!(
+            f.repo
+                .retired_at(&RootName::require("notes").unwrap(), displaced)
+                .unwrap(),
+            None
+        );
+
+        assert!(f.repo.roots_holding_id(unknown).unwrap().is_empty());
+        assert!(f.repo.retired_roots_holding_id(unknown).unwrap().is_empty());
+        assert_eq!(
+            f.repo.retired_at(&RootName::PRIMARY, unknown).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn the_claimant_queries_return_both_rows_for_a_dual_root_id_in_image() {
+        let f = Fixture::new();
+        let extra = RootName::require("extra").unwrap();
+        let p_a = rooted_path(&RootName::PRIMARY, "guides/a.md");
+        let p_b = rooted_path(&extra, "notes/b.md");
+        let x = uuid("01010101-0101-0101-0101-010101010101");
+        let y1 = uuid("02020202-0202-0202-0202-020202020202");
+        let y2 = uuid("03030303-0303-0303-0303-030303030303");
+        let none = Supersession::none();
+        let both: HashSet<_> = [RootName::PRIMARY, extra].into_iter().collect();
+
+        // X lives in BOTH roots: rootsHoldingId returns both, a state UNIQUE(id) made unreachable.
+        f.repo.bind(&p_a, x, false, &none).unwrap();
+        f.repo.bind(&p_b, x, false, &none).unwrap();
+        assert_eq!(
+            f.repo
+                .roots_holding_id(x)
+                .unwrap()
+                .into_iter()
+                .collect::<HashSet<_>>(),
+            both
+        );
+
+        // Displace X in BOTH roots: two tombstones for one id, and the list-shaped queries return both.
+        f.repo.bind(&p_a, y1, false, &none).unwrap();
+        f.repo.bind(&p_b, y2, false, &none).unwrap();
+        assert_eq!(
+            f.repo
+                .retired_roots_holding_id(x)
+                .unwrap()
+                .into_iter()
+                .collect::<HashSet<_>>(),
+            both
+        );
+        let retired_rows = f
+            .repo
+            .db
+            .read::<_, StoreError>(|c| {
+                select(
+                    c,
+                    "IdMap",
+                    "selectRetiredRowsById",
+                    named_params! {":id": PageIdColumnAdapter::encode(x)},
+                    |r| read_retired(c, r),
+                )
+            })
+            .unwrap();
+        assert_eq!(retired_rows.len(), 2);
+    }
+
+    #[test]
+    fn claimant_state_reads_live_and_retired_in_one_statement_with_no_transaction_in_image() {
+        let f = Fixture::new();
+        let x = uuid("01010101-0101-0101-0101-010101010101");
+        let y = uuid("02020202-0202-0202-0202-020202020202");
+        let p = rooted_path(&RootName::PRIMARY, "a.md");
+
+        // Displace X so it carries a tombstone; the combined read returns X's retired row.
+        f.repo.bind(&p, x, false, &Supersession::none()).unwrap();
+        f.repo.bind(&p, y, false, &Supersession::none()).unwrap();
+
+        // A single SELECT is already a consistent cross-table snapshot, so it keeps a concurrent unbind and
+        // retire from tearing the read without issuing a BEGIN.
+        // BEGIN IMMEDIATE takes the app DB write lock at transaction start, so a transaction around this read
+        // would queue every bare-id read behind any writer and spend the busy budget. Hold that lock from a
+        // second AppDb on the same file: a bare read shares it, a transaction waits out the timeout and fails.
+        // Only that transaction back-out turns this test red: a read split into two statements stays green,
+        // because counting statements needs rusqlite's trace or hooks feature.
+        // hazard 12: Kotlin's driver confines a transaction's connection to its thread; the Rust same-thread
+        // guard is per AppDb instance, so this thread can hold one instance's write while the repository reads.
+        let holder = open(&f.file);
+        let state = holder
+            .write::<_, StoreError>(|_| f.repo.claimant_state(x))
+            .unwrap();
+        // The snapshot itself is coherent: X's tombstone is present (it was displaced by Y).
+        assert_eq!(state.retired.iter().filter(|r| r.id == x).count(), 1);
+    }
+
+    #[test]
+    fn a_cross_root_duplicate_id_survives_displacement_and_reclaim_in_image() {
+        // A real dual-root duplicate must survive, not be silently wiped. The root-scoped reads and the incumbent
+        // guard fail loudly on the first mis-scoped duplicate, while a global unbind-stale or unretire succeeds and
+        // destroys silently, so a test that only checks for One or for no error passes a half-scoped change. This
+        // one builds the duplicate and asserts its survival.
+        let f = Fixture::new();
+        let main = RootName::PRIMARY;
+        let extra = RootName::require("extra").unwrap();
+        let main_a = rooted_path(&main, "guides/a.md");
+        let extra_b = rooted_path(&extra, "notes/b.md");
+        let x = uuid("01010101-0101-0101-0101-010101010101");
+        let y1 = uuid("02020202-0202-0202-0202-020202020202");
+        let y2 = uuid("03030303-0303-0303-0303-030303030303");
+        // Supersession::none() refuses every displacement, so a bind that succeeded through may_displace would make
+        // this test prove the wrong thing.
+        let none = Supersession::none();
+        let repo = Arc::new(SqlDelightIdMapRepository::new(Arc::clone(&f.repo.db)));
+
+        // The duplicate exists and BOTH rows survive. Under UNIQUE(id) the second bind is unreachable: the global
+        // incumbent check returns main's row and none() refuses it.
+        assert_eq!(
+            repo.bind(&main_a, x, false, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        // A foreign-root incumbent reaching may_displace under none() would make this Refused naming a foreign-root
+        // path. It is Bound, so may_displace never saw a foreign incumbent.
+        assert_eq!(
+            repo.bind(&extra_b, x, false, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        let holders = repo.roots_holding_id(x).unwrap();
+        assert!(holders.contains(&main) && holders.contains(&extra));
+        assert_eq!(
+            repo.binding_in_root(&main, x).unwrap().map(|b| b.path),
+            Some(main_a.clone())
+        );
+        assert_eq!(
+            repo.binding_in_root(&extra, x).unwrap().map(|b| b.path),
+            Some(extra_b.clone())
+        );
+
+        // Tombstone X in BOTH roots by displacing it at each (root, path) with a different id.
+        assert_eq!(
+            repo.bind(&main_a, y1, false, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        assert_eq!(
+            repo.bind(&extra_b, y2, false, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        assert!(repo.retired_at(&main, x).unwrap().is_some());
+        // TWO tombstones for one id, unreachable under UNIQUE(id).
+        assert!(repo.retired_at(&extra, x).unwrap().is_some());
+
+        // Restore X in ONE root; the OTHER root's tombstone must SURVIVE.
+        assert_eq!(
+            repo.bind(&main_a, x, false, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        assert_eq!(repo.retired_at(&main, x).unwrap(), None);
+        // The headline survival assertion.
+        let extra_tombstone = repo.retired_at(&extra, x).unwrap().unwrap();
+        assert_eq!(extra_tombstone.path, extra_b);
+        assert_eq!(
+            repo.binding_in_root(&main, x).unwrap().map(|b| b.path),
+            Some(main_a)
+        );
+
+        // Main is LIVE on X and extra holds X's surviving tombstone: the mixed live-plus-foreign-tombstone case
+        // resolves fail-closed to Ambiguous, never One(main). The backends are descriptors only, so no directory
+        // is created for them.
+        let dir = f.file.path.parent().unwrap();
+        let registry = RootRegistry::of(vec![
+            Root::new(
+                main.clone(),
+                RootBackend::Local {
+                    path: dir.join("main"),
+                },
+                true,
+                HistoryMode::Off,
+            ),
+            Root::new(
+                extra.clone(),
+                RootBackend::Local {
+                    path: dir.join("extra"),
+                },
+                true,
+                HistoryMode::Off,
+            ),
+        ])
+        .unwrap();
+        let policies = registry
+            .roots()
+            .iter()
+            .map(|root| (root.name.clone(), ContentPathPolicy::all()))
+            .collect();
+        let id_map: Arc<dyn IdMapRepository> = repo;
+        let resolution = PageRootResolver::new(id_map, Arc::new(registry), policies)
+            .resolve(x)
+            .unwrap();
+        assert!(
+            matches!(
+                resolution,
+                IdResolution::Ambiguous {
+                    has_retired_candidate: true,
+                    ..
+                }
+            ),
+            "expected Ambiguous with the extra-root tombstone as a retired candidate, was {resolution:?}"
+        );
+    }
+
+    #[test]
+    fn two_roots_each_hold_their_own_tombstone_for_one_id_in_image() {
+        let f = Fixture::new();
+        let main = RootName::PRIMARY;
+        let extra = RootName::require("extra").unwrap();
+        let x = uuid("01010101-0101-0101-0101-010101010101");
+        let y_main = uuid("02020202-0202-0202-0202-020202020202");
+        let z_extra = uuid("03030303-0303-0303-0303-030303030303");
+        let p_main = rooted_path(&main, "a.md");
+        let p_extra = rooted_path(&extra, "b.md");
+        let none = Supersession::none();
+
+        // The dual-tombstone state is built through the public bind path only, never a raw retire.
+        // Tombstone X in main: bind X, then displace it with a different id at the SAME (root, path).
+        assert_eq!(
+            f.repo.bind(&p_main, x, false, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        assert_eq!(
+            f.repo.bind(&p_main, y_main, false, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        // Tombstone X in extra the SAME way. The FIRST bind here is what UNIQUE(id) forbids (main's tombstone
+        // would reserve X globally); under UNIQUE(id, root) the reservation is per root, so it binds.
+        assert_eq!(
+            f.repo.bind(&p_extra, x, false, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        assert_eq!(
+            f.repo.bind(&p_extra, z_extra, false, &none).unwrap(),
+            BindOutcome::Bound
+        );
+
+        // Each root holds its OWN tombstone for X at its own last-known path: TWO live tombstones for one id.
+        assert_eq!(
+            f.repo.retired_at(&main, x).unwrap().map(|r| r.path),
+            Some(p_main.clone())
+        );
+        assert_eq!(
+            f.repo.retired_at(&extra, x).unwrap().map(|r| r.path),
+            Some(p_extra.clone())
+        );
+        let tombstoned_x: Vec<_> = f
+            .repo
+            .retired_bindings()
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.id == x)
+            .collect();
+        assert_eq!(tombstoned_x.len(), 2);
+        assert_eq!(
+            tombstoned_x
+                .into_iter()
+                .map(|r| r.path)
+                .collect::<HashSet<_>>(),
+            [p_main, p_extra].into_iter().collect()
+        );
+    }
+
+    #[test]
+    fn same_path_bind_reclaims_a_retired_id_and_removes_its_tombstone_in_image() {
+        let f = Fixture::new();
+        let path = rooted_path(&RootName::PRIMARY, "doc.md");
+        let retired = uuid("01010101-0101-0101-0101-010101010101");
+        let successor = uuid("02020202-0202-0202-0202-020202020202");
+        let none = Supersession::none();
+
+        assert_eq!(
+            f.repo.bind(&path, retired, true, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        assert_eq!(
+            f.repo.bind(&path, successor, true, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        assert!(
+            f.repo
+                .retired_at(&RootName::PRIMARY, retired)
+                .unwrap()
+                .is_some()
+        );
+        assert!(f.repo.roots_holding_id(retired).unwrap().is_empty());
+
+        assert_eq!(
+            f.repo.bind(&path, retired, true, &none).unwrap(),
+            BindOutcome::Bound
+        );
+        assert_eq!(
+            f.repo.retired_at(&RootName::PRIMARY, retired).unwrap(),
+            None
+        );
+        assert_eq!(
+            f.repo.roots_holding_id(retired).unwrap(),
+            vec![RootName::PRIMARY]
+        );
+    }
+
+    #[test]
+    fn retired_binding_and_id_map_where_id_root_are_index_served_in_image() {
+        // Every live None, bare-permalink lookup and root-scoped incumbent check is a point SELECT on id_map or
+        // retired_binding; an O(rows) SCAN on any of them is a random-id flood DoS. The UNIQUE(id, root)
+        // autoindex name is not asserted: SQLite numbers it by constraint order.
+        let f = Fixture::new();
+        let plan = |sql: &str| -> String {
+            f.repo
+                .db
+                .read::<_, StoreError>(|c| {
+                    let mut statement = c
+                        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                        .map_err(store_error)?;
+                    let details = statement
+                        .query_map([], |r| r.get::<_, String>("detail"))
+                        .map_err(store_error)?;
+                    let mut text = String::new();
+                    for detail in details {
+                        text.push_str(&detail.map_err(store_error)?);
+                        text.push('\n');
+                    }
+                    Ok(text)
+                })
+                .unwrap()
+        };
+        let id = "x'00000000000000000000000000000000'";
+
+        // hazard 2: plan wording changes between SQLite versions, so only substrings are asserted, as Kotlin does.
+        // Both retired_binding shapes use the named index we own, never a SCAN.
+        for sql in [
+            format!("SELECT root FROM retired_binding WHERE id = {id}"),
+            format!("SELECT * FROM retired_binding WHERE id = {id}"),
+        ] {
+            let p = plan(&sql);
+            assert!(
+                p.contains("retired_binding_id"),
+                "expected the retired_binding_id index; plan was:\n{p}"
+            );
+            assert!(
+                !p.contains("SCAN"),
+                "expected an index search, not a full SCAN; plan was:\n{p}"
+            );
+        }
+
+        // Both id_map shapes are served by the id-leading UNIQUE(id, root); neither may be a SCAN.
+        let bare = plan(&format!("SELECT root FROM id_map WHERE id = {id}"));
+        assert!(
+            !bare.contains("SCAN"),
+            "id_map WHERE id must stay index-served (UNIQUE(id, root)); plan was:\n{bare}"
+        );
+        let scoped = plan(&format!(
+            "SELECT * FROM id_map WHERE id = {id} AND root = 'main'"
+        ));
+        assert!(
+            !scoped.contains("SCAN"),
+            "id_map WHERE id AND root must stay index-served; plan was:\n{scoped}"
+        );
     }
 }
