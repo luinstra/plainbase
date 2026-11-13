@@ -1,6 +1,7 @@
 //! Port of `frameworks/filesystem`: local content store, watchers, locks, atomic writes, glob dialect.
 
-mod captured_file;
+#![forbid(unsafe_code)]
+
 mod create_gates;
 mod data_dir_lock;
 mod discussion_watcher;
@@ -12,10 +13,8 @@ mod local_content_policy;
 mod local_content_store;
 mod local_discussion_store;
 mod local_theme_stylesheets;
-mod provision_files;
+mod watch_backend;
 
-#[allow(unused_imports)]
-pub use captured_file::*;
 #[allow(unused_imports)]
 pub use create_gates::*;
 #[allow(unused_imports)]
@@ -39,4 +38,4 @@ pub use local_discussion_store::*;
 #[allow(unused_imports)]
 pub use local_theme_stylesheets::*;
 #[allow(unused_imports)]
-pub use provision_files::*;
+pub use watch_backend::*;

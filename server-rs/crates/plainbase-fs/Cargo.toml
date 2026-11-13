@@ -17,5 +17,8 @@ tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+inotify.workspace = true
+
 [dev-dependencies]
 proptest.workspace = true
