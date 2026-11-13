@@ -1,0 +1,15 @@
+[
+  {"test":"loopback","remote_host":"127.0.0.1","forwarded_proto_values":[],"trusted_proxy_cidrs":["10.0.0.0/8"],"secure":true},
+  {"test":"loopback","remote_host":"::1","forwarded_proto_values":["http"],"trusted_proxy_cidrs":["10.0.0.0/8"],"secure":true},
+  {"test":"trusted_https","remote_host":"10.1.2.3","forwarded_proto_values":["https"],"trusted_proxy_cidrs":["10.0.0.0/8"],"secure":true},
+  {"test":"spoof","remote_host":"203.0.113.7","forwarded_proto_values":["https"],"trusted_proxy_cidrs":["10.0.0.0/8"],"secure":false},
+  {"test":"trusted_http","remote_host":"10.1.2.3","forwarded_proto_values":["http"],"trusted_proxy_cidrs":["10.0.0.0/8"],"secure":false},
+  {"test":"duplicate_proto","remote_host":"10.1.2.3","forwarded_proto_values":["https","http"],"trusted_proxy_cidrs":["10.0.0.0/8"],"secure":false},
+  {"test":"blank_proto","remote_host":"10.1.2.3","forwarded_proto_values":["https,"],"trusted_proxy_cidrs":["10.0.0.0/8"],"secure":false},
+  {"test":"blank_proto","remote_host":"10.1.2.3","forwarded_proto_values":["https",""],"trusted_proxy_cidrs":["10.0.0.0/8"],"secure":false},
+  {"test":"plaintext","remote_host":"203.0.113.7","forwarded_proto_values":[],"trusted_proxy_cidrs":[],"secure":false},
+  {"test":"body_credentials","remote_host":"203.0.113.7","forwarded_proto_values":[],"trusted_proxy_cidrs":[],"secure":false},
+  {"test":"body_credentials","remote_host":"127.0.0.1","forwarded_proto_values":[],"trusted_proxy_cidrs":[],"secure":true},
+  {"test":"body_credentials","remote_host":"10.1.2.3","forwarded_proto_values":["https"],"trusted_proxy_cidrs":["10.0.0.0/8"],"secure":true},
+  {"test":"insecure_bind","remote_host":"203.0.113.7","forwarded_proto_values":["http"],"trusted_proxy_cidrs":[],"secure":false}
+]

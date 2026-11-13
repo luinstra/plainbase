@@ -19,6 +19,30 @@ One row per Kotlin test that exercises these files. An em dash in a Kotlin test 
 | LoginRateLimiterTest.kt | FAIL-CLOSED: a brand-new key under attack still throttles even with the map saturated | `login_rate_limiter::tests::fail_closed_a_brand_new_key_under_attack_still_throttles_even_with_the_map_saturated` | ported, same inputs and assertions with a deterministic monotonic clock |
 | LoginRateLimiterTest.kt | an actively-attacked key survives a flood of distinct keys: it stays HOT, never evicted | `login_rate_limiter::tests::an_actively_attacked_key_survives_a_flood_of_distinct_keys_it_stays_hot_never_evicted` | ported, same inputs and assertions with a deterministic monotonic clock |
 | CompanionProtectedRoutingTest.kt | native source limiter survives reconnects generations forged headers and username rotation | deferred | Needs unported companion transport, native admission/source identity, AuthRouteHarness and HTTP login routes; plain limiter behavior is covered here |
+| SecureContextTest.kt | loopback is secure regardless of proto headers | `secure_context::tests::loopback_is_secure_regardless_of_proto_headers` | Ported with the same two inputs and expectations. |
+| SecureContextTest.kt | non-loopback https from an allowlisted source is secure | `secure_context::tests::non_loopback_https_from_an_allowlisted_source_is_secure` | Ported with the same input and expectation. |
+| SecureContextTest.kt | non-loopback https from a NON-allowlisted source is not secure (the spoof case) | `secure_context::tests::non_loopback_https_from_a_non_allowlisted_source_is_not_secure_the_spoof_case` | Ported with the same input and expectation. |
+| SecureContextTest.kt | allowlisted source presenting http is not secure | `secure_context::tests::allowlisted_source_presenting_http_is_not_secure` | Ported with the same input and expectation. |
+| SecureContextTest.kt | allowlisted source with a duplicate proto containing http is not secure | `secure_context::tests::allowlisted_source_with_a_duplicate_proto_containing_http_is_not_secure` | Ported with the same input and expectation. |
+| SecureContextTest.kt | allowlisted source with a trailing/blank empty proto token is not secure (spoofer-appended blank) | `secure_context::tests::allowlisted_source_with_a_trailing_blank_empty_proto_token_is_not_secure_spoofer_appended_blank` | Ported with the same two inputs and expectations. |
+| SecureContextTest.kt | plain HTTP with no proxy config is not secure | `secure_context::tests::plain_http_with_no_proxy_config_is_not_secure` | Ported with the same input and expectation. |
+| SecureContextTest.kt | WI-9 body-credential gate verdicts: a routable plaintext peer refuses; loopback + allowlisted-https admit | `secure_context::tests::wi_9_body_credential_gate_verdicts_a_routable_plaintext_peer_refuses_loopback_allowlisted_https_admit` | Ported with the same three predicate inputs and expectations; does not claim route execution. |
+| SecureContextTest.kt | insecureHttp permits bind only; it does not enter or relax the secure-context predicate | `secure_context::tests::insecure_http_permits_bind_only_it_does_not_enter_or_relax_the_secure_context_predicate` | Ported with the same direct configuration, bind-policy assertion and predicate assertion. |
+| TransportSettingsTest.kt | transportSettings projects concrete defaults for a loopback config | `transport_settings::tests::transport_settings_projects_concrete_defaults_for_a_loopback_config` | Ported with the same configuration, limits, ordered hosts/origins and cookie assertion. |
+| TransportSettingsTest.kt | transportSettings projects explicit MCP values and secure cookie for a routable config | `transport_settings::tests::transport_settings_projects_explicit_mcp_values_and_secure_cookie_for_a_routable_config` | Ported with the same configuration, limits and duplicate explicit values. |
+| ManagedAdmissionTest.kt | managed refusal precedes collaborators body entry and all index or filesystem effects | deferred | Deferred to the HTTP engine job (`KtorServer` and the router). Needs the unported HTTP server, routing and RestHarness. The pure predicate is tested separately; absent Origin is deliberately admitted under the owner ruling. |
+| ManagedAdmissionTest.kt | normal assembly preserves Host Origin and MCP behavior and has no managed instance header | deferred | Deferred to the HTTP engine job (`KtorServer` and the router). Needs the unported ordinary listener, assembly and RestHarness. Listener policy wiring and its authority/origin sets are outside this predicate port. |
+
+`ManagedHttpPolicy.bind` validation now returns `ManagedHttpPolicyError`, retaining both diagnostic messages.
+The Kotlin startup callback propagates these through `runServer` cleanup and `DesktopServeCommand.runAsMain`'s
+inner catch to `rethrowServeFailure`, then its outer Exception catch diagnoses `desktop-serve: <message>` and returns 1.
+No backend capability error is converted here.
+
+Rust-only coverage: 30 raw Host/Origin cases in `managed_http_policy::tests::host_origin_predicate_cases`, including
+portless Host on port 80, absent Origin, HTTPS default port 443, duplicate Host, and foreign Origin on GET.
+Binding tests cover closed-before-publication admission, exact refusal messages, connector bounds, retry after invalid
+input, and concurrent publish-once behavior. Fixture loaders assert all corpus counts.
+
 
 ## HTTP admission
 
