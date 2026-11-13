@@ -1,0 +1,5 @@
+stale	discarding a EPOCH proof for root 'stale-row': it was minted under observation 1/binding-epoch 0, and the root is now at 2/0 - the view it was minted from has been revoked or a binding it covers was re-created, so it authorizes nothing
+revoke	revoked root 'revoke-row''s observation; every proof minted before 1 is now worthless
+change	root 'change-row' is now bound to /b (it was bound to /a): UNRESOLVED, with 2 binding(s) at risk. It proves NOTHING until they are witnessed BY IDENTITY there - a LIST of the wrong bucket is a perfectly successful LIST
+version	root 'decode-row''s at-risk snapshot is version 999 (expected 1): it can satisfy NOTHING, so the root stays UNRESOLVED
+invalid	root 'decode-row''s at-risk snapshot names an invalid binding ('x'): the root stays UNRESOLVED
