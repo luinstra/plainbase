@@ -20,16 +20,16 @@ use crate::root::{RootedPageId, RootedPath};
 /// The view is an immutable map swapped whole (copy-on-write): a reader always sees a complete map. Kotlin swaps it
 /// through an `AtomicReference`, with no locks and no `@Volatile`; `ArcSwap` keeps readers lock-free.
 /// Loading happens once at construction: the registry is app state in DATA_DIR, NOT rebuildable from the tree alone
-/// (a documented exception); rebuilds only
-/// append through [`register`](Self::register) and [`drop_shadowed`](Self::drop_shadowed).
+/// (a documented exception); rebuilds only append through [`register`](Self::register) and
+/// [`drop_shadowed`](Self::drop_shadowed).
 pub struct UrlAliasRegistry {
     repository: Arc<dyn UrlAliasRepository>,
     // hazard 12: Kotlin `AtomicReference<Map>` with a plain `load` and a plain `store`: a reader sees a whole map and
-    // every store that completed before its load. `ArcSwap` preserves this visibility. A write is a
-    // separate load and store, never a compare-and-set, as in Kotlin, so two concurrent writers can lose one's update
-    // in memory (the repository keeps both). The only production writer is IndexBuilder's alias pass
-    // (IndexBuilder.kt:722, :757, :786), which runs inside the `@Synchronized` `rebuild` and `rebuildAfterCreate`
-    // (IndexBuilder.kt:156-161), so writes are serialized there, not here.
+    // every store that completed before its load. `ArcSwap` preserves this visibility. A write is a separate load and
+    // store, never a compare-and-set, as in Kotlin, so two concurrent writers can lose one's update in memory (the
+    // repository keeps both). The only production writer is IndexBuilder's alias pass (IndexBuilder.kt:722, :757,
+    // :786), which runs inside the `@Synchronized` `rebuild` and `rebuildAfterCreate` (IndexBuilder.kt:156-161), so
+    // writes are serialized there, not here.
     // hazard 13: nothing compares these snapshots by identity, in Kotlin or here. `all` hands out the published `Arc`,
     // so two calls with no write between them share one allocation, as Kotlin returns one map object.
     // hazard 3: Kotlin's `associate`, `Map + pair` and `Map - key` each build a `LinkedHashMap`, and `all` hands the

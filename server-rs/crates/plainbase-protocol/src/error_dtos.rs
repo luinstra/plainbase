@@ -142,13 +142,13 @@ impl ErrorCodes {
 // hazard 13: serde derives replace the generated kotlinx serializers with the same keys,
 // order and unknown-key refusal. A duplicate key (last wins) and a lone-surrogate escape
 // decode in Kotlin and fail here; production only encodes this type.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ErrorEnvelope {
     pub error: ErrorBody,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ErrorBody {
     // Declaration order is the wire key order: code before message, as in the Kotlin data class.

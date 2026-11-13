@@ -250,7 +250,7 @@ Test names are verbatim, except that an em dash in a Kotlin name is written as a
 | frameworks/discussion/DiscussionCancellationTest.kt | interrupted JDBC reader acquisition stops indexed queries before file fallback | not applicable | no cancellation input in Rust: nothing interrupts threads |
 | frameworks/discussion/DiscussionCancellationTest.kt | interrupted anchor marker permit stops before cache work | not applicable | no cancellation input in Rust: nothing interrupts threads |
 | frameworks/discussion/DiscussionBootTest.kt | a boot step failure unsyncs only that root | deferred | asserts one root's `Unsynced` cause and the other's `Synced(0)`. Needs `DiscussionBoot` |
-| frameworks/discussion/DiscussionBootTest.kt | an interrupted reparse stops boot without marking the root unsynced | deferred | asserts `current` is `Synced(0)`. Needs `DiscussionBoot` and thread interruption |
+| frameworks/discussion/DiscussionBootTest.kt | an interrupted reparse stops boot without marking the root unsynced | not applicable | no cancellation input in Rust: nothing interrupts threads |
 | frameworks/discussion/DiscussionBootTest.kt | a symlinked collection is unsynced across delete and restart | deferred | asserts the `Unsynced` cause is `symlink`. Needs `DiscussionBoot` and `LocalDiscussionStore` |
 | frameworks/discussion/DiscussionBootTest.kt | an unreadable discussion at boot is failed and the root is synced | deferred | asserts `current` is `Synced(0)`. Needs `DiscussionBoot` |
 | frameworks/discussion/DiscussionBootTest.kt | a failing commit at boot skips only that discussion | deferred | asserts `current` is `Synced(0)`. Needs `DiscussionBoot` |
@@ -1402,8 +1402,7 @@ Left out (fixture use; not rows):
 use read. Homes: `DiscussionDb`, `JdbcDiscussionRows` and `DiscussionBoot` are main code in `frameworks/discussion`
 (`plainbase-store`); `LocalDiscussionStore` is `frameworks/filesystem` (`plainbase-fs`); `DbFaults` and `DiscussionWorld`
 are test harnesses under `server/src/test/kotlin/com/plainbase/frameworks/discussion/`, whose Rust home is the T2
-testkit (round6-plan section 5); the Koin module becomes the composition root in `plainbase-cli`. Thread interruption is
-D5.
+testkit (round6-plan section 5); the Koin module becomes the composition root in `plainbase-cli`. Nothing in the Rust server interrupts threads.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
@@ -1426,7 +1425,7 @@ D5.
 | domain/service/AnchorPrecomputeTest.kt | cancelled marker permit clears running work without scheduling a retry | not applicable | no cancellation input in Rust: nothing interrupts threads |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a re-parse racing a comment write never outlives the write | deferred | its 100 ms negative wait asserts that the writer's `publish` blocks while the reparser holds the row write lock and the full permit (SyncedDiscussionIndex.kt:22-24), and the final row count of 2 is that `publish` running after the reparse. Needs `DiscussionWorld` (T2); `DiscussionWriter` is ported (round 6 U7). The lock half is `synced_discussion_index::tests::publish_reads_after_the_stamp_under_the_write_lock_and_the_full_read_permit`. Round 7 has since ported `DiscussionReparser`, so it no longer blocks this row (Round 7 discussion internals). |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a re-parse during a refused commit is corrected by the concurrent write | deferred | the applied counts `[2, 1]` and the final row count of 1 are the writer's `publish` applying the undone discussion after the reparse, with the match dropped because the commit was refused. Needs `DiscussionWorld` (T2); `DiscussionWriter` is ported (round 6 U7) |
-| frameworks/discussion/DiscussionReparseInterleavingTest.kt | closing a blocked reparse cancels it without changing the healthy row | deferred | `close` interrupts a reparse blocked in the full permit's `acquire`, D5; also needs `ExecutorAlarm` (`plainbase-lifecycle`) and `DiscussionWorld` (T2). Round 7 has since ported `DiscussionReparser`, so it no longer blocks this row (Round 7 discussion internals). |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | closing a blocked reparse cancels it without changing the healthy row | deviation | a Rust close lets the current reparse finish; Kotlin cuts it at the permit, so this interrupt case is not ported |
 | frameworks/koin/DiscussionModuleTest.kt | the discussion index single is the synced index | deferred | asserts the Koin binding of `DiscussionIndex` to `SyncedDiscussionIndex`. Needs the composition root (`plainbase-cli`) |
 | frameworks/koin/DiscussionModuleTest.kt | the boot and index share the full read limiter | deferred | asserts `DiscussionBoot.fullReads`, `SyncedDiscussionIndex.fullReads` and the `DiscussionFullReads` single are one instance; in Rust `Arc::ptr_eq` over `SyncedDiscussionIndex::full_reads()`. Needs the composition root (`plainbase-cli`) and `DiscussionBoot` (`plainbase-store`) |
 | domain/service/IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | `EXPECTED_SERVICE_PATHS` also names `DiscussionFullReads.kt` and `SyncedDiscussionIndex.kt` (:4413, :4425). Checks the Kotlin source tree, not behavior |
@@ -1557,7 +1556,7 @@ operation an `Err`, or a panic for the infallible `list` and `stat`) and `MemIdM
 `withDiscussionIndexFixture` (DiscussionUnsyncedTest.kt:652-669) builds `LocalDiscussionStore` (`plainbase-fs`) and
 `DiscussionDb` with `JdbcDiscussionRows` (`plainbase-store`); `DiscussionWorld`, `DbFaults` and DiscussionBootTest's
 `BootWorld` are test harnesses under `server/src/test/kotlin/com/plainbase/frameworks/discussion/`, whose Rust home is
-the T2 testkit; thread interruption is D5. A "fake half" is a Rust-only test that makes the Kotlin test's assertions over
+the T2 testkit; nothing in the Rust server interrupts threads. A "fake half" is a Rust-only test that makes the Kotlin test's assertions over
 in-test fakes of the two ports; it does not port the Kotlin test.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
@@ -2114,7 +2113,7 @@ Homes of the blockers: `WriterFixture` (DiscussionWriterTest.kt:1830-1899) build
 (`frameworks/filesystem`, `plainbase-fs`, not ported) for every test; `DiscussionDb`, `JdbcDiscussionRows` (`plainbase-store`)
 and the harness `DbFaults` are T2, as is `DiscussionWorld`; IndexHarness is T1; `GitCliHistoryProvider` and `GitExecutor` are
 `plainbase-git`; the logback `ListAppender` log captures have no counterpart until the crate has a test subscriber (none in
-its dependencies); thread interruption is D5. "Fake half" names the Rust-only test below that makes the same assertions over
+its dependencies); nothing in the Rust server interrupts threads. "Fake half" names the Rust-only test below that makes the same assertions over
 port fakes.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
@@ -3148,7 +3147,7 @@ row names it; those are extra tests with other inputs, not ports.
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a racy stamp is stored null and re-parsed on the next rescan | deferred | the executor and T2. Over fakes: `discussion_reparser::tests::a_racy_stamp_is_settled_even_when_the_row_holds_it` |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | one unreadable discussion is isolated as failed | deferred | the executor and T2. Its ERROR-log-once-per-id assertion is not reproduced (no log capture). The failed row: `discussion_reparser::tests::settle_records_a_second_failure_as_a_failed_row` |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a re-parse racing a comment write never outlives the write | deferred | the executor and T2. The lock order: `discussion_reparser::tests::a_re_parse_stamps_and_reads_under_the_write_lock_and_the_read_under_the_permit` |
-| frameworks/discussion/DiscussionReparseInterleavingTest.kt | closing a blocked reparse cancels it without changing the healthy row | deferred | interrupts the full permit's `acquire` (D5); also the executor, `ExecutorAlarm` (`plainbase-lifecycle`) and T2 |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | closing a blocked reparse cancels it without changing the healthy row | deviation | a Rust close lets the current reparse finish; Kotlin cuts it at the permit, so this interrupt case is not ported |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a discussions entry insert failure keeps recovery unsynced | deferred | the executor, `DbFaults` and T2. That a persistence failure inside `reparse_root` is a `Failed` result, not rethrown: `discussion_reparser::tests::a_persistence_failure_inside_reparse_root_is_a_failed_result` |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a root lost during a re-parse changes no row | deferred | the executor and T2. Over fakes: `discussion_reparser::tests::a_lost_root_in_the_visitor_or_the_walk_leaves_reparse_root` |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a symlinked discussion stamps stably and reparses once across two rescans | deferred | the executor and T2 |
@@ -3189,7 +3188,7 @@ row names it; those are extra tests with other inputs, not ports.
 | frameworks/discussion/DiscussionBootTest.kt | a removed root's rows are dropped by the boot truncate | deferred | as above |
 | frameworks/discussion/DiscussionBootTest.kt | a complete entry converges when its sibling is incomplete | deferred | as above |
 | frameworks/discussion/DiscussionBootTest.kt | a boot step failure unsyncs only that root | deferred | as above |
-| frameworks/discussion/DiscussionBootTest.kt | an interrupted reparse stops boot without marking the root unsynced | deferred | as above; also thread interruption (D5) |
+| frameworks/discussion/DiscussionBootTest.kt | an interrupted reparse stops boot without marking the root unsynced | not applicable | no cancellation input in Rust: nothing interrupts threads |
 | frameworks/discussion/DiscussionBootTest.kt | a symlinked collection is unsynced across delete and restart | deferred | as above |
 | frameworks/discussion/DiscussionBootTest.kt | an unreadable discussion at boot is failed and the root is synced | deferred | as above |
 | frameworks/discussion/DiscussionBootTest.kt | a failing commit at boot skips only that discussion | deferred | as above |
@@ -3317,7 +3316,7 @@ and SyncedDiscussionIndex", "Round 6 U2 DiscussionReads" and "Round 7 discussion
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
-| frameworks/discussion/DiscussionReparseInterleavingTest.kt | closing a blocked reparse cancels it without changing the healthy row | deferred | `close` interrupts a reparse blocked in the full permit's `acquire` (D5); also `ExecutorAlarm` (`plainbase-lifecycle`) and T2 |
+| frameworks/discussion/DiscussionReparseInterleavingTest.kt | closing a blocked reparse cancels it without changing the healthy row | deviation | a Rust close lets the current reparse finish; Kotlin cuts it at the permit, so this interrupt case is not ported |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | a re-parse racing a comment write never outlives the write | deferred | T2. The lock order it leans on is the reparser's (see "Round 7 discussion internals") |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | one unreadable discussion is isolated as failed | deferred | T2; its ERROR-log-once assertion is not reproduced (no log capture). The drained `failed` row and `Synced(0)` over fakes: the first half of `a_failed_row_heals_on_the_next_tick` |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | strict recovery re-reads every id and never trusts stamps | deferred | T2. The strict rescan: `discussion_reparser::tests::a_strict_rescan_settles_every_discussion_without_reading_its_row`; a recovery clears after a `Complete` rescan: `a_failed_recovery_retries_with_backoff_then_clears` |

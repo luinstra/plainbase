@@ -341,4 +341,20 @@ mod tests {
             Err(KotlinInstantTextError::NanosecondsOutOfRange)
         );
     }
+
+    // Powers of two have an asymmetric rounding interval, which is what the fallback in `kotlin_double_text` guards.
+    #[test]
+    fn every_power_of_two_text_parses_back_bit_for_bit() {
+        for exponent in 1..=2046_u64 {
+            let positive = f64::from_bits(exponent << 52);
+            for value in [positive, -positive] {
+                let text = kotlin_double_text(value);
+                assert_eq!(
+                    text.parse::<f64>().unwrap().to_bits(),
+                    value.to_bits(),
+                    "{text}"
+                );
+            }
+        }
+    }
 }

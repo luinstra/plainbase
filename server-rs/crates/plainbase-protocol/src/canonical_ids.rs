@@ -107,4 +107,14 @@ mod tests {
         // The compiled Kotlin regex accepted these same 708 of 4,608 mutations.
         assert_eq!(accepted, 708);
     }
+
+    #[test]
+    fn canonical_id_is_exactly_thirty_six_bytes() {
+        let valid = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
+        assert!(CANONICAL_PAGE_ID.matches(valid));
+        for extended in [format!("{valid}0"), format!("0{valid}")] {
+            assert!(!CANONICAL_PAGE_ID.matches(&extended));
+            assert!(!CANONICAL_PROPOSAL_ID.matches(&extended));
+        }
+    }
 }

@@ -68,8 +68,11 @@ pub struct ObservationEpoch {
     // hazard 12: Kotlin `AtomicReference<Map<RootName, Epoch>>` with plain `load` and `store`: each is atomic and a load
     // sees every store that completed before it, but `store(load() + pair)` is two operations, so a racing store can
     // lose a write. That is deliberate and the type KDoc names what makes it safe (the token re-check in `live_epoch`
-    // and the availability belt). Separate `ArcSwap` loads and stores keep that window open, without retrying
-    // repository calls or logs.
+    // and the availability belt). Separate loads and stores keep that window open on purpose: `live_epoch` reads the
+    // `Open` entry before it asks the repository for the token, and `confirm_from_scan` stores that same entry back, so
+    // a break landing between the two is overwritten. A compare-and-set retry would rebuild the same `Open` from a
+    // read taken before `retirements.observation`, so closing the race would mean redoing the repository call
+    // inside the retry.
     // hazard 13: there is no compare-and-set, so no snapshot is ever compared by identity.
     // hazard 3: Kotlin `Map + pair` keeps insertion order, but the map is private and only looked up, never iterated,
     // so a HashMap loses nothing observable.
