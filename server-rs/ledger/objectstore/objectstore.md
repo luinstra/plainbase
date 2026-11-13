@@ -92,3 +92,75 @@ declaration, and a duplicate default `xmlns`. Names valid only under the fifth e
 containing U+FEFF, are accepted as valid XML.
 Rust strings cannot contain lone raw UTF-16 surrogates. Diagnostic caps retain complete scalars within 80 UTF-16 units,
 so a boundary that Kotlin would split inside a surrogate pair ends one unit earlier in Rust.
+
+## Asynchronous client port and private HTTP runtime
+
+`ObjectStoreClient.kt`'s interface and `forEachListedObject` have no direct Kotlin tests: a search of both Kotlin test
+trees found no call of the pagination helper. Two `ObjectBindingLatchTest` rows reach it indirectly, through the poll's
+paginated bucket listing (`ObjectBucketLister.listBucket`), and are deferred below. The S3 implementation tests above
+still require `S3ObjectClient` and remain deferred to its implementation. No existing Kotlin test row is claimed as
+ported by the transport tests below.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | relative redirect URL resolution | `object_io::tests::relative_redirects_match_the_ktor_oracle` | 16 Ktor 3.5.2 URLBuilder results, including literal dot segments, query-only and empty references; Java oracle and regeneration instructions beside the corpus |
+| none (Rust-only) | same-authority redirect | `object_io::tests::same_authority_relative_redirect_keeps_the_original_signature_and_encoded_target` | exact encoded target, original Authorization/date/payload hash, one Host header; re-signing mutation made this test fail, then was removed by editing |
+| none (Rust-only) | cross-authority redirect | `object_io::tests::cross_authority_redirect_removes_authorization_without_resigning_other_headers` | a second localhost port receives no Authorization, retains date and payload hash, and gets its own Host |
+| none (Rust-only) | redirect authorization and downgrade oracle | `object_io::tests::redirect_authorization_matches_the_ktor_authority_oracle`; `object_io::tests::redirect_downgrades_match_the_ktor_authority_oracle` | 22 real Ktor 3.5.2 authority/decision rows in `authority.tsv`, with the extended Java oracle beside them; case-sensitive host/userinfo, each scheme's own default port, HTTP-to-HTTPS, and HTTPS-to-FTP; before the fix, the host-case and FTP rows failed; the authorization test reads Ktor's resolved next URL, not Rust's own Location resolution (see the userinfo note below) |
+| none (Rust-only) | redirect methods, statuses and missing Location | `object_io::tests::only_get_and_head_follow_the_five_redirect_statuses_with_a_location` | 11 frozen wire cases, including HEAD 303, PUT, DELETE, 304, and absent Location |
+| none (Rust-only) | redirect send limit | `object_io::tests::nineteen_redirect_hops_succeed_but_twenty_redirect_hops_refuse_after_twenty_sends` | 19 hops succeed after 20 sends; a 20th redirect refuses after exactly 20 sends |
+| none (Rust-only) | HTTPS downgrade | `object_io::tests::https_to_http_redirect_is_returned_without_contacting_the_http_destination` | real trusted test-certificate HTTPS source, HTTP destination never contacted |
+| none (Rust-only) | HTTPS-to-FTP downgrade | `object_io::tests::https_to_ftp_redirect_returns_the_original_status` | trusted HTTPS source returns its original 302 without attempting the FTP URL |
+| none (Rust-only) | TLS and mid-exchange failures | `object_io::tests::untrusted_tls_is_ambiguous_and_no_transport_failure_is_retried` | untrusted TLS is typed and ambiguous; a dropped PUT connection receives one attempt |
+| none (Rust-only) | definitive connect failure and error text | `object_io::tests::refused_connect_is_definitive_and_preserves_the_io_cause` | IO cause retained; TLS timeout and cancellation remain ambiguous; status message format pinned from a supplied reason phrase |
+| none (Rust-only) | wire status reason phrases | `object_io::tests::custom_wire_status_phrase_is_preserved`; `object_io::tests::blank_wire_status_phrase_is_preserved`; `object_io::tests::canonical_wire_status_phrase_is_preserved` | real HTTP/1.1 503 responses preserve `Slow Down`, an empty phrase, and `Service Unavailable` through `ClientError::status`; custom and blank tests failed with the canonical phrase before the fix, while the canonical control passed |
+| none (Rust-only) | object-store error conversion | `object_io::tests::object_store_conversion_retains_the_original_error_and_its_cause` | original ObjectStoreException and its nested IO cause survive conversion; display stays unchanged and the error remains ambiguous |
+| none (Rust-only) | platform trust roots | `object_io::tests::invalid_platform_roots_are_skipped_but_an_empty_trust_store_refuses` | malformed roots before and after a valid certificate are skipped; empty and all-invalid stores fail; the code logs each skipped root at WARN, which the test does not capture |
+| none (Rust-only) | whole-call deadline | `object_io::tests::redirects_and_response_consumption_share_one_deadline` | redirect chain cannot reset the deadline; response consumption remains inside it |
+| none (Rust-only) | cancellation disposal | `object_io::tests::cancellation_drops_the_future_and_uncancelled_run_still_works` | explicit disposal, then an uncancelled operation on the same runtime |
+| none (Rust-only) | pagination and asynchronous actions | `object_store_client::tests::pagination_visits_every_raw_entry_in_order_and_actions_can_await_more_operations` | raw keys and token bytes preserved in wire order, empty intermediate page continued, final unused token ignored, callback awaits DELETE through a trait object |
+| none (Rust-only) | pagination failures | `object_store_client::tests::pagination_propagates_action_and_page_failures_without_fetching_another_page` | action and page errors propagate without another page/action |
+| none (Rust-only) | concurrent bridge calls | `object_io_runtime::concurrent_os_threads_and_a_foreign_blocking_thread_can_drive_the_private_runtime` | four concurrent OS threads and another runtime's blocking thread; watchdog bounded |
+| none (Rust-only) | private DNS blocking pool | `object_io_runtime::localhost_resolution_uses_the_private_pool_and_the_main_pool_control_trips_the_watchdog` | sole foreign blocking worker runs the localhost GET successfully; deliberately scheduling the exchange on the foreign runtime starves its DNS and trips the watchdog |
+| none (Rust-only) | connect address ordering | `object_io::tests::ipv4_first_preserves_resolver_order_within_each_family` | interleaved IPv4/IPv6 addresses become IPv4 first, retaining resolver order within each family |
+| none (Rust-only) | IPv6-only endpoint | `object_io_runtime::dual_family_localhost_connects_to_an_ipv6_only_listener` | localhost resolves to both families; the real HTTP exchange reaches a listener bound only on [::1]; this pins fallback across addresses, not their order: it passes whichever family the resolver lists first, so only the ordering unit test pins IPv4 first |
+| none (Rust-only) | stalled response body | `object_io_runtime::stalled_response_body_hits_the_socket_gap_bound_and_closes_the_socket` | response-body gap expires before the whole-call bound; peer observes socket close |
+| none (Rust-only) | cancel in-flight request | `object_io_runtime::cancelling_a_stalled_exchange_closes_the_socket_and_a_later_run_still_succeeds` | stalled headers cancel promptly, peer observes close, later uncancelled GET succeeds |
+| ObjectBindingLatchTest.kt | a create racing a paginated LIST is never reaped - the boundary is the rows BEFORE the first page | deferred | drives `for_each_listed_object` over three pages through the poll; needs the unported `ObjectContentStore`, its bucket lister and the absence world |
+| ObjectBindingLatchTest.kt | an errored LIST page publishes NO generation and mints no proof - a partial manifest is not a smaller corpus | deferred | relies on a second-page failure propagating out of `for_each_listed_object`; needs the unported `ObjectContentStore`, its bucket lister and the absence world |
+| none (Rust-only) | cache-miss CAS with saturated server blocking pool | deferred | needs the unported `ObjectContentStore`; the transport-level success and must-hang control are executed above |
+
+Capability errors remain `ClientError`; they are not converted to a service-internal error. Kotlin's relevant catches
+are the CAS/create catches in `ObjectContentStore`, its `isDefinitivePreSend` cause-chain check and `bootRefusal`, plus
+`ObjectMirrorSupport`'s bundle ship/restore catches. These callers must retain the distinctions. No network error here
+produces root unavailability. `From<hyper::Error>` preserves body/socket timeout classification for response readers.
+
+Resolver failures and TCP failures are returned as `Connect` (both
+prove zero request bytes sent); the separate `Dns` variant is available if a later connector distinguishes them.
+Name resolution uses `tokio::net::lookup_host` only in the object store's private runtime, under its single item-level
+Clippy exception. Addresses are tried sequentially, IPv4 first, retaining resolver order within each family. DNS and
+all attempts share the existing connect bound. This matches the JVM's single IPv4-first address when it connects;
+the recorded deviation is that later addresses, including an IPv6-only endpoint where the JVM failed, can connect.
+Exact JDK/CIO/rustls cause wording is not reproduced. `ClientError::Status` carries the numeric code and reason phrase.
+`ClientError::status` reads hyper 1.12's `hyper::ext::ReasonPhrase` response extension, falling back to the canonical
+phrase only when the extension is absent. Display preserves the space after the code even for a blank phrase, as CIO
+and Kotlin's unexpected-status message do. URLs must parse as HTTP URIs,
+so malformed Location values with unescaped spaces or raw Unicode refuse rather than reproducing Ktor's broader
+URLBuilder acceptance.
+GET and HEAD are bodyless in the object-store SPI; followed redirects replay the empty body. File streaming, body
+caps, ETags and operation-level status mapping remain with the S3 client, which consumes the response inside `send`.
+
+Ordering uses Vec for LIST entries and sequential awaited callbacks. URI path slicing finds ASCII separators in
+already encoded paths and never exposes byte offsets as UTF-16 offsets. Relative references use the domain's JVM
+whitespace helper; header names compare with ASCII case rules. Redirect authorization compares case-sensitive
+`userinfo@host[:port]` strings, omitting a port only when it is the default for that URL's own scheme. HTTPS redirects
+to any non-HTTPS scheme return the original status. Ktor's `isSecure` also counts `wss` as secure and would follow an
+HTTPS-to-WSS redirect; Rust returns that 3xx too, because its exchange speaks only http and https. Rust takes an absolute
+Location verbatim, while Ktor's URL builder keeps the current userinfo when the Location has none. The authorization
+decision differs only for a request URI that carries userinfo, and then Rust strips Authorization where Ktor keeps it.
+Kotlin's S3 client assembles request URLs from protocol, host and port, so the S3 client port must keep userinfo out
+of request URIs. The signed URI is never decoded,
+normalized or re-encoded. Deadlines and explicit cancellation drop the unspawned connection driver and socket together.
+No thread-interruption arm is needed because the Rust server never interrupts threads. The runtime destructor uses
+nonblocking shutdown so a last Arc dropped in an async context cannot panic. Accepted test sockets are explicitly
+blocking because platform inheritance differs. Numeric status codes and send counts are bounded without wrapping.

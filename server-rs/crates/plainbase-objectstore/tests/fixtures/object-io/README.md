@@ -1,0 +1,26 @@
+`redirects.tsv` is the Ktor 3.5.2 URLBuilder oracle output for the 16 references in
+`redirect-input.tsv`. `RedirectOracle.java` documents regeneration without running Gradle.
+Literal dot segments, query-only references, and empty references have distinct outcomes.
+`redirect-wire.tsv` pins the method/status policy separately from URL resolution.
+
+`authority.tsv` records 22 per-hop Ktor 3.5.2 authorization and downgrade decisions from
+`AuthorityOracle.java`, extended from the validator's oracle. Columns are the current URL,
+Location, resolved next URL, current authority, next authority, remove-Authorization flag,
+and downgrade-refused flag. Authority tests compare the built URLs, including inherited
+userinfo, directly; this corpus does not claim broader Location-resolution coverage.
+Regenerate from the worktree root with the cached Ktor jars:
+
+```sh
+oracle_classpath=$(find "$HOME/.gradle/caches/modules-2/files-2.1" -name '*.jar' -print | paste -sd: -)
+java -cp "$oracle_classpath" server-rs/crates/plainbase-objectstore/tests/fixtures/object-io/AuthorityOracle.java > server-rs/crates/plainbase-objectstore/tests/fixtures/object-io/authority.tsv
+```
+
+The localhost certificate and key are public test-only material. Regenerate both from the
+worktree root with OpenSSL:
+
+```sh
+openssl req -x509 -newkey rsa:2048 -nodes -keyout server-rs/crates/plainbase-objectstore/tests/fixtures/object-io/localhost-key.pem -out server-rs/crates/plainbase-objectstore/tests/fixtures/object-io/localhost-cert.pem -days 36500 -subj /CN=localhost -addext subjectAltName=DNS:localhost -addext basicConstraints=critical,CA:FALSE
+```
+
+Tests explicitly trust this certificate only when testing a valid HTTPS redirect. The
+production constructor always uses platform roots and normal certificate validation.

@@ -1,0 +1,3 @@
+<ListBucketResult><Contents><Key>prefix%2Fz%2B.md</Key><ETag>z</ETag><Size>1</Size></Contents><Contents><Key>prefix%2Fa.md</Key><ETag>a</ETag><Size>2</Size></Contents><IsTruncated>true</IsTruncated><NextContinuationToken>first+%2F</NextContinuationToken></ListBucketResult>
+<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>second&amp;token</NextContinuationToken></ListBucketResult>
+<ListBucketResult><Contents><Key>prefix%2F%F0%9F%98%80.md</Key><ETag>emoji</ETag><Size>3</Size></Contents><IsTruncated>false</IsTruncated><NextContinuationToken>unused</NextContinuationToken></ListBucketResult>

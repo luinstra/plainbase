@@ -1,0 +1,16 @@
+http://localhost:8080/a/b?old=1	../next?new=2	http://localhost:8080/a/../next?new=2
+http://localhost:8080/a/b?old=1	next	http://localhost:8080/a/next
+http://localhost:8080/a/b?old=1	/next	http://localhost:8080/next
+http://localhost:8080/a/b?old=1	?new=2	http://localhost:8080/a/?new=2
+http://localhost:8080/a/b?old=1	#frag	http://localhost:8080/a/
+http://localhost:8080/a/b?old=1		http://localhost:8080/a/b
+http://localhost:8080/a/b?old=1	//localhost:9000/new?q=2	http://localhost:9000/new?q=2
+http://localhost:8080/a/b?old=1	http://localhost:9000	http://localhost:9000
+http://localhost:8080/a/b?old=1	https://localhost/new	https://localhost/new
+http://localhost:8080/a/b?old=1	./next/../last	http://localhost:8080/a/./next/../last
+http://localhost:8080/a/b?old=1	/../last	http://localhost:8080/../last
+http://localhost:8080/a//b?old=1	../last	http://localhost:8080/a//../last
+http://localhost:8080/a/b?old=1	next%2fpart?x=a%2bb	http://localhost:8080/a/next%2fpart?x=a%2bb
+http://localhost:8080/a/b?old=1	/next?q=1&q=2	http://localhost:8080/next?q=1&q=2
+http://localhost:8080/a/b?old=1	/next?	http://localhost:8080/next?
+http://localhost:8080/a/b?old=1	 next 	http://localhost:8080/a/next
