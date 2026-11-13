@@ -24,9 +24,9 @@ pub enum SearchIndexError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Split(#[from] SplitError),
-    // hazard 11: Kotlin `error(...)` throws IllegalStateException (SearchIndexer.kt:92). IndexBuilder.kt:654 calls
-    // `syncPage`; WritePipeline.kt:262-269 (create) and :509-516 (save) contain the failure as WrittenButUnindexed, and
-    // :391-397 (startup reconcile) logs it and leaves the page dirty, so this must be an `Err` rather than a panic.
+    // The index builder propagates targeted-sync failures to the write pipeline. Creates and saves report
+    // WrittenButUnindexed; startup reconciliation logs the failure and leaves the page dirty.
+    // Return an error so those callers can contain it.
     #[error("cannot sync retired/unbound page root={root} id={id}")]
     RetiredOrUnbound { root: String, id: String },
 }
@@ -78,11 +78,10 @@ impl SearchIndexer {
     }
 
     /// Reconciles changed accepted pages and deletes only current retired engine rows.
-    // hazard 11: Kotlin throws from the authority read, the engine and `split`. Its production caller is the
-    // publication listener (SearchModule.kt:58), and IndexBuilder.kt:665-671 contains the failure as a logged
-    // listener error while the published snapshot stands.
+    // Authority reads, engine operations and splitting can fail. The index builder logs its publication
+    // listener failure while retaining the published snapshot.
     pub fn sync(&self, snapshot: &PageIndex) -> Result<(), SearchIndexError> {
-        // hazard 3: `IndexSet` and `IndexMap` keep Kotlin's insertion order where the order can be observed.
+        // Preserve insertion order wherever engine calls or their inputs can observe it.
         let retired = (self.retired_unbound_ids)()?;
         let engine_state = self.provider.indexed_state()?;
         let accepted: Vec<&IndexedPage> = snapshot
@@ -154,9 +153,8 @@ impl SearchIndexer {
     ///
     /// The page stream is lazy: each page is split when the provider pulls it, so a split failure reaches the provider
     /// as an `Err` item and the provider keeps the old generation.
-    // hazard 11: Kotlin throws from the authority read, the engine and the page stream. IndexBuilder.kt:591 passes it
-    // on; GuardedMutatingFacade.kt:629-633 releases the reindex flag in a finally and KtorServer.kt:605-614 answers
-    // 500, and ReindexCommand.kt:109-121 exits 1.
+    // Authority, engine and page-stream failures propagate through the index builder. The guarded mutating
+    // facade releases the reindex flag before HTTP answers 500; the reindex command exits with status 1.
     pub fn rebuild(&self, snapshot: &PageIndex) -> Result<usize, RebuildError> {
         let retired = (self.retired_unbound_ids)()?;
         let engine_state = self.provider.indexed_state()?;

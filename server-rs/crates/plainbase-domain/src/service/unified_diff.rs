@@ -13,9 +13,9 @@ pub fn unified_diff(base: &[u8], proposed: &[u8]) -> String {
     if base == proposed {
         return String::new();
     }
-    // hazard 9: Kotlin `decodeToString` is the JDK UTF-8 decoder: malformed input becomes U+FFFD with the JDK's
-    // replacement count, and a BOM stays as content. `kt::decode_to_string` matches it on every 1, 2 and 3 byte
-    // sequence, including ED A0..BF (a surrogate written as UTF-8), which `from_utf8_lossy` splits per byte.
+    // Decode malformed UTF-8 with the JVM replacement count and preserve a BOM as content. The shared decoder
+    // matches the JDK on every one-, two- and three-byte sequence, including ED A0..BF encoded surrogates,
+    // which `from_utf8_lossy` replaces per byte.
     let base_text = crate::kt::decode_to_string(base);
     let proposed_text = crate::kt::decode_to_string(proposed);
     let base_lines = split_lines(&base_text);
@@ -100,10 +100,9 @@ fn myers(a: &[&str], b: &[&str]) -> Option<Vec<Edit>> {
     }
     let max = n + m;
     let offset = max as isize;
-    // hazard 14: Kotlin computes `2 * max + 1` in `Int`, so from 2^30 lines it overflows and the array allocation
-    // throws. `usize` does not overflow: `cap` is 0 there and `v` plus its one trace clone take about 16 GiB, so this
-    // aborts if that allocation fails and otherwise returns the replace-everything hunk. Reaching this needs about 2^30
-    // lines across both sides, so at least about 1 GiB of text.
+    // At about 2^30 lines (at least about 1 GiB of text), the JVM frontier-size calculation overflows and
+    // allocation throws. Here `usize` does not overflow: `cap` is zero, but the frontier and one trace clone
+    // still need about 16 GiB. Allocation failure aborts; otherwise the caller gets a replace-everything hunk.
     let cap = (MAX_TRACE_INTS / (2 * max as u64 + 1)).min(max as u64) as usize;
     let idx = |k: isize| (offset + k) as usize;
     let (ni, mi) = (n as isize, m as isize);
@@ -191,7 +190,7 @@ fn render(script: &[Edit], base: &Lines, proposed: &Lines) -> String {
     for hunk in coalesce(script) {
         append_hunk(&mut out, hunk, script, base, proposed);
     }
-    // hazard 5: `trimEnd('\n')` names one character, so it is not Kotlin's whitespace set. Trim only LF here.
+    // Trim only LF, preserving every other whitespace character as content.
     let body = out.trim_end_matches('\n');
     if body.is_empty() {
         String::new()
@@ -329,10 +328,8 @@ fn split_lines(text: &str) -> Lines<'_> {
             ends_with_newline: false,
         };
     }
-    // hazard 1: Kotlin cuts `length - 1` UTF-16 units. The cut is the final `\n`, one unit and one byte, so
-    // stripping the suffix removes exactly what Kotlin removes.
-    // hazard 6: Kotlin uses `split('\n')`, not `lineSequence()`, so a bare CR stays inside its line. `kt::lines`
-    // would split there and must not be used here.
+    // The final LF occupies one byte and one UTF-16 unit, so suffix removal matches the JVM server.
+    // Split only on LF: a bare CR stays in its line, whereas `kt::lines` would split there.
     let (body, ends_with_newline) = match text.strip_suffix('\n') {
         Some(body) => (body, true),
         None => (text, false),

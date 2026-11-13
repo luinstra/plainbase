@@ -68,10 +68,9 @@ impl IndexIdentityAssignments {
     ///
     /// `witness` is the absence pass's filtered witness map, which exists only once the pass has applied its proofs:
     /// binding can neither run before the apply nor be handed the full map the proofs were checked against.
-    // hazard 11: Kotlin throws every failure out of here (the id map's, `requireDistinctIds`'s and the bind check's).
-    // IndexBuilder.kt:233 does not catch them; RebuildScheduler.kt:84-89 logs a watcher rebuild's failure and keeps
-    // serving, WritePipeline.kt:234-269 (create) and GuardedMutatingFacade.kt:561-567 (asset) contain a write's rebuild
-    // as WrittenButUnindexed, and the admin rescan (GuardedMutatingFacade.kt:621) lets them out to the edge.
+    // Id-map, uniqueness and bind failures propagate through the index builder. The rebuild scheduler logs
+    // watcher failures and keeps serving; create and asset writes report WrittenButUnindexed. Admin rescans
+    // propagate the failure to the HTTP edge.
     pub fn resolve_identities(
         &self,
         scans: &[SourceScan],
@@ -92,16 +91,15 @@ impl IndexIdentityAssignments {
             HashSet::new(),
             Box::new(move |path| eligible(path)),
         );
-        // hazard 3: Kotlin's HashMap; only looked up.
+        // Only looked up; iteration order is unobserved.
         let mut claimed: HashMap<RootedPageId, RootedPath> = HashMap::new();
-        // hazard 3: Kotlin's LinkedHashMap; its order, rank-then-frontmatter-then-path, is the bind order.
+        // Rank, then frontmatter, then path order is the bind order.
         let mut resolved: IndexMap<RootedPath, Assignment> = IndexMap::new();
         for scan in scans {
             // Stable order keeps a valid frontmatter id with its page before an unmaterialized path reuse; the outer
             // loop preserves root rank.
             let mut precedence_ordered: Vec<&Draft> = scan.drafts.iter().collect();
-            // hazard 2: Kotlin's `sortedBy` over a Boolean is a stable sort with false first; `bool`'s order and the
-            // stable `sort_by_cached_key` give the same order.
+            // Stable sorting with false first preserves the JVM frontmatter-first ordering.
             precedence_ordered.sort_by_cached_key(|draft| {
                 self.patcher
                     .read_id_value(&draft.bytes)
@@ -114,7 +112,6 @@ impl IndexIdentityAssignments {
                     path: draft.file.path.clone(),
                 };
                 let raw_frontmatter_id = self.patcher.read_id_value(&draft.bytes);
-                // hazard 7: not a regex match; `find` is the id map lookup.
                 let mapped_id = self.id_map.find(&path)?.map(|binding| binding.id);
                 let assignment = self.identity.resolve(
                     &path,
@@ -195,8 +192,8 @@ impl IndexIdentityAssignments {
                 .collect());
         }
 
-        // hazard 3: Kotlin's HashMap, whose order nothing observes: its one caller looks pages up by path
-        // (IndexSnapshotAssembler.kt:30). The bind order kept here is one order it could have.
+        // The snapshot assembler only looks pages up by path; it does not observe this map's iteration order.
+        // Retaining bind order is compatible with that lookup-only contract.
         let mut identities = IndexMap::new();
         for (path, assignment) in resolved {
             let materialized = assignment.source == Source::Frontmatter;
@@ -206,13 +203,13 @@ impl IndexIdentityAssignments {
             let outcome = self
                 .id_map
                 .bind(&path, assignment.id, materialized, &supersession)?;
-            // hazard 11: Kotlin's `check` throws IllegalStateException; it is reached from a rebuild, so it is an `Err`
-            // here, with the same message, which the callers named on this function contain.
+            // A bind refusal during rebuild is returned with the JVM check message so the callers can contain it
+            // as described on this function.
             if let BindOutcome::Refused {
                 held_by, retired, ..
             } = outcome
             {
-                // hazard 13: Kotlin prints `heldBy`, a data class, with its generated `toString`.
+                // Preserve the JVM data-class formatting of the holder in the refusal message.
                 return Err(IdentityAssignmentError::BindRefused(format!(
                     "identity resolution awarded {} to {} in '{}', and the bind REFUSED it: held by \
                      RootedPath(root={}, path={}){}. The resolver and the bind gate disagree about who owns that id \
@@ -422,7 +419,7 @@ mod tests {
         rooted(RootName::PRIMARY, raw)
     }
 
-    /// IndexIdentityAssignmentsTest.kt:462-465 `identityDraft`, with or without a frontmatter id line.
+    /// An identity draft, with or without a frontmatter id line.
     fn draft(raw: &str, id: Option<&str>) -> Draft {
         let path = TreePath::require(raw).unwrap();
         let bytes = match id {
@@ -601,8 +598,8 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. IndexIdentityAssignments.kt:108-112: the issue is persisted, then appended; a failed write
-    // ends the pass with the store's failure and nothing appended, while the bind before it stays.
+    // Persist the issue before appending it. A failed write ends the pass with the store failure and nothing
+    // appended; the preceding bind remains durable.
     #[test]
     fn a_failed_issue_write_stops_the_pass_before_the_issue_is_appended() {
         let id_map = Arc::new(RecordingIdMap {
@@ -632,10 +629,8 @@ mod tests {
         assert!(id_map.find(&docs("copy-b.md")).unwrap().is_none());
     }
 
-    // Not in the Kotlin suite. IndexIdentityAssignments.kt:102 and :108-112: an issue is appended as soon as it is
-    // persisted, before the next page binds (the Kotlin direct-helper events put `append:` for the first duplicate before
-    // `bound:copy-b.md`, IndexIdentityAssignmentsTest.kt:425-435). A refusal at the next bind therefore leaves it in the
-    // caller's accumulator.
+    // Append each issue immediately after persistence, before the next bind. A refusal at that bind therefore
+    // leaves the earlier issue in the caller's accumulator.
     #[test]
     fn a_refused_bind_after_a_recorded_issue_leaves_that_issue_appended() {
         let id_map = Arc::new(RecordingIdMap {
@@ -694,9 +689,8 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. IndexIdentityAssignments.kt:95-101: a refused bind is an `Err` carrying the Kotlin
-    // `check` message (IndexIdentityAssignmentsTest.kt:478-480 builds the same text), with " (retired)" for a
-    // tombstone holder; the binds before it stay and nothing after it binds.
+    // A refused bind returns the JVM check message, including " (retired)" for a tombstone holder.
+    // Earlier binds remain durable; later pages are not bound.
     #[test]
     fn a_refused_bind_is_the_check_message_and_leaves_the_earlier_binds() {
         for (retired, suffix) in [(false, ""), (true, " (retired)")] {
@@ -733,8 +727,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. IndexIdentityAssignments.kt:75-76: a plan with one id for two pages in one root is refused
-    // before any bind, with RequireDistinctIdsTest's broken provider.
+    // Refuse one id assigned to two pages in one root before any bind, even with a broken id provider.
     #[test]
     fn a_plan_with_one_id_for_two_pages_is_refused_before_any_bind() {
         let id_map = Arc::new(RecordingIdMap::default());
@@ -758,9 +751,8 @@ mod tests {
         assert!(id_map.events().is_empty());
     }
 
-    // Not in the Kotlin suite. IndexIdentityAssignments.kt:78-87: the confirmation is asked only when allowed and every
-    // assignment is a clean frontmatter one; a confirmed pass binds nothing and answers every page materialized, and a
-    // refused one falls back to the ordered binds.
+    // Confirm unchanged bindings only when allowed and all assignments have clean frontmatter identities.
+    // Confirmation skips binds and reports all pages materialized; refusal falls back to ordered binds.
     #[test]
     fn the_unchanged_confirmation_is_asked_only_for_an_allowed_clean_frontmatter_plan() {
         let clean = vec![scan(
@@ -848,9 +840,8 @@ mod tests {
         assert!(!identities[&docs("n.md")].materialized);
     }
 
-    // Not in the Kotlin suite. IndexIdentityAssignments.kt:46-52: roots keep scan (rank) order, and within a root the
-    // drafts with a valid frontmatter id resolve and bind first, each group in its scan order; a shape-invalid id
-    // counts as none.
+    // Preserve scan rank across roots. Within each root, valid-frontmatter drafts resolve and bind first,
+    // with scan order retained within each group. A shape-invalid id counts as absent.
     #[test]
     fn drafts_with_a_valid_frontmatter_id_resolve_and_bind_first_within_each_root() {
         let id_map = Arc::new(RecordingIdMap::default());
@@ -900,9 +891,8 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. IndexIdentityAssignments.kt:60-67: the owner lookup asks this pass's claims, then a live
-    // binding that is still its owner, then the root's tombstone. A live binding that broke its materialized promise
-    // (witnessed without the id) is not an owner, so the lookup falls through to the tombstone; one that kept it wins.
+    // Owner lookup checks this pass's claims, then a live binding still entitled to ownership, then the root's
+    // tombstone. A binding witnessed without its promised id falls through to the tombstone; a kept promise wins.
     #[test]
     fn the_owner_lookup_falls_through_a_disqualified_live_binding_to_the_tombstone() {
         for (materialized, kept) in [(true, "tomb.md"), (false, "live.md")] {
@@ -947,8 +937,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. IndexIdentityAssignments.kt:57: an id map failure on the pre-bind lookup ends the pass as
-    // the store's failure, before anything is bound.
+    // A pre-bind id-map lookup failure ends the pass with the store failure, before any bind.
     #[test]
     fn an_id_map_failure_while_resolving_is_the_stores_failure() {
         let id_map = Arc::new(RecordingIdMap {

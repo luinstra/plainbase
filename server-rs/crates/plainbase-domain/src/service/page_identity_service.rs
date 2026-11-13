@@ -246,16 +246,13 @@ pub struct DuplicateIdsInRoot(String);
 ///
 /// Returns [`DuplicateIdsInRoot`] where Kotlin's `check` throws: the bug is still reported loudly, but as an error
 /// value, so the callers can contain it the way they contain the Kotlin exception.
-// hazard 11: Kotlin throws IllegalStateException, and the callers contain it as an ordinary exception:
-// RebuildScheduler.kt:84-90 logs it and keeps the alarm thread serving, WritePipeline.kt:262-268 answers
-// WrittenButUnindexed and keeps the dirty mark, GuardedMutatingFacade.kt:561-567 answers WrittenButUnindexed, :590 and
-// :607 swallow it, and the admin rescan (:621) reaches KtorServer.kt:605 as a 500. IndexBuilder's `@Synchronized`
-// releases its monitor on the throw. The boot rebuild (Application.kt:501) and AdoptCommand.kt:281 let it out. This
-// returns `Err`, so those ports contain it as they contain the Kotlin exception; a caller port must not `.expect()` it.
-// Not traced: ReindexCommand.kt:210.
+// Callers handle a duplicate assignment as an ordinary rebuild failure: the scheduler logs it and keeps serving;
+// write pipelines and asset writes return WrittenButUnindexed, retaining dirty state; removal and move paths
+// contain it, while admin rescans reach the HTTP catch-all as 500. The index builder releases its lock on failure.
+// Boot rebuild and adoption propagate it. Reindex-command containment has not been traced.
+// Return the error for callers to handle rather than requiring them to panic.
 pub fn require_distinct_ids(plan: &IndexMap<RootedPath, PageId>) -> Result<(), DuplicateIdsInRoot> {
-    // hazard 3: Kotlin's `groupBy` and `filterValues` keep first-seen order, and the message lists groups and paths in
-    // that order, so the plan is an `IndexMap` and its iteration order is observable.
+    // Duplicate groups and their paths appear in first-seen order in the error message, so preserve insertion order.
     let mut groups: IndexMap<RootedPageId, Vec<&RootedPath>> = IndexMap::new();
     for (path, id) in plan {
         groups
@@ -511,9 +508,8 @@ mod tests {
         duplicate_issue(&r); // still the copied-file duplicate it is
     }
 
-    // Rust-only. Reassign's own-binding arm: Kotlin PageIdentityService.kt:168 keeps a mapped id that this same path
-    // owns (`owner == path`), and the duplicate is still recorded. The validator confirmed both sides give ID_MAP plus
-    // a DuplicateId for this input. The Kotlin suite has no test for this arm.
+    // A duplicate loser keeps its mapped id when it still owns that binding, while recording DuplicateId.
+    // Both implementations produce ID_MAP and a duplicate issue for this input; the JVM suite does not cover it.
     #[test]
     fn reassign_keeps_a_mapped_id_this_path_already_owns_and_still_records_the_duplicate() {
         // The frontmatter id is owned by pathA, so pathB is a duplicate loser. pathB's own stale binding is owned by
@@ -538,9 +534,8 @@ mod tests {
         assert_eq!(issue.reassigned_path, path_b().path);
     }
 
-    // Kotlin RequireDistinctIdsTest. The IndexBuilder and AdoptionPass cases are deferred, see the ledger.
-    // The check is per root: it groups by (root, id), so the same id in two different roots is legal and a within-root
-    // duplicate still fails. Driven at the function directly, the level at which per-root identity changed it.
+    // Exercise uniqueness directly: the same id in different roots is legal, while a duplicate within one root
+    // fails. Index-builder and adoption integration coverage is separate.
 
     #[test]
     fn r14_the_same_id_in_two_different_roots_passes_a_cross_root_duplicate_is_legal_per_root() {
@@ -570,8 +565,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. Pins the hazard 3 claim: the message lists duplicate groups, and the paths in each,
-    // in plan insertion order, so a hash map would fail this.
+    // Error messages list duplicate groups and paths in insertion order; a hash map would violate that order.
     #[test]
     fn require_distinct_ids_names_duplicate_groups_in_plan_order() {
         let x = PageId::require("01890a5d-ac96-774b-bcce-b302099a8057").unwrap();

@@ -78,13 +78,11 @@ impl DiscussionIndex for SyncedDiscussionIndex {
         page_id: PageId,
     ) -> Result<i32, DiscussionReadFailed> {
         if in_scope(self.sync.is_unsynced(root)) {
-            // hazard 11: Kotlin throws `DiscussionReadFailed` (SyncedDiscussionIndex.kt:32); `guarded` (RouteSupport.kt:453)
-            // answers it 503 `content_unreadable`, as the trait notes.
+            // The request edge maps this discussion read failure to 503 `content_unreadable`.
             return Err(DiscussionReadFailed::new(root.clone(), "unsynced"));
         }
-        // hazard 11: Kotlin's catch-all (:38-41) takes any exception from `pageCount` and throws `DiscussionReadFailed`
-        // (:41), contained as at :32. The port's one failure is a persistence failure; a panic in the adapter is not
-        // caught here.
+        // A row-count persistence failure becomes `DiscussionReadFailed`, handled as above. Adapter panics
+        // are not caught here.
         self.rows.page_count(root, page_id).map_err(|failure| {
             // Kotlin falls back to "discussion row count failed" for a failure without a message; a persistence failure
             // always has one.
@@ -102,13 +100,12 @@ impl DiscussionIndex for SyncedDiscussionIndex {
         marker_changed: bool,
         read: &mut dyn FnMut() -> Result<EntriesRead, RootStoreError>,
     ) -> Result<(), RootStoreError> {
-        // hazard 11: Kotlin's scope refusal is an `IllegalArgumentException`. DiscussionWriter.kt:601-602 contains it with
-        // `publishFailed` like any other publish failure, so it is `Other` here, with the same text, and no row is
-        // written.
+        // An out-of-scope refusal is returned as `Other` with the same text, before any row write.
+        // The discussion writer contains it through `publish_failed`, like other publication failures.
         self.sync
             .current(root)
             .map_err(|refused| RootStoreError::Other(Box::new(refused)))?;
-        // Lock order: the row write lock, then the full-read permit, as DiscussionReparser.kt:126-128 takes them.
+        // Take the rows write lock before the full-read permit, matching the discussion reparser lock order.
         self.rows
             .writing(|writer| -> Result<(), PublishFailure> {
                 let stamp = self.store.stamp(root, id)?;
@@ -122,35 +119,30 @@ impl DiscussionIndex for SyncedDiscussionIndex {
                 Ok(())
             })
             .map_err(|failure| match failure {
-                // `Unavailable` stays on top: DiscussionWriter.kt:595-597 rethrows it.
+                // Keep `Unavailable` distinct because the discussion writer propagates it.
                 PublishFailure::Store(failure) => failure,
                 PublishFailure::Rows(failure) => RootStoreError::Other(Box::new(failure)),
-                // hazard 11: Kotlin throws `IllegalStateException(update.cause)` (SyncedDiscussionIndex.kt:26), which
-                // DiscussionWriter.kt:601-602 contains with `publishFailed`. The cause is the error's whole text.
+                // The discussion writer contains this failure through `publish_failed`.
+                // Preserve the derived update cause as the entire error text.
                 PublishFailure::Unknown(cause) => RootStoreError::Other(cause.into()),
             })
     }
 
     fn publish_failed(&self, root: &RootName, cause: &dyn Error) {
-        // Kotlin stores `cause.message ?: "discussion publish failed"`. A Rust error always has a text. The Kotlin failures
-        // without a message here are the interruption caught at DiscussionWriter.kt:598-599, which no Rust thread can
-        // receive, and bug-class exceptions caught at :601-602, which are panics here, so the caller's unwind catch
-        // chooses the error it passes.
+        // Rust errors always have text. The JVM fallback "discussion publish failed" also covers interruption,
+        // which Rust threads cannot receive, and bug-class failures; the caller's unwind catch chooses the error
+        // for those panics.
         let cause = cause.to_string();
         // Publication failure reporting must not obscure the write result.
-        // hazard 11: Kotlin catches any Throwable from `enter` (SyncedDiscussionIndex.kt:48): its scope refusal, which is
-        // the `Err` dropped here, and whatever the attached callback throws, which is a panic here, so `enter` runs
-        // under `catch_unwind`.
+        // Suppress both a scope refusal and a panic from the attached callback so failure reporting cannot
+        // obscure the write result.
         let _ = panic::catch_unwind(AssertUnwindSafe(|| self.sync.enter(root, &cause)));
     }
 }
 
 /// A sync-state answer for a root that must be in the scope.
-// hazard 11: Kotlin's refusal is an `IllegalArgumentException` from `isUnsynced` (SyncedDiscussionIndex.kt:32), outside
-// the try. DiscussionWriter.kt:164, `write` (:133-143), GuardedDiscussionFacade.kt:192 and `guarded`
-// (RouteSupport.kt:372-456) do not catch it, so it reaches the StatusPages catch-all 500 (KtorServer.kt:605), and on MCP
-// `catchingDiscussionErrors` (PlainbaseMcpServer.kt:219-226) answers it `internal`, as each edge answers a panic. It
-// marks a bug, so this panics with the same message.
+// The initial scope refusal is outside read-error handling. The discussion writer, guarded facade and routes
+// let it reach HTTP as a catch-all 500 or MCP as `internal`, like a panic carrying this message. It marks a bug.
 fn in_scope<T>(answer: Result<T, DiscussionSyncStateError>) -> T {
     answer.unwrap_or_else(|refused| panic!("{refused}"))
 }
@@ -383,8 +375,7 @@ mod tests {
         store.read(&root(), &discussion(), None)
     }
 
-    // The Rust-only tests below with a Kotlin test in their comment make that test's assertions over fakes of the
-    // ports; the Kotlin test itself needs the real adapters (`ledger/domain/service.md`).
+    // These tests make the corresponding JVM test assertions over fake ports; the JVM tests use real adapters.
 
     // DiscussionUnsyncedTest: an unsynced page discussion count is refused before reading marker files.
     #[test]
@@ -650,7 +641,7 @@ mod tests {
         }
     }
 
-    // D3 rule 8: `publishFailed` stores the message of the failure `publish` threw.
+    // `publish_failed` stores the message of the failure returned by `publish`.
     #[test]
     fn publish_failed_stores_the_text_of_the_publish_failure() {
         let failed_read = store_reading(|| {

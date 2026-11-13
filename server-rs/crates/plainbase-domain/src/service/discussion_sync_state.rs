@@ -32,19 +32,15 @@ type Schedule = Arc<dyn Fn(&RootName) + Send + Sync>;
 
 /// The per-root synced flag of the discussion index, shared by the request, write, precompute and re-parse threads.
 pub struct DiscussionSyncState {
-    // hazard 3: Kotlin `associateWith` builds a LinkedHashMap, so `scopeRoots` iterates in the order given, and
-    // DiscussionReparseExecutor.kt:33 and :38 walk it. `IndexSet` keeps that order and, like `associateWith`, keeps a
-    // repeated root at its first position.
+    // The re-parse executor walks roots in the supplied order. Repeated roots retain their first position,
+    // matching the JVM server.
     scope_roots: IndexSet<RootName>,
     // One entry per scope root, at the root's index in `scope_roots`.
-    // hazard 12: Kotlin holds one `AtomicReference<RootSync>` per root: `get` is a volatile read and each transition
-    // is a compare-and-set loop. One lock acquisition here reads and replaces the value with nothing able to come
-    // between, which is the same linearizable transition; roots still never contend with each other. Every section of
-    // one root, reads included, is totally ordered and each unlock happens-before the next lock, which `attach` relies
-    // on.
+    // Each root's lock makes reads and replacements linearizable without contention between different roots.
+    // Every unlock happens-before the next lock for that root, preserving the total ordering that `attach`
+    // relies on, as with the JVM server's sequentially consistent atomics.
     states: Vec<Mutex<RootSync>>,
-    // hazard 12: Kotlin `AtomicReference<((RootName) -> Unit)?>`. `enter` clones the `Arc` out and releases the lock
-    // before calling it, so no lock of this object is held across the callback.
+    // `enter` clones the callback and releases the lock before calling it, so no lock is held across the callback.
     schedule: RwLock<Option<Schedule>>,
 }
 
@@ -88,15 +84,10 @@ impl DiscussionSyncState {
             .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(schedule));
     }
 
-    // hazard 11: Kotlin's `state` throws IllegalArgumentException for a root outside the scope, from all four public
-    // methods. SyncedDiscussionIndex.publishFailed (SyncedDiscussionIndex.kt:46-50) catches any Throwable from `enter`
-    // on purpose, so publication failure reporting never obscures the write result. These calls make `current` only
-    // for the refusal: SyncedDiscussionIndex.kt:21, DiscussionReads.kt:89, 158, 183, 198, DiscussionPageResolver.kt:28,
-    // AnchorMatches.kt:46 and DiscussionReparseExecutor.requireRoot (DiscussionReparseExecutor.kt:502-504). Their
-    // callers were not traced to the HTTP edge, where Ktor's StatusPages catch-all (KtorServer.kt:605) answers any
-    // uncaught Throwable with a 500 `internal_error`. AnchorPrecompute (AnchorPrecompute.kt:72, 83, 206, 212) and the
-    // executor's start-up scan (DiscussionReparseExecutor.kt:33-39) pass only roots checked against or taken from
-    // `scope_roots`.
+    // All four public methods refuse roots outside the scope. Publication-failure reporting suppresses that
+    // refusal so it cannot obscure a write result. Index, read, resolver and re-parse callers can use `current`
+    // for scope validation; unhandled refusals reach the HTTP catch-all as 500 `internal_error`. Precompute
+    // and the executor startup scan supply only roots checked against or taken from `scope_roots`.
     pub fn current(&self, root: &RootName) -> Result<RootSync, DiscussionSyncStateError> {
         Ok(Self::lock(self.state(root)?).clone())
     }
@@ -111,17 +102,15 @@ impl DiscussionSyncState {
 
     /// Marks `root` unsynced with the next generation and `cause`, logs the first step away from synced, then runs
     /// the attached callback on every call, on the calling thread, before returning.
-    // hazard 11: Kotlin throws for a root outside the scope; containment as on `current`. A Kotlin exception from the
-    // callback also escapes `enter`, after the state is published. The Rust callback returns `()`, so a failure inside
-    // it is the callback's to handle, or a panic.
+    // Scope refusals propagate as on `current`. State is published before calling the callback; a callback
+    // failure must be handled there or unwind from `enter`.
     pub fn enter(&self, root: &RootName, cause: &str) -> Result<(), DiscussionSyncStateError> {
         let entered_from_synced = {
             let mut seen = Self::lock(self.state(root)?);
             let entered_from_synced = matches!(*seen, RootSync::Synced { .. });
-            // hazard 13: Kotlin's `compareAndSet(seen, next)` compares identity and retries when another thread
-            // replaced `seen`; under the lock nothing can replace it, so the first attempt always succeeds.
+            // The lock prevents another transition from replacing the observed state before this update.
             *seen = RootSync::Unsynced {
-                // hazard 14: Kotlin `Long` addition wraps on overflow.
+                // Generation addition wraps on overflow, as in the JVM server.
                 generation: seen.generation().wrapping_add(1),
                 cause: cause.to_owned(),
             };
@@ -146,7 +135,6 @@ impl DiscussionSyncState {
 
     /// Marks `root` synced at `generation` only if it is still unsynced at exactly that generation, so a recovery
     /// never clears a failure that arrived after it read the state.
-    // hazard 11: Kotlin throws for a root outside the scope; containment as on `current`.
     pub fn clear_if(
         &self,
         root: &RootName,
@@ -157,7 +145,7 @@ impl DiscussionSyncState {
         {
             return Ok(false);
         }
-        // hazard 13: the identity compare-and-set of Kotlin cannot fail under the lock (see `enter`).
+        // The lock prevents the observed state from changing before this update.
         *seen = RootSync::Synced { generation };
         Ok(true)
     }
@@ -175,8 +163,7 @@ impl DiscussionSyncState {
     }
 }
 
-// No Kotlin test has `DiscussionSyncState` as its subject. These pin the Kotlin source's behavior; the cross-package
-// tests that read it are rows in `ledger/domain/service.md`.
+// These tests directly exercise sync-state behavior also used by cross-package discussion tests.
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

@@ -47,8 +47,7 @@ pub enum RefusalReason {
 
 /// The outcome of [`FrontmatterPatcher::patch`]: a single-point insertion, an idempotent no-op, or a safe
 /// refusal. Kotlin `FrontmatterPatcher.PatchResult`.
-// hazard 14: Kotlin's `Patched.hashCode` is `bytes.contentHashCode()`, an Int no caller observes. The derived
-// Hash replaces it, and the derived PartialEq is its `contentEquals` equality.
+// Equality and hashing use the byte contents, as in the JVM server; no caller observes its integer hash code.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PatchResult {
     /// The patched bytes: the input with exactly one `id:` line inserted (cases 1 to 4).
@@ -73,17 +72,15 @@ enum ContinuationShape {
 /// The default sanity bound for the block's inner region (64 KiB).
 const DEFAULT_MAX_BLOCK_BYTES: usize = 64 * 1024;
 
-// hazard 8: Kotlin builds these with `'\n'.code.toByte()`, signed bytes with the same bit patterns as these
-// u8 values. They are only compared for equality.
-// hazard 6: a bare CR ends the first line in `first_line_terminator`, as in the Kotlin byte scan. Nothing here
-// uses `str::lines`.
+// Signed and unsigned byte representations have identical CR/LF bit patterns for equality checks.
+// A bare CR ends the first line, as in the JVM server; `str::lines` would not preserve that behavior.
 const LF: u8 = b'\n';
 const CR: u8 = b'\r';
 
 /// The YAML-indicator exclusion set: a column-0 key may not START with any of these. Covers sequences
 /// (`-`), complex keys (`?`), mapping and flow punctuation, comments (`#`), anchors and aliases (`&`/`*`),
 /// tags (`!`), block scalars (`|`/`>`), quotes (`'`/`"`), directives (`%`), and `@`/`` ` `` (reserved).
-// hazard 3: Kotlin's `toSet()` is only ever tested for membership, so its iteration order is unobservable.
+// Indicator characters are only tested for membership; iteration order is unobserved.
 const INDICATOR_CHARS: &str = "-?:,[]{}#&*!|>'\"%@`";
 
 /// The `ns-plain-first` exemptions: `-` `?` `:` may begin a plain scalar when a non-space follows (`-1`, `?x`,
@@ -92,10 +89,9 @@ const PLAIN_FIRST_EXEMPT: &str = "-?:";
 
 /// YAML 1.1's extra line-break characters (NEL, LS, PS): a real parser breaks lines there; this CR/LF model
 /// never does.
-// hazard 3: membership only, as for INDICATOR_CHARS.
 const YAML_1_1_EXTRA_BREAKS: [char; 3] = ['\u{0085}', '\u{2028}', '\u{2029}'];
 
-// hazard 7: Kotlin matches consumes the whole input; Java dot excludes five line terminators.
+// The id-line match consumes the whole input; Java dot excludes five line terminators.
 static ID_KEY_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\Aid[ \t]*:[^\n\r\x{0085}\x{2028}\x{2029}]*\z").expect("ID_KEY_LINE regex")
 });
@@ -121,8 +117,8 @@ impl Default for FrontmatterPatcher {
 
 impl FrontmatterPatcher {
     /// A patcher whose case-10 sanity bound is `max_block_bytes`: Kotlin's `FrontmatterPatcher(maxBlockBytes)`.
-    // hazard 14: Kotlin takes an Int, so it also accepts a negative bound, which would refuse every block as too
-    // large. usize cannot carry one; every Kotlin caller passes the default or a small positive test bound.
+    // The JVM server accepts a negative bound and refuses every block; `usize` excludes that unused input.
+    // Existing callers use the default or a small positive test bound.
     pub fn new(max_block_bytes: usize) -> Self {
         Self { max_block_bytes }
     }
@@ -215,11 +211,11 @@ impl FrontmatterPatcher {
         // Kotlin `String(bytes, Charsets.UTF_8)`, the same call as `decodeToString`.
         let inner_text =
             kt::decode_to_string(&original[detection.inner_start..detection.inner_end]);
-        // hazard 6: Kotlin `lineSequence`, which also ends a line at a bare CR. That leaves no CR inside a line,
-        // so Kotlin's `trimEnd('\r')` never removes anything; it is kept as written.
+        // Lines also end at bare CR, matching the JVM server. No CR remains within a line, so the subsequent
+        // CR trim is redundant but preserved.
         kt::lines(&inner_text)
             .find(|line| is_id_value_line(line.trim_end_matches('\r')))
-            // hazard 5: Kotlin `trim`, the JDK whitespace set.
+            // Use the JVM whitespace set for compatibility.
             .map(|line| kt::trim(substring_after_colon(line)).to_owned())
     }
 
@@ -283,8 +279,8 @@ fn input_body_start(input: &[u8]) -> usize {
 /// (` indented scalar` alone is an indented plain SCALAR, not a mapping).
 #[must_use]
 fn is_block_mapping(inner_text: &str) -> bool {
-    // hazard 6: Kotlin `lineSequence`. hazard 5: the blank filter is ASCII space and tab only, not
-    // `isBlank`, and the comment filter strips leading spaces only (`trimStart(' ')`), so `\t#` is content.
+    // Split on CR/LF. Blank filtering uses only ASCII space and tab; comment filtering removes leading spaces
+    // only, so a tab followed by `#` is content.
     let lines: Vec<&str> = kt::lines(inner_text)
         .filter(|line| line.chars().any(|c| c != ' ' && c != '\t'))
         .filter(|line| !line.trim_start_matches(' ').starts_with('#'))
@@ -326,18 +322,16 @@ fn continuation_run_allowed(key_line: &str, run: &[&str]) -> bool {
     if run.is_empty() {
         return true;
     }
-    // hazard 5: Kotlin `isNotBlank`, the JDK whitespace set.
+    // Use the JVM whitespace set for compatibility.
     if !kt::is_blank(substring_after_colon(before_inline_comment(key_line))) {
         return false;
     }
-    // hazard 1: Kotlin counts leading spaces in UTF-16 units; a space is one unit and one byte, so the count is
-    // also the byte offset where the content starts.
+    // Leading ASCII spaces each occupy one UTF-16 unit and one byte, so the count is also the content byte offset.
     let indents: Vec<usize> = run
         .iter()
         .map(|line| line.len() - line.trim_start_matches(' ').len())
         .collect();
-    // hazard 3: Kotlin's `distinct()` is only counted, never iterated. The run is non-empty, so
-    // `distinct().size != 1` is "some indent differs from the first".
+    // The run is non-empty; distinct indentation counts only test whether an indent differs from the first.
     if indents.iter().any(|&indent| indent != indents[0]) {
         return false;
     }
@@ -345,7 +339,7 @@ fn continuation_run_allowed(key_line: &str, run: &[&str]) -> bool {
         .iter()
         .map(|line| continuation_shape(&line[indents[0]..]))
         .collect();
-    // hazard 3: Kotlin's `distinct()` is only counted, never iterated, so `size == 1` is "all equal".
+    // Only equality of the node shapes matters; their iteration order is unobserved.
     !shapes.contains(&None) && shapes.iter().all(|&shape| shape == shapes[0])
 }
 
@@ -376,11 +370,11 @@ fn is_sequence_entry(content: &str) -> bool {
     if content == "-" {
         return true;
     }
-    // hazard 1: Kotlin's `substring(2)` after `startsWith("- ")` skips two ASCII units, which are two bytes.
+    // The sequence prefix is two ASCII characters, so skipping it removes two bytes.
     let Some(rest) = content.strip_prefix("- ") else {
         return false;
     };
-    // hazard 5: Kotlin `trimStart(' ', '\t')`, those two characters only.
+    // Strip only ASCII space and tab, as in the JVM server.
     let item = rest.trim_start_matches([' ', '\t']);
     // An empty item is plain, so `is_simple_key_line` only ever sees a non-empty one.
     is_plain_scalar(item) || is_simple_key_line(item)
@@ -411,8 +405,7 @@ fn is_simple_key_line(line: &str) -> bool {
     // `#` (e.g. `title: foo#bar`) is not preceded by whitespace and survives.
     let content = before_inline_comment(line);
     // The first colon is the mapping colon (so the key itself contains none); it must terminate.
-    // hazard 1: Kotlin's `indexOf` counts UTF-16 units; this is the byte offset of the same ASCII colon, and
-    // the offset never leaves this function.
+    // This local byte offset identifies the same ASCII colon as the JVM UTF-16 index.
     let Some(colon) = content.find(':') else {
         return false;
     };
@@ -429,15 +422,14 @@ fn is_simple_key_line(line: &str) -> bool {
 /// Finally, a plain scalar carries no mapping colon ([`has_no_mapping_colon`], the `k: v: w` rule).
 #[must_use]
 fn is_plain_scalar(content: &str) -> bool {
-    // hazard 5: Kotlin `trimStart(' ', '\t')`, those two characters only.
+    // Strip only ASCII space and tab, as in the JVM server.
     let scalar = before_inline_comment(content).trim_start_matches([' ', '\t']);
     let mut chars = scalar.chars();
     let Some(first) = chars.next() else {
         return true;
     };
-    // hazard 1: Kotlin reads `scalar[1]`, the second UTF-16 unit. It is read only after an ASCII first
-    // character, so it is the first unit of the second character, and a space or tab exactly when that
-    // character is.
+    // After an ASCII first character, the next byte is space or tab exactly when the next UTF-16 unit is.
+    // This preserves the JVM plain-scalar check without indexing UTF-16 units.
     let plain_first = !is_indicator(first)
         || (PLAIN_FIRST_EXEMPT.contains(first)
             && chars
@@ -447,9 +439,8 @@ fn is_plain_scalar(content: &str) -> bool {
 }
 
 /// A `:` is a MAPPING colon only when terminated by space, tab, or end-of-line.
-// hazard 1: Kotlin indexes UTF-16 units; `index` here is the byte offset of an ASCII colon. The next byte is
-// a space or tab exactly when the next character is (no UTF-8 multi-byte sequence holds a byte below 0x80),
-// and the colon is last in both units at once.
+// The colon is ASCII. Its next byte is space or tab exactly when its next character is: no UTF-8 multi-byte
+// sequence contains a byte below 0x80. It is the final character in both byte and UTF-16 indexing at once.
 #[must_use]
 fn is_mapping_colon_at(content: &str, index: usize) -> bool {
     matches!(content.as_bytes().get(index + 1), None | Some(b' ' | b'\t'))
@@ -465,8 +456,8 @@ fn has_no_mapping_colon(content: &str) -> bool {
 
 /// `line` truncated at its YAML inline comment (a `#` at line start or preceded by whitespace), or whole if
 /// none.
-// hazard 1: byte offsets stand in for Kotlin's UTF-16 indices; `#`, space and tab are ASCII, so the first
-// qualifying `#` is the same character and the cut is on a character boundary.
+// `#`, space and tab are ASCII, so byte and UTF-16 searches find the same first qualifying `#`,
+// and the cut is on a character boundary.
 fn before_inline_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
     let hash = (0..bytes.len())
@@ -477,7 +468,6 @@ fn before_inline_comment(line: &str) -> &str {
 /// Case 5: a column-0 `id` key, `^id[ \t]*:` (quoted `id` keys never reach here; case 9 refuses first).
 #[must_use]
 fn has_id_key(inner_text: &str) -> bool {
-    // hazard 6: Kotlin `lineSequence`.
     kt::lines(inner_text).any(is_id_key_line)
 }
 
@@ -485,7 +475,7 @@ fn has_id_key(inner_text: &str) -> bool {
 /// the first column-0 `id:` line wins; the value is everything after the colon, trimmed.
 #[must_use = "the extracted identity must be checked against the inserted id"]
 fn extract_id(inner_text: &str) -> Option<&str> {
-    // hazard 6: Kotlin `lineSequence`. hazard 5: Kotlin `trim`, the JDK whitespace set.
+    // Split at CR/LF and trim the value with the JVM whitespace set for compatibility.
     kt::lines(inner_text)
         .find(|line| is_id_key_line(line))
         .map(|line| kt::trim(substring_after_colon(line)))
@@ -496,7 +486,7 @@ fn is_id_key_line(line: &str) -> bool {
     ID_KEY_LINE.is_match(line)
 }
 
-// hazard 7: read_id_value runs no mapping check, so Java line terminators must refuse here too.
+// `read_id_value` runs no mapping check, so Java line terminators must refuse here too.
 #[must_use]
 fn is_id_value_line(line: &str) -> bool {
     ID_VALUE_LINE.is_match(line)
@@ -516,14 +506,13 @@ fn is_indicator(c: char) -> bool {
 /// if none).
 fn new_block(original: &[u8], id: PageId) -> Vec<u8> {
     let eol = first_line_terminator(original);
-    // hazard 9: Kotlin encodes `"---"` as US-ASCII; it is ASCII, so its UTF-8 bytes are the same.
+    // The delimiter is ASCII, so UTF-8 and US-ASCII produce identical bytes.
     [b"---".as_slice(), eol, &id_line(id, eol), b"---", eol].concat()
 }
 
 /// The inserted mapping line: `id: ` + the 36-byte canonical UUID + the terminator. All ASCII.
 fn id_line(id: PageId, eol: &[u8]) -> Vec<u8> {
-    // hazard 9: Kotlin encodes as US-ASCII; the canonical UUID text is lowercase hex and hyphens, so its UTF-8
-    // bytes are the same.
+    // The canonical UUID is lowercase hex and hyphens, so UTF-8 and US-ASCII produce identical bytes.
     [format!("id: {}", id.value()).as_bytes(), eol].concat()
 }
 
@@ -548,8 +537,7 @@ fn first_line_terminator(original: &[u8]) -> &[u8] {
 /// The CR/LF run at the end of `start..line_end`, or `\n` when there is none (EOF without a terminator).
 fn terminator_of(original: &[u8], start: usize, line_end: usize) -> &[u8] {
     // Walk back over a trailing LF then CR (covers \n, \r, \r\n) without crossing the line content.
-    // hazard 14: Kotlin tests `termStart - 1 >= start` in Int arithmetic, which may reach -1;
-    // `term_start > start` is the same test without usize underflow.
+    // Check before decrementing so a terminator at the start cannot underflow `usize`.
     let mut term_start = line_end;
     if term_start > start && original[term_start - 1] == LF {
         term_start -= 1;
@@ -579,11 +567,9 @@ fn line_end_after(original: &[u8], content_end: usize) -> usize {
 
 /// Strict UTF-8 decode (the JDK decoder with REPORT on malformed and unmappable input), or `None`; never
 /// emits U+FFFD.
-// hazard 9: `std::str::from_utf8` accepts exactly the byte strings the JDK strict decoder accepts (both refuse
-// overlong forms, encoded surrogates, values above U+10FFFF and truncated sequences, and both keep a BOM as
-// U+FEFF), checked against JDK 25 over every byte string of one to three bytes and a four-byte boundary set.
-// hazard 11: Kotlin catches the decoder's CharacterCodingException right here and returns null; nothing crosses
-// a boundary, and the Err of `from_utf8` becomes the same None.
+// The Rust and JVM strict UTF-8 decoders both reject overlong forms, encoded surrogates, values above U+10FFFF
+// and truncated sequences, and preserve a BOM as U+FEFF. Checked against JDK 25 over every byte string of one
+// to three bytes and a four-byte boundary set. Decode errors become `None` locally and never escape.
 #[must_use = "invalid UTF-8 must refuse the block"]
 fn strict_utf8(bytes: &[u8]) -> Option<&str> {
     std::str::from_utf8(bytes).ok()

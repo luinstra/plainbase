@@ -25,11 +25,11 @@ pub struct SourceScan {
     pub root: RootName,
     pub drafts: Vec<Draft>,
     pub folders: Vec<ContentFolder>,
-    // hazard 3: insertion-ordered, as the Kotlin `toSet()` it is built from (a LinkedHashSet).
+    // Preserve insertion order, as in the JVM server.
     pub assets: IndexSet<TreePath>,
     pub urls: CanonicalUrlResult,
-    // hazard 3: Kotlin's git provider fills a LinkedHashMap in git-log order, not page order. Its only reader
-    // (IndexSnapshotAssembler.kt:80) looks a page up by path, so no order is observed; the type follows `last_commits`.
+    // Git history arrives in git-log order, not page order. The snapshot assembler only looks commits up
+    // by path, so it does not observe iteration order; retain the provider's `last_commits` representation.
     pub commits: IndexMap<TreePath, Commit>,
     pub issues: Vec<IdentityIssue>,
     /// Whether the backend saw the whole tree (`ScanResult.complete`).
@@ -38,7 +38,7 @@ pub struct SourceScan {
     pub page_reads_complete: bool,
     /// Enumerated paths with `ContentRead.AbsenceUnknown`, retained in limbo.
     /// Confirmed absences clear `page_reads_complete` but do not enter this set.
-    // hazard 3: insertion-ordered, as the Kotlin `mutableSetOf()` it is filled from (a LinkedHashSet).
+    // Preserve insertion order, as in the JVM server.
     pub unread: IndexSet<TreePath>,
 }
 

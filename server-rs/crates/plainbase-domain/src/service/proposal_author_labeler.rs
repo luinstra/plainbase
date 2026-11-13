@@ -42,10 +42,8 @@ impl ProposalAuthorLabeler {
         Self { tokens, users }
     }
 
-    // hazard 11: Kotlin throws a repository failure out of `resolve`. Its callers have no catch around it:
-    // GuardedProposalFacade.kt:145, :191, :199 and :224 call it directly, GuardedDiscussionFacade.kt:369 through
-    // `author` (:192, :257, :284), and GuardedMutatingFacade.kt:317 through `agentCommitIdentity` (:208, :428). So it
-    // reaches the edge's catch-all 500 as `Internal`.
+    // Repository failures propagate through the guarded proposal, discussion-author and agent-commit identity
+    // callers without a catch. The HTTP edge answers them with its catch-all 500 envelope as `Internal`.
     pub fn resolve(&self, principal: &Principal) -> Result<ProposalAuthor, ServiceError> {
         Ok(match principal {
             Principal::Agent(agent) => ProposalAuthor {

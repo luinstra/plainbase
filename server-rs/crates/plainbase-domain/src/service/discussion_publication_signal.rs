@@ -16,9 +16,8 @@ use crate::service::{AnchorPrecompute, PageReindexListener, PublicationListener}
 /// `attach` is the derived `Default`.
 #[derive(Default, Debug)]
 pub struct DiscussionPublicationSignal {
-    // hazard 12: Kotlin's `AtomicReference<AnchorPrecompute?>` (DiscussionPublicationSignal.kt:7, :11), read once per
-    // call. The lock is held only to clone or replace the `Arc`, never across a forwarded call, so the pre-compute's work
-    // never runs under it and an `attach` from inside that work cannot deadlock.
+    // Read the target once per call. Hold the lock only to clone or replace the `Arc`, never while forwarding,
+    // so an `attach` inside the pre-compute's work cannot deadlock.
     precompute: RwLock<Option<Arc<AnchorPrecompute>>>,
 }
 
@@ -65,10 +64,8 @@ impl PageReindexListener for DiscussionPublicationSignal {
     }
 }
 
-// No Kotlin test has the signal as its subject over ported code: AnchorPrecomputeTest and IndexBuilderReindexTargetedTest
-// drive it over IndexHarness and the real discussion adapters, and DiscussionModuleTest checks the composition root
-// (`ledger/domain/service.md`). These Rust-only tests pin the forwarding over a real `AnchorPrecompute` whose alarm only
-// records.
+// The JVM suite exercises this signal through real discussion adapters and composition-root tests.
+// These tests use a real `AnchorPrecompute` with an alarm that only records forwarded scheduling.
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};

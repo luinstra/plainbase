@@ -34,8 +34,7 @@ pub struct AnchorMatches {
     discussions: Arc<dyn DiscussionStore>,
     full_reads: Arc<DiscussionFullReads>,
     sync: Arc<DiscussionSyncState>,
-    // hazard 12: Kotlin's `AtomicInteger` counters (AnchorMatches.kt:20, :31-33), sequentially consistent like a
-    // volatile; `SeqCst` keeps that. hazard 14: `incrementAndGet` wraps on overflow, as `fetch_add` does.
+    // Counters are sequentially consistent and wrap on overflow, as in the JVM server.
     hit_count: AtomicI32,
     computation_count: AtomicI32,
     page_read_count: AtomicI32,
@@ -84,10 +83,9 @@ impl AnchorMatches {
     /// permit covers only the marker read and its assembly (`read_marker`). The rows write lock, when `try_writing` gets
     /// it, covers only `store_match`, and is released before `sync.enter`, whose attached callback runs on this thread
     /// with nothing of this type held. `bytes` runs with nothing held.
-    // hazard 11: Kotlin throws `RootUnavailable` and `DiscussionReadFailed` from `readMarker` and from the caller's `bytes`
-    // (DiscussionReadProjection.kt:259-260). Its one caller, DiscussionReadProjection.kt:247, catches neither, so they reach
-    // `guarded` (RouteSupport.kt:401 answers 503 `root_unavailable`, :453 answers 503 `content_unreadable`) and MCP's
-    // `catchingDiscussionErrors` (PlainbaseMcpServer.kt:219-226). Here they are the matching `ServiceError` variants.
+    // Marker and caller-provided byte reads can return unavailable or unreadable failures. The discussion read
+    // projection lets them reach HTTP as 503 `root_unavailable` or `content_unreadable`, or MCP's discussion
+    // error handler, using the matching `ServiceError` variants.
     pub fn for_page(
         &self,
         root: &RootName,
@@ -117,9 +115,9 @@ impl AnchorMatches {
                     } else {
                         match self.rows.cached(root, &row.id) {
                             Ok(cached) => cached,
-                            // hazard 11: Kotlin's catch-all (:62-64) marks the root unsynced with the failure's message
-                            // and falls back to a cache miss. Its fallback text "discussion anchor cache query failed" is
-                            // for a failure without a message; a persistence failure always has one.
+                            // A cache query failure marks the root unsynced and falls back to a cache miss.
+                            // Persistence errors always have a message, so the JVM fallback
+                            // "discussion anchor cache query failed" is unreachable here.
                             Err(failure) => {
                                 in_scope(self.sync.enter(root, &failure.to_string()));
                                 None
@@ -163,15 +161,14 @@ impl AnchorMatches {
             .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
             self.computation_count.fetch_add(1, Ordering::SeqCst);
             // `Ok(None)` is a busy write lock: the cache write is skipped, as Kotlin's `tryWriting` returns null.
-            // hazard 12: Kotlin's `tryLock` on the `ReentrantLock` (DiscussionDb.kt:24, :53) also succeeds for a thread
-            // that already holds it, where a non-reentrant lock answers busy. No caller holds the rows write lock here:
-            // the one caller, DiscussionReadProjection.kt:247, is a request-path read.
+            // The JVM write lock is reentrant, while this lock reports busy if already held. The only caller
+            // is a request-path discussion read and holds no rows write lock here.
             let stored = self.rows.try_writing(|writer| {
                 writer.store_match(root, &row.id, &marker.version.token, page.hash(), &matched)
             });
-            // hazard 11: Kotlin's catch-all (:91-95) logs the failure, marks the root unsynced with its message and still
-            // serves the computed match. Its fallback text "discussion match cache write failed" is for a failure without
-            // a message; a persistence failure always has one.
+            // Log a cache write failure and mark the root unsynced, but still serve the computed match.
+            // Persistence errors always have a message, so the JVM fallback
+            // "discussion match cache write failed" is unreachable here.
             if let Err(failure) = stored {
                 tracing::warn!(
                     error = %source_chain(&failure),
@@ -197,15 +194,13 @@ impl AnchorMatches {
         id: &DiscussionId,
     ) -> Result<Option<Stored<DiscussionRecord>>, ServiceError> {
         let assembled = self.full_reads.with_narrowed(|| {
-            // hazard 3: Kotlin's `setOf(EntryName.Marker)` (:106) has one element, so no order to keep.
             let only = IndexSet::from([EntryName::Marker]);
             let mut read = match self.discussions.read(root, id, Some(&only)) {
                 Ok(read) => read,
-                // hazard 11: Kotlin rethrows `RootUnavailable` (:107-108); contained as on `for_page`.
+                // Keep unavailable roots distinct for the request edge to map.
                 Err(RootStoreError::Unavailable(unavailable)) => return Err(unavailable.into()),
-                // hazard 11: Kotlin's catch-all (:111-112) throws `DiscussionReadFailed` with the failure's message and
-                // no cause; contained as on `for_page`. Its fallback text "anchor marker read failed" is for a failure
-                // without a message; a Rust error always has one.
+                // Other store failures become `DiscussionReadFailed` with their message and no source chain.
+                // Errors always have a message, so the JVM fallback "anchor marker read failed" is unreachable here.
                 Err(failure) => {
                     return Err(DiscussionReadFailed::new(root.clone(), failure.to_string()).into());
                 }
@@ -219,14 +214,12 @@ impl AnchorMatches {
         })?;
         match assembled {
             DiscussionRead::Ok { files } => Ok(Some(files.marker)),
-            // hazard 11: Kotlin throws `DiscussionReadFailed` (:122-125), contained as on `for_page`. The reason is
-            // fixed, not the read's cause.
+            // A failed marker read uses a fixed reason instead of exposing the underlying read cause.
             DiscussionRead::Failed { .. } => Err(marker_unavailable(root, id)),
             DiscussionRead::Unreadable(unreadable) => {
                 if unreadable.reason == UnreadableReason::Symlink
                     && unreadable.entry == EntryName::Marker.file_name()
                 {
-                    // hazard 11: thrown at :128 and contained as at :122.
                     return Err(marker_unavailable(root, id));
                 }
                 Ok(None)
@@ -245,11 +238,9 @@ fn marker_unavailable(root: &RootName, id: &DiscussionId) -> ServiceError {
 }
 
 /// A sync-state answer for a root that must be in the scope.
-// hazard 11: Kotlin's refusal is an IllegalArgumentException from the `current` call at AnchorMatches.kt:46, outside every
-// try. DiscussionReadProjection.kt:247 and GuardedDiscussionFacade do not catch it, so it reaches the StatusPages catch-all
-// 500 (KtorServer.kt:605), and MCP's `catchingDiscussionErrors` answers it `internal`, as each edge answers a panic. It
-// marks a bug, so this panics with the same message. The later `isUnsynced` and `enter` calls cannot refuse: the scope
-// never changes and `current` already passed for the same root.
+// The initial scope check is outside read-error handling. A refusal marks a bug: the discussion read projection
+// and guarded facade let it reach HTTP as a catch-all 500 or MCP as `internal`, like a panic with this message.
+// Later sync calls cannot refuse the same root because the scope never changes.
 fn in_scope<T>(answer: Result<T, DiscussionSyncStateError>) -> T {
     answer.unwrap_or_else(|refused| panic!("{refused}"))
 }
@@ -615,8 +606,7 @@ pub(super) mod tests {
 
     // ---- ported by name ----
 
-    // Kotlin asserts the refusal message by equality (DiscussionAnchorMatchesTest.kt:315), so this compares the whole
-    // panic payload rather than a `should_panic` substring.
+    // Compare the whole refusal message, as the JVM test does, rather than a `should_panic` substring.
     #[test]
     fn a_non_scope_root_is_refused_by_the_anchor_matcher() {
         let world = World::new(FakeRows::default(), Arc::new(FakeStore::unused()));
@@ -1034,8 +1024,7 @@ pub(super) mod tests {
         }
     }
 
-    // AnchorMatches.kt:107-112: a lost root is rethrown; any other store failure becomes `DiscussionReadFailed` with its
-    // text and no cause.
+    // A lost root stays distinct; other store failures become `DiscussionReadFailed` with their text and no cause.
     #[test]
     fn a_marker_store_failure_keeps_a_lost_root_and_makes_the_rest_a_read_failure() {
         let id = discussion_id(7);

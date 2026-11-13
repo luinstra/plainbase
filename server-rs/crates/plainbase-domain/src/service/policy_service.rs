@@ -108,7 +108,7 @@ impl PolicyService {
         }
     }
 
-    /// Whether a root permits page-mutation writes (ADR-0011 D6): the registry's `editable` flag, wired as a narrow
+    /// Whether a root permits page-mutation writes (ADR-0011): the registry's `editable` flag, wired as a narrow
     /// function so this domain service never holds the registry. Fails CLOSED on an unknown name (defense in depth
     /// behind the wire-level `invalid_root` check). Kotlin defaults it to always-true, the single-root semantics, so a
     /// single-root construction stays terse and inert.
@@ -136,9 +136,8 @@ impl PolicyService {
     /// READ gate: fails with [`AccessDenied`] on deny (no grant type for reads, per the owner decision). Not audited.
     pub fn check_read(&self, principal: &Principal, resource: &str) -> Result<(), ServiceError> {
         if !self.allows(principal, Action::Read)? {
-            // hazard 11: Kotlin throws `AccessDenied` (PolicyService.kt:75). RouteSupport.kt:375-400 contains it as 401
-            // or 403, PlainbaseMcpServer.kt:348 as `deniedResult`, and GuardedReadFacade.kt:354 as a null answer. That
-            // last catch takes `AccessDenied` only, so its port matches `Denied` alone, never `Internal`.
+            // HTTP maps a denial to 401 or 403; MCP returns a denied result. The guarded read facade turns
+            // only `Denied` into a null answer, so repository failures must remain `Internal`.
             return Err(AccessDenied {
                 action: Action::Read,
                 resource: resource.to_owned(),
@@ -297,10 +296,8 @@ impl PolicyService {
         if state != "ok" || ownership == DiscussionOwnership::None {
             return Ok(ReliedOn::default());
         }
-        // hazard 11: Kotlin's `SubjectKey.of` throws IllegalArgumentException for a blank part (PolicyService.kt:151),
-        // before any decision row. Neither `guarded` nor the discussion routes catch it, so KtorServer.kt:605-614
-        // contains it as a 500 `internal_error`; on MCP `catchingDiscussionErrors` (PlainbaseMcpServer.kt:219-226)
-        // passes it to `mcpFailureResult`'s `internal` arm (:352-355). `Internal` reaches both.
+        // A blank subject part fails before any decision row. The guarded facade and discussion routes let
+        // this reach the HTTP catch-all as 500 `internal_error`, or MCP as `internal`.
         let subject = SubjectKey::of(principal)
             .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
         let expected = IdentityDigest::of(&subject);
@@ -339,10 +336,7 @@ impl PolicyService {
         preview: bool,
     ) -> Result<Option<DenyReason>, ServiceError> {
         if matches!(principal, Principal::Agent(_)) && self.agent_mode_for(principal)?.is_none() {
-            // hazard 11: Kotlin throws `AccessDenied` (PolicyService.kt:168) out of GuardedDiscussionFacade.kt:73-120.
-            // The discussion routes' `guarded` (DiscussionRoutes.kt:140, :156; RouteSupport.kt:375-400) contains it as
-            // 401 or 403; on MCP `catchingDiscussionErrors` (PlainbaseMcpServer.kt:219-226) passes it to `deniedResult`
-            // (:348).
+            // The guarded discussion facade propagates this denial to HTTP as 401 or 403, or MCP as a denied result.
             return Err(AccessDenied {
                 action: Action::Read,
                 resource: resource.audit(),
@@ -357,9 +351,7 @@ impl PolicyService {
         };
         let reason = self.discussion_topology(root, WriteClass::Discussion);
         if preview && let Some(reason) = reason {
-            // hazard 11: Kotlin throws `AccessDenied` (PolicyService.kt:173) out of the preview at
-            // GuardedDiscussionFacade.kt:120, whose only caller is DiscussionRoutes.kt:55; its `guarded` (:156,
-            // RouteSupport.kt:383-396) contains it as the reason's 403.
+            // The discussion preview route maps this topology denial to the reason-specific 403.
             return Err(AccessDenied {
                 action: Action::Read,
                 resource: resource.audit(),
@@ -391,9 +383,8 @@ impl PolicyService {
     ///
     /// Kotlin returns `Nothing` and defaults `reason` to POLICY. This returns the failure for the caller to raise:
     /// `Denied` once the row is written, or `Internal` when the row could not be written.
-    // hazard 11: Kotlin throws `AccessDenied` (PolicyService.kt:194-195). Its one caller, GuardedProposalFacade.kt:302
-    // (`requireEditable`, reached from `approve` at :222), lets it out to the `guarded` at ProposalRoutes.kt:166, and
-    // RouteSupport.kt:383-388 answers it as 403 `root_not_editable`. The port of :302 must return this, not drop it.
+    // The guarded proposal facade propagates this failure from its editable check during approval.
+    // The proposal route maps the denial to 403 `root_not_editable`; the caller must return it, not drop it.
     #[must_use]
     pub fn deny(
         &self,
@@ -420,7 +411,7 @@ impl PolicyService {
     /// [`AccessDenied`]. Exactly one `audit_log` row per call, allowed or denied: the invariant the agent decide-first
     /// path and the proposal degrade both depend on.
     ///
-    /// The three arms evaluate in THIS order, and the order is the decision (ADR-0011 D6):
+    /// The three arms evaluate in THIS order, and the order is the decision (ADR-0011):
     ///  1. **AUTHN/ROLE** (enforced modes only): an Anonymous caller, or one with no subject-role or token row, denies
     ///     with [`DenyReason::Policy`]. Authn precedes topology, so a root's `editable` bit can never leak to an
     ///     unauthenticated prober and anonymous semantics do not change.
@@ -474,8 +465,7 @@ impl PolicyService {
         if let Err(failure) = self.audit.record(row) {
             return failure.into();
         }
-        // hazard 11: Kotlin throws `AccessDenied` (PolicyService.kt:248) out of every mutating gate. RouteSupport.kt:375-400
-        // contains it as 401 or 403 (reason before principal), PlainbaseMcpServer.kt:348 as `deniedResult`.
+        // HTTP maps mutating denials to 401 or 403, checking reason before principal; MCP returns a denied result.
         AccessDenied {
             action,
             resource: resource.to_owned(),
@@ -575,7 +565,7 @@ fn ownership_for(
     role: Option<Role>,
     bypass: bool,
 ) -> DiscussionOwnership {
-    // hazard 3: Kotlin's STARTER_ACTIONS `setOf` is only asked for membership, so no iteration order is observed.
+    // Starter actions are only tested for membership; iteration order is unobserved.
     let starter_action = matches!(
         operation,
         DiscussionAction::Resolve | DiscussionAction::Reopen | DiscussionAction::Reattach
@@ -615,8 +605,7 @@ pub enum Action {
 }
 
 impl Action {
-    /// The Kotlin enum name. The audit row stores it in its `action` column (PolicyService.kt:284), so it is a
-    /// persisted spelling, and the `AccessDenied` message names it.
+    /// The persisted audit-action spelling, also used in the `AccessDenied` message.
     pub const fn name(self) -> &'static str {
         match self {
             Action::Read => "READ",
@@ -710,9 +699,8 @@ impl DenyReason {
 /// `reason` distinguishes the role x action matrix deny ([`DenyReason::Policy`], the 401/403) from the per-root
 /// topology denies (read-only, unsupported backend, or configured-disabled discussions, all 403). Kotlin defaults it to
 /// `POLICY`; callers here pass it explicitly.
-// hazard 11: Kotlin throws this from PolicyService.kt:75, :168, :173 and :248. RouteSupport.kt:375-400 contains it as
-// 401/403 (reason checked before principal), GuardedReadFacade.kt:354 turns a deny into null, and
-// PlainbaseMcpServer.kt:348 maps it to `deniedResult`.
+// HTTP maps denials to 401 or 403, checking reason before principal. The guarded read facade turns a denial
+// into a null answer; MCP returns a denied result.
 #[derive(Debug, Clone)]
 pub struct AccessDenied {
     pub action: Action,
@@ -736,7 +724,7 @@ impl fmt::Display for AccessDenied {
 
 impl Error for AccessDenied {}
 
-// hazard 13: Kotlin renders `principal::class.simpleName`, the bare subtype name.
+/// The bare principal subtype name used in denial messages.
 fn principal_class_name(principal: &Principal) -> &'static str {
     match principal {
         Principal::Human(_) => "Human",
@@ -745,7 +733,7 @@ fn principal_class_name(principal: &Principal) -> &'static str {
     }
 }
 
-/// A rooted operation whose root is NOT SERVING (ADR-0011 D5): its disk vanished, its watcher died, it was already
+/// A rooted operation whose root is NOT SERVING (ADR-0011): its disk vanished, its watcher died, it was already
 /// gone at boot, or its name is DETACHED from `roots {}`. Mapped in ONE place - the `guarded {}` funnel and the two MCP
 /// catch funnels - to 503 `root_unavailable` + `Retry-After`.
 ///
@@ -757,12 +745,9 @@ fn principal_class_name(principal: &Principal) -> &'static str {
 /// `reason` is the TYPED health vocabulary, never a free-text string; the wire token is derived at the mapping sites
 /// so the 503 envelope and the `/healthz` payload speak the same words. (It is `reason`, not `cause`: Kotlin's
 /// `Throwable.cause`, like `Error::source` here, is the chained failure, and it means something else entirely.)
-// hazard 11: Kotlin throws this from many sites (`rg "throw RootUnavailable"`), for example the stores
-// (LocalContentStore.kt:285, :618, :770, :844, LocalDiscussionStore.kt:964), RootLossClassifier.kt:73, IndexBuilder.kt:614
-// and :618, WritePipeline.kt:248, the services' `ContentRead.RootDown` arms (ProposalService.kt:100, DiscussionWriter.kt:441)
-// and the facade gates (GuardedReadFacade.kt:391-392, GuardedMutatingFacade.kt:363-364, GuardedProposalFacade.kt:321-322).
-// RouteSupport.kt:401 answers 503 `root_unavailable`, RootContentRoute.kt:66-70 serves the shell, PlainbaseMcpServer.kt:349
-// maps it to `unavailableResult`, and AdoptCommand.kt:259 prints it.
+// Raised by root-backed stores, root-loss classification, index reads, write pipelines and facade availability
+// gates. HTTP maps it to 503 `root_unavailable`, the root-content route serves the shell, MCP returns an
+// unavailable result, and the adoption command prints it.
 #[derive(Debug, Clone)]
 pub struct RootUnavailable {
     pub root: RootName,
@@ -798,7 +783,7 @@ pub enum ServiceError {
     AmbiguousPageId(#[from] AmbiguousPageId),
     #[error(transparent)]
     DiscussionReadFailed(#[from] DiscussionReadFailed),
-    /// Kotlin's `DiscussionReadRefused`, whose message is the refusal code (DiscussionReadRefused.kt:6).
+    /// A discussion read refusal whose message is its refusal code.
     #[error("{}", .0.code)]
     DiscussionRefused(DiscussionRefusal),
     /// Any other failure, kept whole so the edge can log its source chain.
@@ -841,9 +826,8 @@ impl From<RowReadError> for ServiceError {
 }
 
 /// A failed call against a root-backed file store (the content store, the discussion store, the discussion index's
-/// publish). `Io` holds only failures Kotlin raises as an `IOException`, because those are the root-loss candidates
-/// the classifier re-probes (RootLossClassifier.kt:65); a store that has already classified itself as gone returns
-/// `Unavailable`; anything else is `Other`.
+/// publish). `Io` holds the I/O failures the root-loss classifier re-probes. A store that has already classified
+/// itself as gone returns `Unavailable`; anything else is `Other`.
 #[derive(Debug, thiserror::Error)]
 pub enum RootStoreError {
     #[error(transparent)]
@@ -917,7 +901,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. Expected values from PolicyService.kt:318-327: only PURGE audits as PURGE.
+    // Only PURGE audits as PURGE; other discussion actions audit as DISCUSS.
     #[test]
     fn every_discussion_action_audits_as_discuss_except_purge() {
         let actions = [
@@ -935,7 +919,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. Expected text from the PolicyService.kt:345 template.
+    // Preserve the JVM denial-message format.
     #[test]
     fn the_access_denied_message_names_the_principal_kind_and_the_reason() {
         let denied = |principal: Principal, reason: DenyReason| AccessDenied {
@@ -965,7 +949,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. Expected text from the PolicyService.kt:366 template.
+    // Preserve the JVM root-unavailable message format.
     #[test]
     fn the_root_unavailable_message_names_the_root_and_the_cause() {
         assert_eq!(
@@ -2026,8 +2010,8 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. PolicyService.kt:246-248 and :241: a decision row that cannot be written replaces the
-    // decision, so a deny is `Internal`, never a `Denied` whose row is missing, and an allow mints no grant.
+    // An audit write failure replaces the decision: a deny is `Internal`, never `Denied` with a missing row,
+    // and an allow mints no grant.
     #[test]
     fn a_decision_row_that_cannot_be_written_is_internal_on_both_paths() {
         let world = World::new();
@@ -2054,8 +2038,7 @@ mod tests {
         assert_eq!(internal_text::<()>(Err(denied)), "audit down");
     }
 
-    // Not in the Kotlin suite. A failing role lookup escapes Kotlin's checks before any row is written
-    // (PolicyService.kt:234, :253).
+    // A failing role lookup escapes the checks before any row is written.
     #[test]
     fn a_role_lookup_failure_is_internal_and_writes_no_row() {
         let world = World::new();
@@ -2079,8 +2062,8 @@ mod tests {
         assert!(world.recent(10).is_empty());
     }
 
-    // Not in the Kotlin suite. Off mode, `allows` never asks for the role (PolicyService.kt:252-253) while the gate
-    // always does (:234), so only the mutating check sees a failing role table.
+    // In off mode, `allows` never asks for the role while the mutating gate always does, so only the latter
+    // sees a failing role table.
     #[test]
     fn off_mode_check_read_skips_the_role_lookup_but_the_mutating_gate_does_not() {
         let world = World::new();
@@ -2101,8 +2084,7 @@ mod tests {
         assert!(world.recent(10).is_empty());
     }
 
-    // Not in the Kotlin suite. A blank subject part fails `SubjectKey.of` (PolicyService.kt:151) before the allowed
-    // row (:122).
+    // A blank subject part fails `SubjectKey::of` before the allowed row is written.
     #[test]
     fn a_blank_subject_key_is_internal_and_writes_no_row() {
         let world = World::new();
@@ -2117,8 +2099,8 @@ mod tests {
         assert!(world.recent(10).is_empty());
     }
 
-    // Not in the Kotlin suite. The gate's arm order (PolicyService.kt:213-225): authn, then the editable root, then
-    // the matrix, each deny audited once against the rooted resource; a gate without a write class skips the root.
+    // Gate order is authentication, editable root, then matrix. Each denial is audited once against the
+    // rooted resource; a gate without a write class skips the root check.
     #[test]
     fn the_gate_denies_authn_before_an_uneditable_root_and_the_root_before_the_matrix() {
         let world = World::new();
@@ -2159,7 +2141,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. `deny` (PolicyService.kt:194-195) writes one denied row; `editable` (:206) audits nothing.
+    // `deny` writes one denied row; `editable` audits nothing.
     #[test]
     fn deny_records_one_denied_row_and_editable_audits_nothing() {
         let world = World::new();
@@ -2189,8 +2171,8 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. PolicyService.kt:166-174: a preview fails with the topology reason and a plain read
-    // returns it, a revoked agent fails with POLICY first, and none of them writes a row.
+    // A preview fails with the topology reason and a plain read returns it. A revoked agent fails with POLICY
+    // first; none of these paths writes a row.
     #[test]
     fn a_preview_read_fails_with_its_topology_reason_and_discussion_reads_write_no_row() {
         let world = World::new();
@@ -2216,10 +2198,9 @@ mod tests {
         assert!(world.recent(10).is_empty());
     }
 
-    // Not in the Kotlin suite, which has the same gap. PolicyService.kt:112: off mode skips the `enforced && role == null`
-    // check, so a revoked agent's POLICY deny comes from the `mode == null` arm alone, ahead of an object-backed or
-    // discussions-disabled root. A live agent on the same roots gets the topology reason, so the roots do deny. Kotlin
-    // denies POLICY too.
+    // Off mode skips `enforced && role == null`, so a revoked agent's POLICY denial comes from `mode == null`,
+    // before an object-backed or discussions-disabled root is checked. A live agent on those roots gets the
+    // topology reason, confirming the roots also deny access.
     #[test]
     fn off_mode_a_revoked_agent_is_denied_for_policy_before_the_root_topology() {
         let world = World::new();
