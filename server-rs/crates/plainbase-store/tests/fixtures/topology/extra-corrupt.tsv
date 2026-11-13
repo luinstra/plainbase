@@ -1,0 +1,8 @@
+unknown document field	{"version":1,"bindings":[],"extra":true}
+unknown binding field	{"version":1,"bindings":[{"path":"a.md","id":"01900000-0000-7000-9000-0000000000d1","extra":true}]}
+missing version	{"bindings":[]}
+missing bindings	{"version":1}
+invalid id	{"version":1,"bindings":[{"path":"a.md","id":"not-an-id"}]}
+missing id	{"version":1,"bindings":[{"path":"a.md"}]}
+wrong version type	{"version":true,"bindings":[]}
+null bindings	{"version":1,"bindings":null}

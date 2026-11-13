@@ -1,0 +1,3 @@
+malformed JSON	not-json
+future schema	{"version":2,"bindings":[]}
+invalid binding	{"version":1,"bindings":[{"path":"../escape.md","id":"not-an-id"}]}

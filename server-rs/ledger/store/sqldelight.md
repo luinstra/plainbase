@@ -74,6 +74,11 @@ One row per assigned Kotlin test. File names identify the JVM or native source s
 | SchemaDowngradeGuardNativeTest.kt | createDriver refuses a NEWER-schema database in-image | deferred | round 2: DatabaseFactory.createDriver and schema downgrade policy are unported. |
 | SchemaDowngradeGuardNativeTest.kt | createReadOnlyDriver over a NEWER-schema file serves it file-backed in-image | deferred | round 2: DatabaseFactory.createReadOnlyDriver and open-path policy are unported. |
 | SchemaDowngradeGuardNativeTest.kt | createReadOnlyDriver over a current-schema file serves a trivial SELECT in-image | deferred | round 2: DatabaseFactory.createReadOnlyDriver and open-path policy are unported. |
+| frameworks/sqldelight/SqlDelightRootTopologyRepositoryTest.kt | malformed, future-version, and invalid-binding snapshots all fail closed and can never earn trust | `sql_delight_root_topology_repository::tests::malformed_future_version_and_invalid_binding_snapshots_all_fail_closed_and_can_never_earn_trust` | Ported with the same three snapshots, root, binding, reference and manifest; exercises the real adapter and BindingLatch. Resolves the adapter-deferred row in domain/root.md. |
+| frameworks/sqldelight/SqlDelightRootTopologyRepositoryTest.kt | the ERROR level does not change what observeBinding RETURNS: Unreadable whether the level is off or on | `sql_delight_root_topology_repository::tests::the_error_level_does_not_change_what_observe_binding_returns_unreadable_whether_the_level_is_off_or_on` | Ported with the same three snapshots; scoped tracing subscribers explicitly select OFF and ERROR on one unchanged fixture. Same return, zero/one event, ERROR level and message-prefix assertions. Parser-specific diagnostic text is not frozen, as in Kotlin. |
+| frameworks/sqldelight/SqlDelightRootTopologyRepositoryTest.kt | a manifest from the previous binding cannot promote the currently configured binding | not applicable | Already ported in plainbase-domain `root/binding_latch.rs::tests::a_manifest_from_the_previous_binding_cannot_promote_the_currently_configured_binding`, recorded in domain/root.md. Exercises an in-memory recording repository, not this adapter. |
+| nativeTest/frameworks/sqldelight/TransactionLogEmissionNativeTest.kt | a blocked log consumer does not hold the write lock through a binding change | deferred | The round plan assigns this file to st-cross (`tests/cross_adapter.rs`). The row needs nothing unported: the file-backed `AppDb`, `IdMap.upsertBinding` SQL and this repository exist; only the test's own blocking tracing subscriber and zero-timeout `BEGIN IMMEDIATE` contender are unwritten. Until it lands no Rust test fails if the warn moves inside the transaction, and none pins the full warn text. |
+| nativeTest/frameworks/sqldelight/TransactionLogEmissionNativeTest.kt | a blocked log consumer does not hold the write lock through a corrupt at-risk snapshot | deferred | The round plan assigns this file to st-cross (`tests/cross_adapter.rs`). The row needs nothing unported (same harness as the row above). Local tests cover the ERROR-level independence and the message prefix, not the lock or the full version-999 and invalid-binding texts. |
 
 
 ## Proposal repository
@@ -161,3 +166,19 @@ duplicate ids, invalid stored enum names, every token read projection with wrong
 audit wrong storage classes, zero/negative/extreme signed LIMIT values and duplicate audit ids.
 Wrong-storage fixture rows are in `tests/fixtures/tokens-audit/coercions.sql`, with asserted row counts.
 
+Recorded deviation (coordinator ruling 2026-11-13): the at-risk snapshot decoder (serde) refuses some hand-edited JSON
+that kotlinx's default `Json` reads: duplicate keys (kotlinx keeps the last), integers written quoted, with leading
+zeros or in exponent form, raw TAB or LF inside a string, and lone-surrogate escapes. Kotlin and Rust encode the
+snapshot byte-identically, so only an external edit of the column reaches this, and the Rust result fails closed: the
+row is Unreadable and the root can never earn trust. No input is accepted by Rust and refused by Kotlin.
+
+Rust-only checks for SqlDelightRootTopologyRepository:
+
+- `sql_delight_root_topology_repository::tests::missing_and_unknown_fields_and_invalid_values_remain_unsatisfiable_rows`
+- `sql_delight_root_topology_repository::tests::first_sight_and_rebind_snapshot_all_live_bindings_and_revoke_without_changing_binding_epoch`
+- `sql_delight_root_topology_repository::tests::fresh_observation_starts_at_one_and_only_exact_trusted_status_is_trusted`
+- `sql_delight_root_topology_repository::tests::decoding_normalizes_paths_and_keeps_first_duplicate_order`
+- `sql_delight_root_topology_repository::tests::xerial_storage_class_coercions_apply_before_every_column_adapter`
+- `sql_delight_root_topology_repository::tests::observation_increment_wraps_like_kotlin_long`
+- `sql_delight_root_topology_repository::tests::failed_revocation_rolls_back_the_binding_and_emits_no_rebind_warning`
+- `sql_delight_root_topology_repository::tests::invalid_rows_in_other_roots_fail_before_snapshot_filtering`
