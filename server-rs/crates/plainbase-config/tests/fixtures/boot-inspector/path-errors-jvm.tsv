@@ -1,0 +1,3 @@
+missing	@base@/missing
+file/child	@base@/file/child: Not a directory
+loop	@base@/loop: Too many levels of symbolic links or unable to access attributes of symbolic link
