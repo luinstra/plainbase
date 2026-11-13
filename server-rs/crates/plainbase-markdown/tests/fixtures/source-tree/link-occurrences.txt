@@ -1,0 +1,3 @@
+[first](missing.md)
+[again][missing]
+![image](absent.png)

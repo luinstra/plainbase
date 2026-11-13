@@ -55,3 +55,87 @@ The dump covers plain continuation lines, comments, no-space colons, nested maps
 quotes and escapes, duplicate keys and ordering, inner lenient closers, whitespace and line endings,
 NUL and malformed UTF-8. Regenerate against rebuilt Kotlin classes after its pending flexmark fix.
 The focused Rust-only tests additionally name these edge semantics explicitly.
+
+## Source tree
+
+`source_tree.rs` is Rust-only. It replaces the source-span and text-collection mechanics used by
+`FlexmarkRenderer.kt`, rather than implementing that renderer or its HTML hooks. The rows below
+rewrite the assigned tests against body-relative source spans. Original HTML, routing, invalid-byte
+page handling and post-transformation callout assertions still require the renderer and adapter.
+Rust tests in this section are in `crates/plainbase-markdown/src/source_tree.rs`, module `tests`.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/markdown/SourceRangesTest.kt | broken link occurrence ranges identify exact bytes instead of the paragraph or reference definition | broken_link_occurrence_ranges_identify_exact_bytes_instead_of_the_paragraph_or_reference_definition | Exact source and occurrence slices ported. HTML attributes, fragment omission and invalid-byte page assertions deferred to md-render (FlexmarkRenderer) |
+| frameworks/markdown/SourceRangesTest.kt | source ranges map rendered blocks and headings to raw UTF-8 bytes | source_ranges_map_rendered_blocks_and_headings_to_raw_utf_8_bytes | Same BOM/frontmatter/body input; byte bounds, duplicate headings and literal heading slices ported. Full block spans also compared against the Java oracle (`span-oracle.tsv` row `source-ranges`), which replaces the flexmark AST and representative-start comparisons. HTML, callout and task rendering assertions deferred to md-render |
+| frameworks/markdown/SourceRangesTest.kt | each mapped rendered block has one source attribute across the supported block corpus | each_mapped_rendered_block_has_one_source_attribute_across_the_supported_block_corpus | Same source, seven items, two HTML blocks and list-paragraph exclusion ported. The block-kind coverage assertion is held by the exact `span-oracle.tsv` row `block-corpus`. Source-attribute equality, the escaped `<div>` paragraph and the callout title markup are deferred to md-render (writer from md-html, callout from md-callout) |
+| frameworks/markdown/SourceRangesTest.kt | escaped HTML blocks preserve Flexmark core output and map container source spans | escaped_html_blocks_preserve_flexmark_core_output_and_map_container_source_spans | All six exact source/raw-block pairs ported. Escaped HTML/core-output comparison deferred to md-render (it renders through `FlexmarkRenderer.render`; escaped HTML blocks are written by md-html) |
+| frameworks/markdown/SourceRangesTest.kt | escaped HTML comments carry source ranges across line endings and containers | escaped_html_comments_carry_source_ranges_across_line_endings_and_containers | All six exact source/raw-comment pairs ported. Attribute and escaped-output assertions deferred to md-render (escaped comment output written by md-html) |
+| frameworks/markdown/SourceRangesTest.kt | literal source slices keep paragraph endings and distinguish fenced from indented code endings | literal_source_slices_keep_paragraph_endings_and_distinguish_fenced_from_indented_code_endings | Ported completely against span API with identical input and expected paragraph/code slices |
+| frameworks/markdown/SourceRangesTest.kt | callout wrapper range retains its removed marker line | callout_wrapper_range_retains_its_removed_marker_line | Exact source wrapper span ported. Marker removal deferred to md-callout (CalloutAdapter), the emitted wrapper attribute to md-render |
+| frameworks/markdown/SourceRangesTest.kt | callout body paragraph range retains the removed NOTE marker line | callout_body_paragraph_range_retains_the_removed_note_marker_line | Exact source paragraph span ported. The post-removal assertion is deferred to md-callout (CalloutAdapter) |
+| frameworks/markdown/SourceRangesTest.kt | leading-indented blockquote code starts no earlier than its blockquote | leading_indented_blockquote_code_starts_no_earlier_than_its_blockquote | Identical input; code slice contained in quote slice |
+| frameworks/markdown/SourceRangesTest.kt | leading-indented list item code starts no earlier than its list item | leading_indented_list_item_code_starts_no_earlier_than_its_list_item | Identical input; both code boundaries contained in item slice |
+| frameworks/markdown/SourceRangesTest.kt | fragment rendering keeps leading thematic breaks and setext headings as body Markdown | deferred | md-render: requires FlexmarkRenderer.render_fragment and the HTML writer (md-html); neither is implemented in this unit |
+| frameworks/markdown/SourceRangesTest.kt | fragment rendering escapes HTML and keeps link rewriting | deferred | md-render: requires the fragment HTML writer and LinkResolver integration in FlexmarkRenderer |
+| frameworks/markdown/SourceRangesNativeTest.kt | brokenLinkOccurrenceUsesStrictUtf8ByteBoundaries | broken_link_occurrence_uses_strict_utf8_byte_boundaries | Identical valid-byte input and exact absolute occurrence slice ported. The invalid-byte page, which suppresses attributes only in the renderer, is deferred to md-render |
+| frameworks/markdown/SourceRangesNativeTest.kt | malformedUtf8DisablesRangesWhileReplacementRenderingRemainsAvailable | deferred | md-render: SourceTree accepts a decoded str. Strict decode, replacement decode and suppression of all page ranges belong to FlexmarkRenderer |
+| frameworks/markdown/SourceRangesNativeTest.kt | validMultibyteUtf8RangeUsesByteOffsets | valid_multibyte_utf8_range_uses_byte_offsets | Identical multibyte source, start/end and literal slice. The Rust reads the first top-level block rather than calling `single()`; that is equivalent, because a paragraph spanning the whole source leaves no room for another block and has no block children |
+
+No assigned Kotlin test is not applicable. These tests are projections where stated, not evidence
+that HTML integration or callout transformation has run.
+
+Rust-only tests pin heading ends (empty ATX and nonempty ATX/setext), corrected heading text,
+nested-heading section boundaries, empty sections and JVM end-whitespace, raw padded/multiline code
+spans, source soft/hard breaks, undefined-reference text and routing omission, entity/NUL/HTML/autolink
+text, raw inline/reference destinations, task-only items, single tilde pairs, nested closed and unclosed
+fences, and literal code-block text. Numeric references decode outside code without flexmark's
+`Arrays.toString(char[])` brackets; references, named entities and backslash escapes stay literal
+inside code. The parser owns entity decoding and its six-hex/seven-decimal digit limits. The heading-end mutation replaced the adjusted
+end with the parser end: `heading_ends_exclude_eols_and_nonempty_trailing_blanks` failed on
+`# title  CRLF` versus `# title`, then passed after restoring the rule by editing.
+
+The retained Java generator, inputs and UTF-8 hex TSV dumps live under
+`crates/plainbase-markdown/tests/fixtures/source-tree/`. They contain 1,864 deduplicated spike outcomes
+plus 76 focused cases, 1,940 full snapshots, asserted by the Rust test. Five additional span-only JVM cases freeze every block of the complex
+Kotlin source fixtures in preorder. Each TSV is below 1 MB. The generator
+runs flexmark 0.64.8 directly with assertions disabled, using the same parser options and collector
+as the Kotlin renderer. Frontmatter is already sliced off in the corpus, and callout transformations
+are excluded because they belong to their adapter. The 257 original mismatches are listed in
+`excluded.tsv`, now with retained input references and individual reason classes. Its asserted 260
+rows include three additional pulldown departures: a tab after a fence closer leaves the fence open,
+NUL in a destination prevents link formation, and a shortcut reference before an ATX trailing tab
+omits the broken-reference callback. Their exact cutover snapshots are in `pulldown-departures.tsv`.
+A fourth pulldown departure has no fixture row: pulldown's label scanner counts vertical tab and form
+feed as blank, so a label holding only those characters is neither a reference nor a reported broken
+reference. `# [\f]` collects `[\f]` where flexmark collects `\f`, and a defined `[\f]: /u` does not
+resolve.
+The four minimal sequence-builder defects retain corrected heading text beside flexmark's value in
+`corrected-headings.tsv`. The 45 rows in `corrected-text.tsv` retain full correct and flexmark
+snapshots (40 differ, five already agree), including numeric references, literal code and digit-limit
+cases. Supplementary numeric references additionally record flexmark's escaped UTF-16 surrogate units,
+which the Java oracle's UTF-8 serializer otherwise replaces with question marks. Corrected heading
+text changes the affected heading ids once at cutover, per the owner ruling. The numeric-reference
+correction also changes link text and image alt text (`[&#65;](u)` collects `A`, flexmark `[A]`);
+`numeric-reference:link` and `numeric-reference:image` now pin both values beside the Java oracle's
+flexmark snapshots. Focused syntax rows use `source-syntax:` names and `source_syntax_*` tests.
+The exclusion classes total 110 corrected defects, 136 dialect differences and 14 pulldown departures.
+`cm:264` and `cm:637` retain CommonMark-correct Rust text as corrected defects; `cm:491#cr` is a
+dialect difference because flexmark retains lone CR inside an angle destination while CommonMark
+parses inline HTML.
+
+Whole-document operations use heap-backed traversal, cached block ranges and heading/quote facts,
+indexed source boundaries and reference-definition targets, and indexed broken-reference overlap.
+Rust-only depth tests collect text, split sections and query every block at 50,000 blockquotes or
+25,000 nested list items on a 2 MiB stack. Two-second debug regression bounds cover 440 KB of mixed
+defined/broken references, nested headings with shared trailing blanks, many definitions and blocks,
+deeply quoted links sharing a definition, deep container prefixes, and 60,000 heading snapshots.
+
+Focused oracle rows also pin ATX spaces/tabs and closing hashes inside quotes and items, NUL in
+text and both code forms, CommonMark blank reference labels, container-relative rule/HTML starts,
+closed-fence ends before trailing blanks (including enclosing quote/list ends), quote paragraphs
+after reference definitions with titles and CRLF, nested-list blank lines and tabs before soft breaks.
+The direct lone-CR fence test fails structurally with the normalized parse copy removed; the setext
+case additionally pins lone-CR heading parity.
+HTML, heading ids, link-resolution outcomes and invalid UTF-8 page behavior are not compared here.
+No port capability errors or thread-interruption catches occur in these pure parser/collector paths.
