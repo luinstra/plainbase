@@ -1136,51 +1136,64 @@ mod tests {
         assert!(raw.contains("callout text"));
     }
 
+    /// The page value a source-tree text field names, beside the JVM page projection's value.
+    fn source_tree_field(name: &str, field: &str) -> (String, String) {
+        let page = range_page(range_input(name).as_bytes());
+        let oracle = rows(RANGES_ORACLE).find(|r| r[0] == name).unwrap();
+        let (actual, column, part) = match field {
+            "heading-id" => (page.headings[0].id.as_str(), 3, 0),
+            "heading-text" => (page.headings[0].text.as_str(), 3, 2),
+            "link-text" => (page.links[0].text.as_str(), 4, 1),
+            "section-text" => (page.sections[0].text.as_str(), 5, 1),
+            other => panic!("unknown field {other}"),
+        };
+        let jvm = unhex(oracle[column].split(',').next().unwrap());
+        (
+            actual.to_owned(),
+            jvm.split('\u{1}').nth(part).unwrap().to_owned(),
+        )
+    }
+
     #[test]
     fn inherited_source_tree_departures_are_pinned_to_their_owner() {
-        assert_eq!(rows(SOURCE_TREE_DEPARTURES).count(), 11);
+        assert_eq!(rows(SOURCE_TREE_DEPARTURES).count(), 5);
         for row in rows(SOURCE_TREE_DEPARTURES) {
             assert_eq!(row[5], "source-tree");
-            let source = unhex(row[1]);
-            let page = range_page(source.as_bytes());
-            let oracle = rows(RANGES_ORACLE).find(|r| r[0] == row[0]).unwrap();
-            let (actual, column, part) = match row[2] {
-                "heading-id" => (page.headings[0].id.as_str(), 3, 0),
-                "heading-text" => (page.headings[0].text.as_str(), 3, 2),
-                "link-text" => (page.links[0].text.as_str(), 4, 1),
-                "section-text" => (page.sections[0].text.as_str(), 5, 1),
-                other => panic!("unknown field {other}"),
-            };
-            let jvm = unhex(oracle[column].split(',').next().unwrap());
-            assert_eq!(
-                unhex(row[3]),
-                jvm.split('\u{1}').nth(part).unwrap(),
-                "{} JVM",
-                row[0]
-            );
+            assert_eq!(range_input(row[0]), unhex(row[1]), "{} input", row[0]);
+            let (actual, jvm) = source_tree_field(row[0], row[2]);
+            assert_eq!(unhex(row[3]), jvm, "{} JVM", row[0]);
             assert_ne!(row[3], row[4], "{} no longer differs", row[0]);
             assert_eq!(actual, unhex(row[4]), "{} {}", row[0], row[2]);
         }
     }
 
     #[test]
-    fn trailing_atx_heading_tab_remains_in_html_and_source_extent() {
+    fn corrected_source_tree_text_matches_the_jvm_page_projection() {
+        for (name, field) in [
+            ("A-quote", "heading-id"),
+            ("A-quote", "heading-text"),
+            ("A-list", "section-text"),
+            ("B-image-text", "link-text"),
+            ("C-image", "section-text"),
+            ("C-heading", "heading-text"),
+            ("D-empty-cell", "section-text"),
+        ] {
+            let (actual, jvm) = source_tree_field(name, field);
+            assert_eq!(actual, jvm, "{name} {field}");
+        }
+    }
+
+    #[test]
+    fn trailing_atx_heading_tab_stays_out_of_heading_html_and_text() {
         let source = range_input("TW-atx-heading-tab");
         let page = range_page(source.as_bytes());
-        let tree = SourceTree::parse(&source);
-        let heading = tree
-            .preorder()
-            .into_iter()
-            .find(|&id| matches!(tree.nodes[id].kind, NodeKind::Heading(_)))
-            .unwrap();
-        assert!(source[tree.nodes[heading].range.clone()].ends_with('\t'));
         let oracle = rows(RANGES_ORACLE)
             .find(|r| r[0] == "TW-atx-heading-tab")
             .unwrap();
         assert_eq!(page.headings[0].text, "a");
         assert_eq!(page.headings[0].byte_end, Some(3));
-        assert!(page.html.contains(">a\t</h1>"));
-        assert!(!unhex(oracle[1]).contains(">a\t</h1>"));
+        assert_eq!(page.html, unhex(oracle[1]));
+        assert!(page.html.contains(">a</h1>"));
         assert_eq!(unhex(oracle[3]).split('\u{1}').next_back().unwrap(), "3");
     }
 
@@ -1259,7 +1272,7 @@ mod tests {
         assert!(DEPARTURES.len() < 1_000_000);
         assert_eq!(rows(INPUTS).count(), 39);
         assert_eq!(rows(ORACLE).count(), 39);
-        assert_eq!(rows(DEPARTURES).count(), 5);
+        assert_eq!(rows(DEPARTURES).count(), 4);
         let renderer = renderer();
         let mut mismatches = Vec::new();
         for row in rows(ORACLE) {
@@ -1360,8 +1373,9 @@ mod tests {
         for ((id, original), jvm) in direct.iter().zip(expected) {
             assert_eq!(texts[*id].as_deref(), Some(jvm.as_str()));
             assert_eq!(&tree.collect_text(*id), original);
+            // direct collection drops the blank reference inside the image too
+            assert_eq!(original.as_deref(), Some(jvm.as_str()));
         }
-        assert_eq!(direct[0].1.as_deref(), Some("a [ ] b"));
     }
 
     #[test]

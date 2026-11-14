@@ -99,6 +99,9 @@ pub struct SourceTree<'a> {
     index: SourceIndex,
     facts: Vec<NodeFacts>,
     definition_targets: HashMap<usize, String>,
+    /// Flexmark's collected text for multi-line code spans, whose continuation lines lose their container
+    /// prefixes.
+    continued: HashMap<usize, String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -107,6 +110,18 @@ struct NodeFacts {
     has_heading: bool,
     quote_depth: usize,
     quote_end: usize,
+}
+
+/// A blockquote or list item, with the source columns its continuation lines consume.
+#[derive(Debug, Clone, Copy, Default)]
+struct Prefix {
+    quote: bool,
+    /// Start of the physical line holding the container's marker.
+    line: usize,
+    /// Byte position and column where its content begins on that line.
+    content: (usize, usize),
+    /// Columns of indentation a list item's continuation lines need.
+    width: usize,
 }
 
 /// Sparse source indexes avoid rescanning shared container prefixes and suffixes.
@@ -299,16 +314,41 @@ impl<'a> SourceTree<'a> {
             index: SourceIndex::new(src),
             facts: vec![],
             definition_targets: HashMap::new(),
+            continued: HashMap::new(),
         };
         let mut stack = vec![0usize];
+        let mut atx = None;
+        // Whether each open tag is an inline image or emphasis, whose text flexmark parses again inside an
+        // undefined reference's literal text, and the starts of the open ones.
+        let mut scopes = vec![];
+        let mut scope_starts = vec![];
+        // Text inside such a tag, with the innermost one's start.
+        let mut scoped_texts: Vec<(Range<usize>, usize)> = vec![];
         let mut iter = parser.into_offset_iter();
         for (ev, r) in iter.by_ref() {
             let top = stack.last().copied().unwrap_or(0);
             match ev {
                 Event::Start(tag) => {
+                    let scope = matches!(
+                        tag,
+                        Tag::Emphasis
+                            | Tag::Strong
+                            | Tag::Strikethrough
+                            | Tag::Image {
+                                link_type: LinkType::Inline,
+                                ..
+                            }
+                    );
+                    scopes.push(scope);
+                    if scope {
+                        scope_starts.push(r.start);
+                    }
                     let k = match &tag {
                         Tag::Paragraph => NodeKind::Paragraph { synthetic: false },
-                        Tag::Heading { level, .. } => NodeKind::Heading(*level as u8),
+                        Tag::Heading { level, .. } => {
+                            atx = atx_text_range(src, r.clone());
+                            NodeKind::Heading(*level as u8)
+                        }
                         Tag::BlockQuote(_) => NodeKind::Blockquote,
                         Tag::CodeBlock(kind) => NodeKind::Code {
                             fenced: matches!(kind, pulldown_cmark::CodeBlockKind::Fenced(_)),
@@ -348,19 +388,36 @@ impl<'a> SourceTree<'a> {
                     t.nodes[id].event = Some(Event::Start(tag.into_static()));
                     stack.push(id);
                 }
-                Event::End(_) => {
+                Event::End(tag) => {
+                    if matches!(tag, pulldown_cmark::TagEnd::Heading(_)) {
+                        atx = None;
+                    }
+                    if scopes.pop() == Some(true) {
+                        scope_starts.pop();
+                    }
                     stack.pop();
                 }
                 Event::Text(s) => {
+                    let mut r = r;
                     // verbatim text is re-read from the original so a lone CR stays a CR
                     let text = if *s == norm[r.clone()] {
+                        // ATX heading text excludes trailing blanks and a closing sequence after a tab,
+                        // which pulldown-cmark keeps
+                        if let Some(atx) = &atx {
+                            r = r.start.clamp(atx.start, atx.end)..r.end.clamp(atx.start, atx.end);
+                        }
                         src[r.clone()].to_string()
                     } else {
                         s.to_string()
                     };
+                    if let Some(&scope) = scope_starts.last() {
+                        scoped_texts.push((r.clone(), scope));
+                    }
                     t.push(top, NodeKind::Text(text), r);
                 }
                 Event::Code(value) => {
+                    // pulldown-cmark extends a final ATX code span over the trailing blanks
+                    let r = r.start..atx.as_ref().map_or(r.end, |atx| r.end.min(atx.end));
                     let id = t.push(top, NodeKind::CodeSpan, r);
                     t.nodes[id].event = Some(Event::Code(value.into_static()));
                 }
@@ -412,41 +469,61 @@ impl<'a> SourceTree<'a> {
             );
         }
         drop(iter);
-        let mut link_ranges: Vec<Range<usize>> = t
+        let mut link_starts: Vec<usize> = t
             .nodes
             .iter()
             .filter(|n| matches!(n.kind, NodeKind::Link { image: false, .. }))
-            .map(|n| n.range.clone())
+            .map(|n| n.range.start)
             .collect();
-        link_ranges.sort_by_key(|r| r.start);
-        let mut max_end = 0;
-        let link_ends: Vec<_> = link_ranges
-            .iter()
-            .map(|r| {
-                max_end = max_end.max(r.end);
-                max_end
-            })
-            .collect();
-        for (span, ty) in broken.into_inner() {
-            // a failed `[foo][bar]` whose `[bar]...` became a real link stays literal in flexmark too
-            let before_end = link_ranges.partition_point(|r| r.start < span.end);
-            if before_end > 0 && link_ends[before_end - 1] > span.start {
+        link_starts.sort_unstable();
+        let mut broken = broken.into_inner();
+        broken.sort_by_key(|(span, _)| (span.start, std::cmp::Reverse(span.end)));
+        // Flexmark keeps an undefined full reference's text literal, so references nested in it keep their
+        // brackets, unless an inline image or emphasis within that text holds them.
+        let mut literal = 0..0;
+        for (span, ty) in broken {
+            if span.end <= literal.end {
+                let text = scoped_texts.partition_point(|(text, _)| text.start <= span.start);
+                let scope = text
+                    .checked_sub(1)
+                    .map(|i| &scoped_texts[i])
+                    .filter(|(text, _)| span.start < text.end)
+                    .map(|&(_, scope)| scope);
+                if !scope.is_some_and(|scope| scope > literal.start) {
+                    continue;
+                }
+            }
+            // A failed `[foo][bar]` whose `[bar]...` became a real link stays literal in flexmark too. A link
+            // that encloses the reference does not: its text decides that through the collector.
+            let inner = link_starts.partition_point(|&start| start <= span.start);
+            if link_starts
+                .get(inner)
+                .is_some_and(|&start| start < span.end)
+            {
                 continue;
             }
+            if ty == LinkType::Reference && span.end > literal.end {
+                literal = span.clone();
+            }
+            // an undefined image reference also drops its `!`
+            let open = span.start..span.start + 1 + usize::from(src.as_bytes()[span.start] == b'!');
             match ty {
                 // undefined `[x][y]` collects as `x`: drop `[`, and `][y]`
                 LinkType::Reference => {
                     let bracket = t.index.brackets.partition_point(|&p| p < span.end);
                     if let Some(&p) = bracket.checked_sub(1).map(|i| &t.index.brackets[i]) {
-                        t.drop.insert(span.start);
+                        t.drop.extend(open);
                         t.drop.extend(p - 1..span.end);
                     }
                 }
-                LinkType::Shortcut => t.drop.extend([span.start, span.end - 1]),
+                LinkType::Shortcut => {
+                    t.drop.extend(open);
+                    t.drop.insert(span.end - 1);
+                }
                 // the reported span of an undefined `[x][]` stops before the `[]`
                 LinkType::Collapsed if src[span.end..].starts_with("[]") => {
-                    t.drop
-                        .extend([span.start, span.end - 1, span.end, span.end + 1])
+                    t.drop.extend(open);
+                    t.drop.extend([span.end - 1, span.end, span.end + 1]);
                 }
                 _ => {}
             }
@@ -616,58 +693,82 @@ impl<'a> SourceTree<'a> {
         out
     }
 
+    /// Block starts follow flexmark's column model of container prefixes: a tab that a prefix consumes
+    /// only partly stays in the block, so the block starts at that tab.
     fn prepare_facts(&mut self) {
         let order = self.preorder();
-        self.facts = vec![NodeFacts::default(); self.nodes.len()];
-        let mut item_indents = vec![0; self.nodes.len()];
-        let mut containers = vec![None; self.nodes.len()];
-        let mut content_starts = vec![0; self.nodes.len()];
-        let mut quotes = vec![];
+        let n = self.nodes.len();
+        self.facts = vec![NodeFacts::default(); n];
+        let src = self.source;
+        let mut prefixes = vec![Prefix::default(); n];
+        let mut depths = vec![0; n];
+        let mut starts = vec![0; n];
+        let mut containers: Vec<usize> = vec![];
         for &id in &order {
             let node = &self.nodes[id];
             let parent = node.parent;
-            quotes.truncate(self.facts[parent].quote_depth);
-            self.facts[id].quote_depth = quotes.len();
+            containers.truncate(depths[parent]);
+            depths[id] = depths[parent];
+            self.facts[id].quote_depth = self.facts[parent].quote_depth;
             self.facts[id].quote_end = if id == 0 {
-                self.source.len()
+                src.len()
             } else {
                 self.facts[parent].quote_end
             };
-            item_indents[id] = item_indents[parent];
-            containers[id] = containers[parent];
-            if matches!(node.kind, NodeKind::ThematicBreak | NodeKind::HtmlBlock) {
-                content_starts[id] = container_content_start(
-                    self,
-                    id,
-                    &quotes,
-                    &item_indents,
-                    containers[id],
-                    &content_starts,
-                );
-            }
             match node.kind {
-                NodeKind::Blockquote => {
-                    self.facts[id].quote_depth += 1;
-                    self.facts[id].quote_end = self.facts[id].quote_end.min(node.range.end);
-                    quotes.push(id);
-                    let marker = self.index.skip_blanks(node.range.start, node.range.end);
-                    content_starts[id] = marker + 1;
-                    if content_starts[id] < node.range.end
-                        && matches!(self.source.as_bytes()[content_starts[id]], b' ' | b'\t')
-                    {
-                        content_starts[id] += 1;
+                NodeKind::Blockquote
+                | NodeKind::Item
+                | NodeKind::List
+                | NodeKind::ThematicBreak
+                | NodeKind::HtmlBlock => {
+                    // A nested list's range can start at the line ending or quote marker before a partly
+                    // consumed tab, ahead of its marker line.
+                    let first =
+                        SourceIndex::skip(&self.index.whitespace, node.range.start, node.range.end);
+                    let line = self.index.line_start(first);
+                    let at = match containers.last() {
+                        Some(&container) if prefixes[container].line == line => {
+                            prefixes[container].content
+                        }
+                        _ => continuation(src.as_bytes(), line, &containers, &prefixes),
+                    };
+                    starts[id] =
+                        if matches!(node.kind, NodeKind::ThematicBreak | NodeKind::HtmlBlock) {
+                            at.0.min(first)
+                        } else {
+                            advance(src.as_bytes(), at, usize::MAX).0
+                        };
+                    let prefix = match node.kind {
+                        NodeKind::Blockquote => {
+                            self.facts[id].quote_depth += 1;
+                            self.facts[id].quote_end = self.facts[id].quote_end.min(node.range.end);
+                            Some((true, quote_marker(src.as_bytes(), at).unwrap_or(at), 0))
+                        }
+                        NodeKind::Item => {
+                            let (content, width) = item_marker(src.as_bytes(), at);
+                            Some((false, content, width))
+                        }
+                        _ => None,
+                    };
+                    if let Some((quote, content, width)) = prefix {
+                        prefixes[id] = Prefix {
+                            quote,
+                            line,
+                            content,
+                            width,
+                        };
+                        containers.push(id);
+                        depths[id] += 1;
                     }
-                    containers[id] = Some(id);
                 }
-                NodeKind::Item => {
-                    let marker = self.index.skip_blanks(node.range.start, node.range.end);
-                    let mut after = marker;
-                    while after < node.range.end && self.source.as_bytes()[after].is_ascii_digit() {
-                        after += 1;
+                NodeKind::CodeSpan => {
+                    let raw = &src[node.range.clone()];
+                    if raw.contains(['\r', '\n']) {
+                        let ticks = raw.len() - raw.trim_start_matches('`').len();
+                        let span = node.range.start + ticks..node.range.end - ticks;
+                        let text = paragraph_text(src, span, &containers, &prefixes);
+                        self.continued.insert(id, text);
                     }
-                    content_starts[id] = self.index.skip_blanks(after + 1, node.range.end);
-                    item_indents[id] += content_starts[id] - marker;
-                    containers[id] = Some(id);
                 }
                 _ => {}
             }
@@ -682,7 +783,7 @@ impl<'a> SourceTree<'a> {
                     || self.facts[child].has_heading
             });
             self.facts[id].block_range =
-                adjusted_block_range(self, id, content_starts[id], &definitions_by_line);
+                adjusted_block_range(self, id, starts[id], &definitions_by_line);
         }
     }
 }
@@ -691,7 +792,8 @@ struct Collector<'t, 'a> {
     t: &'t SourceTree<'a>,
     out: String,
     in_link: usize,
-    atx: Option<Range<usize>>,
+    /// Link depths saved on entering each open node that `reparses_link_text`.
+    scopes: Vec<usize>,
 }
 
 /// Plain text between headings; `heading` is the opening heading's node identity.
@@ -748,7 +850,7 @@ impl Collector<'_, '_> {
             t,
             out: String::new(),
             in_link: 0,
-            atx: None,
+            scopes: Vec::new(),
         };
         c.visit(id);
         c.out.replace('\0', "\u{FFFD}")
@@ -759,13 +861,14 @@ impl Collector<'_, '_> {
         while let Some((id, exiting)) = stack.pop() {
             let n = &self.t.nodes[id];
             if exiting {
-                if matches!(n.kind, NodeKind::Heading(_)) {
-                    self.atx = None;
-                }
                 if n.kind == NodeKind::Subscript {
                     self.out.push('~');
                 } else {
-                    self.in_link -= matches!(n.kind, NodeKind::Link { image: false, .. }) as usize;
+                    if reparses_link_text(n) {
+                        self.in_link = self.scopes.pop().unwrap_or_default();
+                    } else if matches!(n.kind, NodeKind::Link { .. }) {
+                        self.in_link -= 1;
+                    }
                     if matches!(n.kind, NodeKind::Paragraph { .. })
                         && trailing_blank_line(self.t, id)
                     {
@@ -784,27 +887,12 @@ impl Collector<'_, '_> {
             if n.kind.is_block() && !self.out.is_empty() {
                 self.out.push('\n');
             }
-            if matches!(n.kind, NodeKind::Heading(_)) {
-                self.atx = atx_text_range(self.t, id);
-            }
             match &n.kind {
                 NodeKind::Text(s) => {
                     // flexmark parses an undefined `[x]` or `[x][]` as a LinkRef node whose text is `x`: drop the
                     // bracket bytes. Only verbatim text nodes are filtered (positions are source offsets).
-                    let src = &self.t.source[n.range.clone()];
-                    let verbatim = src == s;
-                    let start = self.atx.as_ref().map_or(n.range.start, |r| {
-                        r.start.max(n.range.start).min(n.range.end)
-                    });
-                    let s = if verbatim {
-                        let end = self
-                            .atx
-                            .as_ref()
-                            .map_or(n.range.end, |r| r.end.min(n.range.end).max(start));
-                        &self.t.source[start..end]
-                    } else {
-                        s.as_str()
-                    };
+                    let start = n.range.start;
+                    let verbatim = self.t.source[n.range.clone()] == **s;
                     let in_code = matches!(self.t.nodes[n.parent].kind, NodeKind::Code { .. });
                     if in_code {
                         // pulldown-cmark drops the CR of a CRLF inside code blocks; flexmark keeps the source EOL
@@ -826,23 +914,22 @@ impl Collector<'_, '_> {
                     }
                 }
                 NodeKind::CodeSpan => {
-                    let end = self
-                        .atx
-                        .as_ref()
-                        .map_or(n.range.end, |r| r.end.min(n.range.end));
-                    let raw = &self.t.source[n.range.start..end];
-                    let ticks = raw.len() - raw.trim_start_matches('`').len();
-                    self.out.push_str(&raw[ticks..raw.len() - ticks]);
+                    if let Some(text) = self.t.continued.get(&id) {
+                        self.out.push_str(text);
+                    } else {
+                        let raw = &self.t.source[n.range.clone()];
+                        let ticks = raw.len() - raw.trim_start_matches('`').len();
+                        self.out.push_str(&raw[ticks..raw.len() - ticks]);
+                    }
                 }
                 NodeKind::SoftBreak => {
                     let start = self.t.source[..n.range.start].trim_end_matches('\t').len();
                     self.out.push_str(&self.t.source[start..n.range.end]);
                 }
+                // Break syntax and skipped container content do not belong to collected text.
                 NodeKind::HardBreak => {
-                    let raw = &self.t.source[n.range.clone()];
-                    if let Some(c) = raw.chars().last() {
-                        self.out.push(c);
-                    }
+                    let end = n.range.end;
+                    self.out.push_str(&self.t.source[end - 1..end]);
                 }
                 // flexmark's AutoLink and MailLink carry no child text nodes, so they contribute nothing.
                 NodeKind::Html
@@ -858,9 +945,19 @@ impl Collector<'_, '_> {
                     stack.extend(n.children.iter().rev().map(|&c| (c, false)));
                 }
                 _ => {
-                    // inside link text flexmark keeps `[x]` as plain text; inside image alt it is an undefined LinkRef
-                    let link = matches!(n.kind, NodeKind::Link { image: false, .. });
-                    self.in_link += link as usize;
+                    match n.kind {
+                        _ if reparses_link_text(n) => {
+                            self.scopes.push(std::mem::take(&mut self.in_link));
+                        }
+                        // inside link or image-reference text flexmark keeps `[x]` as plain text
+                        NodeKind::Link { .. } => self.in_link += 1,
+                        // flexmark keeps a blank cell's first source character; a padded cell has none
+                        NodeKind::TableCell if n.children.is_empty() => {
+                            self.out
+                                .extend(self.t.source[n.range.clone()].chars().next());
+                        }
+                        _ => {}
+                    }
                     stack.push((id, true));
                     stack.extend(n.children.iter().rev().map(|&c| (c, false)));
                 }
@@ -869,10 +966,27 @@ impl Collector<'_, '_> {
     }
 }
 
+/// Flexmark turns only a link's direct undefined references back into text: an inline image or emphasis inside
+/// the link parses its own text again.
+fn reparses_link_text(n: &SourceNode) -> bool {
+    match &n.kind {
+        NodeKind::Link {
+            image: true,
+            ty: LinkType::Inline,
+            ..
+        } => true,
+        NodeKind::Inline => matches!(
+            n.event,
+            Some(Event::Start(
+                Tag::Emphasis | Tag::Strong | Tag::Strikethrough
+            ))
+        ),
+        _ => false,
+    }
+}
+
 /// ATX syntax trims source blanks and closing hashes, without trimming spaces inside inline code or references.
-fn atx_text_range(t: &SourceTree<'_>, id: usize) -> Option<Range<usize>> {
-    let r = &t.nodes[id].range;
-    let src = t.source;
+fn atx_text_range(src: &str, r: Range<usize>) -> Option<Range<usize>> {
     if src.as_bytes()[r.start] != b'#' {
         return None;
     }
@@ -934,41 +1048,103 @@ fn trim_end_ws(src: &str, start: usize, mut end: usize) -> usize {
     end
 }
 
-/// Retains extra indentation after the container's required prefix, as flexmark's block spans do.
-fn container_content_start(
-    t: &SourceTree<'_>,
-    id: usize,
-    quotes: &[usize],
-    item_indents: &[usize],
-    container: Option<usize>,
-    content_starts: &[usize],
-) -> usize {
-    let src = t.source;
-    let end = t.nodes[id].range.start;
-    let mut start = t.index.line_start(end);
-    if let Some(container) = container
-        && t.nodes[container].range.start >= start
-    {
-        return content_starts[container].min(end);
+/// The position and column after the open containers' prefixes on a line, outermost first.
+fn continuation(
+    src: &[u8],
+    line: usize,
+    containers: &[usize],
+    prefixes: &[Prefix],
+) -> (usize, usize) {
+    let mut at = (line, 0);
+    for &container in containers {
+        let prefix = &prefixes[container];
+        let next = if prefix.quote {
+            quote_marker(src, at)
+        } else {
+            let target = at.1 + prefix.width;
+            Some(advance(src, at, target)).filter(|&(_, column)| column == target)
+        };
+        // A lazy continuation line keeps the rest as paragraph text.
+        let Some(next) = next else { break };
+        at = next;
     }
-    let mut consumed_indent = 0;
-    // Each successful iteration consumes a source marker on this block's first line.
-    for &quote in quotes {
-        let indent = item_indents[quote] - consumed_indent;
-        start += indent.min(t.index.skip_blanks(start, end) - start);
-        consumed_indent = item_indents[quote];
-        let marker = t.index.skip_blanks(start, end);
-        if src.as_bytes().get(marker) != Some(&b'>') {
-            break;
-        }
-        start = marker + 1;
-        if start < end && matches!(src.as_bytes()[start], b' ' | b'\t') {
-            start += 1;
+    at
+}
+
+/// Consumes blank columns up to `target`, leaving a partly consumed tab in place.
+fn advance(src: &[u8], (mut pos, mut column): (usize, usize), target: usize) -> (usize, usize) {
+    while column < target {
+        match src.get(pos) {
+            Some(b' ') => {
+                pos += 1;
+                column += 1;
+            }
+            Some(b'\t') => {
+                let stop = (column / 4 + 1) * 4;
+                if stop > target {
+                    return (pos, target);
+                }
+                pos += 1;
+                column = stop;
+            }
+            _ => break,
         }
     }
-    let indent = item_indents[id] - consumed_indent;
-    start += indent.min(t.index.skip_blanks(start, end) - start);
-    start
+    (pos, column)
+}
+
+/// Up to three columns of indentation, `>`, then one optional column of space.
+fn quote_marker(src: &[u8], at: (usize, usize)) -> Option<(usize, usize)> {
+    let (pos, column) = advance(src, at, at.1 + 3);
+    (src.get(pos) == Some(&b'>')).then(|| advance(src, (pos + 1, column + 1), column + 2))
+}
+
+/// A list item's content start and the indentation its continuation lines need.
+fn item_marker(src: &[u8], at: (usize, usize)) -> ((usize, usize), usize) {
+    let (pos, column) = advance(src, at, usize::MAX);
+    let digits = src
+        .get(pos..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    let marker = ((pos + digits + 1).min(src.len()), column + digits + 1);
+    let content = advance(src, marker, usize::MAX);
+    // A blank first line or indented code leaves the content one column after the marker.
+    if matches!(src.get(content.0), None | Some(b'\r' | b'\n')) || content.1 - marker.1 > 4 {
+        (advance(src, marker, marker.1 + 1), marker.1 + 1 - at.1)
+    } else {
+        (content, content.1 - at.1)
+    }
+}
+
+/// Source text as flexmark's paragraph content holds it: each continuation line loses its container
+/// prefixes and keeps its remaining indentation, with tabs expanded to spaces.
+fn paragraph_text(
+    src: &str,
+    span: Range<usize>,
+    containers: &[usize],
+    prefixes: &[Prefix],
+) -> String {
+    let mut value = String::new();
+    let mut start = span.start;
+    loop {
+        let end = src[start..span.end]
+            .find(['\r', '\n'])
+            .map_or(span.end, |i| start + i);
+        value.push_str(&src[start..end]);
+        if end == span.end {
+            return value;
+        }
+        let next = span
+            .end
+            .min(end + if src[end..].starts_with("\r\n") { 2 } else { 1 });
+        value.push_str(&src[end..next]);
+        let at = continuation(src.as_bytes(), next, containers, prefixes);
+        let content = advance(src.as_bytes(), at, usize::MAX);
+        value.extend(std::iter::repeat_n(' ', content.1 - at.1));
+        start = content.0.min(span.end);
+    }
 }
 
 fn has_closing_fence(tree: &SourceTree<'_>, id: usize) -> bool {
@@ -1000,7 +1176,7 @@ fn trim_one_eol(src: &str, start: usize, mut end: usize) -> usize {
 fn adjusted_block_range(
     t: &SourceTree,
     id: usize,
-    content_start: usize,
+    start: usize,
     definitions_by_line: &HashMap<usize, usize>,
 ) -> Range<usize> {
     let n = &t.nodes[id];
@@ -1027,9 +1203,10 @@ fn adjusted_block_range(
             };
             start..end
         }
-        // flexmark starts these at the physical line start (indentation included) and keeps trailing blanks
-        NodeKind::ThematicBreak => content_start..trim_one_eol(src, r.start, r.end),
-        NodeKind::HtmlBlock => content_start..r.end,
+        // flexmark starts these after the container prefixes (extra indentation included) and keeps trailing
+        // blanks
+        NodeKind::ThematicBreak => start..trim_one_eol(src, r.start, r.end),
+        NodeKind::HtmlBlock => start..r.end,
         // a closed fence ends before its EOL; an unclosed one runs to the end of its content, EOL included
         NodeKind::Code { fenced: true } => {
             r.start..if has_closing_fence(t, id) {
@@ -1065,7 +1242,6 @@ fn adjusted_block_range(
         }
         NodeKind::List | NodeKind::Item => {
             // flexmark starts at the marker and ends with its last child; trailing blank lines are not included
-            let start = t.index.skip_blanks(r.start, r.end);
             let mut end = match n.children.last() {
                 Some(&last) => t.facts[last].block_range.end,
                 None => t.index.trim_end_ws(start, r.end),
@@ -1390,6 +1566,132 @@ mod tests {
     source_syntax_case!(source_syntax_setext_hash_prefix, "setext-hash-prefix");
     source_syntax_case!(source_syntax_setext_seven_hashes, "setext-seven-hashes");
 
+    fn assert_source_syntax_cases(cases: &[&str]) {
+        for case in cases {
+            assert_oracle_case(&format!("source-syntax:{case}"));
+        }
+    }
+
+    #[test]
+    fn tab_indented_nested_lists_start_at_their_marker() {
+        assert_source_syntax_cases(&["list-sub-tab", "list-sub-tab-crlf", "list-sub-tab-blank"]);
+    }
+
+    #[test]
+    fn blocks_after_a_partly_consumed_tab_start_where_flexmark_starts_them() {
+        assert_source_syntax_cases(&[
+            "quote-tab-list",
+            "quote-tab-list-title-cr",
+            "quote-tab-comment",
+            "quote-tab-div",
+            "quote-tab-rule",
+            "item-tab-html",
+            "item-space-tab-html",
+            "quote-item-tab-html",
+            "nested-tab-rule-cr",
+        ]);
+    }
+
+    #[test]
+    fn undefined_references_drop_their_brackets_inside_an_image_or_emphasis_within_link_text() {
+        assert_source_syntax_cases(&[
+            "link-image-undefined",
+            "link-image-nested",
+            "link-image-blank",
+            "link-emphasis-undefined",
+            "image-ref-emphasis-undefined",
+            "image-inside-undefined-ref",
+            "emphasis-inside-undefined-ref",
+        ]);
+    }
+
+    #[test]
+    fn code_spans_across_lines_drop_container_prefixes_and_expand_indentation() {
+        assert_source_syntax_cases(&[
+            "quote-code-span",
+            "list-code-span",
+            "code-span-tab",
+            "quote-code-span-indent",
+        ]);
+    }
+
+    #[test]
+    fn link_like_text_keeps_the_brackets_of_directly_nested_undefined_references() {
+        assert_source_syntax_cases(&["image-ref-undefined", "undefined-ref-nested"]);
+    }
+
+    #[test]
+    fn undefined_image_references_drop_their_opening_bracket() {
+        assert_source_syntax_cases(&[
+            "undefined-image-full",
+            "undefined-image-collapsed",
+            "undefined-image-shortcut",
+            "undefined-image-heading",
+        ]);
+    }
+
+    #[test]
+    fn empty_table_cells_keep_their_first_source_character() {
+        assert_source_syntax_cases(&["table-empty-cell"]);
+    }
+
+    #[test]
+    fn hard_break_syntax_is_corrected_in_paragraphs_with_container_prefixes_or_indentation() {
+        assert_source_syntax_cases(&[
+            "quote-hard-break",
+            "hard-break-indent",
+            "quote-backslash-break",
+            "list-backslash-break",
+            "quote-hard-break-cr",
+            "quote-backslash-break-lazy",
+            "quote-leading-break",
+            "backslash-break-delimiter",
+            "backslash-break-split-tilde",
+            "backslash-break-after-indent",
+        ]);
+    }
+
+    #[test]
+    fn unprefixed_crlf_hard_breaks_match_jvm_text() {
+        let mut mismatches = Vec::new();
+        let mut count = 0;
+        for row in oracle_corpus().lines().filter(|row| {
+            row.starts_with("source-syntax:break-unprefixed-crlf\t")
+                || row.starts_with("source-syntax:break-unprefixed-backslash-crlf\t")
+        }) {
+            let fields: Vec<_> = row.split('\t').collect();
+            let source = unhex(fields[1]);
+            let actual = snapshot(&SourceTree::parse(&source));
+            let expected = unhex(fields[2]);
+            count += 1;
+            if actual != expected {
+                mismatches.push(format!(
+                    "{}: actual {actual:?}, JVM {expected:?}",
+                    fields[0]
+                ));
+            }
+        }
+        assert_eq!(count, 2);
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
+
+    #[test]
+    fn hard_breaks_collect_only_their_last_source_character() {
+        for row in oracle_corpus()
+            .lines()
+            .filter(|row| row.starts_with("source-syntax:break-"))
+        {
+            let fields: Vec<_> = row.split('\t').collect();
+            let source = unhex(fields[1]);
+            assert_eq!(
+                snapshot(&SourceTree::parse(&source)),
+                ruled_snapshot(&fields),
+                "{}",
+                fields[0]
+            );
+        }
+    }
+
     fn collect_on_small_stack(source: String) {
         std::thread::Builder::new()
             .stack_size(2 * 1024 * 1024)
@@ -1539,6 +1841,22 @@ mod tests {
     }
 
     #[test]
+    fn hard_breaks_and_code_spans_across_deep_container_prefixes_are_linear() {
+        within_two_seconds(|| {
+            let prefix = "> ".repeat(100);
+            let source = format!("{prefix}a\\\n{prefix}  `b\n{prefix}c` d\n").repeat(2_000);
+            let tree = SourceTree::parse(&source);
+            let text = tree.collect_text(0).unwrap();
+            assert_eq!(text.matches("a\nb\nc d").count(), 2_000);
+            assert_eq!(tree.sections()[0].text, text);
+            // Repeated breaks require no paragraph or container-prefix scan.
+            let source = "a\\\n".repeat(50_000) + "b\n";
+            let tree = SourceTree::parse(&source);
+            assert_eq!(tree.collect_text(0).unwrap(), "a\n".repeat(50_000) + "b");
+        });
+    }
+
+    #[test]
     fn numeric_reference_link_and_image_text_use_decoded_characters() {
         assert_oracle_case("numeric-reference:link");
         assert_oracle_case("numeric-reference:image");
@@ -1601,7 +1919,7 @@ mod tests {
             assert_eq!(snapshot(&tree), ruled_snapshot(&fields), "{}", fields[0]);
             count += 1;
         }
-        assert_eq!(count, 1940);
+        assert_eq!(count, 2024);
     }
 
     #[test]
@@ -1707,7 +2025,7 @@ mod tests {
             .lines()
             .filter(|l| !l.starts_with('#'))
             .collect();
-        assert_eq!(rows.len(), 45);
+        assert_eq!(rows.len(), 95);
         for row in rows {
             let fields: Vec<_> = row.split('\t').collect();
             assert!((4..=5).contains(&fields.len()));
@@ -1732,6 +2050,7 @@ mod tests {
             ("excluded-inputs-1.tsv", fixture!("excluded-inputs-1.tsv")),
             ("excluded-inputs-2.tsv", fixture!("excluded-inputs-2.tsv")),
             ("excluded-inputs-3.tsv", fixture!("excluded-inputs-3.tsv")),
+            ("inputs-2.tsv", fixture!("inputs-2.tsv")),
             ("inputs-4.tsv", fixture!("inputs-4.tsv")),
         ];
         let inputs: HashMap<_, _> = inputs
@@ -1765,13 +2084,13 @@ mod tests {
             *classes.entry(f[2]).or_insert(0) += 1;
             count += 1;
         }
-        assert_eq!(count, 260);
+        assert_eq!(count, 302);
         assert_eq!(
             classes,
             HashMap::from([
-                ("corrected-defect", 114),
+                ("corrected-defect", 163),
                 ("dialect", 132),
-                ("pulldown-departure", 14),
+                ("pulldown-departure", 7),
             ])
         );
     }

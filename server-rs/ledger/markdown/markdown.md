@@ -96,13 +96,15 @@ end with the parser end: `heading_ends_exclude_eols_and_nonempty_trailing_blanks
 `# title  CRLF` versus `# title`, then passed after restoring the rule by editing.
 
 The retained Java generator, inputs and UTF-8 hex TSV dumps live under
-`crates/plainbase-markdown/tests/fixtures/source-tree/`. They contain 1,864 deduplicated spike outcomes
-plus 76 focused cases, 1,940 full snapshots, asserted by the Rust test. Five additional span-only JVM cases freeze every block of the complex
+`crates/plainbase-markdown/tests/fixtures/source-tree/`. They contain 1,868 deduplicated spike outcomes
+plus 156 focused cases, 2,024 full snapshots, asserted by the Rust test. Five additional span-only JVM cases freeze every block of the complex
 Kotlin source fixtures in preorder. Each TSV is below 1 MB. The generator
 runs flexmark 0.64.8 directly with assertions disabled, using the same parser options and collector
 as the Kotlin renderer. Frontmatter is already sliced off in the corpus, and callout transformations
-are excluded because they belong to their adapter. The 257 original mismatches are listed in
-`excluded.tsv`, now with retained input references and individual reason classes. Its asserted 260
+are excluded because they belong to their adapter. The original mismatches are listed in
+`excluded.tsv`, now with retained input references and individual reason classes. The four `cm:636`
+line-ending variants remain in `inputs-2.tsv` and are again listed as corrected
+sequence-builder defects: Rust omits the hard break's spaces before an indented line. Its asserted 302
 rows include three additional pulldown departures: a tab after a fence closer leaves the fence open,
 NUL in a destination prevents link formation, and a shortcut reference before an ATX trailing tab
 omits the broken-reference callback. Their exact cutover snapshots are in `pulldown-departures.tsv`.
@@ -111,15 +113,16 @@ feed as blank, so a label holding only those characters is neither a reference n
 reference. `# [\f]` collects `[\f]` where flexmark collects `\f`, and a defined `[\f]: /u` does not
 resolve.
 The four minimal sequence-builder defects retain corrected heading text beside flexmark's value in
-`corrected-headings.tsv`. The 45 rows in `corrected-text.tsv` retain full correct and flexmark
-snapshots (40 differ, five already agree), including numeric references, literal code and digit-limit
-cases. Supplementary numeric references additionally record flexmark's escaped UTF-16 surrogate units,
+`corrected-headings.tsv`. The 95 rows in `corrected-text.tsv` retain full correct and flexmark
+snapshots (86 differ, nine already agree), including each hard break's last source character without
+gap-filled syntax, numeric references, literal code and digit-limit cases. Supplementary numeric
+references additionally record flexmark's escaped UTF-16 surrogate units,
 which the Java oracle's UTF-8 serializer otherwise replaces with question marks. Corrected heading
 text changes the affected heading ids once at cutover, per the owner ruling. The numeric-reference
 correction also changes link text and image alt text (`[&#65;](u)` collects `A`, flexmark `[A]`);
 `numeric-reference:link` and `numeric-reference:image` now pin both values beside the Java oracle's
 flexmark snapshots. Focused syntax rows use `source-syntax:` names and `source_syntax_*` tests.
-The exclusion classes total 114 corrected defects, 132 dialect differences and 14 pulldown departures.
+The exclusion classes total 163 corrected defects, 132 dialect differences and 7 pulldown departures.
 The four `test:callout-ordinary` line-ending variants are corrected defects under ruling (b),
 matching callout's `lowercase` and `unknown` cases: flexmark appends a stray closing bracket,
 rather than recognizing different Markdown syntax. The separate top-level `[!NOTE ]` case in
@@ -127,7 +130,12 @@ rather than recognizing different Markdown syntax. The separate top-level `[!NOT
 flexmark collects `!NOTE`. Both exact values and the input are pinned by
 `callout_adapter::tests::source_tree_reference_text_departures_keep_flexmark_values_beside_rust_values`.
 It needs a collected-text fixture because section end-trimming hides that trailing space.
-`cm:264` and `cm:637` retain CommonMark-correct Rust text as corrected defects; `cm:491#cr` is a
+`cm:264` retains CommonMark-correct Rust text as a corrected defect. All four `cm:637` line-ending
+variants are corrected defects: flexmark's sequence builder fills the backslash syntax before the
+hard break's line ending and retains the next line's indentation. Rust collects neither and keeps
+only the break's last source character, LF for LF or CRLF and CR for lone CR. The HTML writer
+independently lists next-line indentation as
+`B2h-bs-cr-lead`. `cm:491#cr` is a
 dialect difference because flexmark retains lone CR inside an angle destination while CommonMark
 parses inline HTML.
 
@@ -136,7 +144,11 @@ indexed source boundaries and reference-definition targets, and indexed broken-r
 Rust-only depth tests collect text, split sections and query every block at 50,000 blockquotes or
 25,000 nested list items on a 2 MiB stack. Two-second debug regression bounds cover 440 KB of mixed
 defined/broken references, nested headings with shared trailing blanks, many definitions and blocks,
-deeply quoted links sharing a definition, deep container prefixes, and 60,000 heading snapshots.
+deeply quoted links sharing a definition, deep container prefixes, 60,000 heading snapshots, and
+2,000 hard breaks and multi-line code spans behind 100 quote prefixes plus 50,000 hard breaks in one
+paragraph without prefixed lines. Hard-break preparation no longer scans paragraphs or prefixes:
+each collected break reads only its final byte. The paragraph-segmentation memo and both
+hard-break-only helpers were removed; code spans retain their shared container-prefix model.
 
 Focused oracle rows also pin ATX spaces/tabs and closing hashes inside quotes and items, NUL in
 text and both code forms, CommonMark blank reference labels, container-relative rule/HTML starts,
@@ -146,6 +158,72 @@ The direct lone-CR fence test fails structurally with the normalized parse copy 
 case additionally pins lone-CR heading parity.
 HTML, heading ids, link-resolution outcomes and invalid UTF-8 page behavior are not compared here.
 No port capability errors or thread-interruption catches occur in these pure parser/collector paths.
+
+Block starts follow flexmark's column model of container prefixes. Each blockquote and list item
+records where its content starts on its marker line and the columns its continuation lines consume.
+A tab that a prefix consumes only partly stays in the block, so a thematic break or HTML block starts
+at that tab, and a list or item starts at its marker even when pulldown starts it at the line ending
+or quote marker before the tab. Text collection follows these flexmark rules. Undefined references keep
+their brackets as direct link or image-reference text, and inside an undefined full reference's text,
+but drop them inside an inline image or emphasis there. An undefined image reference drops its `![`.
+A multi-line code span's continuation lines lose their container prefixes and keep the remaining
+indentation with tabs expanded. A blank table cell keeps its first source character. ATX heading text
+nodes end where the heading text does, so a trailing tab or a closing sequence after a tab stays out of
+the heading HTML. Collected hard breaks contribute only their last source character, LF for LF or
+CRLF and CR for a lone CR, regardless of container prefixes, indentation, earlier text or position
+on their line. Flexmark's
+sequence builder can fill skipped syntax, prefixes and indentation before the break's last character;
+Rust corrects that corruption just as it corrects inserted delimiters elsewhere. Rust also omits the
+next line's indentation after a backslash break. This collected-text rule is independent of the HTML
+writer's image-alt rule below.
+
+Each rule has `source-syntax:` rows in `inputs-4.tsv`, generated by the committed oracle. Forty added
+hard-break rows cover leading indentation, later paragraphs, breaks on their own line, heading and
+link text, CR/LF/CRLF, and the four `cm:637` variants. The new corrected-value test first failed on the
+unchanged production code: the quoted setext heading collected `a  \nb` rather than `a\nb`. Existing
+guards for a break opening a paragraph or following an indented backslash-break line still hold and
+remain. The unrelated undefined-reference guards also remain. Gap-fill cases use corrected-defect
+pins, while CRLF-only cases use JVM equality; block starts, omitted brackets, multi-line code spans, empty cells and ATX
+clipping remain unchanged.
+
+A three-way comparison of JVM, unchanged and fixed snapshots over 700,000 random documents (container
+prefixes with tabs in front of rules, HTML blocks and lists, and inline brackets, images, code spans and
+breaks in containers) left one document that matched before and differs now, and the earlier match
+was accidental: an undefined image reference ending a quoted line keeps `][r]` in flexmark through the
+sequence builder, and the earlier text omitted every reference inside the enclosing link. Before the
+column model, 14 percent of the container documents had a block
+start that was not flexmark's; afterwards none did.
+
+The focused hard-break generator produced 11,408 documents. With `textcmp2.py` removing the already
+recorded backslash-continuation indentation class, 8,020 match the JVM and 3,388 differ. Of those,
+3,357 are the recorded corrected class: sequence-builder recovery of hard-break syntax, prefixes or
+indentation. HardLineBreak.collectText itself contributes only the final source character in both
+implementations, so no CRLF-only hard-break difference remains. After the gap-fill
+normalizations, 31 documents remain unchanged from the prior revision: 30 list-item indentation/code
+content dialect differences (the class recorded by `cm:312` and `cm:313`) and one code blank-line
+handling departure (`g3b:10606`, the class recorded by `cm:649`). No unrecorded class remains.
+The supplied md-html harness retains 72 JVM differences over 1,074 rows, with zero regressions.
+Comparing both revisions with IDs allocated from their own collected headings also leaves those
+1,074 rows and all 1,126 committed writer rows unchanged. Across the 20 committed page-projection
+rows, only `H-hard-break` changes HTML, solely its heading id from `a---b` to `a-b`; every fragment
+is unchanged. The writer's image-alt hard-break behavior is unchanged.
+
+The last-character correction first failed `unprefixed_crlf_hard_breaks_match_jvm_text` on both
+unprefixed space and backslash CRLF breaks: Rust collected `a\r\nb`, beside the frozen JVM `a\nb`.
+The test passes after the collector change. Searching every fixture TSV for CRLF/hard-break causes
+found 61 exclusion rows; every listed row was rerun. Eleven newly matching rows were removed from
+both `excluded.tsv` (313 to 302) and `corrected-text.tsv` (106 to 95):
+`source-syntax:break-unprefixed-crlf`, `source-syntax:break-unprefixed-backslash-crlf`,
+`test:setext-hard#crlf`, `test:setext-backslash#crlf`, `test:link-nested#crlf`,
+`test:link-nested#mixed`, `cm:16#crlf`, `cm:226#crlf`, `cm:633#crlf`, `cm:635#crlf`, and
+`cm:638#crlf`. Twelve retained gap-fill snapshots were regenerated from Rust output, and 50 retained
+exclusion reasons now state the last-character rule. The other lists retain their counts:
+`render/source-tree-departures.tsv` five to five, `callout/text-departures.tsv` four to four,
+`callout/corrected-text.tsv` eleven to eleven, `corrected-headings.tsv` four to four,
+`reference-text-departures.tsv` one to one, and `pulldown-departures.tsv` three to three.
+The frozen JVM oracle rows remain unchanged. The generator and md-html harness were rerun against
+`65a0eb34`; the 1,126 writer rows stay unchanged, and the sole HTML change in the 20 page projections
+remains the `H-hard-break` heading id.
 
 ## Callout adapter
 
@@ -193,10 +271,11 @@ All 58 frozen recognition decisions match. Eleven corrected text cases retain Ru
 `corrected-text.tsv`: stray brackets from resolved/unresolved reference collection, decoded numeric
 entities, and literal entities inside code. Four additional inherited source-tree text differences
 are pinned, rather than hidden, in `text-departures.tsv`: trailing soft-break space omission, spaces
-inside unresolved reference labels, omission of hard-break syntax spaces, and a quote-prefixed
-continuation title consumed by pulldown as part of a definition but kept as paragraph text by flexmark
-(whose text also has the stray closing bracket). Recognition agrees in all four; the source-tree
-parser and collector were not changed by this adapter.
+inside unresolved reference labels, and a quote-prefixed continuation title consumed by pulldown as
+part of a definition but kept as paragraph text by flexmark (whose text also has the stray closing
+bracket), plus hard-break syntax spaces that flexmark's sequence builder fills before the line
+ending. Recognition agrees in all four; the source-tree parser and collector were not changed by
+this adapter. `hard-body-break` keeps Rust's corrected `one\ntwo` beside flexmark's `one  \ntwo`.
 
 The six definition-first inputs cover adjacent and blank-separated paragraphs, a continuation title,
 lone CR, a list item and a nested quote. All remain ordinary quotes, matching flexmark's requirement
@@ -222,7 +301,7 @@ fragment expectation both failed on Rust's extra closing-tag newline before its 
 top-level reference-space test failed with Rust `!NOTE ` against flexmark `!NOTE` before recording
 the dialect value. Reclassifying the four ordinary-quote variants failed the old 110/136 class tally
 before updating it to 114/132. The final fixture assertions retain all 58 recognition rows, 11
-corrected text rows, four inherited text departures and one top-level collected-text departure.
+corrected text rows, three inherited text departures and one top-level collected-text departure.
 
 ## HTML writer
 
@@ -248,13 +327,13 @@ corrected text rows, four inherited text departures and one top-level collected-
 | frameworks/markdown/RenderBridgeTest.kt | link bridge row $rowNo: "$link" renders as $outcomeClass | flexmark_renderer::tests::link_bridge_row_row_no_link_renders_as_outcome_class | Complete renderer integration now exercises the original input and assertions, including the real domain slugger/resolver and unchanged HTML writer. |
 | frameworks/markdown/RenderDeterminismTest.kt | determinism: $rel renders byte-identical (warm renderer vs a fresh one) | deferred | md-render-tests: the round plan assigns this whole-RenderedPage determinism test to that follow-up renderer test job |
 
-Rust-only checks: 1,126 unique real-JVM page/fragment HTML inputs (1,061 exact matches; 65 listed rows, of which 40 are parse differences and 25 are SourceTree span differences, each pinning both outputs and a cause), absent-outcome fail-closed links/images, supplied absolute UTF-8 source ranges, 50,000 nested quotes on a 2 MiB thread stack, and 2,000/8,000-repeat document scaling. Each golden is generated by HtmlWriterOracle.java beside its input corpus. No new dependency, Kotlin code, or renderer pipeline was added.
+Rust-only checks: 1,126 unique real-JVM page/fragment HTML inputs (1,086 exact matches; 40 listed parse differences, each pinning both outputs and a cause), absent-outcome fail-closed links/images, supplied absolute UTF-8 source ranges, 50,000 nested quotes on a 2 MiB thread stack, and 2,000/8,000-repeat document scaling. Each golden is generated by HtmlWriterOracle.java beside its input corpus. No new dependency, Kotlin code, or renderer pipeline was added.
 
 Validation mutation: replaced the href attribute helper with raw URL emission. `html_writer::tests::allowed_url_with_an_embedded_quote_is_href_escaped_no_attribute_break_out` failed on quote-href page bytes (raw quote instead of &quot;). Restored the helper by editing; the same test passed.
 
-Compatibility details: valid entity spellings remain literal in attributes (including unknown named entities), while raw HTML double-escapes authored entities and parsed prose escapes the decoded text. A fenced code block's final bare CR run is removed as on the JVM, and code, HTML block and inline HTML text normalize each run of CRs, with an LF after it, to one LF, as the JVM's normalizeEOL does. That function writes the LF only when more text follows, so a CR run that ends an HTML block's text writes nothing; indented code still ends with its LF because flexmark appends one there. Adjacent callout wrappers and comment paragraphs retain flexmark's inter-element whitespace. Parser acceptance follows SourceTree's CommonMark/GFM dialect. `parse-differences.tsv` pins both renderings and causes for 40 parse differences: seven short table separators, padded or ragged table rows (four), an adjacent-pipe colspan cell, table interruption of a callout marker paragraph (two), task markers without whitespace (two) and a heading after a task marker, an overflowing numeric entity (two), spaces or a tab in an angle-delimited link destination (two), triple-tilde delimiter parsing, a textarea block across a blank line or before a final CR line (two), NUL in a link destination or autolink (two), pulldown-cmark rejecting inline links whose title has a backslash escape after a line break (six), a tab before a line break kept in flexmark's text (three), a space and a tab before a line break read as a hard break by pulldown-cmark (two), a quoted next line taken as a reference title by pulldown-cmark, an ordered list starting at 2 interrupting an item paragraph in flexmark, and the next line's indentation kept in flexmark's text after a backslash hard break before a CR. Twenty-five further rows are SourceTree span differences, not parse or writer differences: after a `>` followed by a partly consumed tab, flexmark starts the HTML block (two rows) or the list (three rows) at the tab or marker, while `block_range` starts later (HTML) or at the quote marker (list); and pulldown starts a tab-indented nested list at the line ending before its tab (20 rows). The writer emits the caller-supplied range, so only the page `data-pb-src` differs.
+Compatibility details: valid entity spellings remain literal in attributes (including unknown named entities), while raw HTML double-escapes authored entities and parsed prose escapes the decoded text. A fenced code block's final bare CR run is removed as on the JVM, and code, HTML block and inline HTML text normalize each run of CRs, with an LF after it, to one LF, as the JVM's normalizeEOL does. That function writes the LF only when more text follows, so a CR run that ends an HTML block's text writes nothing; indented code still ends with its LF because flexmark appends one there. Adjacent callout wrappers and comment paragraphs retain flexmark's inter-element whitespace. Parser acceptance follows SourceTree's CommonMark/GFM dialect. `parse-differences.tsv` pins both renderings and causes for 40 parse differences: seven short table separators, padded or ragged table rows (four), an adjacent-pipe colspan cell, table interruption of a callout marker paragraph (two), task markers without whitespace (two) and a heading after a task marker, an overflowing numeric entity (two), spaces or a tab in an angle-delimited link destination (two), triple-tilde delimiter parsing, a textarea block across a blank line or before a final CR line (two), NUL in a link destination or autolink (two), pulldown-cmark rejecting inline links whose title has a backslash escape after a line break (six), a tab before a line break kept in flexmark's text (three), a space and a tab before a line break read as a hard break by pulldown-cmark (two), a quoted next line taken as a reference title by pulldown-cmark, an ordered list starting at 2 interrupting an item paragraph in flexmark, and the next line's indentation kept in flexmark's text after a backslash hard break before a CR. Twenty-five former rows were SourceTree span differences, tab-indented nested lists and blocks after a partly consumed tab after `>`. They match exactly since `block_range` follows flexmark's column model, with no writer change.
 
-Line and title rules: flexmark's line writer drops the spaces that open an output line and keeps tabs in that run, and never writes a second blank line in a row, outside preformatted code; this one rule covers HTML block and comment continuation lines, entity-decoded LF in text and attributes, soft breaks and title continuations. A line holding a tab is not blank (`<pre>\n \t \ny` gives a `\t` line). HTML block text comes from the source bytes of each content line, keeping a tab that its container consumed only partly. Inline HTML is read from source like paragraph content, so a comment, processing instruction or CDATA across quote lines loses the `>` markers that pulldown-cmark keeps in its value, and its continuation indentation becomes spaces the line rule drops. An entity-decoded CR outside code stays a CR, except that the line writer reads a CRLF as a line ending: a line holding only the CR of a CRLF is blank, written as an LF and counted toward the blank-line limit. Inline titles take each continuation line's container prefixes off with a blockquote and list-item column model and keep the remaining indentation, tabs expanded, which survives only after a lone CR. The model locates a nested container by its marker, since pulldown can start a tab-indented nested list at the preceding line ending. Image alt text writes a soft break's own line ending. A hard break writes only its last character when the next line's paragraph text starts right after it, and the whole break, spaces or backslash included, when a container prefix or indentation comes between. A code span writes its bytes between its backtick runs, read the same way as titles. Reference titles keep their definition's source lines, container markers included. Both are recovered from existing source spans after the pulldown-cmark title agrees, and neither parses Markdown again. A numeric reference to a surrogate renders `?` in text and titles, as the JVM's UTF-8 encoder writes it. Inline image alt text omits undefined-reference brackets (an image reference keeps them as literal text) and brackets each numeric character reference, as flexmark's alt collection does. Known limit: inside an inline image that is itself in link text, `[![a [b]](i)](u)` gives JVM alt `a b` but Rust `a [b]`, because SourceTree's omitted-bracket set skips every undefined reference overlapping a link range, the enclosing link included; the fix belongs in that set's construction. The writer performs no I/O and has no Kotlin exception/catch boundary or thread-interruption arm to translate.
+Line and title rules: flexmark's line writer drops the spaces that open an output line and keeps tabs in that run, and never writes a second blank line in a row, outside preformatted code; this one rule covers HTML block and comment continuation lines, entity-decoded LF in text and attributes, soft breaks and title continuations. A line holding a tab is not blank (`<pre>\n \t \ny` gives a `\t` line). HTML block text comes from the source bytes of each content line, keeping a tab that its container consumed only partly. Inline HTML is read from source like paragraph content, so a comment, processing instruction or CDATA across quote lines loses the `>` markers that pulldown-cmark keeps in its value, and its continuation indentation becomes spaces the line rule drops. An entity-decoded CR outside code stays a CR, except that the line writer reads a CRLF as a line ending: a line holding only the CR of a CRLF is blank, written as an LF and counted toward the blank-line limit. Inline titles take each continuation line's container prefixes off with a blockquote and list-item column model and keep the remaining indentation, tabs expanded, which survives only after a lone CR. The model locates a nested container by its marker, since pulldown can start a tab-indented nested list at the preceding line ending. Image alt text writes a soft break's own line ending. A hard break writes only its last character when the next line's paragraph text starts right after it, and the whole break, spaces or backslash included, when a container prefix or indentation comes between. A code span writes its bytes between its backtick runs, read the same way as titles. Reference titles keep their definition's source lines, container markers included. Both are recovered from existing source spans after the pulldown-cmark title agrees, and neither parses Markdown again. A numeric reference to a surrogate renders `?` in text and titles, as the JVM's UTF-8 encoder writes it. Inline image alt text omits undefined-reference brackets (an image reference keeps them as literal text) and brackets each numeric character reference, as flexmark's alt collection does. Inside an inline image that is itself in link text, `[![a [b]](i)](u)` now gives alt `a b` as on the JVM, since SourceTree's omitted-bracket set no longer skips references that an enclosing link holds. Known limit: inside emphasis in an image reference's text, flexmark omits undefined-reference brackets from the alt (`![a *[x]* b][r]` gives `a x b`), while the writer keeps an image reference's text literal (`a [x] b`). The collected text matches the JVM; the alt needs the same emphasis rule in the writer. The writer performs no I/O and has no Kotlin exception/catch boundary or thread-interruption arm to translate.
 
 
 The corpus holds the original 66 cases, 177 validator probes, eight title and code-span boundary
@@ -262,7 +341,7 @@ inputs, 234 re-check probes, 93 boundary inputs for the line, title, alt, cell a
 365 second re-check probes and 183 third re-check probes: 1,126 unique inputs. Second re-check rows
 that put `[x]` in a list item are left out, since flexmark reads it as a task marker, a listed class.
 The committed HtmlWriterOracle.java regenerates every expectation against the supplied flexmark
-0.64.8 classpath. Corpus membership, uniqueness, 1,061 exact matches, 65 listed rows and the one-MB
+0.64.8 classpath. Corpus membership, uniqueness, 1,086 exact matches, 40 listed rows and the one-MB
 file limit are asserted. A listed row whose Rust tree has other links or headings than
 the JVM's supplies them explicitly. Page projections slice frontmatter before parsing, while fragment
 projections retain it, matching the Kotlin renderer's two entry points.
@@ -395,18 +474,16 @@ failure, represented by `Option`, while the renderer port itself declares no rec
 
 New Rust-only tests pin strict/malformed UTF-8, frontmatter-invalid/body-valid bytes, absolute multibyte ranges, fragment
 omissions, Kotlin whitespace, inert control-character destinations, and cache/direct equivalence on the original fixture corpus with exact tree
-restoration. A separate nested-image test asserts the JVM cached text where direct collection differs. Link text is collected bottom-up by temporarily collapsing completed child links, then restoring every original
+restoration. A separate nested-image test asserts the JVM cached text, which direct collection now also gives. Link text is collected bottom-up by temporarily collapsing completed child links, then restoring every original
 kind and child vector. Each edge is collected once, plus the bytes the link outputs must own. A 30,000-nested-image workload
 renders on a 2 MiB stack in under ten seconds in the debug test; its index uses constant-time misses so fixture-index scans
 do not dominate the renderer measurement.
 
 `tests/fixtures/render/RenderOracle.java` regenerates 39 parser/visitor cases and three JVM replacement-decoder cases using
 cached flexmark 0.64.8 jars without Gradle or assertions. `departures.tsv` retains both oracle expectations and exact Rust
-expectations for five rows: three approved parser-dialect differences (hostile reference destination, tab destination,
-lone-CR destination), one corrected flexmark numeric-entity text corruption, and one inherited source-tree limitation.
-That last case is NOT claimed as approved parity: `[![a **b** ![c](i) [d]](i)](u)` retains `[d]` in the two outer PageLink
-texts, whereas the JVM has `d`. The existing source-tree omitted-bracket construction owns that discrepancy, also documented
-by the HTML writer; it was not modified in this unit. It needs a separate source-tree fix from the coordinator.
+expectations for four rows: three approved parser-dialect differences (hostile reference destination, tab destination,
+lone-CR destination) and one corrected flexmark numeric-entity text corruption. The former inherited source-tree row,
+`[![a **b** ![c](i) [d]](i)](u)`, now gives the JVM's `d` in all PageLink texts and left the file.
 
 Validation mutation: resolved every link using `wrong/root/page.md` rather than its supplied source path.
 `flexmark_renderer::tests::link_bridge_row_row_no_link_renders_as_outcome_class` failed at golden row 1,
@@ -425,22 +502,26 @@ compare against that core output, rather than hand-authored HTML.
 
 `flexmark_renderer::tests::inherited_source_tree_departures_are_pinned_to_their_owner` asserts every row of
 `render/source-tree-departures.tsv`, including its JVM projection, current Rust value and `source-tree` owner.
-These are inherited collector/parser differences, not approved renderer parity:
+These remaining collector/parser differences are not renderer parity:
 
 | Class | Field and departure | Owner |
 | --- | --- | --- |
-| A | Multiline code across quote prefixes gives heading id `a--b` and text `a\n> b` instead of `a-b` and `a\nb`; a list code span retains continuation indentation in section text. | source-tree |
-| B | An undefined reference within defined image-reference text loses its brackets in link text (`a b c` instead of `a [b] c`). | source-tree |
-| C | Undefined image references leave a stray `[` in section and heading text (`x [alt y` instead of `x alt y`). | source-tree |
-| D | An empty table cell loses its separating whitespace (`fg` instead of `f g`). | source-tree |
 | F | `table3-html` retains text between inline HTML (`x&` before the next row instead of JVM `&`); Rust is correct. | source-tree |
 | G | `IHC-pi` and `IHC-decl` recognize processing instructions/declarations across quote lines differently; parser dialect. | source-tree |
-| H | Heading ids omit hard-break syntax spaces (`a-b` instead of JVM `a---b`). | source-tree |
-| TW-heading-tab | ATX `# a\t` writes the tab into heading HTML, unlike the JVM. The internal source-tree heading extent includes it; public heading text is `a` and both public source ranges end at byte 3. Pinned by `trailing_atx_heading_tab_remains_in_html_and_source_extent`. | source-tree |
+| H | `H-hard-break` corrects sequence-builder gap fill: heading text `a\nb`, id `a-b`, beside JVM `a  \nb` and `a---b`. | source-tree |
 
-The existing `TW-heading-tab` setext corpus input remains unchanged. The added `TW-atx-heading-tab` input
-pins the ATX case explicitly. None of these differences changes `source_tree.rs`, `html_writer.rs` or
-`callout_adapter.rs` in this repair.
+The former classes now match the JVM projection and are pinned positively by
+`corrected_source_tree_text_matches_the_jvm_page_projection`: multiline code across quote or list prefixes
+(heading id `a-b`, text `a\nb`), an undefined reference inside image-reference text (`a [b] c`), undefined
+image references (`x alt y`) and an empty table cell (`f g`). The quoted setext heading
+`H-hard-break` is a corrected source-tree departure: flexmark's sequence builder fills the hard break's
+spaces, yielding text `a  \nb` and id `a---b`; Rust collects `a\nb` with id `a-b`. Both fields are pinned
+in `source-tree-departures.tsv`, which grows from three to five field rows. `TW-atx-heading-tab` was
+a range fix rather than a parse difference: flexmark's tree holds
+`Heading[0,3]` with `Text[2,3]`, so its text node already ends before the tab, while pulldown's text runs
+over it. The source tree now ends ATX text nodes where the heading text ends, so the page HTML equals the
+JVM's, pinned by `trailing_atx_heading_tab_stays_out_of_heading_html_and_text`. The setext
+`TW-heading-tab` row in the HTML writer's `parse-differences.tsv` stays: there flexmark's text keeps the tab.
 
 `link_source_ranges_obey_the_same_i32_limit_as_block_ranges` exercises `resolve` with a small tree at
 synthetic absolute offsets: an end of i32::MAX is retained; i32::MAX + 1 and starts beyond the limit
@@ -448,13 +529,13 @@ omit block and link ranges and emit no link-source attribute. No multi-gigabyte 
 Sanitization ports assert absence of `href=` across the entire HTML. Repeated-callout determinism uses
 `callouts/tasks.md`; the native callout port uses the original single-page index.
 `cached_nested_image_link_text_matches_the_jvm_and_restores_the_tree` pins `[![a [ ] b](i)](u)` to JVM
-cached link text `a  b`, while direct collection returns `a [ ] b`; node kinds, child vectors and order are restored.
+cached link text `a  b`, which direct collection now also returns; node kinds, child vectors and order are restored.
 
 Mutation evidence: forcing ranges on malformed UTF-8 failed both newly ported native rows. Replacing
 `absolute(tree.block_range(id), start)` with offset zero failed the ported
 `source_ranges_map_rendered_blocks_and_headings_to_raw_utf_8_bytes` row, showing `0-12` instead of `34-46`.
-Each of the 11 collector fixture fields separately failed when required to equal its JVM value.
-Reversing the tab pin failed on the retained HTML tab. Adding `href=` in an unrelated HTML attribute
+Each of the 11 collector fixture fields separately failed when required to equal its JVM value
+(eight of them now match after the source-tree fix). Adding `href=` in an unrelated HTML attribute
 failed the stricter sanitization assertion. Collecting cached links in preorder instead of bottom-up
 failed the nested-image JVM text assertion. Before the link-limit repair, its new boundary test failed
 on `2147483633..2147483648`. All temporary mutations were restored.

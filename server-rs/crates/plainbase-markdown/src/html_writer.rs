@@ -1182,8 +1182,8 @@ mod tests {
         }
         assert!(expected_inputs.next().is_none());
         assert_eq!(sources.len(), 1126);
-        assert_eq!(count, 1061);
-        assert_eq!(differences.len(), 65);
+        assert_eq!(count, 1086);
+        assert_eq!(differences.len(), 40);
         for fixture in [inputs, CORPUS, PARSE_DIFFERENCES] {
             assert!(fixture.len() < 1_000_000);
         }
@@ -1223,7 +1223,7 @@ mod tests {
             assert_eq!(page, unhex(difference[3]), "{name} Rust page");
             assert_eq!(fragment, unhex(difference[5]), "{name} Rust fragment");
         }
-        assert_eq!(names.len(), 65);
+        assert_eq!(names.len(), 40);
     }
 
     #[test]
