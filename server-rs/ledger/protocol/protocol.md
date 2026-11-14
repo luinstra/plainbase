@@ -6,21 +6,21 @@ Test names are verbatim, with em dash punctuation represented by a colon.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
-| frameworks/ktor/WireTypeGoldenTest.kt | treeResponse matches the shared wire golden | `rest::rest_dtos::tests::tree_response_matches_the_shared_wire_golden` | Ported through the domain projection, built from the shared fixture entry it is compared against; the frozen JVM bytes of `shared.treeResponse` in `tests/fixtures/rest-dtos/oracle.tsv` pin the values. |
+| frameworks/ktor/WireTypeGoldenTest.kt | treeResponse matches the shared wire golden | `rest::rest_dtos::tests::tree_response_matches_the_shared_wire_golden` | Ported from independent typed fixtures in `tests/fixtures/rest-dtos/shared.rs`, matching Kotlin constructors. A counted twelve-case check pins JVM bytes; frontend fixture mutations were observed red. |
 | frameworks/ktor/WireTypeGoldenTest.kt | pageResponse matches the shared wire golden | `rest_dtos::tests::page_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
-| frameworks/ktor/WireTypeGoldenTest.kt | pageHtmlResponse matches the shared wire golden | `rest::rest_dtos::tests::page_html_response_matches_the_shared_wire_golden` | Ported; the DTO is built from the shared fixture entry it is compared against, then again through the domain projection; the frozen JVM bytes of `shared.pageHtmlResponse` in `tests/fixtures/rest-dtos/oracle.tsv` pin the values. |
-| frameworks/ktor/WireTypeGoldenTest.kt | errorEnvelope matches the shared wire golden | `error_dtos::tests::error_envelope_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
-| frameworks/ktor/WireTypeGoldenTest.kt | searchResponse matches the shared wire golden | `search_dtos::tests::search_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture; constructs the response through all three domain-to-DTO mappings. |
-| frameworks/ktor/WireTypeGoldenTest.kt | writtenResponse matches the shared wire golden | `rest::write_dtos::tests::written_response_matches_the_shared_wire_golden` | Ported; the DTO is built from the shared fixture entry it is compared against, so the frozen JVM bytes of the `shared.` row of the same key in `tests/fixtures/rest-dtos/oracle.tsv` pin the values. |
-| frameworks/ktor/WireTypeGoldenTest.kt | writtenButUnindexedResponse matches the shared wire golden | `rest::write_dtos::tests::written_but_unindexed_response_matches_the_shared_wire_golden` | Ported; the DTO is built from the shared fixture entry it is compared against, so the frozen JVM bytes of the `shared.` row of the same key in `tests/fixtures/rest-dtos/oracle.tsv` pin the values. |
-| frameworks/ktor/WireTypeGoldenTest.kt | degradedToProposalResponse matches the shared wire golden | `rest::write_dtos::tests::degraded_to_proposal_response_matches_the_shared_wire_golden` | Ported; the DTO is built from the shared fixture entry it is compared against, so the frozen JVM bytes of the `shared.` row of the same key in `tests/fixtures/rest-dtos/oracle.tsv` pin the values. |
-| frameworks/ktor/WireTypeGoldenTest.kt | writeConflictEnvelope matches the shared wire golden | `rest::write_dtos::tests::write_conflict_envelope_matches_the_shared_wire_golden` | Ported; the DTO is built from the shared fixture entry it is compared against, so the frozen JVM bytes of the `shared.` row of the same key in `tests/fixtures/rest-dtos/oracle.tsv` pin the values. |
-| frameworks/ktor/WireTypeGoldenTest.kt | writeConflictEnvelopeDeleted matches the shared wire golden | `rest::write_dtos::tests::write_conflict_envelope_deleted_matches_the_shared_wire_golden` | Ported; the DTO is built from the shared fixture entry it is compared against, so the frozen JVM bytes of the `shared.` row of the same key in `tests/fixtures/rest-dtos/oracle.tsv` pin the values. |
-| frameworks/ktor/WireTypeGoldenTest.kt | unsupportedEditEnvelope matches the shared wire golden | `rest::write_dtos::tests::unsupported_edit_envelope_matches_the_shared_wire_golden` | Ported; the DTO is built from the shared fixture entry it is compared against, so the frozen JVM bytes of the `shared.` row of the same key in `tests/fixtures/rest-dtos/oracle.tsv` pin the values. |
-| frameworks/ktor/WireTypeGoldenTest.kt | bodyTooLargeEnvelope matches the shared wire golden | `rest::write_dtos::tests::body_too_large_envelope_matches_the_shared_wire_golden` | Ported; the DTO is built from the shared fixture entry it is compared against, so the frozen JVM bytes of the `shared.` row of the same key in `tests/fixtures/rest-dtos/oracle.tsv` pin the values. |
-| frameworks/ktor/WireTypeGoldenTest.kt | pageExistsEnvelope matches the shared wire golden | `rest::write_dtos::tests::page_exists_envelope_matches_the_shared_wire_golden` | Ported; the DTO is built from the shared fixture entry it is compared against, so the frozen JVM bytes of the `shared.` row of the same key in `tests/fixtures/rest-dtos/oracle.tsv` pin the values. |
-| frameworks/ktor/WireTypeGoldenTest.kt | createdResponse matches the shared wire golden | `rest::write_dtos::tests::created_response_matches_the_shared_wire_golden` | Ported; the DTO is built from the shared fixture entry it is compared against, so the frozen JVM bytes of the `shared.` row of the same key in `tests/fixtures/rest-dtos/oracle.tsv` pin the values. |
-| frameworks/ktor/WireTypeGoldenTest.kt | createdButUnindexedResponse matches the shared wire golden | `rest::write_dtos::tests::created_but_unindexed_response_matches_the_shared_wire_golden` | Ported; the DTO is built from the shared fixture entry it is compared against, so the frozen JVM bytes of the `shared.` row of the same key in `tests/fixtures/rest-dtos/oracle.tsv` pin the values. |
+| frameworks/ktor/WireTypeGoldenTest.kt | pageHtmlResponse matches the shared wire golden | `rest::rest_dtos::tests::page_html_response_matches_the_shared_wire_golden` | Ported from independent typed fixtures in `tests/fixtures/rest-dtos/shared.rs`, matching Kotlin constructors. A counted twelve-case check pins JVM bytes; frontend fixture mutations were observed red. |
+| frameworks/ktor/WireTypeGoldenTest.kt | errorEnvelope matches the shared wire golden | `error_dtos::tests::error_envelope_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. Both ErrorEnvelope and ErrorBody already derive Hash, matching Kotlin data-class hashing; declarations verified during cleanup. |
+| frameworks/ktor/WireTypeGoldenTest.kt | searchResponse matches the shared wire golden | `search_dtos::tests::search_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture; constructs the response through all three domain-to-DTO mappings and compares serialized text without converting the response into a Value. |
+| frameworks/ktor/WireTypeGoldenTest.kt | writtenResponse matches the shared wire golden | `rest::write_dtos::tests::written_response_matches_the_shared_wire_golden` | Ported from independent typed fixtures in `tests/fixtures/rest-dtos/shared.rs`, matching Kotlin constructors. A counted twelve-case check pins JVM bytes; frontend fixture mutations were observed red. |
+| frameworks/ktor/WireTypeGoldenTest.kt | writtenButUnindexedResponse matches the shared wire golden | `rest::write_dtos::tests::written_but_unindexed_response_matches_the_shared_wire_golden` | Ported from independent typed fixtures in `tests/fixtures/rest-dtos/shared.rs`, matching Kotlin constructors. A counted twelve-case check pins JVM bytes; frontend fixture mutations were observed red. |
+| frameworks/ktor/WireTypeGoldenTest.kt | degradedToProposalResponse matches the shared wire golden | `rest::write_dtos::tests::degraded_to_proposal_response_matches_the_shared_wire_golden` | Ported from independent typed fixtures in `tests/fixtures/rest-dtos/shared.rs`, matching Kotlin constructors. A counted twelve-case check pins JVM bytes; frontend fixture mutations were observed red. |
+| frameworks/ktor/WireTypeGoldenTest.kt | writeConflictEnvelope matches the shared wire golden | `rest::write_dtos::tests::write_conflict_envelope_matches_the_shared_wire_golden` | Ported from independent typed fixtures in `tests/fixtures/rest-dtos/shared.rs`, matching Kotlin constructors. A counted twelve-case check pins JVM bytes; frontend fixture mutations were observed red. |
+| frameworks/ktor/WireTypeGoldenTest.kt | writeConflictEnvelopeDeleted matches the shared wire golden | `rest::write_dtos::tests::write_conflict_envelope_deleted_matches_the_shared_wire_golden` | Ported from independent typed fixtures in `tests/fixtures/rest-dtos/shared.rs`, matching Kotlin constructors. A counted twelve-case check pins JVM bytes; frontend fixture mutations were observed red. |
+| frameworks/ktor/WireTypeGoldenTest.kt | unsupportedEditEnvelope matches the shared wire golden | `rest::write_dtos::tests::unsupported_edit_envelope_matches_the_shared_wire_golden` | Ported from independent typed fixtures in `tests/fixtures/rest-dtos/shared.rs`, matching Kotlin constructors. A counted twelve-case check pins JVM bytes; frontend fixture mutations were observed red. |
+| frameworks/ktor/WireTypeGoldenTest.kt | bodyTooLargeEnvelope matches the shared wire golden | `rest::write_dtos::tests::body_too_large_envelope_matches_the_shared_wire_golden` | Ported from independent typed fixtures in `tests/fixtures/rest-dtos/shared.rs`, matching Kotlin constructors. A counted twelve-case check pins JVM bytes; frontend fixture mutations were observed red. |
+| frameworks/ktor/WireTypeGoldenTest.kt | pageExistsEnvelope matches the shared wire golden | `rest::write_dtos::tests::page_exists_envelope_matches_the_shared_wire_golden` | Ported from independent typed fixtures in `tests/fixtures/rest-dtos/shared.rs`, matching Kotlin constructors. A counted twelve-case check pins JVM bytes; frontend fixture mutations were observed red. |
+| frameworks/ktor/WireTypeGoldenTest.kt | createdResponse matches the shared wire golden | `rest::write_dtos::tests::created_response_matches_the_shared_wire_golden` | Ported from independent typed fixtures in `tests/fixtures/rest-dtos/shared.rs`, matching Kotlin constructors. A counted twelve-case check pins JVM bytes; frontend fixture mutations were observed red. |
+| frameworks/ktor/WireTypeGoldenTest.kt | createdButUnindexedResponse matches the shared wire golden | `rest::write_dtos::tests::created_but_unindexed_response_matches_the_shared_wire_golden` | Ported from independent typed fixtures in `tests/fixtures/rest-dtos/shared.rs`, matching Kotlin constructors. A counted twelve-case check pins JVM bytes; frontend fixture mutations were observed red. |
 | frameworks/ktor/WireTypeGoldenTest.kt | previewResponse matches the shared wire golden | `rest::preview_dtos::tests::preview_response_matches_the_shared_wire_golden` | Ported with identical literal DTO values against the committed shared frontend fixture. |
 | frameworks/ktor/WireTypeGoldenTest.kt | historyResponse matches the shared wire golden | `rest::history_dtos::tests::history_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
 | frameworks/ktor/WireTypeGoldenTest.kt | diffResponse matches the shared wire golden | `rest::history_dtos::tests::diff_response_matches_the_shared_wire_golden` | Ported with the same DTO values and committed shared frontend fixture. |
@@ -38,7 +38,7 @@ Test names are verbatim, with em dash punctuation represented by a colon.
 | frameworks/ktor/WireTypeGoldenTest.kt | createPageRequest carries the client's declared root (multi-root C4) and defaults its other optionals | `rest::write_dtos::tests::create_page_request_carries_the_clients_declared_root_multi_root_c4_and_defaults_its_other_optionals` | Ported through RequestDto with the shared fixture; 315 JVM request cases also exercise the actual type and every decoded UTF-16 field. |
 | frameworks/ktor/WireTypeGoldenTest.kt | an omitted root does NOT decode - a create must SAY where the bytes land, and never be read as 'main' | `rest::write_dtos::tests::an_omitted_root_does_not_decode_a_create_must_say_where_the_bytes_land_and_never_be_read_as_main` | Ported through the shared decoder; absent root is a typed decode error. |
 | frameworks/ktor/WireTypeGoldenTest.kt | rejectChangeRequest decodes with the omitted comment null | `rest::proposal_dtos::tests::reject_change_request_decodes_with_the_omitted_comment_null` | Ported through the shared REST decoder with the committed fixture entry. |
-| frameworks/ktor/WireTypeGoldenTest.kt | the fixture's key set equals the covered-entry set : 31 entries, none silently skipped | `rest::write_dtos::tests::the_fixtures_key_set_equals_the_covered_entry_set_31_entries_none_silently_skipped` | Ported against the 31 key names transcribed from the Kotlin response/request table into `tests/fixtures/rest-dtos/wire-keys.txt`. That list is static, not derived from the Rust golden tests (they are spread over several modules), so removing one of those tests leaves this green; every listed key has a Rust golden test today. |
+| frameworks/ktor/WireTypeGoldenTest.kt | the fixture's key set equals the covered-entry set : 31 entries, none silently skipped | `rest::write_dtos::tests::the_fixtures_key_set_equals_the_covered_entry_set_31_entries_none_silently_skipped` | Derived from the JVM `WireTypeGoldenTest.kt` response constructors (29 keys) and its request coverage expression (2 keys), then compared with all 31 frontend fixture keys. No static key list remains. |
 | frameworks/ktor/WireTypeGoldenTest.kt | discussion tree setting is optional default-omitted and false round-trips | `rest::rest_dtos::tests::discussion_tree_setting_is_optional_default_omitted_and_false_round_trips` | Encoding assertions ported with the same values. Response decoding is not applicable to emit-only Rust responses; JVM byte cases pin default omission and explicit false. |
 | frameworks/ktor/ProposalGoldenTest.kt | propose-edit-pending.json : a 201 ProposeChangeResponse (edit) | `proposal_dtos::tests::propose_edit_pending_json_a_201_propose_change_response_edit` | Ported with the same values; the diff is recomputed with the domain `unified_diff` and substituted into the committed golden. |
 | frameworks/ktor/ProposalGoldenTest.kt | propose-create-pending.json : a 201 ProposeChangeResponse (create) | `proposal_dtos::tests::propose_create_pending_json_a_201_propose_change_response_create` | Ported with the same values and substitution. |
@@ -63,7 +63,7 @@ Test names are verbatim, with em dash punctuation represented by a colon.
 | frameworks/ktor/WriteGoldenTest.kt | a created-but-unindexed 201 carries url:null (no fabricated /docs/… from the raw path) | `rest::write_dtos::tests::a_created_but_unindexed_201_carries_url_null_no_fabricated_docs_from_the_raw_path` | Ported with identical values and the present-null assertion. |
 | frameworks/ktor/ReadAuthzRouteTest.kt | get_page_metadata happy path: id/path/url/permalink/content_hash/commit/title/headings, headings document order | deferred | Its present `commit` key relies on RestJson's explicit nulls, but it runs through the real metadata route and index harness (http). |
 | frameworks/ktor/WriteGoldenTest.kt | the drift reason enum is EXACTLY {content_changed, page_moved, page_deleted}; id_changed is NOT a member | `write_conflict_reason::tests::the_drift_reason_enum_is_exactly_content_changed_page_moved_page_deleted_id_changed_is_not_a_member` | Ported with identical set membership and forbidden reason. |
-| nativeTest/frameworks/protocol/ProposeCommandParserNativeTest.kt | canonical id grammar accepts uppercase hyphenated and rejects compact malformed forms | `canonical_ids::tests::canonical_id_grammar_accepts_uppercase_hyphenated_and_rejects_compact_malformed_forms` | Ported with the identical uppercase, compact and malformed inputs, including shared matcher identity. |
+| nativeTest/frameworks/protocol/ProposeCommandParserNativeTest.kt | canonical id grammar accepts uppercase hyphenated and rejects compact malformed forms | `canonical_ids::tests::canonical_id_grammar_accepts_uppercase_hyphenated_and_rejects_compact_malformed_forms` | Ported with the identical uppercase, compact and malformed inputs, including shared matcher identity. The existing exact-length test also refuses a valid ID with one trailing hex digit for both consumers; changing == 36 to >= 36 was observed red. |
 | nativeTest/frameworks/protocol/ProposeCommandParserNativeTest.kt | command parsing preserves compact ids roots paths precedence and UTF-8 bytes | `propose_command_parser::tests::command_parsing_preserves_compact_ids_roots_paths_precedence_and_utf_8_bytes` | Ported with the same inputs and expected values. |
 | frameworks/ktor/RestGoldenTest.kt | error envelopes match the frozen goldens (§A4 codes; regex decides 400-vs-404, never JDK leniency) | deferred | Needs the real HTTP routes and goldenTest harness; route rows are assigned to http. |
 | frameworks/ktor/RestGoldenTest.kt | an UPPERCASE {id} path parameter resolves to the same page; the response carries lowercase | deferred | Needs real HTTP route resolution and seeded page harness; canonical uppercase acceptance is pinned separately in this job. |
@@ -319,7 +319,7 @@ else-arm logs "MCP tool failed" and answers the `internal` "Internal error" tool
 before it picks a status, so the Rust route must encode to a buffer first (not stream with `to_writer`), or a failed
 encode becomes a truncated 200. Both ports must also embed the `serde_json::to_string`/`to_vec` text: nesting the DTO
 as a `serde_json::Value` (`to_value`, `json!`) re-parses the raw score, so `1.0E20` is written as `1e+20` (observed
-by the validator through `to_value` then `to_string`).
+by the embedding regression under a temporary `to_value` mutation).
 No production provider is shown to produce a non-finite score: the FTS5 provider reads SQLite's NULL for a NaN bm25 as
 0.0, as xerial `getDouble` does; an infinity would need bm25 to overflow under fixed weights (reasoning, not run).
 
@@ -377,3 +377,46 @@ CreatedButUnindexedResponse.url. The exact test
 `a_created_but_unindexed_201_carries_url_null_no_fabricated_docs_from_the_raw_path` failed because
 `tree.get("url").is_some_and(Value::is_null)` was false (0 passed, 1 failed). The attribute was removed by editing;
 the same exact test then passed (1 passed, 0 failed).
+
+## Kotlin-compatible text
+
+The Rust-only text helpers are recorded here under their Kotlin package, `protocol/protocol`.
+
+- `kotlin_text::tests::every_power_of_two_text_parses_back_bit_for_bit` computes all 2046 normal
+  powers of two, with both signs, in the default run. It checks bit-exact round trips and the JVM
+  Double.toString corpus digest `6cf4c7f379812425`, without a TSV or a Java runtime during cargo test.
+  `tests/fixtures/PowerOfTwoOracle.java` regenerated that digest on JDK 25. Disabling the fallback
+  failed on `7.120236347223044E-307`, which parsed to the preceding double. A second mutation
+  kept std shortest text instead of JDK tie-even selection: all round trips passed but the digest failed.
+- `double_edges_match_the_jdk` covers minimum subnormals, minimum normal, maximum finite, signed zero,
+  notation thresholds and non-finite spellings. Removing the two-digit minimum was previously observed
+  red on Double.MIN_VALUE.
+- `double_serializer_keeps_raw_number_bytes_and_refuses_non_finite_values` checks raw numbers and
+  refuses non-finite values instead of emitting null.
+- `instant_precision_offsets_and_extended_years_match_kotlin` covers UTC, grouped fractions,
+  pre-epoch values and Kotlin's full year range; `epoch_parts_refuse_invalid_ranges` checks typed errors.
+- `jvm_million_doubles_and_extended_instants` always checks deterministic JDK 25 / kotlin-stdlib
+  2.4.20 digests for one million random doubles and 10000 full-range instants. The adjacent
+  `KotlinTextOracle.java` can emit exact rows for `PLAINBASE_KOTLIN_TEXT_ORACLE`; its extra rows cover
+  subnormals, binary exponent boundaries and neighbors, decimal notation edges and instant extremes.
+
+The epoch-parts formatter covers Kotlin's instant range without changing the domain instant type
+(`time` is limited to years -9999 through 9999). It validates already-normalized parts rather than
+normalizing the arguments as Kotlin's fromEpochSeconds constructor does. Non-finite JSON errors
+retain the Kotlin diagnostic's core explanation but omit its partial-output buffer and configuration hint.
+
+### Additional REST boundary checks
+
+`rest::write_dtos::tests::twelve_typed_shared_responses_match_the_jvm_bytes` asserts exactly twelve
+independently constructed DTOs against the existing JVM byte oracle. Domain projection remains covered
+for the tree and HTML payload, independently of the frontend fixture used as the expected result.
+
+`rest::rest_dtos::tests::folder_page_count_keeps_the_signed_kotlin_int_range_on_the_wire` loads four
+fixture counts (Int.MIN_VALUE, -1, 0, Int.MAX_VALUE), projects the domain folder and pins their exact wire
+numbers. The old usize field failed at Int.MIN_VALUE. Both domain and wire fields are now i32;
+Folder.description and url remain present-null when no value exists.
+
+`search_dtos::tests::embedding_a_search_response_keeps_jvm_score_bytes` asserts one fixture case,
+1.0E20, embedded through to_string. Changing it to to_value was observed red: 1e+20 replaced 1.0E20.
+A workspace-wide search found no production to_value or json! on a score-carrying DTO. The search
+shared-golden test now compares strings, so it also never converts a score-carrying DTO into Value.

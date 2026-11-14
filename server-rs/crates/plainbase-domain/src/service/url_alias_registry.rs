@@ -18,17 +18,17 @@ use crate::root::{RootedPageId, RootedPath};
 ///
 /// The view is an immutable map swapped whole (copy-on-write): a reader always sees a complete map. Kotlin swaps it
 /// through an `AtomicReference`, with no locks and no `@Volatile`; `ArcSwap` keeps readers lock-free.
-/// Loading happens once at construction: the registry is app state in DATA_DIR, NOT rebuildable from the tree alone
-/// (a documented exception); rebuilds only append through [`register`](Self::register) and
-/// [`drop_shadowed`](Self::drop_shadowed).
+/// Loading happens once at construction: the registry is app state in DATA_DIR, not rebuildable from
+/// the tree alone. Rebuilds register aliases through [`register`](Self::register) and remove shadowed
+/// aliases through [`drop_shadowed`](Self::drop_shadowed).
 pub struct UrlAliasRegistry {
     repository: Arc<dyn UrlAliasRepository>,
     // Readers see a whole map and every store that completed before their load. Writes use separate loads
     // and stores, so concurrent writers can lose an in-memory update even though the repository keeps both.
     // The index builder's alias pass is the only production writer; its rebuild monitor serializes writes.
-    // Snapshots are never compared by identity. `all` returns the published `Arc`, so calls without an
-    // intervening write share an allocation. The exposed map preserves insertion order, while equality
-    // ignores order, matching the JVM server.
+    // Snapshots are never compared by identity. `all` returns the published `Arc`, so calls without
+    // an intervening write share an allocation. The exposed map preserves insertion order, while
+    // equality ignores order, matching the JVM server.
     aliases: ArcSwap<IndexMap<RootedPath, RootedPageId>>,
 }
 

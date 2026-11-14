@@ -89,13 +89,13 @@ pub enum TreeNodeDto {
 pub struct Folder {
     pub name: String,
     pub title: Option<String>,
-    /// Plaintext summary from `_folder.yaml`, absent when missing or blank.
+    /// Plaintext summary from `_folder.yaml`, present-null when missing or blank.
     pub description: Option<String>,
     pub path: String,
-    /// The folder URL prefix, absent for a collision-loser subtree.
+    /// The folder URL prefix, present-null for a collision-loser subtree.
     pub url: Option<String>,
     /// Direct child pages only, never recursive descendants.
-    pub page_count: usize,
+    pub page_count: i32,
     pub children: Vec<TreeNodeDto>,
 }
 
@@ -214,95 +214,99 @@ mod tests {
     use plainbase_domain::content::TreePath;
     use plainbase_domain::page::{Citation, Frontmatter, Heading, IndexedPage, PageId};
     use plainbase_domain::root::RootName;
-    use serde_json::Value;
 
     use super::*;
-    use crate::rest::write_dtos::tests::{encode_dto, field};
+    use crate::rest::shared_fixture;
     use crate::rest_json::tests::{encoded_tree, wire_golden};
 
-    fn domain_node(v: &Value) -> TreeNode {
-        match v["type"].as_str().unwrap() {
-            "folder" => TreeNode::Folder(DomainFolder {
-                name: field(v, "name"),
-                title: field(v, "title"),
-                description: field(v, "description"),
-                path: v["path"]
-                    .as_str()
-                    .filter(|p| !p.is_empty())
-                    .map(|p| TreePath::require(p).unwrap()),
-                url: field(v, "url"),
-                page_count: field(v, "page_count"),
-                children: v["children"]
-                    .as_array()
+    #[test]
+    fn folder_page_count_keeps_the_signed_kotlin_int_range_on_the_wire() {
+        let cases = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/rest-dtos/page-count.tsv"
+        ));
+        let mut count = 0;
+        for value in cases.lines() {
+            let TreeNode::Folder(mut domain) =
+                domain_node(&shared_fixture::tree_response().roots[0].tree)
+            else {
+                panic!("expected a folder fixture");
+            };
+            domain.page_count = serde_json::from_str(value).unwrap();
+            let dto = Folder::from(&domain);
+            assert!(
+                serde_json::to_string(&dto)
                     .unwrap()
-                    .iter()
-                    .map(domain_node)
-                    .collect(),
+                    .contains(&format!("\"page_count\":{value},"))
+            );
+            count += 1;
+        }
+        assert_eq!(count, 4);
+    }
+
+    fn domain_node(node: &TreeNodeDto) -> TreeNode {
+        match node {
+            TreeNodeDto::Folder(v) => TreeNode::Folder(DomainFolder {
+                name: v.name.clone(),
+                title: v.title.clone(),
+                description: v.description.clone(),
+                path: (!v.path.is_empty()).then(|| TreePath::require(&v.path).unwrap()),
+                url: v.url.clone(),
+                page_count: v.page_count,
+                children: v.children.iter().map(domain_node).collect(),
             }),
-            "page" => TreeNode::Page(DomainPage {
-                id: PageId::require(v["id"].as_str().unwrap()).unwrap(),
-                title: field(v, "title"),
-                slug: field(v, "slug"),
-                path: TreePath::require(v["path"].as_str().unwrap()).unwrap(),
-                url: field(v, "url"),
-                status: field(v, "status"),
-                updated: field(v, "updated"),
+            TreeNodeDto::Page(v) => TreeNode::Page(DomainPage {
+                id: PageId::require(&v.id).unwrap(),
+                title: v.title.clone(),
+                slug: v.slug.clone(),
+                path: TreePath::require(&v.path).unwrap(),
+                url: v.url.clone(),
+                status: v.status.clone(),
+                updated: v.updated.clone(),
             }),
-            "diagram" => TreeNode::Diagram(DomainDiagram {
-                title: field(v, "title"),
-                path: TreePath::require(v["path"].as_str().unwrap()).unwrap(),
-                url: field(v, "url"),
-                source_url: field(v, "source_url"),
+            TreeNodeDto::Diagram(v) => TreeNode::Diagram(DomainDiagram {
+                title: v.title.clone(),
+                path: TreePath::require(&v.path).unwrap(),
+                url: v.url.clone(),
+                source_url: v.source_url.clone(),
             }),
-            other => panic!("unknown fixture node {other}"),
         }
     }
 
     #[test]
     fn tree_response_matches_the_shared_wire_golden() {
-        let expected = wire_golden("treeResponse");
-        let v = &expected["roots"][0];
-        let tree = domain_node(&v["tree"]);
-        let response = TreeResponse {
-            roots: vec![RootTreeDto::new(
-                field(v, "root"),
-                field(v, "available"),
-                field(v, "editable"),
-                field(v, "primary"),
-                TreeNodeDto::from(&tree),
-            )],
-        };
-        assert_eq!(encoded_tree(&response), expected);
+        let mut response = shared_fixture::tree_response();
+        assert_eq!(response.roots.len(), 1);
+        let root = &mut response.roots[0];
+        root.tree = TreeNodeDto::from(&domain_node(&root.tree));
+        assert_eq!(encoded_tree(&response), wire_golden("treeResponse"));
     }
 
     #[test]
     fn page_html_response_matches_the_shared_wire_golden() {
-        let mut expected = wire_golden("pageHtmlResponse");
-        let direct: Value =
-            serde_json::from_str(&encode_dto("PageHtmlResponse", &expected)).unwrap();
-        assert_eq!(direct, expected);
-        let c = &expected["citation"];
+        let mut value = shared_fixture::page_html_response();
+        assert_eq!(encoded_tree(&value), wire_golden("pageHtmlResponse"));
+        let c = &value.citation;
         let page = IndexedPage {
-            id: PageId::require(expected["id"].as_str().unwrap()).unwrap(),
-            root: RootName::require(expected["root"].as_str().unwrap()).unwrap(),
-            path: TreePath::require(expected["path"].as_str().unwrap()).unwrap(),
-            slug: field(&expected, "slug"),
+            id: PageId::require(&value.id).unwrap(),
+            root: RootName::PRIMARY,
+            path: TreePath::require(&value.path).unwrap(),
+            slug: value.slug.clone(),
             url_path: None,
-            title: field(&expected, "title"),
+            title: value.title.clone(),
             frontmatter: Frontmatter::empty(),
             materialized: true,
             markdown: String::new(),
-            content_hash: field(&expected, "content_hash"),
-            commit: field(&expected, "commit"),
-            html: field(&expected, "html"),
-            headings: expected["headings"]
-                .as_array()
-                .unwrap()
+            content_hash: value.content_hash.clone(),
+            commit: value.commit.clone(),
+            html: value.html.clone(),
+            headings: value
+                .headings
                 .iter()
                 .map(|h| Heading {
-                    id: field(h, "id"),
-                    level: field(h, "level"),
-                    text: field(h, "text"),
+                    id: h.id.clone(),
+                    level: h.level,
+                    text: h.text.clone(),
                     byte_start: None,
                     byte_end: None,
                 })
@@ -312,24 +316,19 @@ mod tests {
         };
         let citation = Citation {
             root: page.root.clone(),
-            page_id: PageId::require(c["page_id"].as_str().unwrap()).unwrap(),
-            heading_id: field(c, "heading_id"),
-            path: TreePath::require(c["path"].as_str().unwrap()).unwrap(),
-            content_hash: field(c, "content_hash"),
-            commit: field(c, "commit"),
+            page_id: PageId::require(&c.page_id).unwrap(),
+            heading_id: c.heading_id.clone(),
+            path: TreePath::require(&c.path).unwrap(),
+            content_hash: c.content_hash.clone(),
+            commit: c.commit.clone(),
         };
         let mut payload = PageHtmlPayload {
             page: Arc::new(page),
             citation,
         };
-        // The direct DTO fixture sets URI independently; a domain citation always includes its heading.
-        expected["citation"]["uri"] = Value::String(
-            expected["citation"]["uri"]
-                .as_str()
-                .unwrap()
-                .replace('@', "#shadowed@"),
-        );
-        assert_eq!(encoded_tree(&PageHtmlResponse::from(&payload)), expected);
+        // A domain citation includes its heading, unlike the independently supplied DTO URI.
+        value.citation.uri = value.citation.uri.replace('@', "#shadowed@");
+        assert_eq!(PageHtmlResponse::from(&payload), value);
         Arc::make_mut(&mut payload.page).url_path = Some(TreePath::require("guides/ä b").unwrap());
         assert_eq!(
             PageHtmlResponse::from(&payload).url.as_deref(),
@@ -370,7 +369,7 @@ mod tests {
     #[test]
     fn direct_tree_encoding_also_preserves_the_polymorphic_root() {
         let expected = wire_golden("treeResponse");
-        let actual: Value = serde_json::from_str(&encode_dto("TreeResponse", &expected)).unwrap();
+        let actual = encoded_tree(&shared_fixture::tree_response());
         assert_eq!(actual, expected);
     }
 }

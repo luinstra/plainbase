@@ -21,3 +21,11 @@ pub use proposal_dtos::*;
 pub use rest_dtos::*;
 #[allow(unused_imports)]
 pub use write_dtos::*;
+
+#[cfg(test)]
+pub(crate) mod shared_fixture {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/rest-dtos/shared.rs"
+    ));
+}

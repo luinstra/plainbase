@@ -317,6 +317,31 @@ mod tests {
     }
 
     #[test]
+    fn compare_and_set_refuses_a_stale_expected_snapshot() {
+        let roots: Vec<_> = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/root/cas-roots.txt"
+        ))
+        .lines()
+        .map(name)
+        .collect();
+        assert_eq!(roots.len(), 2);
+        let availability = RootAvailability::new(SteppingClock::new());
+        let stale = availability.current();
+        availability.mark_unavailable(&roots[0], UnavailableCause::Vanished);
+        let current = availability.current();
+        let replacement = Arc::new(Snapshot::new(IndexMap::from([(
+            roots[1].clone(),
+            Unavailable {
+                cause: UnavailableCause::WatcherFailed,
+                since: SteppingClock::instant(2),
+            },
+        )])));
+        assert!(!availability.compare_and_set(&stale, replacement));
+        assert!(Arc::ptr_eq(&current, &availability.current()));
+    }
+
+    #[test]
     fn a_mark_that_loses_the_compare_and_set_retries_and_reads_the_clock_again() {
         let (other, extra) = (name("other"), name("extra"));
         let clock = Arc::new(InterleavingClock {

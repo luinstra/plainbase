@@ -92,7 +92,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::rest_json::tests::{encoded_tree, wire_golden};
+    use crate::rest_json::tests::wire_golden;
 
     fn cases() -> Vec<Value> {
         serde_json::from_str(include_str!(concat!(
@@ -171,11 +171,43 @@ mod tests {
     #[test]
     fn search_response_matches_the_shared_wire_golden() {
         let cases = cases();
+        assert_eq!(cases.len(), 22);
         let value = &cases.iter().find(|case| case["name"] == "golden").unwrap()["value"];
         assert_eq!(
-            encoded_tree(&SearchResponse::from(&payload(value))),
-            wire_golden("searchResponse")
+            serde_json::to_string(&SearchResponse::from(&payload(value))).unwrap(),
+            wire_golden("searchResponse").to_string()
         );
+    }
+
+    #[test]
+    fn embedding_a_search_response_keeps_jvm_score_bytes() {
+        let cases = cases();
+        assert_eq!(cases.len(), 22);
+        let value = &cases.iter().find(|case| case["name"] == "golden").unwrap()["value"];
+        let mut response = SearchResponse::from(&payload(value));
+        let golden = serde_json::to_string(&response).unwrap();
+        let corpus = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/search-dtos/score-embedding.tsv"
+        ));
+        let mut count = 0;
+        for row in corpus.lines() {
+            let (bits, expected) = row.split_once('\t').unwrap();
+            response.hits[0].score = f64::from_bits(u64::from_str_radix(bits, 16).unwrap());
+            let embedded = format!(
+                "{{\"result\":{}}}",
+                serde_json::to_string(&response).unwrap()
+            );
+            assert_eq!(
+                embedded,
+                format!(
+                    "{{\"result\":{}}}",
+                    golden.replace("\"score\":1.25", &format!("\"score\":{expected}"))
+                )
+            );
+            count += 1;
+        }
+        assert_eq!(count, 1);
     }
 
     #[test]

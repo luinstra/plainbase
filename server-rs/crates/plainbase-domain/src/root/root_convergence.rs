@@ -136,6 +136,25 @@ mod tests {
     }
 
     #[test]
+    fn compare_and_set_refuses_a_stale_expected_snapshot() {
+        let roots: Vec<_> = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/root/cas-roots.txt"
+        ))
+        .lines()
+        .map(name)
+        .collect();
+        assert_eq!(roots.len(), 2);
+        let convergence = RootConvergence::new();
+        let stale = convergence.degraded();
+        convergence.record(&roots[0], false);
+        let current = convergence.degraded();
+        let replacement = Arc::new(IndexSet::from([roots[1].clone()]));
+        assert!(!convergence.compare_and_set(&stale, replacement));
+        assert!(Arc::ptr_eq(&current, &convergence.degraded()));
+    }
+
+    #[test]
     fn every_root_is_whole_until_recorded_partial() {
         let convergence = RootConvergence::new();
         assert!(convergence.degraded().is_empty());

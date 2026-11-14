@@ -706,64 +706,73 @@ pub(crate) mod tests {
     }
 
     macro_rules! shared_wire {
-        ($name:ident, $key:literal, $class:literal) => {
+        ($name:ident, $key:literal, $value:expr) => {
             #[test]
             fn $name() {
                 let expected = wire_golden($key);
-                let actual: Value = serde_json::from_str(&encode_dto($class, &expected)).unwrap();
+                let actual = encoded_tree(&$value);
                 assert_eq!(actual, expected);
             }
         };
     }
+
+    #[test]
+    fn twelve_typed_shared_responses_match_the_jvm_bytes() {
+        let cases = crate::rest::shared_fixture::encoded_cases();
+        assert_eq!(cases.len(), 12);
+        for (key, actual) in cases {
+            assert_eq!(actual, oracle_case(&format!("shared.{key}")), "{key}");
+        }
+    }
     shared_wire!(
         written_response_matches_the_shared_wire_golden,
         "writtenResponse",
-        "WrittenResponse"
+        crate::rest::shared_fixture::written_response()
     );
     shared_wire!(
         written_but_unindexed_response_matches_the_shared_wire_golden,
         "writtenButUnindexedResponse",
-        "WrittenButUnindexedResponse"
+        crate::rest::shared_fixture::written_but_unindexed_response()
     );
     shared_wire!(
         degraded_to_proposal_response_matches_the_shared_wire_golden,
         "degradedToProposalResponse",
-        "DegradedToProposalResponse"
+        crate::rest::shared_fixture::degraded_to_proposal_response()
     );
     shared_wire!(
         write_conflict_envelope_matches_the_shared_wire_golden,
         "writeConflictEnvelope",
-        "WriteConflictEnvelope"
+        crate::rest::shared_fixture::write_conflict_envelope()
     );
     shared_wire!(
         write_conflict_envelope_deleted_matches_the_shared_wire_golden,
         "writeConflictEnvelopeDeleted",
-        "WriteConflictEnvelope"
+        crate::rest::shared_fixture::write_conflict_envelope_deleted()
     );
     shared_wire!(
         unsupported_edit_envelope_matches_the_shared_wire_golden,
         "unsupportedEditEnvelope",
-        "UnsupportedEditEnvelope"
+        crate::rest::shared_fixture::unsupported_edit_envelope()
     );
     shared_wire!(
         body_too_large_envelope_matches_the_shared_wire_golden,
         "bodyTooLargeEnvelope",
-        "BodyTooLargeEnvelope"
+        crate::rest::shared_fixture::body_too_large_envelope()
     );
     shared_wire!(
         page_exists_envelope_matches_the_shared_wire_golden,
         "pageExistsEnvelope",
-        "PageExistsEnvelope"
+        crate::rest::shared_fixture::page_exists_envelope()
     );
     shared_wire!(
         created_response_matches_the_shared_wire_golden,
         "createdResponse",
-        "CreatedResponse"
+        crate::rest::shared_fixture::created_response()
     );
     shared_wire!(
         created_but_unindexed_response_matches_the_shared_wire_golden,
         "createdButUnindexedResponse",
-        "CreatedButUnindexedResponse"
+        crate::rest::shared_fixture::created_but_unindexed_response()
     );
 
     #[test]
@@ -841,12 +850,29 @@ pub(crate) mod tests {
             "/../../../frontend/src/api/__fixtures__/wire-golden.json"
         )))
         .unwrap();
-        let keys: std::collections::BTreeSet<_> = include_str!(concat!(
+        let jvm = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/rest-dtos/wire-keys.txt"
-        ))
-        .lines()
-        .collect();
+            "/../../../server/src/test/kotlin/com/plainbase/frameworks/ktor/WireTypeGoldenTest.kt"
+        ));
+        let mut keys: std::collections::BTreeSet<_> = jvm
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("        \"")?
+                    .split_once("\" to encoded(")
+                    .map(|(key, _)| key)
+            })
+            .collect();
+        assert_eq!(keys.len(), 29);
+        let requests = jvm
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("fixture.keys shouldBe responses.keys + setOf(")
+            })
+            .unwrap();
+        let requests: Vec<_> = requests.split('"').skip(1).step_by(2).collect();
+        assert_eq!(requests.len(), 2);
+        keys.extend(requests);
         assert_eq!(keys.len(), 31);
         assert_eq!(
             fixture

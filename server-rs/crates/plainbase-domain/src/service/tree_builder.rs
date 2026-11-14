@@ -46,7 +46,7 @@ pub struct Folder {
     /// subtree.
     pub url: Option<String>,
     /// Count of DIRECT child pages only (not recursive); drives the landing card's `path/ · N pages` meta.
-    pub page_count: usize,
+    pub page_count: i32,
     pub children: Vec<TreeNode>,
 }
 
@@ -246,11 +246,11 @@ fn group_by<T, K: Hash + Eq>(
     groups
 }
 
-fn count_pages(children: &[TreeNode]) -> usize {
+fn count_pages(children: &[TreeNode]) -> i32 {
     children
         .iter()
         .filter(|it| matches!(it, TreeNode::Page(_)))
-        .count()
+        .fold(0_i32, |count, _| count.wrapping_add(1))
 }
 
 /// Fixed-width `YYYY-MM-DD` shape gate: pins the contract width before the calendar check (Kotlin's

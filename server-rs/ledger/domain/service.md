@@ -556,6 +556,10 @@ sit inside tests that already have a row above.
 
 ### Rust-only tests for UrlAliasRegistry
 
+The registry documentation now states that rebuilds register aliases and remove shadowed aliases,
+matching `register` and `drop_shadowed`; the immutable-holder comment is reflowed. These are prose
+corrections, with no change to publication or repository calls.
+
 No Kotlin counterpart. Each runs the registry over an in-test `FakeAliases` table (a `Mutex<Vec<UrlAlias>>` with a
 failure switch and a call counter):
 
@@ -1059,6 +1063,12 @@ records the management-authority response for the desktop companion checks, not 
 and :481 and `ReadDtoNativeTest.kt` :34 (hand-built `TreeNodeDto` values, the DTO unit's subject).
 
 ### Rust-only tests for TreeBuilder
+
+Folder.page_count is i32 in both the domain and REST DTO, preserving Kotlin Int's signed range.
+The protocol test `folder_page_count_keeps_the_signed_kotlin_int_range_on_the_wire` projects four
+fixture counts through the domain-to-DTO mapping and pins Int.MIN_VALUE, -1, zero and Int.MAX_VALUE.
+The old usize type was observed red on Int.MIN_VALUE. Existing direct-child counting tests still
+exercise the builder's count operation.
 
 Expected values from the compiled Kotlin `TreeBuilder` on JDK 25 (GraalVM CE 25.3.4.1, kotlinx-datetime 0.8.0), run over
 the same inputs (the classes under the native-desktop worktree's `server/build/classes/kotlin/main`, compiled after the
