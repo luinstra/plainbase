@@ -420,15 +420,27 @@ impl FileWatcher {
     /// Returns false when earlier gaps cannot be delivered within the single absolute deadline.
     #[must_use]
     pub fn barrier(&self) -> bool {
-        let complete = self.barrier_until(Instant::now() + Self::BARRIER_TIMEOUT);
-        if !complete {
+        let shared = &self.shared;
+        let deadline = Instant::now() + Self::BARRIER_TIMEOUT;
+        let failure = if shared.consumer.get() == Some(&thread::current().id()) {
+            Some("cannot wait on its own callback thread")
+        } else if shared.close_requested.load(Ordering::Acquire) {
+            Some("was refused because the watcher is closing or closed")
+        } else if shared.finished.load(Ordering::Acquire) {
+            Some("was refused because the watcher has finished")
+        } else if self.barrier_until(deadline) {
+            None
+        } else if Instant::now() >= deadline {
+            Some("deadline expired before delivery completed")
+        } else {
+            Some("delivery was refused or interrupted")
+        };
+        if let Some(reason) = failure {
             self.shared.options.log_profile.content(|| {
-                tracing::warn!(
-                    "watch barrier did not complete within 10s; the scan is not evidence of absence"
-                )
+                tracing::warn!("watch barrier {reason}; the scan is not evidence of absence")
             });
         }
-        complete
+        failure.is_none()
     }
 
     #[must_use]
@@ -2132,6 +2144,69 @@ pub(crate) mod tests {
         );
         assert!(complete);
         assert!(broken.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn barrier_warnings_describe_immediate_refusals_truthfully() {
+        let rows: Vec<_> = include_str!("../tests/fixtures/store-watch/barrier-warnings.tsv")
+            .lines()
+            .collect();
+        assert_eq!(rows.len(), 4);
+        for row in rows {
+            let (case, expected) = row.split_once('\t').unwrap();
+            let logs = capture(|| {
+                let root = tempfile::tempdir().unwrap();
+                let sentinel = tempfile::tempdir().unwrap();
+                let backend = FakeBackend::new(Some(sentinel.path().to_owned()), Flush::Busy);
+                let holder = Arc::new(Mutex::new(None::<std::sync::Weak<FileWatcher>>));
+                let callback_holder = Arc::clone(&holder);
+                let (sent, received) = mpsc::channel();
+                let callbacks = WatchCallbacks::new(move |_| {
+                    let watcher = lock(&callback_holder).as_ref().unwrap().upgrade().unwrap();
+                    sent.send(watcher.barrier()).unwrap();
+                    Ok(())
+                });
+                let watcher = Arc::new(
+                    FileWatcher::with_backend(
+                        root.path(),
+                        options(root.path(), callbacks),
+                        backend.clone(),
+                    )
+                    .unwrap(),
+                );
+                *lock(&holder) = Some(Arc::downgrade(&watcher));
+                if case == "reentry" {
+                    backend.change(root.path(), "page.md");
+                    assert!(!received.recv_timeout(Duration::from_secs(5)).unwrap());
+                } else {
+                    match case {
+                        "closed" => watcher
+                            .shared
+                            .close_requested
+                            .store(true, Ordering::Release),
+                        "finished" => watcher.shared.finished.store(true, Ordering::Release),
+                        "busy" => {}
+                        _ => panic!("unknown barrier fixture"),
+                    }
+                    assert!(!watcher.barrier());
+                    watcher
+                        .shared
+                        .close_requested
+                        .store(false, Ordering::Release);
+                    watcher.shared.finished.store(false, Ordering::Release);
+                }
+                watcher.close().unwrap();
+            });
+            let warnings: Vec<_> = logs
+                .into_iter()
+                .filter(|(level, _)| *level == tracing::Level::WARN)
+                .collect();
+            assert_eq!(
+                warnings,
+                vec![(tracing::Level::WARN, expected.to_owned())],
+                "{case}"
+            );
+        }
     }
 
     #[test]

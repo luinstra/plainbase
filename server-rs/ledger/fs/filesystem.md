@@ -96,7 +96,7 @@ One row per Kotlin test assigned to or directly exercising this unit. Parameteri
 | FileAtomicsRealNativeTest.kt | createLink hardlinks the target with the full content | `file_atomics::tests::create_link_hardlinks_the_target_with_the_full_content` | Ported with the same inputs and expected values; parameterized cases run in one Rust test. |
 | FileAtomicsRealNativeTest.kt | atomicMove renames the source onto the target, replacing it | `file_atomics::tests::atomic_move_renames_the_source_onto_the_target_replacing_it` | Ported with the same inputs and expected values; parameterized cases run in one Rust test. |
 | FileAtomicsRealNativeTest.kt | copyReplace copies the source over an existing target | `file_atomics::tests::copy_replace_copies_the_source_over_an_existing_target` | Ported with the same inputs and expected values; parameterized cases run in one Rust test. |
-| FileAtomicsRealNativeTest.kt | a symlink's real path escapes the content root under native-image | `file_atomics::tests::copy_replace_follows_a_source_symlink_outside_the_content_root` | Adapted: the Kotlin test checks only `toRealPath`, and the root-containment check that relies on it lives in the unported LocalContentStore. The Rust test links a file outside the root and asserts that `RealFileAtomics::copy_replace` follows the source symlink and copies its bytes. |
+| FileAtomicsRealNativeTest.kt | a symlink's real path escapes the content root under native-image | `file_atomics::tests::copy_replace_follows_a_source_symlink_outside_the_content_root` | Adapted: the Kotlin test checks only `toRealPath`. This primitive test follows the source symlink and copies its bytes; ported store containment is pinned by `local_content_store::write::tests::in_root_ancestor_symlink_cannot_redirect_indexed_reads_stats_or_cas` and `create_exclusive_and_write_asset_exclusive_reject_a_symlinked_ancestor_nothing_is_written_through_the_link`. |
 | ThemeEndpointTest.kt | $mode GET $path serves exact CSS | deferred | plainbase-http theme routes and REST harness are not ported; adapter byte behavior is covered directly here. |
 | ThemeEndpointTest.kt | $mode GET $path with a query serves the same exact CSS | deferred | plainbase-http theme routes and REST harness are not ported. |
 | ThemeNamespaceTest.kt | $method $path has its observed encoded routing family | deferred | GET selected-CSS cases require the unported HTTP routing/auth harness; other methods test routing, not this adapter. |
@@ -211,13 +211,15 @@ exit 1), ReindexCommand.run's catch-all (logs `reindex failed`, exit 1), RootCom
 (logs `root failed`, exit 1), and runServer's Throwable rethrow. AdoptCommand.run (RECORD and MATERIALIZE) has no
 catch around the acquisition; like runServer's rethrow, the failure leaves `main` uncaught, so the JVM prints the
 exception (its message names the path it failed on) on stderr and exits 1.
-Those caller adapters retain their existing policies when ported. This module's `io::Error` carries no path. Kotlin's
-exception names the marker for an open failure (read-only marker: `java.nio.file.AccessDeniedException:
-<DATA_DIR>/plainbase.lock`) and the directory being created for a create failure (`FileSystemException:
-<path>: Not a directory`, `FileAlreadyExistsException: <path>`), while Rust's reads `Permission denied (os error 13)`.
-Caller adapters add the DATA_DIR or marker path where Kotlin's printed or logged exception showed it. Explicit release
-reports unlock errors; safe File
-destruction cannot report close errors. Drop ignores cleanup errors and never panics.
+Those caller adapters retain their existing policies when ported. Every acquisition and explicit-release IO error
+now carries its own path: the directory for parent creation, the marker for open, metadata, lock and unlock.
+PermissionDenied, NotFound and AlreadyExists use the JDK path-only message; other errors use `path: reason`,
+retaining the host's errno description. ErrorKind and the original IO cause remain available.
+`data_dir_lock_io_failures_are_errors_rather_than_contention` pins two real faults for both markers, and
+`data_dir_lock_wrapped_syscall_errors_keep_marker_path_kind_and_cause` pins six wrapped faults for both markers.
+The path assertion first failed with the bare `Not a directory (os error 20)` message. Metadata and lock/unlock
+faults are synthetic wrapper inputs; no invalid descriptor or failing network filesystem was induced.
+Safe File destruction cannot report close errors. Drop ignores cleanup errors and never panics.
 
 Observed on macOS: removing the registry made the close/reacquire port and same-process/duplicate-open checks fail at
 the second-acquire refusal assertion. Closing rather than parking on a registry hit made
@@ -272,11 +274,28 @@ case aliases, bounded directory access, missing containment targets, glob direct
 empty includes, .git refusal, map order and explicit primary path, physical exclusions with absent tails and duplicates,
 literal-prefix normalization, same-tree blankness, absent-root first bind, changed blank-tree loss, concurrent populated
 rebind notification, followed file keys, ignored-entry blankness and read/execute-only traversal.
-Undecodable-name behavior follows the agreed filesystem adaptation: skip non-UTF-8 candidates rather than creating
-lossy aliases. APFS refuses such names at creation, so the actual invalid-byte fixture is Linux-only. NFC collision
+Undecodable names use the existing JVM replacement decoder consistently with scan and Kotlin's CreateGates:
+parent resolution reuses the raw directory, sibling collision checks decode names, and effective paths decode
+relative components before applying policy. `effective_paths_use_the_jvm_replacement_spelling_for_undecodable_components`
+first failed with None instead of the replacement TreePath on macOS. The Linux-only
+`undecodable_parent_names_are_reused_with_the_jvm_replacement_spelling` and
+`creates_reuse_undecodable_raw_parents_before_and_after_scan_without_a_replacement_twin` pin raw parent reuse
+without creating a separate replacement-character directory. APFS refuses such names at creation, so the actual
+invalid-byte fixture is Linux-only and awaits the coordinator gate. NFC collision
 winner assertions with both forms run only when the volume permits both raw spellings. The case-alias assertion runs
 only on case-insensitive volumes. Real mid-walk unmount/permission revocation and a symlink swap timed between stat
 and canonicalization were not induced; the code retains per-entry IO errors and fail-closed canonical containment.
+
+`value_based_root_key_comparison_announces_an_extra_rebind_after_an_aba_flip` pins three successful value-based
+comparisons: A to B, B to A, then an older A capture to B. Unlike Kotlin's reference CAS, Rust may announce an extra
+rebind after this flip. The extra observation revocation fails closed and does not authorize deletion.
+`blankness_requires_positive_end_of_directory_even_after_an_entry_fault` pins empty, populated and failed-entry
+iterators. Rust already treats an entry error as not blank. Kotlin catches IOException at directory open, but an
+iteration fault escapes as DirectoryIteratorException; retaining Rust's non-blank decision avoids treating failed
+enumeration as evidence of emptiness. This is a Kotlin correction for the coordinator's kotlin-fixes ledger.
+`broken_cwd_normalization_errors_reach_policy_and_store_callers` re-executes in a disposable child cwd, removes it,
+and asserts three cases: empty input is InvalidInput, relative input is NotFound, and an absolute path still works.
+Both LocalContentPolicyError::Io and LocalContentStore's io::Error preserve the failures for boot callers.
 
 Validation mutation: filtering out the symlink-ancestor rejection let alias/page.md pass through an in-root directory
 link. `create_gates::tests::symlinked_parent_is_rejected_even_when_it_points_inside_the_root` went red with actual None
@@ -337,7 +356,7 @@ and the exact symlink rejection expected. Restored by editing; the same test the
 | LocalContentStoreRootLossNativeTest.kt | CAS Unreadable on a gone root is RootUnavailable - NEVER 503 content_unreadable | `local_content_store::write::tests::cas_unreadable_on_a_gone_root_is_root_unavailable_never_503_content_unreadable` | Ported with the same filesystem inputs, payload bytes and expected outcomes; fixture payloads are loaded from store-write/bytes.tsv. The permission assertion skips uid 0, which bypasses POSIX mode bits. |
 | LocalContentStoreRootLossNativeTest.kt | a CLEANUP throw on a GONE root is classified - the classifier sits at the frame's EXIT, not at its outcomes | `local_content_store::write::tests::a_cleanup_throw_on_a_gone_root_is_classified_the_classifier_sits_at_the_frames_exit_not_at_its_outcomes` | Ported with the same filesystem inputs, payload bytes and expected outcomes; fixture payloads are loaded from store-write/bytes.tsv. The permission assertion skips uid 0, which bypasses POSIX mode bits. |
 | LocalContentStoreRootLossNativeTest.kt | a CLEANUP throw on a LIVE root still escapes as today's raw fault - and that is deliberate | `local_content_store::write::tests::a_cleanup_throw_on_a_live_root_still_escapes_as_todays_raw_fault_and_that_is_deliberate` | Ported with the same filesystem inputs, payload bytes and expected outcomes; fixture payloads are loaded from store-write/bytes.tsv. The permission assertion skips uid 0, which bypasses POSIX mode bits. |
-| LocalContentStoreRootLossNativeTest.kt | createExclusive into a gone root is RootUnavailable, and the root is NOT recreated | `local_content_store::write::tests::create_exclusive_into_a_gone_root_is_root_unavailable_and_the_root_is_not_recreated` | Ported with the same filesystem inputs, payload bytes and expected outcomes; fixture payloads are loaded from store-write/bytes.tsv. |
+| LocalContentStoreRootLossNativeTest.kt | createExclusive into a gone root is RootUnavailable, and the root is NOT recreated | `local_content_store::write::tests::create_exclusive_into_a_gone_root_is_root_unavailable_and_the_root_is_not_recreated` | Ported with the same filesystem inputs, payload bytes and expected outcomes; fixture payloads are loaded from store-write/bytes.tsv. `create_through_a_dangling_root_symlink_is_root_unavailable_even_after_a_live_preflight` also pins two dangling-root cases. Before the fix the exit-reprobe case returned Rejected rather than typed RootUnavailable. The gate now defers a root canonicalization failure to the store. Kotlin has this defect: a dangling symlink counts as an existing outside-root ancestor, so create returns Rejected (400) instead of the documented root_unavailable (503). The Rust test proves the typed 503 contract; HTTP route execution remains unported. |
 | LocalContentStoreRootLossNativeTest.kt | writeAssetExclusive into a gone root is RootUnavailable - NEVER 404 PageMissing | `local_content_store::write::tests::write_asset_exclusive_into_a_gone_root_is_root_unavailable_never_404_page_missing` | Ported with the same filesystem inputs, payload bytes and expected outcomes; fixture payloads are loaded from store-write/bytes.tsv. |
 | LocalContentStoreRootLossNativeTest.kt | an UNMOUNTED root is GONE, not empty - a different tree at the same path is never AVAILABLE | `local_content_store::read_tests::an_unmounted_root_is_gone_not_empty_a_different_tree_at_the_same_path_is_never_available` | Ported, same filesystem inputs and assertions; NFC/NFD cases detect the actual filesystem regime. |
 | LocalContentStoreRootLossNativeTest.kt | a read through an UNMOUNTED root is RootDown, and the store MARKS it - never the 404 that says the page is gone | `local_content_store::read_tests::a_read_through_an_unmounted_root_is_root_down_and_the_store_marks_it_never_the_404_that_says_the_page_is_gone` | Ported, same filesystem inputs and assertions; NFC/NFD cases detect the actual filesystem regime. |
@@ -350,8 +369,9 @@ and the exact symlink rejection expected. Restored by editing; the same test the
 | LocalContentStorePolicyNativeTest.kt | physical DATA_DIR is excluded through a symlinked content root | `local_content_store::write::tests::physical_data_dir_is_excluded_through_a_symlinked_content_root` | Ported with the same filesystem inputs, payload bytes and expected outcomes; fixture payloads are loaded from store-write/bytes.tsv. |
 | LocalContentStorePolicyNativeTest.kt | in-root ancestor symlink cannot redirect indexed reads stats or CAS | `local_content_store::write::tests::in_root_ancestor_symlink_cannot_redirect_indexed_reads_stats_or_cas` | Ported with the same filesystem inputs, payload bytes and expected outcomes; fixture payloads are loaded from store-write/bytes.tsv. |
 
-`LocalContentStore.kt` read methods are inherent methods in this unit; fs-store-watch owns the complete
-`ContentStore` delegation once watch methods exist. Constructors now also carry write atomics and the root name.
+`LocalContentStore` implements the complete `ContentStore` port, including watch delegation and guarded writes.
+`the_content_store_trait_delegates_reads_and_guarded_mutations` executes the port methods.
+Constructors also carry write atomics and the root name.
 `with_probe_root` accepts a fallible probe for composition that must propagate identity-publication failures;
 `with_on_identity_rebind` binds the existing infallible liveness helper. The callbacks are never printed by Debug.
 
@@ -506,6 +526,22 @@ normalized paths while event matching uses canonical paths. PARTIAL intervals us
 `5m`, mixed units and fractional subsecond units; native macOS streams never enter partial coverage.
 The close-join falsifier uses a short held callback rather than reproducing the JDK test's eleven-second hold.
 
+FSEvents ownership audit: `flush_sync` already documents that success triggers delivery and establishes no channel
+delivery fence. Its serial worker owns an Arc through its last native call; final release may run on any last-owner
+thread after stop, invalidation and callback queue drain. Callback context ownership already pairs Box::into_raw
+with Box::from_raw: create failure frees directly; start failure, spawn failure and normal completion free through
+NativeStream::drop after queue drain. No CoreServices retain/release callbacks own the context, so no second free
+path exists. The scaffold's unused import suppression was already absent from plainbase-fsevents; unused scaffold
+suppression and the empty module re-export have also been removed from plainbase-fs.
+The deferred-latency flush test already uses a four-second deadline below its five-second native latency, and its
+event loop tolerates Busy and TimedOut while checking one absolute deadline. All eleven wrapper tests execute on
+macOS. `drop_does_not_wait_for_a_stalled_native_flush` first failed because Drop waited for the held flush.
+Drop now joins only an already-finished worker; otherwise it detaches, leaving the worker's Arc to retain the native
+stream and callback context until ordered cleanup. Explicit close still returns the pollable joining handle.
+`barrier_warnings_describe_immediate_refusals_truthfully` uses the existing capture helper and four fixture rows
+for callback reentry, closed, finished and busy refusals. It first failed with the false ten-second warning.
+The warning now distinguishes those refusals, a real expired deadline, and interrupted/refused delivery.
+
 | Recorded watcher deviation | Kotlin behavior | Rust behavior and reason | Rust test |
 | --- | --- | --- | --- |
 | Liveness during event traffic | Probes only when the timed poll is idle. | Probes every liveness interval even with queued events, so traffic cannot postpone root-loss detection and retain stale delete authority. | `file_watcher::tests::event_traffic_does_not_postpone_liveness_probes` |
@@ -515,7 +551,7 @@ The close-join falsifier uses a short held callback rather than reproducing the 
 | Close during a registration walk | ClosedWatchServiceException aborts registration: the PARTIAL retry path kills the worker; the deliver path logs an ERROR. | Abandons the walk without claiming WHOLE or reporting worker failure. Any uncovered directories already found still report PARTIAL and COVERAGE_LOST. | `watch_backend::linux::tests::close_abandons_registration_while_a_traversal_policy_is_held`, `file_watcher::tests::recheck_close_during_a_partial_retry_walk` (Linux non-root, root skips with a reason), and `abandoned_registration_reports_discovered_gaps_without_claiming_recovery`. The new Linux regression and its old-fall-through mutation require coordinator execution. |
 | Symlinked content root (kotlin-fixes row 12) | Registers nothing, logs `(0 directories)` and watches nothing. | Resolves the root and watches the target, so an alias to a content root receives normal coverage. Descendant symlinks remain pruned. | No dedicated Linux symlinked-root regression test yet. |
 | Linux filesystem-probe failure | Has no equivalent statfs eligibility gate. | A statfs error makes epoch_eligible false. Failure to identify the filesystem cannot establish reliable observation or authorize absence; successful probes still admit every type except Docker Desktop host shares. | `watch_backend::tests::missing_roots_are_never_eligible_for_observation_authority` exercises a real failing statfs call on Linux; the same test runs the macOS eligibility gate there. |
-| inotify queue overflow (conventions break mapping) | The JDK poller signals OVERFLOW on every registered key, so one kernel overflow logs a WARN naming each watched directory and repeats the break, re-walk and full pass per key. The watcher spike report also reads a per-key OVERFLOW in the JDK once 512 events are pending on one key. | The kernel's single IN_Q_OVERFLOW (descriptor -1, at the queue tail) is one OVERFLOW break whose WARN names the root, then one re-walk and one full pass. There is no per-key cap: events the kernel queued without loss are delivered. | Mapping from synthetic masks: `watch_backend::linux::tests::ignored_unmount_overflow_unknown_keys_and_root_self_events_revoke_observation` (an unknown descriptor row carries the real descriptor -1 shape); WARN naming the root, then break, then convergence: `file_watcher::tests::overflow_warns_with_the_reported_directory_before_break_and_convergence`. No suite test provokes a real kernel overflow. |
+| inotify queue overflow (conventions break mapping) | The JDK poller signals OVERFLOW on every registered key, so one kernel overflow logs a WARN naming each watched directory and repeats the break, re-walk and full pass per key. The watcher spike report also reads a per-key OVERFLOW in the JDK once 512 events are pending on one key. | The kernel's single IN_Q_OVERFLOW (descriptor -1, at the queue tail) is one OVERFLOW break whose WARN names the root, then one re-walk and one full pass. There is no per-key cap: events the kernel queued without loss are delivered. | Mapping from synthetic masks: `watch_backend::linux::tests::ignored_unmount_overflow_unknown_keys_and_root_self_events_revoke_observation` (an unknown descriptor row carries the real descriptor -1 shape); WARN naming the root, then break, then convergence: `file_watcher::tests::overflow_warns_with_the_reported_directory_before_break_and_convergence`. The native held-consumer rename burst in `local_content_store::watch_tests::a_stalled_native_consumer_delivers_a_rename_burst_before_scan_returns` requires a real kernel overflow on Linux, adapting to the queue sysctl or explicitly skipping excessive limits. Execution of this updated Linux test awaits the coordinator root/non-root gate. |
 | Root DELETE_SELF and MOVE_SELF (conventions break mapping) | The JDK registers neither, so a renamed root is found by the liveness probe and a deleted root by its IN_IGNORED. | Either event on the root's descriptor is a root key cancellation at once: ROOT_LOST when the probe fails, otherwise the WARN, WATCH_KEY_CANCELLED, re-walk and full pass. As a consequence, not tested, a root renamed away and back within one liveness interval breaks the epoch. | `watch_backend::linux::tests::ignored_unmount_overflow_unknown_keys_and_root_self_events_revoke_observation`, `file_watcher::tests::linux_root_key_events_warn_before_break_registration_and_convergence`, `file_watcher::tests::linux_root_key_callback_failure_ends_the_native_worker_with_break_before_failure` (native MOVE_SELF); the ROOT_LOST half through the shared consumer: `file_watcher::tests::macos_root_events_probe_loss_before_warning_break_registration_and_overflow` |
 | Unknown watch descriptor (conventions break mapping) | The JDK poller returns without signalling for a descriptor it does not know. | Such an event is an OVERFLOW break, except the IN_IGNORED acknowledging a descriptor this backend removed itself. | `watch_backend::linux::tests::ignored_unmount_overflow_unknown_keys_and_root_self_events_revoke_observation` pins the mapping. `unmount_followed_by_ignored_cancels_once_without_an_unknown_key_break` feeds synthetic IN_UNMOUNT then IN_IGNORED records for one descriptor through the real inotify decoder and drain, and requires exactly one cancellation, no extra break and empty live/retired key sets. Coordinator Docker gates ran as root and non-root, including the red steps. |
 
@@ -592,6 +628,9 @@ four: the touched-file and close-join rows port through the store; the other two
 The store now implements every `ContentStore` method by delegating to its inherent methods.
 `with_watch_data_dir` supplies explicit application state; `watch` creates the per-root path
 `DATA_DIR/runtime/watch-sentinel/<root>` and returns an explicitly closed, joined watch handle.
+The registry holds strong watcher references until successful close. Dropping a handle cannot silently remove a
+live or failed worker from scan barriers. The failed-watcher regression first failed with a complete scan after
+handle drop; it now stays incomplete and explicit close restores completeness.
 A nested DATA_DIR must already be among the store's exclusions. Reads and watches share the same
 captured liveness probe and mark-before-convergence closure, including injected probe failures.
 Construction, probe and close errors remain `RootStoreError`; startup resource ownership contains
@@ -600,11 +639,15 @@ failure routing remains the existing watcher's responsibility.
 
 New Rust-only checks in `local_content_store::watch_tests`:
 
-- `scan_delivers_a_queued_overflow_break_before_returning`: a complete scan waits behind a held
-  consumer and its queued overflow; the break is applied before the result is sent. Removing the
+- `scan_delivers_a_queued_overflow_break_before_returning`: drops the watch handle without close, then a complete
+  scan waits behind the retained consumer and its queued overflow; the break is applied before the result is sent. Removing the
   store's barrier call failed with `complete: true` and the break still false. Restored by editing.
-- `a_stalled_native_consumer_delivers_a_rename_burst_before_scan_returns`: 20,000 distinct-path
-  renames while a consumer is held, then a one-second hold, require the scan to wait. Linux requires
+- `a_stalled_native_consumer_delivers_a_rename_burst_before_scan_returns`: at least 20,000 distinct-path
+  renames while a consumer is held, then a one-second hold, require the scan to wait. Linux reads
+  fs.inotify.max_queued_events and sizes the two-event renames beyond it, or skips with a stated reason above
+  100,000 queued events to bound runtime. `rename_bursts_exceed_the_kernel_queue_or_decline_excessive_limits`
+  pins five limits, including 40,000 and the skip boundary. Restoring the fixed 20,000-rename size failed
+  with Some(20000) instead of Some(21024); restoring adaptation passed. Linux requires
   an actual overflow break before scan returns. On macOS neither the alternating-path burst nor
   the distinct-path burst produced a native drop; the test requires an overflow or the final native
   event before return. Actual macOS drop reproduction remains unverified, rather than treating a
@@ -614,7 +657,7 @@ New Rust-only checks in `local_content_store::watch_tests`:
   failure routing and a dead watch cannot establish absence evidence.
 - `closing_a_retained_handle_unregisters_its_scan_barrier`: successful repeated close removes the
   fence even while its handle remains retained.
-- `nested_data_dir_sentinels_complete_scans_without_becoming_content_or_rebuild_events`: macOS
+- `nested_data_dir_sentinels_complete_scans_without_becoming_content_or_rebuild_events`: macOS and Linux
   nested state, explicit extra-root sentinel path, content event control, state exclusion and cleanup.
 - `watch_requires_an_explicit_application_data_directory`: missing state is a typed refusal.
 - `the_content_store_trait_delegates_reads_and_guarded_mutations`: executes every trait method,

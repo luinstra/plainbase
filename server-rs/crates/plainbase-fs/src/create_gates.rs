@@ -2,10 +2,12 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use plainbase_domain::content::{ContentPathPolicy, Nfc, TreePath};
+use plainbase_domain::kt;
 
 use crate::{FOLDER_META_NAME, GlobError, IgnoreRules, JdkGlob, absolute_normalized};
 
@@ -116,12 +118,12 @@ impl CreateGates {
         {
             return Some("target lies under an excluded subtree (DATA_DIR)".to_owned());
         }
-        if let Some(reason) = self.existing_ancestor_reason(parent) {
-            return Some(reason.to_owned());
-        }
         // A missing/unreadable root is retryable, not a permanent path-policy failure.
         // The owning store reclassifies the ensuing IO failure as root unavailability.
         let root_real = self.root.canonicalize().ok()?;
+        if let Some(reason) = self.existing_ancestor_reason(parent) {
+            return Some(reason.to_owned());
+        }
         let Some(effective) = effective_path(target, &root_real) else {
             return Some("the target's effective on-disk path could not be resolved".to_owned());
         };
@@ -207,11 +209,9 @@ impl CreateGates {
         with_directory_stream(parent, |entries| {
             for entry in entries {
                 let entry = entry?;
-                if entry
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| Nfc::normalize(name) == want)
-                {
+                if entry.file_name().is_some_and(|name| {
+                    Nfc::normalize(&kt::decode_to_string(name.as_bytes())) == want
+                }) {
                     return Ok(true);
                 }
             }
@@ -222,16 +222,17 @@ impl CreateGates {
 
     #[must_use]
     fn nfc_equivalent_child(&self, dir: &Path, segment: &str) -> Option<PathBuf> {
-        let prefix = dir.strip_prefix(&self.root).ok()?.to_str()?;
+        let prefix =
+            kt::decode_to_string(dir.strip_prefix(&self.root).ok()?.as_os_str().as_bytes());
         with_directory_stream(dir, |entries| {
             let mut winner: Option<PathBuf> = None;
             for entry in entries {
                 let child = entry?;
-                // Undecodable names cannot be addressed by TreePath; never mint a lossy alias for them.
-                let Some(name) = child.file_name().and_then(|name| name.to_str()) else {
+                let Some(name) = child.file_name() else {
                     continue;
                 };
-                if Nfc::normalize(name) == segment && self.is_scan_eligible(&child, prefix)
+                let name = kt::decode_to_string(name.as_bytes());
+                if Nfc::normalize(&name) == segment && self.is_scan_eligible(&child, &prefix)
                     // Unsigned raw filename bytes choose the same collision winner as scan, without
                     // allocating comparison keys. A loser subtree must never receive a new page.
                     && winner.as_ref().is_none_or(|old| child.file_name() < old.file_name())
@@ -257,18 +258,19 @@ impl CreateGates {
 
     #[must_use]
     fn is_scan_eligible(&self, child: &Path, dir_prefix: &str) -> bool {
-        let Some(name) = child.file_name().and_then(|name| name.to_str()) else {
+        let Some(name) = child.file_name() else {
             return false;
         };
+        let name = kt::decode_to_string(name.as_bytes());
         let relative = if dir_prefix.is_empty() {
-            name.to_owned()
+            name.clone()
         } else {
             format!("{dir_prefix}/{name}")
         };
         let Some(tree_path) = TreePath::of(&relative) else {
             return false;
         };
-        if self.is_scan_skipped_name(name, &relative)
+        if self.is_scan_skipped_name(&name, &relative)
             || absolute_normalized(child).is_ok_and(|path| self.excluded_dirs.contains(&path))
             || child.is_symlink()
         {
@@ -302,7 +304,13 @@ fn effective_path(target: &Path, root_real: &Path) -> Option<TreePath> {
     for segment in missing {
         physical.push(segment);
     }
-    TreePath::of(physical.strip_prefix(root_real).ok()?.to_str()?)
+    TreePath::of(&kt::decode_to_string(
+        physical
+            .strip_prefix(root_real)
+            .ok()?
+            .as_os_str()
+            .as_bytes(),
+    ))
 }
 
 /// Resolves both paths to catch symlink swaps after scan; missing or unreadable paths fail closed.
@@ -523,13 +531,43 @@ mod tests {
     // APFS refuses undecodable UTF-8 filenames; byte-preserving Unix filesystems can expose them.
     #[cfg(target_os = "linux")]
     #[test]
-    fn undecodable_names_are_not_reopened_through_lossy_aliases() {
+    fn undecodable_parent_names_are_reused_with_the_jvm_replacement_spelling() {
         use std::os::unix::ffi::OsStringExt;
         let root = tempfile::tempdir().unwrap();
-        fs::create_dir(root.path().join(std::ffi::OsString::from_vec(vec![0xff]))).unwrap();
+        let corpus = include_str!("../tests/fixtures/store-read/undecodable.hex");
+        assert_eq!(corpus.lines().count(), 1);
+        let raw = u8::from_str_radix(corpus.trim(), 16).unwrap();
+        let parent = root.path().join(std::ffi::OsString::from_vec(vec![raw]));
+        fs::create_dir(&parent).unwrap();
         let gates = gates(root.path());
-        assert_eq!(gates.resolve_parent(&path("�/page.md")).missing, vec!["�"]);
-        assert!(!gates.nfc_equivalent_sibling_exists(&root.path().join("�")));
+        let resolved = gates.resolve_parent(&path("�/page.md"));
+        assert_eq!(resolved.existing_prefix, parent);
+        assert!(resolved.missing.is_empty());
+        assert!(gates.nfc_equivalent_sibling_exists(&root.path().join("�")));
+    }
+
+    #[test]
+    fn effective_paths_use_the_jvm_replacement_spelling_for_undecodable_components() {
+        use std::os::unix::ffi::OsStringExt;
+        let corpus = include_str!("../tests/fixtures/store-read/undecodable.hex");
+        assert_eq!(corpus.lines().count(), 1);
+        let root = tempfile::tempdir().unwrap();
+        let raw = corpus
+            .trim()
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect::<Vec<_>>();
+        let target = root
+            .path()
+            .join(std::ffi::OsString::from_vec(raw))
+            .join("page.md");
+        assert_eq!(
+            effective_path(&target, &root.path().canonicalize().unwrap()),
+            Some(path("�/page.md"))
+        );
     }
 
     #[test]

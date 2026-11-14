@@ -253,9 +253,11 @@ impl Drop for EventStream {
     fn drop(&mut self) {
         self.shared.request_close();
         if let Some(worker) = self.worker.take() {
-            // Explicit close exposes the join for shutdown diagnostics; this is the ownership backstop.
-            // Nothing in the Rust server interrupts threads, so teardown waits for an in-flight flush.
-            let _ = worker.join();
+            // A stalled native flush must not block Drop. The worker's Arc retains the stream and
+            // callback allocation until it can stop, invalidate and drain the queue itself.
+            if worker.is_finished() {
+                let _ = worker.join();
+            }
         }
     }
 }
@@ -704,7 +706,7 @@ mod tests {
         let (stream, _receiver) = EventStream::new(&root.0).unwrap();
         let (entered, entry) = mpsc::channel();
         let (release, wait) = mpsc::channel();
-        // Release even on a failed assertion, before EventStream's joining destructor runs.
+        // Release even on a failed assertion so the detached worker can finish cleanup.
         let mut release = Release(Some(release));
         *lock(&stream.shared.before_flush) = Some(Box::new(move || {
             entered.send(()).unwrap();
@@ -726,6 +728,37 @@ mod tests {
         assert!(!closing.is_finished());
         release.release();
         closing.join().unwrap();
+    }
+
+    #[test]
+    fn drop_does_not_wait_for_a_stalled_native_flush() {
+        let root = Root::new();
+        let (stream, receiver) = EventStream::new(&root.0).unwrap();
+        let (entered, entry) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let mut release = Release(Some(release));
+        *lock(&stream.shared.before_flush) = Some(Box::new(move || {
+            entered.send(()).unwrap();
+            wait.recv_timeout(WAIT).unwrap();
+        }));
+        assert_eq!(
+            stream.flush_sync(Instant::now() + Duration::from_millis(100)),
+            Err(FlushError::TimedOut)
+        );
+        entry.recv_timeout(WAIT).unwrap();
+        let (dropped, observed) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            drop(stream);
+            dropped.send(()).unwrap();
+        });
+        let result = observed.recv_timeout(Duration::from_millis(300));
+        release.release();
+        worker.join().unwrap();
+        assert!(result.is_ok(), "Drop waited for the stalled flush");
+        assert_eq!(
+            receiver.recv_timeout(WAIT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 
     #[test]
@@ -755,7 +788,7 @@ mod tests {
         receiver.try_iter().for_each(drop);
         fs::write(&path, PAYLOAD).unwrap();
         assert_eq!(
-            receiver.recv_timeout(Duration::from_millis(300)),
+            receiver.recv_timeout(WAIT),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
     }

@@ -297,6 +297,57 @@ mod tests {
     use plainbase_domain::root::HistoryMode;
     use std::os::unix::fs::symlink;
 
+    #[test]
+    fn broken_cwd_normalization_errors_reach_policy_and_store_callers() {
+        const CHILD: &str = "PLAINBASE_NORMALIZATION_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let cwd = tempfile::tempdir().unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "local_content_policy::tests::broken_cwd_normalization_errors_reach_policy_and_store_callers", "--nocapture"])
+                .env(CHILD, "1").current_dir(cwd.path()).output().unwrap();
+            assert!(
+                result.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        std::fs::remove_dir(std::env::current_dir().unwrap()).unwrap();
+        let rows: Vec<_> = include_str!("../tests/fixtures/policy/normalization.tsv")
+            .lines()
+            .collect();
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            let (case, expected) = row.split_once('\t').unwrap();
+            let path = Path::new(match case {
+                "empty" => "",
+                "relative" => "content",
+                "absolute" => "/content",
+                _ => panic!("unknown normalization fixture"),
+            });
+            let result = absolute_normalized(path);
+            if expected == "ok" {
+                assert_eq!(result.unwrap(), path);
+                continue;
+            }
+            let kind = match expected {
+                "InvalidInput" => std::io::ErrorKind::InvalidInput,
+                "NotFound" => std::io::ErrorKind::NotFound,
+                _ => panic!("unknown error fixture"),
+            };
+            assert_eq!(result.unwrap_err().kind(), kind);
+            let config = configured(path);
+            let error =
+                local_content_path_policy(&config, path, &IgnoreRules::default(), &[]).unwrap_err();
+            assert!(matches!(error, LocalContentPolicyError::Io(error) if error.kind() == kind));
+            let error = crate::LocalContentStore::new(path.to_owned())
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), kind);
+        }
+    }
+
     fn configured(path: &Path) -> Root {
         Root::new(
             RootName::PRIMARY,

@@ -5,7 +5,7 @@ mod write;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, RwLock};
 
 use indexmap::IndexMap;
 use plainbase_domain::content::{
@@ -25,7 +25,7 @@ use crate::{
 
 type RootProbe = Arc<dyn Fn(&Path) -> Result<bool, RootStoreError> + Send + Sync>;
 type RootLossCallback = Arc<dyn Fn() -> Result<(), RootStoreError> + Send + Sync>;
-type Watchers = Arc<Mutex<Vec<Weak<FileWatcher>>>>;
+type Watchers = Arc<Mutex<Vec<Arc<FileWatcher>>>>;
 
 #[derive(Debug, thiserror::Error)]
 #[error("content watching requires an explicit DATA_DIR")]
@@ -228,7 +228,7 @@ impl LocalContentStore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
-            .filter_map(Weak::upgrade)
+            .cloned()
             .collect();
         for watcher in watchers {
             acc.complete &= watcher.barrier();
@@ -274,7 +274,7 @@ impl LocalContentStore {
         self.watchers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(Arc::downgrade(&watcher));
+            .push(Arc::clone(&watcher));
         Ok(Box::new(LocalWatchHandle {
             watcher,
             watchers: Arc::clone(&self.watchers),
@@ -663,11 +663,10 @@ impl WatchHandle for LocalWatchHandle {
         // waiting on it; a failed close keeps later scans incomplete rather than silently dropping its barrier.
         let result = self.watcher.close();
         if result.is_ok() {
-            let closed = Arc::downgrade(&self.watcher);
             self.watchers
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .retain(|watcher| !watcher.ptr_eq(&closed));
+                .retain(|watcher| !Arc::ptr_eq(watcher, &self.watcher));
         }
         result
     }
@@ -811,17 +810,7 @@ pub fn root_liveness_probe(
         if is_blank(path) {
             return false;
         }
-        let rebound = {
-            let mut current = bound
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if *current == captured {
-                *current = Some(now);
-                true
-            } else {
-                false
-            }
-        };
+        let rebound = rebind_if_unchanged(&bound, captured, now);
         // Notify outside the lock; only the comparison winner announces the new observation universe.
         if rebound {
             on_rebind();
@@ -830,16 +819,33 @@ pub fn root_liveness_probe(
     }
 }
 
+fn rebind_if_unchanged(
+    bound: &Mutex<Option<RootFileKey>>,
+    captured: Option<RootFileKey>,
+    now: RootFileKey,
+) -> bool {
+    let mut current = bound
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Equality by value can announce an extra rebind after an A-B-A flip. Revocation fails closed.
+    if *current == captured {
+        *current = Some(now);
+        true
+    } else {
+        false
+    }
+}
+
 /// Any entry means populated, including ignored entries; an unreadable directory is never blank.
 /// Mirrors use this too, where blankness is stronger evidence than for an ordinary content root.
 #[must_use]
 pub fn is_blank(path: &Path) -> bool {
-    crate::with_directory_stream(path, |entries| match entries.next() {
-        None => Ok(true),
-        Some(Ok(_)) => Ok(false),
-        Some(Err(error)) => Err(error),
-    })
-    .unwrap_or(false)
+    crate::with_directory_stream(path, |entries| Ok(entries_are_blank(entries))).unwrap_or(false)
+}
+
+fn entries_are_blank(entries: &mut dyn Iterator<Item = io::Result<PathBuf>>) -> bool {
+    // An iteration fault cannot prove an empty replacement tree.
+    entries.next().is_none()
 }
 
 #[cfg(test)]
@@ -849,6 +855,53 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn blankness_requires_positive_end_of_directory_even_after_an_entry_fault() {
+        let rows: Vec<_> = include_str!("../tests/fixtures/policy/blank.tsv")
+            .lines()
+            .collect();
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            let (case, expected) = row.split_once('\t').unwrap();
+            let entry = match case {
+                "empty" => None,
+                "entry" => Some(Ok(PathBuf::from(case))),
+                "error" => Some(Err(io::Error::other(case))),
+                _ => panic!("unknown blankness fixture"),
+            };
+            assert_eq!(
+                entries_are_blank(&mut entry.into_iter()),
+                expected.parse::<bool>().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn value_based_root_key_comparison_announces_an_extra_rebind_after_an_aba_flip() {
+        let rows: Vec<_> = include_str!("../tests/fixtures/policy/rebind.tsv")
+            .lines()
+            .collect();
+        assert_eq!(rows.len(), 3);
+        let key = |name| RootFileKey {
+            device: 1,
+            inode: if name == "A" { 1 } else { 2 },
+        };
+        let bound = Mutex::new(Some(key("A")));
+        let stale = *bound.lock().unwrap();
+        let mut notifications = 0;
+        for (index, row) in rows.iter().enumerate() {
+            let (captured, now) = row.split_once('\t').unwrap();
+            let captured = if index == 2 {
+                stale
+            } else {
+                Some(key(captured))
+            };
+            notifications += usize::from(rebind_if_unchanged(&bound, captured, key(now)));
+        }
+        assert_eq!(notifications, 3);
+        assert_eq!(*bound.lock().unwrap(), Some(key("B")));
+    }
 
     #[test]
     fn liveness_distinguishes_changed_blank_trees_from_populated_deployments() {
@@ -2654,15 +2707,13 @@ mod watch_tests {
             )
             .unwrap(),
         );
-        store
-            .watchers
-            .lock()
-            .unwrap()
-            .push(Arc::downgrade(&watcher));
-        let _watcher = Closing(Box::new(LocalWatchHandle {
+        store.watchers.lock().unwrap().push(Arc::clone(&watcher));
+        let handle = Box::new(LocalWatchHandle {
             watcher,
             watchers: Arc::clone(&store.watchers),
-        }));
+        });
+        // A caller may forget close; the store must retain this worker in every scan barrier.
+        drop(handle);
         let release = Release(held);
         backend
             .sender
@@ -2681,8 +2732,9 @@ mod watch_tests {
             .unwrap();
         thread::scope(|scope| {
             let (sent, received) = mpsc::channel();
+            let scanning = Arc::clone(&store);
             scope.spawn(move || {
-                let result = store.scan();
+                let result = scanning.scan();
                 let _ = sent.send((result, broken.load(Ordering::SeqCst)));
             });
             let early = received.recv_timeout(Duration::from_millis(100));
@@ -2695,6 +2747,11 @@ mod watch_tests {
             assert!(result.unwrap().complete);
             assert!(broken);
         });
+        let watcher = LocalWatchHandle {
+            watcher: Arc::clone(&store.watchers.lock().unwrap()[0]),
+            watchers: Arc::clone(&store.watchers),
+        };
+        watcher.close().unwrap();
     }
 
     #[test]
@@ -2755,7 +2812,45 @@ mod watch_tests {
     }
 
     #[test]
+    fn rename_bursts_exceed_the_kernel_queue_or_decline_excessive_limits() {
+        let rows: Vec<_> = include_str!("../tests/fixtures/store-watch/burst.tsv")
+            .lines()
+            .collect();
+        assert_eq!(rows.len(), 5);
+        for row in rows {
+            let (limit, expected) = row.split_once('\t').unwrap();
+            let limit = limit.parse().unwrap();
+            let actual = rename_burst_size(limit);
+            let expected = (expected != "skip").then(|| expected.parse().unwrap());
+            assert_eq!(actual, expected);
+            if let Some(renames) = actual {
+                assert!(renames * 2 > limit, "each rename queues two inotify events");
+            }
+        }
+    }
+
+    fn rename_burst_size(limit: usize) -> Option<usize> {
+        // Keep this integration test bounded on hosts configured for exceptionally large queues.
+        (limit <= 100_000).then(|| 20_000.max(limit / 2 + 1024))
+    }
+
+    #[test]
     fn a_stalled_native_consumer_delivers_a_rename_burst_before_scan_returns() {
+        #[cfg(target_os = "linux")]
+        let limit = fs::read_to_string("/proc/sys/fs/inotify/max_queued_events")
+            .expect("read the inotify queue limit")
+            .trim()
+            .parse()
+            .unwrap();
+        #[cfg(not(target_os = "linux"))]
+        let limit = 0;
+        let Some(renames) = rename_burst_size(limit) else {
+            eprintln!(
+                "skipping native overflow burst: fs.inotify.max_queued_events={limit} exceeds the bounded test limit of 100000"
+            );
+            return;
+        };
+        let last_name = format!("churn-{}.md", renames - 1);
         let root = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let store = shared_store(root.path(), data.path());
@@ -2768,7 +2863,7 @@ mod watch_tests {
         let last_seen = Arc::new(AtomicBool::new(false));
         let delivered_last = Arc::clone(&last_seen);
         let mut callbacks = WatchCallbacks::new(move |path| {
-            if path.name() == "churn-19999.md" {
+            if path.name() == last_name {
                 delivered_last.store(true, Ordering::SeqCst);
             }
             if path.name() == "held.md" && first.swap(false, Ordering::SeqCst) {
@@ -2802,7 +2897,7 @@ mod watch_tests {
                     last_seen.load(Ordering::SeqCst),
                 ));
             });
-            for index in 0..20_000 {
+            for index in 0..renames {
                 let to = root.path().join(format!("churn-{index}.md"));
                 fs::rename(&from, &to).unwrap();
                 from = to;
@@ -2886,7 +2981,7 @@ mod watch_tests {
             let _ = sent.send(error.to_string());
             Ok(())
         });
-        let watcher = Closing(store.watch(callbacks).unwrap());
+        let watcher = store.watch(callbacks).unwrap();
         assert_eq!(
             received.recv_timeout(Duration::from_secs(20)).unwrap(),
             "probe failed"
@@ -2894,14 +2989,23 @@ mod watch_tests {
         // The failure callback precedes the worker's final state publication.
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let failed = store.watchers.lock().unwrap()[0].upgrade().unwrap();
+            let failed = Arc::clone(&store.watchers.lock().unwrap()[0]);
             if !failed.barrier() {
                 break;
             }
             assert!(Instant::now() < deadline);
         }
         assert!(!store.scan().unwrap().complete);
-        watcher.0.close().unwrap();
+        drop(watcher);
+        assert!(
+            !store.scan().unwrap().complete,
+            "dropping an unclosed failed watcher must not restore absence authority"
+        );
+        let watcher = LocalWatchHandle {
+            watcher: Arc::clone(&store.watchers.lock().unwrap()[0]),
+            watchers: Arc::clone(&store.watchers),
+        };
+        watcher.close().unwrap();
         assert!(store.scan().unwrap().complete);
     }
 
@@ -2919,7 +3023,6 @@ mod watch_tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn nested_data_dir_sentinels_complete_scans_without_becoming_content_or_rebuild_events() {
         let root = tempfile::tempdir().unwrap();
@@ -2943,15 +3046,20 @@ mod watch_tests {
                 .unwrap(),
         );
         fs::write(root.path().join("page.md"), b"").unwrap();
+        // Only the macOS barrier creates DATA_DIR through its sentinel; the Linux barrier writes nothing.
+        fs::create_dir_all(&data).unwrap();
         fs::write(data.join("plainbase.db"), b"").unwrap();
         let scan = store.scan().unwrap();
         assert!(scan.complete);
         assert_eq!(scan.files.len(), 1);
         assert_eq!(scan.files[0].path.value(), "page.md");
         assert!(scan.folders.is_empty());
-        let sentinel = data.join("runtime/watch-sentinel/extra");
-        assert!(sentinel.is_dir());
-        assert_eq!(fs::read_dir(sentinel).unwrap().count(), 0);
+        #[cfg(target_os = "macos")]
+        {
+            let sentinel = data.join("runtime/watch-sentinel/extra");
+            assert!(sentinel.is_dir());
+            assert_eq!(fs::read_dir(sentinel).unwrap().count(), 0);
+        }
         let seen: Vec<_> = received.try_iter().collect();
         assert!(seen.iter().any(|path| path == "page.md"), "{seen:?}");
         assert!(

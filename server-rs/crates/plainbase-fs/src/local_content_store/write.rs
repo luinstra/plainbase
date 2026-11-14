@@ -1724,6 +1724,68 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn creates_reuse_undecodable_raw_parents_before_and_after_scan_without_a_replacement_twin() {
+        use std::os::unix::ffi::OsStringExt;
+        let corpus = include_str!("../../tests/fixtures/store-read/undecodable.hex");
+        assert_eq!(corpus.lines().count(), 1);
+        let raw = u8::from_str_radix(corpus.trim(), 16).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join(std::ffi::OsString::from_vec(vec![raw]));
+        fs::create_dir(&parent).unwrap();
+        let store = LocalContentStore::new(root.path().to_owned()).unwrap();
+        let operations: Vec<_> = include_str!("../../tests/fixtures/store-write/raw-parent.tsv")
+            .lines()
+            .collect();
+        assert_eq!(operations.len(), 2);
+        for name in operations {
+            let leaf = format!("{name}.md");
+            assert!(matches!(
+                store
+                    .create_exclusive(&path(&format!("�/{leaf}")), &bytes("x"), &loss_hash)
+                    .unwrap(),
+                CreateResult::Created { .. }
+            ));
+            assert_eq!(fs::read(parent.join(&leaf)).unwrap(), bytes("x"));
+            assert!(!root.path().join("�").exists());
+            let scan = store.scan().unwrap();
+            assert!(scan.complete);
+            assert_eq!(scan.folders.len(), 1);
+        }
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(parent).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn create_through_a_dangling_root_symlink_is_root_unavailable_even_after_a_live_preflight() {
+        let rows: Vec<_> = include_str!("../../tests/fixtures/store-write/dangling-root.tsv")
+            .lines()
+            .collect();
+        assert_eq!(rows.len(), 2);
+        for case in rows {
+            let base = tempfile::tempdir().unwrap();
+            let real = base.path().join("real");
+            let alias = base.path().join("alias");
+            fs::create_dir(&real).unwrap();
+            symlink(&real, &alias).unwrap();
+            let marks = Arc::new(Mutex::new(Vec::new()));
+            let store = loss_store(&alias, &marks);
+            let store = if case == "exit-reprobe" {
+                probe_once(store, &alias)
+            } else {
+                store
+            };
+            fs::remove_dir(&real).unwrap();
+            assert_loss(
+                store.create_exclusive(&path("fresh.md"), &bytes("x"), &loss_hash),
+                &marks,
+            );
+            assert!(alias.is_symlink());
+            assert!(!real.exists());
+        }
+    }
+
+    #[test]
     fn create_exclusive_into_a_gone_root_is_root_unavailable_and_the_root_is_not_recreated() {
         let (root, store, marks) = loss_fixture();
         let store = probe_once(store, root.path());

@@ -2,10 +2,11 @@
 
 use rustix::fs::{FlockOperation, fcntl_lock};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 // Classic record locks belong to the process. Closing ANY descriptor of a held inode
@@ -51,6 +52,39 @@ impl Marker {
 pub struct DataDirLock {
     file: Option<File>,
     key: (u64, u64),
+    path: PathBuf,
+}
+
+#[derive(Debug, thiserror::Error)]
+struct LockIoError {
+    path: PathBuf,
+    source: io::Error,
+}
+
+impl fmt::Display for LockIoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.path.display())?;
+        // The JDK's named-path exceptions carry only the path as their message.
+        if !matches!(
+            self.source.kind(),
+            io::ErrorKind::PermissionDenied
+                | io::ErrorKind::NotFound
+                | io::ErrorKind::AlreadyExists
+        ) {
+            write!(f, ": {}", self.source)?;
+        }
+        Ok(())
+    }
+}
+
+fn lock_io_error(path: &Path, source: io::Error) -> io::Error {
+    io::Error::new(
+        source.kind(),
+        LockIoError {
+            path: path.to_owned(),
+            source,
+        },
+    )
 }
 
 impl DataDirLock {
@@ -61,16 +95,19 @@ impl DataDirLock {
     ///
     /// Filesystem and locking failures remain I/O errors for the caller's error handler.
     pub fn try_acquire(data_dir: &Path, marker: Marker) -> io::Result<Option<Self>> {
-        fs::create_dir_all(data_dir)?;
+        fs::create_dir_all(data_dir).map_err(|error| lock_io_error(data_dir, error))?;
         let path = data_dir.join(marker.file_name());
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(&path)?;
+            .open(&path)
+            .map_err(|error| lock_io_error(&path, error))?;
         // File::metadata uses fstat: key the opened inode, including a symlink's target,
         // rather than a path observation that can describe a different inode.
-        let metadata = file.metadata()?;
+        let metadata = file
+            .metadata()
+            .map_err(|error| lock_io_error(&path, error))?;
         let key = (metadata.dev(), metadata.ino());
         let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(parked) = held.get_mut(&key) {
@@ -88,6 +125,7 @@ impl DataDirLock {
                 Ok(Some(Self {
                     file: Some(file),
                     key,
+                    path,
                 }))
             }
             Err(error)
@@ -104,7 +142,7 @@ impl DataDirLock {
             }
             Err(error) => {
                 drop(file);
-                Err(error.into())
+                Err(lock_io_error(&path, error.into()))
             }
         }
     }
@@ -121,7 +159,8 @@ impl DataDirLock {
         if let Some(file) = self.file.take() {
             let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let parked = held.remove(&self.key);
-            let result = fcntl_lock(&file, FlockOperation::Unlock).map_err(io::Error::from);
+            let result = fcntl_lock(&file, FlockOperation::Unlock)
+                .map_err(|error| lock_io_error(&self.path, error.into()));
             // Keep the mutex through every close. Otherwise a contender could acquire
             // after unlock and lose its new lock when an old parked descriptor closes.
             drop(file);
@@ -424,14 +463,69 @@ mod tests {
     }
 
     #[test]
-    fn data_dir_lock_io_failures_are_errors_rather_than_contention() {
+    fn data_dir_lock_wrapped_syscall_errors_keep_marker_path_kind_and_cause() {
+        let rows: Vec<_> = include_str!("../tests/fixtures/lock/wrapped-errors.tsv")
+            .lines()
+            .collect();
+        assert_eq!(rows.len(), 6);
+        assert_eq!(MARKERS.len(), 2);
         for marker in MARKERS {
             let data = tempfile::tempdir().unwrap();
-            let parent_file = data.path().join("file");
-            fs::write(&parent_file, "").unwrap();
-            assert!(DataDirLock::try_acquire(&parent_file.join("state"), marker).is_err());
-            fs::create_dir(data.path().join(marker.file_name())).unwrap();
-            assert!(DataDirLock::try_acquire(data.path(), marker).is_err());
+            let path = data.path().join(marker.file_name());
+            for row in &rows {
+                let (operation, errno) = row.split_once('\t').unwrap();
+                let errno = errno.parse().unwrap();
+                let source = io::Error::from_raw_os_error(errno);
+                let expected = if matches!(operation, "permission" | "missing" | "exists") {
+                    path.display().to_string()
+                } else {
+                    format!("{}: {source}", path.display())
+                };
+                let kind = source.kind();
+                let error = lock_io_error(&path, source);
+                assert_eq!(error.to_string(), expected, "{operation}");
+                assert_eq!(error.kind(), kind, "{operation}");
+                let cause = error
+                    .get_ref()
+                    .unwrap()
+                    .downcast_ref::<LockIoError>()
+                    .unwrap();
+                assert_eq!(cause.source.raw_os_error(), Some(errno), "{operation}");
+            }
+        }
+    }
+
+    #[test]
+    fn data_dir_lock_io_failures_are_errors_rather_than_contention() {
+        let cases: Vec<_> = include_str!("../tests/fixtures/lock/errors.tsv")
+            .lines()
+            .collect();
+        assert_eq!(cases.len(), 2);
+        assert_eq!(MARKERS.len(), 2);
+        for marker in MARKERS {
+            for row in &cases {
+                let (case, relative) = row.split_once('\t').unwrap();
+                let data = tempfile::tempdir().unwrap();
+                let directory = if case == "directory" {
+                    fs::write(data.path().join("file"), "").unwrap();
+                    data.path().join(relative)
+                } else {
+                    fs::create_dir(data.path().join(marker.file_name())).unwrap();
+                    data.path().to_owned()
+                };
+                let expected = if case == "directory" {
+                    directory.clone()
+                } else {
+                    directory.join(marker.file_name())
+                };
+                let error = DataDirLock::try_acquire(&directory, marker).unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .starts_with(&format!("{}: ", expected.display())),
+                    "{error}"
+                );
+            }
         }
     }
 
