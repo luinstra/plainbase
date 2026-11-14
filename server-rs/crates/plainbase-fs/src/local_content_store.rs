@@ -5,24 +5,31 @@ mod write;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use indexmap::IndexMap;
 use plainbase_domain::content::{
-    ContentEntry, ContentFile, ContentFolder, ContentPathPolicy, ContentStat, FolderMeta,
-    RawByteOrder, ScanIssue, ScanResult, StoreRead, TreePath,
+    CasResult, ContentEntry, ContentFile, ContentFolder, ContentPathPolicy, ContentStat,
+    ContentStore, CreateResult, FolderMeta, RawByteOrder, ScanIssue, ScanResult, StoreRead,
+    TreePath, WatchCallbackResult, WatchCallbacks, WatchHandle,
 };
 use plainbase_domain::kt;
+use plainbase_domain::principal::EditGrant;
 use plainbase_domain::root::RootName;
 use plainbase_domain::service::RootStoreError;
 
 use crate::{
-    CreateGates, IgnoreRules, absolute_normalized, effective_excluded_directories, is_within_root,
-    with_directory_stream,
+    CreateGates, FileWatcher, FileWatcherOptions, IgnoreRules, absolute_normalized,
+    effective_excluded_directories, is_within_root, with_directory_stream,
 };
 
-type RootProbe = Box<dyn Fn(&Path) -> Result<bool, RootStoreError> + Send + Sync>;
-type RootLossCallback = Box<dyn Fn() -> Result<(), RootStoreError> + Send + Sync>;
+type RootProbe = Arc<dyn Fn(&Path) -> Result<bool, RootStoreError> + Send + Sync>;
+type RootLossCallback = Arc<dyn Fn() -> Result<(), RootStoreError> + Send + Sync>;
+type Watchers = Arc<Mutex<Vec<Weak<FileWatcher>>>>;
+
+#[derive(Debug, thiserror::Error)]
+#[error("content watching requires an explicit DATA_DIR")]
+struct WatchDataDirMissing;
 
 /// Local content reads are visible only through the most recent immutable scan snapshot.
 /// Raw names are retained in both directions, so NFC paths reach the exact collision winner,
@@ -44,6 +51,8 @@ pub struct LocalContentStore {
     on_root_unavailable: RootLossCallback,
     // Build off to the side, then swap one Arc. Readers retain one complete old or new snapshot.
     snapshot: RwLock<Arc<IndexSnapshot>>,
+    watch_data_dir: Option<PathBuf>,
+    watchers: Watchers,
 }
 
 impl std::fmt::Debug for LocalContentStore {
@@ -148,9 +157,11 @@ impl LocalContentStore {
             atomics: Arc::new(crate::RealFileAtomics),
             root_name: RootName::PRIMARY,
             probe_root: None,
-            default_probe_root: Box::new(move |path| Ok(probe(path))),
-            on_root_unavailable: Box::new(|| Ok(())),
+            default_probe_root: Arc::new(move |path| Ok(probe(path))),
+            on_root_unavailable: Arc::new(|| Ok(())),
             snapshot: RwLock::new(Arc::new(IndexSnapshot::default())),
+            watch_data_dir: None,
+            watchers: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -169,7 +180,7 @@ impl LocalContentStore {
         mut self,
         probe: impl Fn(&Path) -> Result<bool, RootStoreError> + Send + Sync + 'static,
     ) -> Self {
-        self.probe_root = Some(Box::new(probe));
+        self.probe_root = Some(Arc::new(probe));
         self
     }
 
@@ -177,14 +188,14 @@ impl LocalContentStore {
         mut self,
         callback: impl Fn() -> Result<(), RootStoreError> + Send + Sync + 'static,
     ) -> Self {
-        self.on_root_unavailable = Box::new(callback);
+        self.on_root_unavailable = Arc::new(callback);
         self
     }
 
     /// A healthy replacement must revoke observations of the old inodes before it keeps serving.
     pub fn with_on_identity_rebind(mut self, callback: impl Fn() + Send + Sync + 'static) -> Self {
         let probe = root_liveness_probe(&self.root, callback);
-        self.default_probe_root = Box::new(move |path| Ok(probe(path)));
+        self.default_probe_root = Arc::new(move |path| Ok(probe(path)));
         self
     }
 
@@ -210,6 +221,18 @@ impl LocalContentStore {
             complete: true,
         };
         self.scan_dir(&self.root, None, &mut acc)?;
+        // A pending gap must revoke observation before this scan can confirm any missing page.
+        // Never hold the registry or snapshot lock while waiting: callbacks may themselves scan.
+        let watchers: Vec<_> = self
+            .watchers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for watcher in watchers {
+            acc.complete &= watcher.barrier();
+        }
         let result = ScanResult {
             files: acc.files,
             folders: acc.folders,
@@ -229,6 +252,74 @@ impl LocalContentStore {
             result.issues.len()
         );
         Ok(result)
+    }
+
+    /// Supplies the application state directory for private, per-root delivery sentinels.
+    /// It must also be an exclusion when it is nested inside the content root.
+    pub fn with_watch_data_dir(mut self, data_dir: PathBuf) -> Self {
+        self.watch_data_dir = Some(data_dir);
+        self
+    }
+
+    pub fn watch(&self, callbacks: WatchCallbacks) -> Result<Box<dyn WatchHandle>, RootStoreError> {
+        let data_dir = self
+            .watch_data_dir
+            .as_ref()
+            .ok_or_else(|| RootStoreError::Other(Box::new(WatchDataDirMissing)))?;
+        let sentinel = data_dir
+            .join("runtime/watch-sentinel")
+            .join(self.root_name.value());
+        let options = self.watch_options(callbacks)?;
+        let watcher = Arc::new(FileWatcher::new(&self.root, &sentinel, options)?);
+        self.watchers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(Arc::downgrade(&watcher));
+        Ok(Box::new(LocalWatchHandle {
+            watcher,
+            watchers: Arc::clone(&self.watchers),
+        }))
+    }
+
+    fn watch_options(
+        &self,
+        callbacks: WatchCallbacks,
+    ) -> Result<FileWatcherOptions, RootStoreError> {
+        let WatchCallbacks {
+            on_change,
+            on_failure,
+            on_coverage,
+            on_break,
+        } = callbacks;
+        let on_change: Arc<dyn Fn(&TreePath) -> WatchCallbackResult + Send + Sync> =
+            Arc::from(on_change);
+        let change = Arc::clone(&on_change);
+        let mut options = FileWatcherOptions::new(
+            &self.root,
+            WatchCallbacks {
+                on_change: Box::new(move |path| change(path)),
+                on_failure,
+                on_coverage,
+                on_break,
+            },
+        )?;
+        // Scan and watch share one membership policy, including exclusions for app-owned writes.
+        options.ignore_rules = self.ignore_rules.clone();
+        options.excluded = self.excluded_dirs.clone();
+        options.policy = Arc::clone(&self.policy);
+        // Share this store's captured identity and any injected probe, rather than binding a second identity.
+        let probe = Arc::clone(self.probe_root.as_ref().unwrap_or(&self.default_probe_root));
+        let root = self.root.clone();
+        options.root_is_alive = Box::new(move || probe(&root));
+        let mark = Arc::clone(&self.on_root_unavailable);
+        options.on_root_lost = Box::new(move || {
+            // Publish the loss, then schedule the full pass an overflow schedules: it carries the root's section
+            // forward and the tree and health memo stops answering available. Publication must succeed first;
+            // otherwise reads keep serving a lost root.
+            mark().map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?;
+            on_change(&<dyn ContentStore>::overflow())
+        });
+        Ok(options)
     }
 
     fn scan_dir(
@@ -557,6 +648,91 @@ impl LocalContentStore {
         segments.reverse();
         // shortcut: externally added decomposed parents use NFC until the next scan, revisit if staging needs live resolution.
         segments.join("/")
+    }
+}
+
+#[derive(Debug)]
+struct LocalWatchHandle {
+    watcher: Arc<FileWatcher>,
+    watchers: Watchers,
+}
+
+impl WatchHandle for LocalWatchHandle {
+    fn close(&self) -> Result<(), RootStoreError> {
+        // Unregister only after a successful close. A refused close leaves the watcher running, so scans keep
+        // waiting on it; a failed close keeps later scans incomplete rather than silently dropping its barrier.
+        let result = self.watcher.close();
+        if result.is_ok() {
+            let closed = Arc::downgrade(&self.watcher);
+            self.watchers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .retain(|watcher| !watcher.ptr_eq(&closed));
+        }
+        result
+    }
+}
+
+impl ContentStore for LocalContentStore {
+    fn available(&self) -> Result<bool, RootStoreError> {
+        Self::available(self)
+    }
+
+    fn scan(&self) -> Result<ScanResult, RootStoreError> {
+        Self::scan(self)
+    }
+
+    fn read(&self, path: &TreePath) -> Result<Option<Vec<u8>>, RootStoreError> {
+        Self::read(self, path)
+    }
+
+    fn read_classified(&self, path: &TreePath) -> Result<StoreRead, RootStoreError> {
+        Self::read_classified(self, path)
+    }
+
+    fn list(&self, dir: Option<&TreePath>) -> Vec<ContentEntry> {
+        Self::list(self, dir)
+    }
+
+    fn stat(&self, path: &TreePath) -> Option<ContentStat> {
+        Self::stat(self, path)
+    }
+
+    fn write(&self, path: &TreePath, bytes: &[u8]) -> Result<(), RootStoreError> {
+        Self::write(self, path, bytes)
+    }
+
+    fn compare_and_swap_write(
+        &self,
+        path: &TreePath,
+        base_hash: &str,
+        bytes: &[u8],
+        hasher: &dyn Fn(&[u8]) -> String,
+    ) -> Result<CasResult, RootStoreError> {
+        Self::compare_and_swap_write(self, path, base_hash, bytes, hasher)
+    }
+
+    fn create_exclusive(
+        &self,
+        path: &TreePath,
+        bytes: &[u8],
+        hasher: &dyn Fn(&[u8]) -> String,
+    ) -> Result<CreateResult, RootStoreError> {
+        Self::create_exclusive(self, path, bytes, hasher)
+    }
+
+    fn write_asset_exclusive(
+        &self,
+        grant: &EditGrant,
+        path: &TreePath,
+        bytes: &[u8],
+        hasher: &dyn Fn(&[u8]) -> String,
+    ) -> Result<CreateResult, RootStoreError> {
+        Self::write_asset_exclusive(self, grant, path, bytes, hasher)
+    }
+
+    fn watch(&self, callbacks: WatchCallbacks) -> Result<Box<dyn WatchHandle>, RootStoreError> {
+        Self::watch(self, callbacks)
     }
 }
 
@@ -1946,5 +2122,884 @@ mod read_tests {
         assert_eq!(scan.files[0].raw_name, "\u{fffd}");
         assert_eq!(scan.files[0].path, path("\u{fffd}"));
         assert_eq!(store.read(&scan.files[0].path).unwrap(), None);
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+    #[cfg(target_os = "linux")]
+    use plainbase_domain::content::WatchCoverage;
+    use plainbase_domain::root::BreakCause;
+    use std::collections::HashSet;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Condvar, mpsc};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    fn bytes(name: &str) -> String {
+        let corpus = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/store-watch/bytes.tsv"
+        ));
+        let rows: Vec<_> = corpus.split_terminator('\n').collect();
+        assert_eq!(rows.len(), 10);
+        rows.iter()
+            .find_map(|row| {
+                let (key, value) = row.split_once('\t').unwrap();
+                (key == name).then(|| value.replace("\\n", "\n"))
+            })
+            .unwrap()
+    }
+
+    struct Closing(Box<dyn WatchHandle>);
+
+    impl Closing {
+        fn close(&self) {
+            self.0.close().unwrap();
+        }
+    }
+
+    impl Drop for Closing {
+        fn drop(&mut self) {
+            let _ = self.0.close();
+        }
+    }
+
+    fn store(root: &Path, data: &Path) -> LocalContentStore {
+        LocalContentStore::new(root.to_owned())
+            .unwrap()
+            .with_watch_data_dir(data.to_owned())
+    }
+
+    fn await_until(condition: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !condition() {
+            assert!(Instant::now() < deadline, "watch condition did not arrive");
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    #[test]
+    fn a_tree_swapped_at_the_same_path_always_breaks_the_epoch_the_probe_and_the_watcher_cover_each_other()
+     {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("site");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("page.md"), bytes("page")).unwrap();
+        let breaks = Arc::new(Mutex::new(Vec::new()));
+        let rebound = Arc::clone(&breaks);
+        let store = store(&root, &parent.path().join("data")).with_on_identity_rebind(move || {
+            rebound.lock().unwrap().push(BreakCause::IdentityRebind)
+        });
+        let observed = Arc::clone(&breaks);
+        let mut callbacks = WatchCallbacks::new(|_| Ok(()));
+        callbacks.on_break = Box::new(move |cause| {
+            observed.lock().unwrap().push(cause);
+            Ok(())
+        });
+        let watcher = Closing(store.watch(callbacks).unwrap());
+        assert!(store.available().unwrap());
+        // Inode reuse can blind the identity probe; native watch invalidation covers that case.
+        fs::remove_dir_all(&root).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("decoy.md"), bytes("decoy")).unwrap();
+        let _ = store.available().unwrap();
+        await_until(|| !breaks.lock().unwrap().is_empty());
+        watcher.close();
+    }
+
+    #[test]
+    fn the_store_reports_a_rebind_when_its_tree_is_swapped_and_stays_silent_when_it_is_not() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("site");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("page.md"), bytes("page")).unwrap();
+        let rebinds = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&rebinds);
+        let store = LocalContentStore::new(root.clone())
+            .unwrap()
+            .with_on_identity_rebind(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            });
+        assert!(store.available().unwrap());
+        assert!(store.available().unwrap());
+        assert_eq!(rebinds.load(Ordering::SeqCst), 0);
+        let fresh = parent.path().join("site.new");
+        fs::create_dir(&fresh).unwrap();
+        fs::write(fresh.join("page.md"), bytes("fresh")).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        fs::rename(fresh, &root).unwrap();
+        assert!(store.available().unwrap());
+        assert_eq!(rebinds.load(Ordering::SeqCst), 1);
+        for _ in 0..3 {
+            assert!(store.available().unwrap());
+        }
+        assert_eq!(rebinds.load(Ordering::SeqCst), 1);
+    }
+
+    struct RestorePermissions(PathBuf);
+
+    impl Drop for RestorePermissions {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    #[test]
+    fn a_child_the_walk_can_name_but_not_stat_makes_the_scan_incomplete_rather_than_silently_disappearing()
+     {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("locked")).unwrap();
+        fs::write(root.path().join("locked/hidden.md"), bytes("hidden")).unwrap();
+        fs::write(root.path().join("visible.md"), bytes("visible")).unwrap();
+        let store = LocalContentStore::new(root.path().to_owned()).unwrap();
+        assert!(store.scan().unwrap().complete);
+        let _restore = RestorePermissions(root.path().to_owned());
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o444)).unwrap();
+        if rustix::fs::access(root.path(), rustix::fs::Access::EXEC_OK).is_ok() {
+            eprintln!(
+                "skipping permission assertion: this user bypasses directory search permissions"
+            );
+            return;
+        }
+        assert!(!store.scan().unwrap().complete);
+    }
+
+    fn loss_watch(
+        root: &Path,
+        data: &Path,
+        marks: &Arc<Mutex<Vec<RootName>>>,
+        converged: &Arc<Mutex<Vec<TreePath>>>,
+    ) -> Closing {
+        let mark = Arc::clone(marks);
+        let store = store(root, data).with_on_root_unavailable(move || {
+            mark.lock()
+                .unwrap()
+                .push(RootName::require("extra").unwrap());
+            Ok(())
+        });
+        let changes = Arc::clone(converged);
+        let callbacks = WatchCallbacks::new(move |path| {
+            changes.lock().unwrap().push(path.clone());
+            Ok(())
+        });
+        // Keep the production store closures, shortening only the heartbeat for bounded observation.
+        let mut options = store.watch_options(callbacks).unwrap();
+        options.liveness_interval = Duration::from_millis(200);
+        Closing(Box::new(
+            FileWatcher::new(root, &data.join("runtime/watch-sentinel/extra"), options).unwrap(),
+        ))
+    }
+
+    #[test]
+    fn an_idle_root_renamed_away_is_marked_the_shape_that_raises_no_event_at_all_on_any_platform() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("page.md"), bytes("page")).unwrap();
+        let marks = Arc::new(Mutex::new(Vec::new()));
+        let converged = Arc::new(Mutex::new(Vec::new()));
+        let watcher = loss_watch(&root, &base.path().join("data"), &marks, &converged);
+        fs::rename(&root, base.path().join("root-unmounted")).unwrap();
+        await_until(|| !marks.lock().unwrap().is_empty());
+        watcher.close();
+        assert_eq!(
+            *marks.lock().unwrap(),
+            [RootName::require("extra").unwrap()]
+        );
+        assert!(
+            converged
+                .lock()
+                .unwrap()
+                .contains(&<dyn ContentStore>::overflow())
+        );
+    }
+
+    #[test]
+    fn an_idle_root_deleted_out_from_under_the_watcher_is_marked_too_the_other_shape_and_it_must_not_need_a_rebuild()
+     {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let marks = Arc::new(Mutex::new(Vec::new()));
+        let converged = Arc::new(Mutex::new(Vec::new()));
+        let watcher = loss_watch(&root, &base.path().join("data"), &marks, &converged);
+        fs::remove_dir(&root).unwrap();
+        await_until(|| !marks.lock().unwrap().is_empty());
+        watcher.close();
+        assert_eq!(
+            *marks.lock().unwrap(),
+            [RootName::require("extra").unwrap()]
+        );
+    }
+
+    #[test]
+    fn an_unmounted_root_is_marked_not_treated_as_a_root_that_was_replaced_and_re_registered() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("page.md"), bytes("page")).unwrap();
+        let marks = Arc::new(Mutex::new(Vec::new()));
+        let converged = Arc::new(Mutex::new(Vec::new()));
+        let watcher = loss_watch(&root, &base.path().join("data"), &marks, &converged);
+        fs::rename(&root, base.path().join("root-volume")).unwrap();
+        fs::create_dir(&root).unwrap();
+        await_until(|| !marks.lock().unwrap().is_empty());
+        watcher.close();
+        assert_eq!(
+            *marks.lock().unwrap(),
+            [RootName::require("extra").unwrap()]
+        );
+    }
+
+    #[test]
+    fn the_watch_loop_does_not_wedge_when_its_last_key_dies_the_liveness_tick_is_what_wakes_it() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let marks = Arc::new(Mutex::new(Vec::new()));
+        let watcher = loss_watch(
+            &root,
+            &base.path().join("data"),
+            &marks,
+            &Arc::new(Mutex::new(Vec::new())),
+        );
+        fs::remove_dir(&root).unwrap();
+        await_until(|| !marks.lock().unwrap().is_empty());
+        watcher.close();
+    }
+
+    #[test]
+    fn a_live_root_is_never_marked_the_tick_must_not_cry_wolf_on_a_tree_that_is_simply_quiet() {
+        let root = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let marks = Arc::new(Mutex::new(Vec::new()));
+        let watcher = loss_watch(
+            root.path(),
+            data.path(),
+            &marks,
+            &Arc::new(Mutex::new(Vec::new())),
+        );
+        thread::sleep(Duration::from_secs(1));
+        watcher.close();
+        assert!(marks.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn events_from_both_roots_reach_the_one_scheduler_shaped_sink_each_tagged_with_its_own_root() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let seen = Arc::new(Mutex::new(HashSet::new()));
+        let watch = |root: &Path, name: RootName| {
+            let seen = Arc::clone(&seen);
+            let store = store(root, data.path()).with_root_name(name.clone());
+            Closing(
+                store
+                    .watch(WatchCallbacks::new(move |_| {
+                        seen.lock().unwrap().insert(name.clone());
+                        Ok(())
+                    }))
+                    .unwrap(),
+            )
+        };
+        let main = watch(a.path(), RootName::PRIMARY);
+        let extra = watch(b.path(), RootName::require("extra").unwrap());
+        fs::write(a.path().join("in-main.md"), bytes("a")).unwrap();
+        fs::write(b.path().join("in-extra.md"), bytes("b")).unwrap();
+        await_until(|| seen.lock().unwrap().len() == 2);
+        main.close();
+        extra.close();
+        assert!(seen.lock().unwrap().contains(&RootName::PRIMARY));
+        assert!(
+            seen.lock()
+                .unwrap()
+                .contains(&RootName::require("extra").unwrap())
+        );
+    }
+
+    #[test]
+    fn a_fully_registerable_tree_reports_nothing_silence_is_whole_and_a_healthy_watcher_must_not_chatter()
+     {
+        let root = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("page.md"), bytes("page")).unwrap();
+        let coverage = Arc::new(Mutex::new(Vec::new()));
+        let reports = Arc::clone(&coverage);
+        let mut callbacks = WatchCallbacks::new(|_| Ok(()));
+        callbacks.on_coverage = Box::new(move |value| {
+            reports.lock().unwrap().push(value);
+            Ok(())
+        });
+        let watcher = Closing(store(root.path(), data.path()).watch(callbacks).unwrap());
+        thread::sleep(Duration::from_millis(500));
+        watcher.close();
+        assert!(coverage.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn closing_one_roots_watcher_leaves_the_other_live_a_lost_root_must_not_take_its_siblings_down()
+    {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let fired = Arc::new(AtomicBool::new(false));
+        let observed = Arc::clone(&fired);
+        let main = Closing(
+            store(a.path(), &data.path().join("a"))
+                .watch(WatchCallbacks::new(|_| Ok(())))
+                .unwrap(),
+        );
+        let extra = Closing(
+            store(b.path(), &data.path().join("b"))
+                .watch(WatchCallbacks::new(move |_| {
+                    observed.store(true, Ordering::SeqCst);
+                    Ok(())
+                }))
+                .unwrap(),
+        );
+        main.close();
+        fs::write(b.path().join("still-here.md"), bytes("b")).unwrap();
+        await_until(|| fired.load(Ordering::SeqCst));
+        extra.close();
+    }
+
+    #[test]
+    fn watching_a_temp_tree_sees_a_touched_file_and_would_schedule_a_rebuild() {
+        let root = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let (sent, received) = mpsc::channel();
+        let watcher = Closing(
+            store(root.path(), data.path())
+                .watch(WatchCallbacks::new(move |_| {
+                    let _ = sent.send(());
+                    Ok(())
+                }))
+                .unwrap(),
+        );
+        fs::write(root.path().join("touched.md"), bytes("touched")).unwrap();
+        received.recv_timeout(Duration::from_secs(20)).unwrap();
+        watcher.close();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_subtree_that_cannot_be_registered_reports_partial_coverage_it_never_fails_the_root() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let locked = a.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("page.md"), bytes("locked")).unwrap();
+        let _restore = RestorePermissions(locked.clone());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if rustix::fs::access(&locked, rustix::fs::Access::READ_OK).is_ok() {
+            eprintln!(
+                "skipping permission assertion: this user bypasses directory read permissions"
+            );
+            return;
+        }
+        let coverage = Arc::new(Mutex::new(Vec::new()));
+        let failures = Arc::new(Mutex::new(Vec::new()));
+        let reports = Arc::clone(&coverage);
+        let errors = Arc::clone(&failures);
+        let mut callbacks = WatchCallbacks::new(|_| Ok(()));
+        callbacks.on_coverage = Box::new(move |value| {
+            reports.lock().unwrap().push(value);
+            Ok(())
+        });
+        callbacks.on_failure = Box::new(move |error| {
+            errors.lock().unwrap().push(error.to_string());
+            Ok(())
+        });
+        let store_a = store(a.path(), &data.path().join("a"));
+        let watch_a = Closing(store_a.watch(callbacks).unwrap());
+        let (sent, received) = mpsc::channel();
+        let errors = Arc::clone(&failures);
+        let mut callbacks = WatchCallbacks::new(move |_| {
+            let _ = sent.send(());
+            Ok(())
+        });
+        callbacks.on_failure = Box::new(move |error| {
+            errors.lock().unwrap().push(error.to_string());
+            Ok(())
+        });
+        let watch_b = Closing(
+            store(b.path(), &data.path().join("b"))
+                .watch(callbacks)
+                .unwrap(),
+        );
+        assert_eq!(*coverage.lock().unwrap(), [WatchCoverage::Partial]);
+        assert!(failures.lock().unwrap().is_empty());
+        assert!(store_a.available().unwrap());
+        fs::write(b.path().join("still-here.md"), bytes("b")).unwrap();
+        received.recv_timeout(Duration::from_secs(20)).unwrap();
+        watch_a.close();
+        watch_b.close();
+        assert!(failures.lock().unwrap().is_empty());
+    }
+    #[derive(Clone, Default)]
+    struct Hold(Arc<(Mutex<bool>, Condvar)>);
+
+    impl Hold {
+        fn wait(&self) {
+            let (state, changed) = &*self.0;
+            let _state = changed
+                .wait_while(state.lock().unwrap(), |released| !*released)
+                .unwrap();
+        }
+
+        fn release(&self) {
+            let (state, changed) = &*self.0;
+            *state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+            changed.notify_all();
+        }
+    }
+
+    struct Release(Hold);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    fn shared_store(root: &Path, data: &Path) -> Arc<LocalContentStore> {
+        Arc::new(
+            LocalContentStore::new(root.to_owned())
+                .unwrap()
+                .with_watch_data_dir(data.to_owned()),
+        )
+    }
+
+    #[derive(Debug)]
+    struct QueuedBackend {
+        sender: mpsc::Sender<crate::WatchEvent>,
+        receiver: Mutex<mpsc::Receiver<crate::WatchEvent>>,
+    }
+
+    impl crate::WatchBackend for QueuedBackend {
+        fn poll(&self, timeout: Duration) -> Result<Option<crate::WatchEvent>, RootStoreError> {
+            Ok(self.receiver.lock().unwrap().recv_timeout(timeout).ok())
+        }
+        fn fence(&self, reply: mpsc::Sender<()>) -> Result<(), RootStoreError> {
+            self.sender
+                .send(crate::WatchEvent::Barrier(reply))
+                .map_err(|error| RootStoreError::Other(Box::new(error)))
+        }
+        fn wake(&self) {
+            let _ = self.sender.send(crate::WatchEvent::Wake);
+        }
+        fn flush(&self, _: Instant) -> Result<(), crate::WatchFlushError> {
+            Ok(())
+        }
+        fn sentinel_dir(&self) -> Option<&Path> {
+            None
+        }
+        fn directory_count(&self) -> usize {
+            1
+        }
+        fn refresh(&self) -> Result<crate::WatchRegistration, RootStoreError> {
+            Ok(crate::WatchRegistration {
+                uncovered: Vec::new(),
+                complete: true,
+            })
+        }
+        fn register_subtree(&self, _: &Path) -> Result<crate::WatchRegistration, RootStoreError> {
+            self.refresh()
+        }
+        fn close(&self) -> Result<(), RootStoreError> {
+            self.wake();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn scan_delivers_a_queued_overflow_break_before_returning() {
+        let root = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let store = shared_store(root.path(), data.path());
+        let (sender, receiver) = mpsc::channel();
+        let backend = Arc::new(QueuedBackend {
+            sender,
+            receiver: Mutex::new(receiver),
+        });
+        let held = Hold::default();
+        let callback_hold = held.clone();
+        let (entered, callback_entered) = mpsc::channel();
+        let broken = Arc::new(AtomicBool::new(false));
+        let notified = Arc::clone(&broken);
+        let mut callbacks = WatchCallbacks::new(move |path| {
+            if path.name() == "held.md" {
+                let _ = entered.send(());
+                callback_hold.wait();
+            }
+            Ok(())
+        });
+        callbacks.on_break = Box::new(move |cause| {
+            assert_eq!(cause, BreakCause::Overflow);
+            notified.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        let watcher = Arc::new(
+            FileWatcher::with_backend(
+                root.path(),
+                store.watch_options(callbacks).unwrap(),
+                backend.clone(),
+            )
+            .unwrap(),
+        );
+        store
+            .watchers
+            .lock()
+            .unwrap()
+            .push(Arc::downgrade(&watcher));
+        let _watcher = Closing(Box::new(LocalWatchHandle {
+            watcher,
+            watchers: Arc::clone(&store.watchers),
+        }));
+        let release = Release(held);
+        backend
+            .sender
+            .send(crate::WatchEvent::Change {
+                path: root.path().canonicalize().unwrap().join("held.md"),
+                kind: crate::WatchChangeKind::Changed,
+                directory: false,
+            })
+            .unwrap();
+        callback_entered
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        backend
+            .sender
+            .send(crate::WatchEvent::Overflow(None))
+            .unwrap();
+        thread::scope(|scope| {
+            let (sent, received) = mpsc::channel();
+            scope.spawn(move || {
+                let result = store.scan();
+                let _ = sent.send((result, broken.load(Ordering::SeqCst)));
+            });
+            let early = received.recv_timeout(Duration::from_millis(100));
+            release.0.release();
+            assert!(
+                matches!(early, Err(mpsc::RecvTimeoutError::Timeout)),
+                "scan escaped the pending overflow: {early:?}"
+            );
+            let (result, broken) = received.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(result.unwrap().complete);
+            assert!(broken);
+        });
+    }
+
+    #[test]
+    fn the_content_store_trait_delegates_reads_and_guarded_mutations() {
+        let root = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let store = store(root.path(), data.path());
+        let port: &dyn ContentStore = &store;
+        let path = TreePath::require("page.md").unwrap();
+        let page = bytes("page");
+        let fresh = bytes("fresh");
+        let hash = |bytes: &[u8]| plainbase_domain::kt::decode_to_string(bytes);
+        assert!(port.available().unwrap());
+        assert_eq!(
+            port.create_exclusive(&path, page.as_bytes(), &hash)
+                .unwrap(),
+            CreateResult::Created {
+                new_hash: page.clone()
+            }
+        );
+        assert!(port.scan().unwrap().complete);
+        assert_eq!(port.read(&path).unwrap(), Some(page.as_bytes().to_vec()));
+        assert_eq!(
+            port.read_classified(&path).unwrap(),
+            StoreRead::Bytes(page.as_bytes().to_vec())
+        );
+        assert_eq!(port.list(None).len(), 1);
+        assert_eq!(
+            port.stat(&path).unwrap().size_bytes,
+            i64::try_from(page.len()).unwrap()
+        );
+        assert_eq!(
+            port.compare_and_swap_write(&path, &page, fresh.as_bytes(), &hash)
+                .unwrap(),
+            CasResult::Written {
+                new_hash: fresh.clone()
+            }
+        );
+        assert_eq!(port.read(&path).unwrap(), Some(fresh.as_bytes().to_vec()));
+        let asset = TreePath::require("asset.png").unwrap();
+        assert_eq!(
+            port.write_asset_exclusive(
+                &plainbase_domain::principal::grant_for_tests(),
+                &asset,
+                page.as_bytes(),
+                &hash
+            )
+            .unwrap(),
+            CreateResult::Created { new_hash: page }
+        );
+        assert!(matches!(
+            port.write(&path, fresh.as_bytes()),
+            Err(RootStoreError::Other(_))
+        ));
+        let watcher = Closing(port.watch(WatchCallbacks::new(|_| Ok(()))).unwrap());
+        assert!(port.scan().unwrap().complete);
+        watcher.close();
+    }
+
+    #[test]
+    fn a_stalled_native_consumer_delivers_a_rename_burst_before_scan_returns() {
+        let root = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let store = shared_store(root.path(), data.path());
+        let held = Hold::default();
+        let callback_hold = held.clone();
+        let first = AtomicBool::new(true);
+        let (entered, callback_entered) = mpsc::channel();
+        let breaks = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&breaks);
+        let last_seen = Arc::new(AtomicBool::new(false));
+        let delivered_last = Arc::clone(&last_seen);
+        let mut callbacks = WatchCallbacks::new(move |path| {
+            if path.name() == "churn-19999.md" {
+                delivered_last.store(true, Ordering::SeqCst);
+            }
+            if path.name() == "held.md" && first.swap(false, Ordering::SeqCst) {
+                let _ = entered.send(());
+                callback_hold.wait();
+            }
+            Ok(())
+        });
+        callbacks.on_break = Box::new(move |cause| {
+            if cause == BreakCause::Overflow {
+                observed.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(())
+        });
+        let _watcher = Closing(store.watch(callbacks).unwrap());
+        let release = Release(held);
+        fs::write(root.path().join("held.md"), b"").unwrap();
+        callback_entered
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap();
+        let mut from = root.path().join("churn-start.md");
+        fs::write(&from, b"").unwrap();
+        thread::scope(|scope| {
+            let (finished, scan_finished) = mpsc::channel();
+            let breaks_at_return = Arc::clone(&breaks);
+            scope.spawn(move || {
+                let scan = store.scan();
+                let _ = finished.send((
+                    scan,
+                    breaks_at_return.load(Ordering::SeqCst),
+                    last_seen.load(Ordering::SeqCst),
+                ));
+            });
+            for index in 0..20_000 {
+                let to = root.path().join(format!("churn-{index}.md"));
+                fs::rename(&from, &to).unwrap();
+                from = to;
+            }
+            thread::sleep(Duration::from_secs(1));
+            // Release before any assertion so a failing assertion cannot strand the callback or scoped scan.
+            let early = scan_finished.try_recv();
+            release.0.release();
+            assert!(
+                matches!(early, Err(mpsc::TryRecvError::Empty)),
+                "scan returned while the consumer was stalled: {early:?}"
+            );
+            let (scan, delivered, last_seen) =
+                scan_finished.recv_timeout(Duration::from_secs(20)).unwrap();
+            // Renames may race a child stat and independently make the walk incomplete.
+            let _ = scan.unwrap();
+            #[cfg(target_os = "linux")]
+            assert!(
+                delivered > 0,
+                "the native rename burst did not deliver an overflow break before scan returned"
+            );
+            #[cfg(target_os = "macos")]
+            {
+                // FSEvents can deliver this burst without dropping; either the gap or its final event must arrive.
+                assert!(
+                    delivered > 0 || last_seen,
+                    "the native burst was still pending when scan returned"
+                );
+            }
+            #[cfg(target_os = "linux")]
+            let _ = last_seen;
+        });
+    }
+
+    #[test]
+    fn a_scan_from_its_own_watch_callback_is_incomplete_without_deadlocking() {
+        let root = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let store = shared_store(root.path(), data.path());
+        let scanning = Arc::clone(&store);
+        let (sent, received) = mpsc::channel();
+        let _watcher = Closing(
+            store
+                .watch(WatchCallbacks::new(move |_| {
+                    let scan = scanning.scan().map_err(|error| {
+                        Box::new(error) as Box<dyn std::error::Error + Send + Sync>
+                    })?;
+                    let _ = sent.send(scan.complete);
+                    Ok(())
+                }))
+                .unwrap(),
+        );
+        fs::write(root.path().join("page.md"), b"").unwrap();
+        assert!(!received.recv_timeout(Duration::from_secs(20)).unwrap());
+    }
+
+    #[test]
+    fn closing_a_retained_handle_unregisters_its_scan_barrier() {
+        let root = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let store = shared_store(root.path(), data.path());
+        let watcher = Closing(store.watch(WatchCallbacks::new(|_| Ok(()))).unwrap());
+        assert!(store.scan().unwrap().complete);
+        watcher.0.close().unwrap();
+        assert!(store.scan().unwrap().complete);
+        watcher.0.close().unwrap();
+        assert!(store.scan().unwrap().complete);
+    }
+
+    #[test]
+    fn a_failed_watcher_makes_scans_incomplete_until_the_handle_is_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let store = LocalContentStore::new(root.path().to_owned())
+            .unwrap()
+            .with_watch_data_dir(data.path().to_owned())
+            .with_probe_root(|_| Err(RootStoreError::Other("probe failed".into())));
+        let (sent, received) = mpsc::channel();
+        let mut callbacks = WatchCallbacks::new(|_| Ok(()));
+        callbacks.on_failure = Box::new(move |error| {
+            let _ = sent.send(error.to_string());
+            Ok(())
+        });
+        let watcher = Closing(store.watch(callbacks).unwrap());
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(20)).unwrap(),
+            "probe failed"
+        );
+        // The failure callback precedes the worker's final state publication.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let failed = store.watchers.lock().unwrap()[0].upgrade().unwrap();
+            if !failed.barrier() {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+        }
+        assert!(!store.scan().unwrap().complete);
+        watcher.0.close().unwrap();
+        assert!(store.scan().unwrap().complete);
+    }
+
+    #[test]
+    fn watch_requires_an_explicit_application_data_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalContentStore::new(root.path().to_owned()).unwrap();
+        let failure = store.watch(WatchCallbacks::new(|_| Ok(()))).err().unwrap();
+        assert!(
+            matches!(&failure, RootStoreError::Other(error) if error.is::<WatchDataDirMissing>())
+        );
+        assert_eq!(
+            failure.to_string(),
+            "content watching requires an explicit DATA_DIR"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn nested_data_dir_sentinels_complete_scans_without_becoming_content_or_rebuild_events() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let store = LocalContentStore::with_options(
+            root.path().to_owned(),
+            IgnoreRules::default(),
+            std::slice::from_ref(&data),
+            Arc::new(ContentPathPolicy::legacy()),
+        )
+        .unwrap()
+        .with_root_name(RootName::require("extra").unwrap())
+        .with_watch_data_dir(data.clone());
+        let (sent, received) = mpsc::channel();
+        let _watcher = Closing(
+            store
+                .watch(WatchCallbacks::new(move |path| {
+                    let _ = sent.send(path.value());
+                    Ok(())
+                }))
+                .unwrap(),
+        );
+        fs::write(root.path().join("page.md"), b"").unwrap();
+        fs::write(data.join("plainbase.db"), b"").unwrap();
+        let scan = store.scan().unwrap();
+        assert!(scan.complete);
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(scan.files[0].path.value(), "page.md");
+        assert!(scan.folders.is_empty());
+        let sentinel = data.join("runtime/watch-sentinel/extra");
+        assert!(sentinel.is_dir());
+        assert_eq!(fs::read_dir(sentinel).unwrap().count(), 0);
+        let seen: Vec<_> = received.try_iter().collect();
+        assert!(seen.iter().any(|path| path == "page.md"), "{seen:?}");
+        assert!(
+            !seen.iter().any(|path| path.starts_with("data")),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn native_watcher_close_joins_a_held_real_callback_worker() {
+        let root = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let store = shared_store(root.path(), data.path());
+        let held = Hold::default();
+        let callback_hold = held.clone();
+        let done = Arc::new(AtomicBool::new(false));
+        let callback_done = Arc::clone(&done);
+        let (entered, callback_entered) = mpsc::channel();
+        let callbacks = WatchCallbacks::new(move |path| -> WatchCallbackResult {
+            if path.value() == "held.md" {
+                let _ = entered.send(());
+                callback_hold.wait();
+                callback_done.store(true, Ordering::SeqCst);
+            }
+            Ok(())
+        });
+        let watcher = Closing(store.watch(callbacks).unwrap());
+        let release = Release(held);
+        fs::write(root.path().join("held.md"), bytes("held")).unwrap();
+        callback_entered
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap();
+        thread::scope(|scope| {
+            let (sent, received) = mpsc::channel();
+            let handle = &watcher.0;
+            scope.spawn(move || {
+                let _ = sent.send(handle.close());
+            });
+            let early = received.recv_timeout(Duration::from_millis(500));
+            let was_done = done.load(Ordering::SeqCst);
+            release.0.release();
+            assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+            assert!(!was_done);
+            received
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+        });
+        assert!(done.load(Ordering::SeqCst));
     }
 }

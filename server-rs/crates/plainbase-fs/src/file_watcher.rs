@@ -1679,7 +1679,8 @@ mod tests {
     // FSEvents has no per-directory permission failure or partial coverage.
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_partial_coverage_retry_recovers_registration_and_converges_once_more() {
+    fn a_fixed_permission_returns_the_tree_to_whole_with_no_restart_and_the_converging_pass_keeps_running_meanwhile()
+     {
         use std::os::unix::fs::PermissionsExt;
         if rustix::process::geteuid().is_root() {
             eprintln!("skipped: root bypasses mode 000 directory permissions");
