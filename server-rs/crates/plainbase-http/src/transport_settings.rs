@@ -49,7 +49,7 @@ mod tests {
     fn check(name: &str) {
         let cases: Vec<Case> = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/ht-policy/transport_settings.json"
+            "/tests/fixtures/http-policy/transport_settings.json"
         )))
         .unwrap();
         assert_eq!(cases.len(), 2);

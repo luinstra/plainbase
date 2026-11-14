@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 pub struct CompletionWait;
 
 impl CompletionWait {
-    pub const WAIT_SLICE_MILLIS: NonZeroU64 = NonZeroU64::MIN.saturating_add(99);
+    pub const WAIT_SLICE_MILLIS: NonZeroU64 = NonZeroU64::new(100).unwrap();
 
     /// Waits until the predicate holds under the mutex. Ticks run outside that mutex.
     pub fn await_forever<T>(
@@ -65,7 +65,7 @@ impl CompletionWait {
 }
 
 /// A cleanup phase's diagnostic forecast, not a maximum permitted close duration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Forecast {
     pub name: String,
     pub bound_millis: i64,
@@ -171,8 +171,13 @@ impl CleanupWarningState {
     pub const WARN_AFTER_MILLIS: i64 = 8_000;
 
     pub fn new() -> Self {
+        Self::with_warning_threshold(Self::WARN_AFTER_MILLIS)
+    }
+
+    /// Uses the system monotonic clock with a caller-supplied warning threshold.
+    pub fn with_warning_threshold(warn_after_millis: i64) -> Self {
         let origin = Instant::now();
-        Self::with_clock(Self::WARN_AFTER_MILLIS, move || {
+        Self::with_clock(warn_after_millis, move || {
             // Monotonic nanoseconds have an arbitrary origin and wrap as a JVM Long does.
             origin.elapsed().as_nanos() as i64
         })
@@ -344,7 +349,8 @@ impl CleanupWarningState {
         tracing::info!("{message}");
     }
 
-    pub fn warning_count_for_test(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn warning_count_for_test(&self) -> usize {
         self.lock().warning_count
     }
 
@@ -449,6 +455,73 @@ mod tests {
                 clock.load(Ordering::SeqCst)
             });
         (now, state)
+    }
+
+    #[test]
+    fn forecasts_support_value_hashing() {
+        let forecasts: Vec<_> = include_str!("../tests/fixtures/completion-wait/forecasts.tsv")
+            .lines()
+            .skip(1)
+            .map(|line| {
+                let fields: Vec<_> = line.split('\t').collect();
+                assert_eq!(fields.len(), 3);
+                Forecast {
+                    name: fields[0].to_owned(),
+                    bound_millis: fields[1].parse().unwrap(),
+                    active: fields[2].parse().unwrap(),
+                }
+            })
+            .collect();
+        assert_eq!(forecasts.len(), 4);
+        let mut values = std::collections::HashSet::new();
+        for forecast in forecasts {
+            assert!(values.insert(forecast.clone()));
+            assert!(!values.insert(forecast));
+        }
+        assert_eq!(values.len(), 4);
+    }
+
+    #[test]
+    fn system_clock_accepts_custom_warning_thresholds() {
+        let cases: Vec<(i64, i64, usize)> =
+            include_str!("../tests/fixtures/completion-wait/thresholds.tsv")
+                .lines()
+                .skip(1)
+                .map(|line| {
+                    let fields: Vec<_> = line.split('\t').collect();
+                    assert_eq!(fields.len(), 3);
+                    (
+                        fields[0].parse().unwrap(),
+                        fields[1].parse().unwrap(),
+                        fields[2].parse().unwrap(),
+                    )
+                })
+                .collect();
+        assert_eq!(cases.len(), 2);
+        for (threshold, observe_after, warning_count) in cases {
+            let state = CleanupWarningState::with_warning_threshold(threshold);
+            assert_eq!(state.warn_after_millis, threshold);
+            state.start(false, None);
+            let events = capture_cleanup_logs(|| {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while elapsed_millis((state.now_nanos)(), state.lock().started_at_nanos)
+                    < observe_after
+                {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(1));
+                }
+                state.poll();
+            });
+            assert_eq!(events.len(), warning_count);
+            for (level, message) in events {
+                assert_eq!(level, Level::WARN);
+                assert!(message.contains(&format!("{threshold} ms warning")));
+            }
+        }
+        assert_eq!(
+            CleanupWarningState::new().warn_after_millis,
+            CleanupWarningState::WARN_AFTER_MILLIS
+        );
     }
 
     #[test]

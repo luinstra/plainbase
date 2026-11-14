@@ -1,4 +1,10 @@
 [
+  {"name":"http_doubled_port_refused","authorities":["docs.example:8080"],"allowed_origins":["http://docs.example:8080"],"method":"POST","hosts":["docs.example:8080"],"origins":["http://docs.example:8080:80"],"refusal":[403,"cross_origin"]},
+  {"name":"https_doubled_port_refused","authorities":["docs.example:8080"],"allowed_origins":["https://docs.example:8080"],"method":"POST","hosts":["docs.example:8080"],"origins":["https://docs.example:8080:443"],"refusal":[403,"cross_origin"]},
+  {"name":"ipv6_doubled_port_refused","authorities":["[::1]:8080"],"allowed_origins":["http://[::1]:8080"],"method":"POST","hosts":["[::1]:8080"],"origins":["http://[::1]:8080:80"],"refusal":[403,"cross_origin"]},
+  {"name":"allowed_doubled_port_not_folded","authorities":["docs.example:8080"],"allowed_origins":["http://docs.example:8080:80"],"method":"POST","hosts":["docs.example:8080"],"origins":["http://docs.example:8080"],"refusal":[403,"cross_origin"]},
+  {"name":"trailing_dot_host_refused","authorities":["docs.example:8080"],"allowed_origins":[],"method":"GET","hosts":["docs.example.:8080"],"origins":[],"refusal":[421,"managed_host_refused"]},
+  {"name":"ipv6_https_default_port_folded","authorities":["[::1]:8080"],"allowed_origins":["https://[::1]"],"method":"POST","hosts":["[::1]:8080"],"origins":["https://[::1]:443"],"refusal":null},
   {"name":"portless_host_on_port_80","authorities":["docs.example:80"],"allowed_origins":[],"method":"GET","hosts":["docs.example"],"origins":[],"refusal":null},
   {"name":"unsafe_method_without_origin_is_admitted","authorities":["127.0.0.1:8080"],"allowed_origins":["http://127.0.0.1:8080"],"method":"POST","hosts":["127.0.0.1:8080"],"origins":[],"refusal":null},
   {"name":"https_origin_folds_443","authorities":["docs.example:8080"],"allowed_origins":["https://docs.example"],"method":"POST","hosts":["docs.example:8080"],"origins":["https://docs.example:443"],"refusal":null},

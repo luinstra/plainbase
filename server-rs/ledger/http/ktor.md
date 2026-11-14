@@ -30,18 +30,27 @@ One row per Kotlin test that exercises these files. An em dash in a Kotlin test 
 | SecureContextTest.kt | insecureHttp permits bind only; it does not enter or relax the secure-context predicate | `secure_context::tests::insecure_http_permits_bind_only_it_does_not_enter_or_relax_the_secure_context_predicate` | Ported with the same direct configuration, bind-policy assertion and predicate assertion. |
 | TransportSettingsTest.kt | transportSettings projects concrete defaults for a loopback config | `transport_settings::tests::transport_settings_projects_concrete_defaults_for_a_loopback_config` | Ported with the same configuration, limits, ordered hosts/origins and cookie assertion. |
 | TransportSettingsTest.kt | transportSettings projects explicit MCP values and secure cookie for a routable config | `transport_settings::tests::transport_settings_projects_explicit_mcp_values_and_secure_cookie_for_a_routable_config` | Ported with the same configuration, limits and duplicate explicit values. |
-| ManagedAdmissionTest.kt | managed refusal precedes collaborators body entry and all index or filesystem effects | deferred | Deferred to the HTTP engine job (`KtorServer` and the router). Needs the unported HTTP server, routing and RestHarness. The pure predicate is tested separately; absent Origin is deliberately admitted under the owner ruling. |
-| ManagedAdmissionTest.kt | normal assembly preserves Host Origin and MCP behavior and has no managed instance header | deferred | Deferred to the HTTP engine job (`KtorServer` and the router). Needs the unported ordinary listener, assembly and RestHarness. Listener policy wiring and its authority/origin sets are outside this predicate port. |
+| ManagedAdmissionTest.kt | managed refusal precedes collaborators body entry and all index or filesystem effects | deferred | Needs the unported HTTP server, routing and RestHarness. The pure predicate is tested separately with 36 fixture cases, including doubled-port Origin refusal and trailing-dot Host refusal; absent Origin is deliberately admitted under the owner ruling. No body-entry or side-effect ordering is claimed by those predicate tests. |
+| ManagedAdmissionTest.kt | normal assembly preserves Host Origin and MCP behavior and has no managed instance header | deferred | Needs the unported ordinary listener, assembly and RestHarness. Listener policy wiring and its authority/origin sets are outside this predicate port. The standalone managed identity now has a private field and shared-reference accessor; its compile-fail fixture pins external write refusal. This does not claim ordinary-listener header behavior. |
 
 `ManagedHttpPolicy.bind` validation now returns `ManagedHttpPolicyError`, retaining both diagnostic messages.
 The Kotlin startup callback propagates these through `runServer` cleanup and `DesktopServeCommand.runAsMain`'s
 inner catch to `rethrowServeFailure`, then its outer Exception catch diagnoses `desktop-serve: <message>` and returns 1.
 No backend capability error is converted here.
 
-Rust-only coverage: 30 raw Host/Origin cases in `managed_http_policy::tests::host_origin_predicate_cases`, including
+Rust-only coverage: 36 raw Host/Origin cases in `managed_http_policy::tests::host_origin_predicate_cases`, including
 portless Host on port 80, absent Origin, HTTPS default port 443, duplicate Host, and foreign Origin on GET.
+Six added cases cover HTTP and HTTPS doubled ports, bracketed IPv6 doubled ports, malformed configured origins,
+trailing-dot Host refusal (already enforced by exact comparison), and bracketed IPv6 HTTPS default-port equivalence.
+Default-port folding now requires exactly one port delimiter outside a bracketed literal. Before that fix, the
+HTTP doubled-port fixture failed with admission (`None`) instead of `(403, cross_origin)` (exit 101).
 Binding tests cover closed-before-publication admission, exact refusal messages, connector bounds, retry after invalid
-input, and concurrent publish-once behavior. Fixture loaders assert all corpus counts.
+input, read-only identity access, and concurrent publish-once behavior. The external identity-write compile-fail
+fixture failed before privatizing the field because the write compiled successfully (exit 101); it now passes.
+All policy, binding, secure-context and transport fixtures and their loaders use `tests/fixtures/http-policy/`.
+Fixture loaders assert all corpus counts, including the single compile-fail identity case. No `ht-policy/` loader remains.
+Restoring the old transport fixture path after the directory rename made the focused transport tests fail to compile
+with a missing `ht-policy/transport_settings.json` (exit 101); updating the loader restores execution.
 
 
 ## HTTP admission

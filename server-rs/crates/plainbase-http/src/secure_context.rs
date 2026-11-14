@@ -37,7 +37,7 @@ mod tests {
     fn cases(test: &str) -> Vec<Case> {
         let cases: Vec<Case> = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/ht-policy/secure_context.json"
+            "/tests/fixtures/http-policy/secure_context.json"
         )))
         .unwrap();
         assert_eq!(cases.len(), 13);

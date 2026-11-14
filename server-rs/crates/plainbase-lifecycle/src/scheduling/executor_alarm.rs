@@ -68,7 +68,7 @@ impl Shared {
 /// One named timer thread, owned and closed by its scheduler.
 ///
 /// The default label preserves rebuild diagnostics; other owners supply their own name so
-/// a thread dump identifies the work. Rust has no daemon flag: the owner explicitly joins it.
+/// a thread dump identifies the work. Owners explicitly close and join it; dropping only requests shutdown.
 pub struct ExecutorAlarm {
     thread_name: String,
     shared: Arc<Shared>,
@@ -145,6 +145,14 @@ impl ExecutorAlarm {
         self.shared.lock().terminated
     }
 
+    fn stop(&self) -> VecDeque<Scheduled> {
+        let mut state = self.shared.lock();
+        state.closed = true;
+        let queued = std::mem::take(&mut state.queue);
+        self.shared.changed.notify_all();
+        queued
+    }
+
     /// Retains each grace threshold, then waits for actual worker termination.
     fn await_terminated(&self, grace_millis: i64) -> Result<bool, ExecutorAlarmError> {
         let deadline = deadline_after(grace_millis)?;
@@ -180,19 +188,15 @@ impl Alarm for ExecutorAlarm {
     }
 
     fn close(&self) -> Result<(), Box<dyn Error + Send + Sync>> {
-        let (queued, grace_millis, callback) = {
-            let mut state = self.shared.lock();
-            state.closed = true;
-            let queued = std::mem::take(&mut state.queue);
-            self.shared.changed.notify_all();
+        // Captured values can have destructors that call the alarm; never drop them under its lock.
+        drop(self.stop());
+        let (grace_millis, callback) = {
+            let state = self.shared.lock();
             (
-                queued,
                 state.shutdown_grace_millis,
                 Arc::clone(&state.on_grace_exhausted),
             )
         };
-        // Captured values can have destructors that call the alarm; never drop them under its lock.
-        drop(queued);
         if thread::current().id() == self.worker_id {
             return Err(ExecutorAlarmError::JoinCurrentThread.into());
         }
@@ -208,7 +212,9 @@ impl Alarm for ExecutorAlarm {
                 "{} did not terminate within {duration} of shutdown; waiting for the scheduled action to finish",
                 self.thread_name
             );
-            if catch_unwind(AssertUnwindSafe(|| callback())).is_err() {
+            // Completion can win while the warning is delivered, before the required wait begins.
+            let terminated = self.shared.lock().terminated;
+            if !terminated && catch_unwind(AssertUnwindSafe(|| callback())).is_err() {
                 return Err(ExecutorAlarmError::GraceCallbackPanicked);
             }
             Ok(())
@@ -235,7 +241,8 @@ impl Alarm for ExecutorAlarm {
 
 impl Drop for ExecutorAlarm {
     fn drop(&mut self) {
-        let _ = self.close();
+        // A destructor must not wait for an arbitrary running action; owners drain through close.
+        drop(self.stop());
     }
 }
 
@@ -315,7 +322,7 @@ mod tests {
     use tracing::{Event, Level, Metadata, Subscriber};
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(5);
-    // Both tests reach the same warning callsite; keep scoped subscriber registration deterministic.
+    // Warning tests share a callsite; keep scoped subscriber registration deterministic.
     static WARNING_TEST: Mutex<()> = Mutex::new(());
 
     struct Release(Option<Sender<()>>);
@@ -347,7 +354,8 @@ mod tests {
         (release, ended)
     }
 
-    struct Capture(Sender<(Level, String)>);
+    #[derive(Clone)]
+    struct Capture(Sender<(Level, String)>, Option<Arc<dyn Fn() + Send + Sync>>);
 
     struct Message(String);
 
@@ -384,6 +392,9 @@ mod tests {
             let mut message = Message(String::new());
             event.record(&mut message);
             let _ = self.0.send((*event.metadata().level(), message.0));
+            if let Some(on_event) = &self.1 {
+                on_event();
+            }
         }
     }
 
@@ -525,8 +536,8 @@ mod tests {
         let started = Instant::now();
         let closer = thread::spawn(move || {
             // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
-            let _interest_guard = tracing::Dispatch::new(Capture(logs_tx.clone()));
-            tracing::subscriber::with_default(Capture(logs_tx), || {
+            let _interest_guard = tracing::Dispatch::new(Capture(logs_tx.clone(), None));
+            tracing::subscriber::with_default(Capture(logs_tx, None), || {
                 let result = closing.close();
                 let _ = closed_tx.send(result);
             });
@@ -541,6 +552,7 @@ mod tests {
         assert!(!alarm.is_terminated_for_test());
         assert!(alarm.after(0, Box::new(|| {})).is_err());
         let before_release = closed.recv_timeout(Duration::from_millis(30));
+        let warnings_before_release: Vec<_> = logs.try_iter().collect();
         drop(release);
         ended.recv_timeout(TEST_TIMEOUT).unwrap();
         closer.join().unwrap();
@@ -549,10 +561,11 @@ mod tests {
         assert!(alarm.is_terminated_for_test());
         assert!(alarm.worker.lock().unwrap().is_none());
         assert!(matches!(grace.try_recv(), Err(mpsc::TryRecvError::Empty)));
-        let (level, message) = logs.recv_timeout(TEST_TIMEOUT).unwrap();
-        assert_eq!(level, Level::WARN);
+        assert_eq!(warnings_before_release.len(), 1);
+        let (level, message) = &warnings_before_release[0];
+        assert_eq!(*level, Level::WARN);
         assert_eq!(
-            message,
+            message.as_str(),
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/tests/fixtures/alarm/shutdown-warning.log"
@@ -561,6 +574,87 @@ mod tests {
         );
         assert!(logs.try_recv().is_err());
         alarm.close().unwrap();
+    }
+
+    #[test]
+    fn default_shutdown_grace_is_thirty_seconds() {
+        let values: Vec<i64> = include_str!("../../tests/fixtures/alarm/default-grace.tsv")
+            .lines()
+            .skip(1)
+            .map(|line| line.parse().unwrap())
+            .collect();
+        assert_eq!(values.len(), 1);
+        let alarm = ExecutorAlarm::new().unwrap();
+        assert_eq!(alarm.shared.lock().shutdown_grace_millis, values[0]);
+        alarm.close().unwrap();
+    }
+
+    #[test]
+    fn termination_during_warning_skips_the_grace_callback() {
+        let _warning_test = WARNING_TEST.lock().unwrap_or_else(PoisonError::into_inner);
+        let alarm = ExecutorAlarm::new().unwrap();
+        let (callback_tx, callback) = mpsc::channel();
+        alarm
+            .configure_shutdown_wait_for_test(1, move || {
+                let _ = callback_tx.send(());
+            })
+            .unwrap();
+        let (release, ended) = hold_action(&alarm);
+        let shared = Arc::clone(&alarm.shared);
+        let release = Mutex::new(Some(release));
+        let (logs_tx, logs) = mpsc::channel();
+        let capture = Capture(
+            logs_tx,
+            Some(Arc::new(move || {
+                drop(release.lock().unwrap().take());
+                assert!(CompletionWait::await_until(
+                    Instant::now() + TEST_TIMEOUT,
+                    &shared.state,
+                    &shared.changed,
+                    |state| state.terminated,
+                    || {},
+                    CompletionWait::WAIT_SLICE_MILLIS,
+                ));
+            })),
+        );
+        let interest_guard = tracing::Dispatch::new(capture.clone());
+        tracing::subscriber::with_default(capture, || alarm.close().unwrap());
+        drop(interest_guard);
+        ended.recv_timeout(TEST_TIMEOUT).unwrap();
+        assert_eq!(logs.try_iter().count(), 1);
+        assert!(matches!(
+            callback.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        assert!(alarm.worker.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn dropping_an_owner_does_not_wait_for_a_running_action() {
+        let alarm = ExecutorAlarm::new().unwrap();
+        let shared = Arc::clone(&alarm.shared);
+        let (release, ended) = hold_action(&alarm);
+        let (dropped_tx, dropped) = mpsc::channel();
+        let owner = thread::spawn(move || {
+            drop(alarm);
+            let _ = dropped_tx.send(());
+        });
+        let before_release = dropped.recv_timeout(Duration::from_millis(100));
+        let terminated_before_release = shared.lock().terminated;
+        drop(release);
+        ended.recv_timeout(TEST_TIMEOUT).unwrap();
+        owner.join().unwrap();
+        assert!(before_release.is_ok(), "Drop waited for the running action");
+        assert!(!terminated_before_release);
+        assert!(CompletionWait::await_until(
+            Instant::now() + TEST_TIMEOUT,
+            &shared.state,
+            &shared.changed,
+            |state| state.terminated,
+            || {},
+            CompletionWait::WAIT_SLICE_MILLIS,
+        ));
+        assert!(shared.lock().closed);
     }
 
     #[test]

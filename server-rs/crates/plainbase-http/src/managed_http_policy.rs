@@ -60,13 +60,26 @@ impl HostOriginPolicy {
 fn fold_default_port(origin: &str) -> &str {
     // Only the scheme's default port is equivalent. Do not trim, case-fold or otherwise
     // normalize raw header values, which would broaden the accepted authority.
-    if origin.starts_with("http://") {
-        origin.strip_suffix(":80").unwrap_or(origin)
-    } else if origin.starts_with("https://") {
-        origin.strip_suffix(":443").unwrap_or(origin)
+    let (authority, default_port) = if let Some(authority) = origin.strip_prefix("http://") {
+        (authority, ":80")
+    } else if let Some(authority) = origin.strip_prefix("https://") {
+        (authority, ":443")
     } else {
-        origin
+        return origin;
+    };
+    // Colons inside an IPv6 literal do not introduce ports.
+    let port_authority = if authority.starts_with('[') {
+        let Some((_, suffix)) = authority.split_once(']') else {
+            return origin;
+        };
+        suffix
+    } else {
+        authority
+    };
+    if port_authority.bytes().filter(|byte| *byte == b':').count() != 1 {
+        return origin;
     }
+    origin.strip_suffix(default_port).unwrap_or(origin)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,9 +105,10 @@ impl ManagedHttpPolicyRefusal {
 }
 
 /// Ephemeral desktop admission, closed until the actual bound connector is published. Never persisted.
+#[doc = include_str!("../tests/fixtures/http-policy/instance-id.md")]
 #[derive(Debug)]
 pub struct ManagedHttpPolicy {
-    pub instance_id: String,
+    instance_id: String,
     policy: OnceLock<HostOriginPolicy>,
 }
 
@@ -106,6 +120,10 @@ impl ManagedHttpPolicy {
             instance_id,
             policy: OnceLock::new(),
         }
+    }
+
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
     }
 
     /// Returns the published origin. The command owner diagnoses validation failures after cleanup.
@@ -166,10 +184,10 @@ mod tests {
     fn host_origin_predicate_cases() {
         let cases: Vec<PredicateCase> = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/ht-policy/host_origin.json"
+            "/tests/fixtures/http-policy/host_origin.json"
         )))
         .unwrap();
-        assert_eq!(cases.len(), 30);
+        assert_eq!(cases.len(), 36);
         for case in cases {
             let hosts: Vec<_> = case.hosts.iter().map(String::as_str).collect();
             let origins: Vec<_> = case.origins.iter().map(String::as_str).collect();
@@ -206,11 +224,17 @@ mod tests {
     fn bindings() -> Bindings {
         let cases: Bindings = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/ht-policy/bindings.json"
+            "/tests/fixtures/http-policy/bindings.json"
         )))
         .unwrap();
         assert_eq!(cases.valid.len(), 3);
         assert_eq!(cases.invalid.len(), 8);
+        assert_eq!(
+            include_str!("../tests/fixtures/http-policy/instance-id.md")
+                .matches("```compile_fail")
+                .count(),
+            1
+        );
         cases
     }
 
@@ -220,7 +244,7 @@ mod tests {
         assert_eq!(ManagedHttpPolicy::INSTANCE_HEADER, cases.instance_header);
         for bound in &cases.valid {
             let policy = ManagedHttpPolicy::new(cases.instance_id.clone());
-            assert_eq!(policy.instance_id, cases.instance_id);
+            assert_eq!(policy.instance_id(), cases.instance_id);
             assert_eq!(
                 policy.refusal("GET", &[&bound.authority], &[]),
                 Some(ManagedHttpPolicyRefusal::Host)
