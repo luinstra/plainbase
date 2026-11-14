@@ -139,8 +139,9 @@ impl std::fmt::Debug for SearchDb {
 }
 
 impl SearchDb {
-    /// Bump on any schema change: derived state is dropped and recreated, never migrated.
-    pub const SCHEMA_VERSION: i32 = 3;
+    /// Section text and heading IDs are renderer output, so renderer changes also invalidate the index.
+    /// Bump on schema or indexing-semantics changes: derived state is dropped and recreated, never migrated.
+    pub const SCHEMA_VERSION: i32 = 4;
     pub const READER_POOL_SIZE: usize = 4;
     pub const BUSY_TIMEOUT_MS: u64 = 5_000;
 
@@ -1150,26 +1151,44 @@ mod tests {
         db.close().unwrap();
     }
 
+    fn populated_search_db(path: &Path) -> SearchDb {
+        let db = SearchDb::new(path).unwrap();
+        db.write(|connection| {
+            connection.execute_batch(
+                "CREATE TABLE \"foreign\"\"table\"(value TEXT);
+                 INSERT INTO search_page VALUES(0, X'01', 'hash', 'main', 'page.md');
+                 INSERT INTO section_doc(doc_id, generation, page_id, root, heading_id, status)
+                 VALUES(1, 0, X'01', 'main', 'own-heading', 'active');
+                 INSERT INTO section_fts(title, heading, body) VALUES('Café', 'Own heading', '中文搜索');
+                 INSERT INTO section_trigram(title, body) VALUES('Café', '中文搜索');"
+            ).map_err(store_error)
+        }).unwrap();
+        db
+    }
+
     #[test]
     fn schema_reset_drops_foreign_quoted_and_fts_shadow_tables_and_matching_version_preserves_data()
     {
         let fixture = Fixture::new();
         let path = fixture.path();
-        let db = SearchDb::new(&path).unwrap();
-        db.write(|connection| {
-            connection.execute_batch(
-                "CREATE TABLE \"foreign\"\"table\"(value TEXT);
-                 INSERT INTO search_page VALUES(0, X'01', 'hash', 'main', 'page.md');
-                 INSERT INTO section_fts(title, heading, body) VALUES('Café', 'Own heading', '中文搜索');
-                 INSERT INTO section_trigram(title, body) VALUES('Café', '中文搜索');"
-            ).map_err(store_error)
-        }).unwrap();
+        let db = populated_search_db(&path);
         db.close().unwrap();
         let db = SearchDb::new(&path).unwrap();
         db.read(|connection| -> Result<(), StoreError> {
             assert_eq!(
                 read_string(connection, "SELECT count(*) FROM search_page")?,
                 "1"
+            );
+            assert_eq!(
+                read_string(connection, "SELECT count(*) FROM section_doc")?,
+                "1"
+            );
+            assert_eq!(
+                read_string(
+                    connection,
+                    "SELECT heading_id FROM section_doc WHERE doc_id=1"
+                )?,
+                "own-heading"
             );
             assert_eq!(
                 read_string(
@@ -1202,6 +1221,10 @@ mod tests {
                 "0"
             );
             assert_eq!(
+                read_string(connection, "SELECT count(*) FROM section_doc")?,
+                "0"
+            );
+            assert_eq!(
                 read_string(connection, "SELECT count(*) FROM section_fts")?,
                 "0"
             );
@@ -1214,7 +1237,7 @@ mod tests {
                     connection,
                     "SELECT value FROM search_meta WHERE key='schema_version'"
                 )?,
-                "3"
+                "4"
             );
             assert_eq!(
                 read_string(
@@ -1241,6 +1264,112 @@ mod tests {
         })
         .unwrap();
         db.close().unwrap();
+    }
+
+    #[test]
+    fn version_three_renderer_state_is_recreated_on_reopen() {
+        let fixture = Fixture::new();
+        let path = fixture.path();
+        let db = populated_search_db(&path);
+        db.write(|connection| {
+            connection
+                .execute_batch(
+                    "UPDATE search_meta SET value='3' WHERE key='schema_version';
+                     UPDATE search_meta SET value='1' WHERE key='active_generation';
+                     UPDATE search_page SET generation=1;
+                     UPDATE section_doc SET generation=1;",
+                )
+                .map_err(store_error)
+        })
+        .unwrap();
+        db.close().unwrap();
+
+        let connection = Connection::open(&path).unwrap();
+        for table in [
+            "section_doc",
+            "search_page",
+            "section_fts",
+            "section_trigram",
+        ] {
+            assert_eq!(
+                read_string(&connection, &format!("SELECT count(*) FROM {table}")).unwrap(),
+                "1",
+                "populated version-3 {table}"
+            );
+        }
+        assert_eq!(
+            read_string(
+                &connection,
+                "SELECT value FROM search_meta WHERE key='schema_version'"
+            )
+            .unwrap(),
+            "3"
+        );
+        assert_eq!(
+            read_string(
+                &connection,
+                "SELECT value FROM search_meta WHERE key='active_generation'"
+            )
+            .unwrap(),
+            "1"
+        );
+        connection.close().unwrap();
+
+        let db = SearchDb::new(&path).unwrap();
+        db.read(|connection| -> Result<(), StoreError> {
+            for table in [
+                "section_doc",
+                "search_page",
+                "section_fts",
+                "section_trigram",
+            ] {
+                assert_eq!(
+                    read_string(connection, &format!("SELECT count(*) FROM {table}"))?,
+                    "0",
+                    "recreated {table}"
+                );
+            }
+            assert_eq!(
+                read_string(
+                    connection,
+                    "SELECT value FROM search_meta WHERE key='active_generation'"
+                )?,
+                "0"
+            );
+            assert_eq!(
+                read_string(
+                    connection,
+                    "SELECT value FROM search_meta WHERE key='schema_version'"
+                )?,
+                "4"
+            );
+            Ok(())
+        })
+        .unwrap();
+        db.close().unwrap();
+    }
+
+    #[test]
+    fn renderer_schema_version_differs_from_the_kotlin_declaration() {
+        let kotlin =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(
+                "../../../server/src/main/kotlin/com/plainbase/frameworks/search/SearchDb.kt",
+            ))
+            .expect("Remove this test when the Kotlin server is removed; its source is required for schema comparison");
+        let declarations: Vec<_> = kotlin
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("const val SCHEMA_VERSION: Int = "))
+            .collect();
+        assert_eq!(
+            declarations.len(),
+            1,
+            "one Kotlin schema-version declaration"
+        );
+        let kotlin_version: i32 = declarations[0]
+            .trim()
+            .parse()
+            .expect("Kotlin SCHEMA_VERSION is an integer literal");
+        assert_ne!(SearchDb::SCHEMA_VERSION, kotlin_version);
     }
 
     #[test]

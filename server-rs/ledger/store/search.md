@@ -3,6 +3,12 @@
 One row per assigned Kotlin test under `server/src/test/kotlin/` or `server/src/nativeTest/kotlin/`.
 Columns: Kotlin file, Kotlin test name, Rust test (or `deferred` or `not applicable`), reason.
 
+Rust intentionally uses search schema version 4 because section text and heading IDs come from the Rust renderer.
+Version-3 derived indexes are dropped and recreated, never migrated, clearing all four tables: search_page,
+section_doc, section_fts and section_trigram. The next index sync repopulates them from authoritative content.
+The Kotlin version is read from its source declaration by a Rust regression test, rather than copied into an
+assertion, so the renderer-cutover divergence remains explicit.
+
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | frameworks/search/SearchDbConstructionTest.kt | should preserve a CREATE TABLE failure and close the acquired writer exactly once | `search_db::tests::should_preserve_a_create_table_failure_and_close_the_acquired_writer_exactly_once` | Same real-connection statement failure, primary identity, one close and suppressed writer failure. Shared errors retain throwable identity inside the StoreError source. |
@@ -99,8 +105,17 @@ Rust-only checks in `search_db::tests`:
   verifies close and the writer still wait, then releases the reader and verifies all five close once.
 - `every_connection_uses_wal_and_the_5000_ms_busy_timeout`: queries both settings on the writer and each reader.
 - `schema_reset_drops_foreign_quoted_and_fts_shadow_tables_and_matching_version_preserves_data`: direct SQLite
-  inserts, unicode61 and trigram matching, preserved matching schema, reset mismatched schema, quoted foreign table
-  removed, metadata reset, and no root column on FTS.
+  inserts into search_page, section_doc, section_fts and section_trigram, unicode61 and trigram matching, and
+  matching-version counts and the exact section_doc.heading_id. A forced version-999 reset empties
+  all four tables, removes the quoted foreign table, resets metadata to schema 4, and leaves no root column on FTS.
+  The shared population helper inserts one row in each of the four tables for the version-3 reopen regression too.
+- `version_three_renderer_state_is_recreated_on_reopen`: a closed, populated version-3 file has exactly one row
+  in each of search_page, section_doc, section_fts and section_trigram before opening; reopening clears all four
+  tables, resets active_generation from 1 to 0, and records schema 4. Returning the production version to 3 retains
+  the section_doc row and fails the test.
+- `renderer_schema_version_differs_from_the_kotlin_declaration`: reads SearchDb.kt in place through
+  CARGO_MANIFEST_DIR, requires exactly one typed const declaration, parses its integer literal and asserts that Rust differs.
+  Returning the production version to the Kotlin version fails the comparison without pinning Kotlin's number.
 - `transaction_commits_success_rolls_back_error_and_panic_and_restores_autocommit`: real SQLite commit and rollback
   with result/error/panic preservation and autocommit restoration.
 - `reader_returns_after_error_and_panic_and_writer_recovers_after_panic`: the finally/monitor release paths.
