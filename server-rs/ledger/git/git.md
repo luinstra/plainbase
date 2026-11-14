@@ -5,7 +5,7 @@ runtime selection, indexing, writing, routing or warnings test those callers, no
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
-| frameworks/git/NoOpHistoryProviderTest.kt | no .git is created and every op is a no-op | `no_op_history_provider::tests::no_git_is_created_and_every_op_is_a_no_op` | ported with the same path, content and revisions; the disposable directory remains unbound to the provider as in Kotlin |
+| frameworks/git/NoOpHistoryProviderTest.kt | no .git is created and every op is a no-op | `no_op_history_provider::tests::no_git_is_created_and_every_op_is_a_no_op` | ported with the same path, content and revisions; a tempfile-owned disposable directory remains unbound to the provider as in Kotlin; no content line-count assertion exists |
 | frameworks/git/HistoryGateCheckTest.kt | NoOp gate-check is always a clean no-op | `no_op_history_provider::tests::no_op_gate_check_is_always_a_clean_no_op` | ported, successful no-op startup gate |
 | frameworks/git/DiscussionCommitTest.kt | the noop provider commits nothing | `no_op_history_provider::tests::the_noop_provider_commits_nothing` | ported, same empty change list, message and default test identity; matches the Committed variant and both null fields |
 
@@ -37,12 +37,12 @@ No Kotlin test of this provider is deferred or not applicable.
 | frameworks/git/GitExecutorTest.kt | a git that spawns a pipe-holding child and hangs still returns within the bounded timeout (P2-1) | `git_executor::tests::a_git_that_spawns_a_pipe_holding_child_and_hangs_still_returns_within_the_bounded_timeout_p2_1` | ported, same background sleep 60 and wait, two-second budget and ten-second bound; an eight-second receive bound kills only the fixture group on failure so the mutant cannot strand the runner |
 | frameworks/git/GitExecutorTest.kt | interrupting the caller kills the entire git process tree and restores its interrupt flag | deferred | assigned to GitBundleDr's run_stoppable and ShipStop; Rust threads have no interruption flag |
 | frameworks/git/GitExecutorProcessNativeTest.kt | real Git normal result and stdin helper complete under the owner | `git_executor::tests::real_git_normal_result_and_stdin_helper_complete_under_the_owner` | ported, installed Git version probe, init and the same native process owner newline content through hash-object stdin; retains empty-stderr assertion |
-| frameworks/git/GitExecutorProcessNativeTest.kt | synthetic bare Z never waives a multi-thread process | not applicable | Linux stat parser and ProcessHandle observations are replaced by group existence and waitpgid reaping, so synthetic stat records have no production counterpart |
+| frameworks/git/GitExecutorProcessNativeTest.kt | synthetic bare Z never waives a multi-thread process | `git_executor::tests::proc_stat_records_and_zombie_only_groups` | adapted: a Z leader with two threads remains live; only a single-thread Z record proves completion, and adopted children must still be reaped |
 | frameworks/git/GitExecutorCompletionTest.kt | fake Git PID observation waits for a complete line after '' | not applicable | tests only the JVM fixture awaitPid helper; Rust fixture publication is independently checked before parsing a complete newline-terminated PID |
 | frameworks/git/GitExecutorCompletionTest.kt | fake Git PID observation waits for a complete line after '12' | not applicable | tests only the JVM fixture awaitPid helper; no production PID-file observer exists in Rust |
 | frameworks/git/GitExecutorCompletionTest.kt | modeled OS identity retains same-PID handles and blocks completion on a later live identity | not applicable | ProcessHandle identity retention is replaced by kernel process-group ownership; no retained-handle API exists |
-| frameworks/git/GitExecutorCompletionTest.kt | the Linux stat parser uses the final command close and validates identity fields | not applicable | production Rust does not parse Linux stat records; completion uses process groups and waitpgid |
-| frameworks/git/GitExecutorCompletionTest.kt | synthetic Linux completion decisions remain pending for live states and sibling zombies | not applicable | synthetic stat and ProcessHandle liveness decisions have no production counterpart; Rust reaps adopted children |
+| frameworks/git/GitExecutorCompletionTest.kt | the Linux stat parser uses the final command close and validates identity fields | `git_executor::tests::proc_stat_records_and_zombie_only_groups` | adapted: 15 stat fixtures check PID, state, group and thread count, final command close, missing and malformed fields, plus live versus zombie-only group decisions and IO errors; cached start-tick identity belongs to ProcessHandle retention and has no counterpart |
+| frameworks/git/GitExecutorCompletionTest.kt | synthetic Linux completion decisions remain pending for live states and sibling zombies | `git_executor::tests::proc_stat_records_and_zombie_only_groups` | adapted to group ownership: a live member retains the group with a zombie sibling; removing the live member completes the zombie-only group; no ProcessHandle identity model exists |
 | frameworks/git/GitExecutorCompletionTest.kt | modeled Linux observation requires known original liveness around stat reads | not applicable | modeled ProcessHandle liveness around stat reads has no production counterpart |
 | frameworks/git/GitExecutorCompletionTest.kt | the first abnormal cause wins in barrier-ordered races | `git_executor::tests::the_first_abnormal_cause_wins_in_barrier_ordered_races` | adapted: barrier-ordered timeout, output overflow and helper failure retain the first cause and error; Rust has no thread interruption |
 | frameworks/git/GitExecutorCompletionTest.kt | an interrupted invocation wins before a later helper setup failure | not applicable | nothing in the Rust server interrupts threads; no interruption flag or helper-thread factory exists |
@@ -52,7 +52,7 @@ No Kotlin test of this provider is deferred or not applicable.
 | frameworks/git/GitExecutorCompletionTest.kt | timeout wins before a later interruption | not applicable | nothing in the Rust server interrupts threads; sticky timeout after actual group completion is checked separately |
 | frameworks/git/GitExecutorCompletionTest.kt | controlled fake Git parent exits before its child and returns zero | `git_executor::tests::controlled_fake_git_parent_exits_before_its_child_and_returns_zero` | ported: same zero parent exit and independently released pipe-holding child; asserts child and group disappearance; 30-second safety budget replaces two-second budget |
 | frameworks/git/GitExecutorCompletionTest.kt | controlled fake Git parent exits before its child and returns nonzero | `git_executor::tests::controlled_fake_git_parent_exits_before_its_child_and_returns_nonzero` | ported: same exit 23 and independently released pipe-holding child; observer callbacks replaced by OS completion checks; 30-second safety budget replaces two-second budget |
-| frameworks/git/GitExecutorCompletionTest.kt | controlled fake Git parent exit keeps the original deadline for a held child | `git_executor::tests::controlled_fake_git_parent_exit_keeps_the_original_deadline_for_a_held_child` | adapted: two-second invocation budget (Kotlin: one second, parent released after 100 ms) survives direct-parent exit, kills the held child and returns exact timeout text before 2.75 seconds, with the parent released one second into the budget to distinguish a reset deadline; the elapsed window replaces Kotlin's completion-pending warning hook as the proof that the timeout came first; a missed readiness window fails instead of aborting; helper and interruption seams have no counterpart |
+| frameworks/git/GitExecutorCompletionTest.kt | controlled fake Git parent exit keeps the original deadline for a held child | `git_executor::tests::controlled_fake_git_parent_exit_keeps_the_original_deadline_for_a_held_child` | adapted: two-second invocation budget, parent released one second into the budget, exact timeout text and killed child; missed 500 ms readiness prints a skip reason and returns, as Kotlin aborts there; upper bound is five seconds (two-second budget plus three-second load margin), so elapsed time alone does not distinguish a reset deadline; interruption and helper-thread seams have no counterpart |
 | frameworks/git/GitExecutorCompletionTest.kt | controlled fake Git retains a child that forks after parent exit | `git_executor::tests::controlled_fake_git_retains_a_child_that_forks_after_parent_exit` | ported: release parent, fork grandchild, release intermediate child, then release grandchild; all descendant pipes closed so group membership alone retains the caller; 30-second safety budget replaces two-second budget |
 | frameworks/git/GitExecutorCompletionTest.kt | a child surviving the original deadline produces sticky timeout after confirmation | `git_executor::tests::a_child_surviving_the_original_deadline_produces_sticky_timeout_after_confirmation` | ported: background sleep 60 and wait, one-second deadline; failure remains timeout after group and pipes complete |
 | frameworks/git/GitExecutorCompletionTest.kt | repeated interruption keeps one sticky cause while confirmation continues | not applicable | nothing in the Rust server interrupts threads; modeled completion-observer hold has no counterpart |
@@ -62,10 +62,10 @@ No Kotlin test of this provider is deferred or not applicable.
 | frameworks/git/GitExecutorCompletionTest.kt | a genuine helper observation failure keeps the acquired process obligation | not applicable | injects an exception into the JVM completion-observer callback; Rust has no such callback |
 | frameworks/git/GitExecutorCompletionTest.kt | modeled confirmation keeps the actual caller lock and path until released | not applicable | forces a dead ProcessHandle to remain pending through a modeled observer; no such observer exists in Rust |
 | frameworks/git/GitExecutorCompletionTest.kt | modeled helper-only pending work retains the caller after the parent is gone | not applicable | forces a completed helper thread to remain pending through a modeled observer; Rust has no helper threads or observer |
-| frameworks/git/GitExecutorCompletionTest.kt | a final helper completion after the original deadline remains a timeout | `git_executor::tests::a_final_helper_completion_after_the_original_deadline_remains_a_timeout` | adapted: an independently grouped child holds both pipes beyond the one-second deadline after the original group exits; release after 1.2 seconds still yields exact timeout text. Re-execution uses Rust process_group on both operating systems, replacing the helper observer hold |
+| frameworks/git/GitExecutorCompletionTest.kt | a final helper completion after the original deadline remains a timeout | `git_executor::tests::a_final_helper_completion_after_the_original_deadline_remains_a_timeout` | adapted: an independently grouped child holds both pipes beyond a one-second deadline after the original group exits; release after 1.2 seconds still yields exact timeout text. Two fixture cases cover immediate and 1.2-second delayed re-exec; the test clock starts only after helper readiness, while production clocks start immediately after spawn. Rust process_group works on both operating systems |
 | frameworks/git/GitExecutorCompletionTest.kt | a pending caller interruption at final completion becomes the invocation cause | not applicable | nothing in the Rust server interrupts threads; final helper observer callback has no counterpart |
 | frameworks/git/GitExecutorCompletionTest.kt | an overflow helper signals while the invocation caller owns process observation | `git_executor::tests::an_overflow_helper_signals_while_the_invocation_caller_owns_process_observation` | adapted: 64-KiB caps on stdout and stderr kill a real held child and producer before the 30-second deadline, replacing Kotlin's stdout-only `yes overflow` producer with a two-second budget; exit -1 and the cap text are kept; observer thread identity has no counterpart because one caller thread does all observation |
-| frameworks/git/GitExecutorZombieNativeTest.kt | reparentedZombieCompletesInvocation | `git_executor::tests::reparented_zombie_completes_invocation` | adapted: ignored Linux PID-1 test checks stdin receipt, direct-parent reaping, adoption of two live children, first adopted child reaped while sibling remains live, exact output and final group disappearance; Rust reaps zombies instead of waiving ProcessHandle liveness; passes as PID 1 in the Docker gate image, and fails at adopted-zombie reaping when the `waitpgid` loop is removed |
+| frameworks/git/GitExecutorZombieNativeTest.kt | reparentedZombieCompletesInvocation | `git_executor::tests::reparented_zombie_completes_invocation`, `git_executor::tests::an_orphan_zombie_under_a_non_reaping_parent_completes_invocation` | adapted: ignored PID-1 test checks stdin, direct-parent reaping, two adopted children, first reaped while sibling remains live, exact output and group disappearance. The ordinary Linux test runs a server below a non-reaping subreaper, proves a live orphan blocks completion, then completes while its zombie remains unreaped. Both root and non-root Linux runs are coordinator gates; historical PID-1 mutation evidence is below |
 | frameworks/git/GitForegroundSettingsTest.kt | installed Git honors both detach pins over local true values and performs real primary work | deferred | builds GitCliHistoryProvider through `providerOver`; git_cli_history_provider.rs is still a stub. The ordered argv golden pins that the `-c` values are passed; that installed Git honors them over local `true` values stays deferred with this row |
 | frameworks/git/GitForegroundSettingsTest.kt | forced primary failure delegates fallback to real Git and records automatic pack work | deferred | needs GitCliHistoryProvider (`providerOver`) and `runAutoMaintenance`, both unported |
 | frameworks/git/GitForegroundSettingsTest.kt | provider save and live-index sync preserve adopted bytes while hook and built-in fsmonitor stay disabled | deferred | builds GitCliHistoryProvider through `providerOver`, unported |
@@ -74,10 +74,19 @@ No Kotlin test of this provider is deferred or not applicable.
 
 The executor returns `GitResult` for spawn, timeout, output-cap and pipe IO failures; no new thrown-error channel crosses
 the capability boundary. The future history adapter still classifies nonzero results in its command-error helpers.
-ProcessHandle retention, Linux stat parsing, observer/listener interfaces, and helper-thread factories are omitted by the
-process-group design. Nonblocking pipe reads/writes and poll replace helper threads while preserving separate output caps
+ProcessHandle retention, observer/listener interfaces, and helper-thread factories are omitted by the
+process-group design. Linux stat parsing remains necessary: kill(-pgid, 0) also succeeds for unreaped zombies under
+a non-reaping parent outside our ancestry. The Linux scan excludes single-thread state Z (a Z leader with live threads
+still retains the group), tolerates disappearing stat files, and returns
+typed IO or InvalidData errors for unreadable or malformed entries. Group-scoped waitpgid still reaps adopted children;
+a child not yet reapable keeps completion pending even if a later stat scan finds only zombies. macOS has no procfs;
+its EPERM probe remains pending until launchd or the adopting parent reaps the zombies and the probe becomes ESRCH.
+Nonblocking pipe reads/writes and poll replace helper threads while preserving separate output caps
 and completion obligations. The first abnormal cause remains sticky throughout cleanup. The process-wide registry owns
 live groups for early-exit kills; completed groups are removed before their IDs can be signalled by that registry again.
+Emergency kills repeat every 25 ms until no live groups remain or the existing 30-second default budget expires,
+releasing the registry lock between retries so invocation owners can reap and retire groups. The registry test re-executes
+in isolation and checks 32 fork-loop invocations rather than avoiding the fork window before publishing readiness.
 Completion-pending diagnostics use `processes=group#N` instead of Kotlin's `parent#N,descendant#M`
 because the port kills a process group (plan section 3.7). Pending helper names retain Kotlin's comma-separated
 rendering, with `none` only for an empty list. Non-EINTR child-wait failures become helper failures and proceed
@@ -103,22 +112,26 @@ completion-pending helper list, and the missing-binary test checks the quoted pr
 
 Validation mutation: changed group SIGKILL to direct-child SIGKILL. The pipe-holding-child test failed with
 `pipe-holding child survived the invocation timeout: Timeout` after 8.04 seconds, then its cleanup killed the fixture's
-group. Restored group SIGKILL by editing. The macOS real-Git test emitted a DARWIN_USER_TEMP_DIR lookup warning inside
-the sandbox, so its unchanged empty-stderr assertion and the complete test gate run outside that sandbox.
+group. Restored group SIGKILL by editing. Earlier macOS validation emitted a DARWIN_USER_TEMP_DIR lookup warning inside
+the sandbox and required an outside-sandbox run for the unchanged empty-stderr assertion. The current cleanup gate passed
+inside the sandbox; Xcode SDK discovery warnings were nonfatal.
 
 Recorded deviation: with no PATH variable at all, the JDK's default search path is `:/bin:/usr/bin` (the current
 directory first); the port searches `/bin:/usr/bin` only. A server started without any PATH is the only input that
 reaches it, and the port does not search the working directory for an executable.
 
-Completion-test triage covers all 27 instances (26 declarations, with PID-publication tested twice): ten behavior rows
-ported or adapted, seventeen observer, stat, ProcessHandle, helper-factory or interruption rows not applicable. No assigned
+Completion-test triage covers all 27 instances (26 declarations, with PID-publication tested twice): twelve behavior or stat
+rows ported or adapted, fifteen observer, ProcessHandle, helper-factory or interruption rows not applicable. No assigned
 completion test remains deferred. The native zombie row is implemented and deliberately ignored outside the Linux PID-1
 gate. The Rust topology checks real adoption and reaping instead of reproducing JVM/native runtime-property checks or
 ProcessHandle observer recording. Its exact test path is `git_executor::tests::reparented_zombie_completes_invocation`.
 
-Shell fixtures are loaded from data files, and the existing fake-Git directory/permission helper is reused. PID publication
-requires a complete newline-terminated positive integer. Cleanup releases fixture barriers and kills only the recorded
-owned group, uses bounded waits, and never panics in Drop. Two production changes, no public API changes: `reap_group`
+Shell fixtures are loaded from data files, and the fake-Git directory/permission helper uses tempfile ownership.
+Both test directory helpers use the system temporary directory, independent of Cargo's target location and source-directory
+write permission, and clean up on unwind. Local verification points TMPDIR inside the worktree to contain temporary writes.
+The old target-relative paths and the no-op CONTENT.lines().count() assertion were already absent at task start.
+PID publication requires a complete newline-terminated positive integer. Cleanup releases fixture barriers and kills only the recorded
+owned group, uses bounded waits, and never panics in Drop. Earlier production corrections, with no public API changes: `reap_group`
 treats EPERM from the group probe as still pending instead of a helper failure (macOS reports EPERM while a group's only
 members are zombies awaiting reaping by launchd; a probe gave EPERM for a zombie-only group and ESRCH once reaped; the
 caller keeps waiting until the group is empty, as the JVM server waited on each retained handle), and the run loop warns
@@ -130,3 +143,17 @@ Validation red step (Docker gate image, test binary as PID 1): removing the `wai
 rebuilt, and the PID-1 run passed again. macOS mutation: dropping `group_empty` from the loop's completion condition made
 `controlled_fake_git_retains_a_child_that_forks_after_parent_exit` fail with `invocation completed while owned work was
 still pending`; restored by editing.
+
+Cleanup regression evidence on macOS: retaining Z members in the new portable proc scan failed
+`proc_stat_records_and_zombie_only_groups` with `a zombie-only group is complete`; excluding Z passed all 12 stat cases
+and group/IO checks. Adding a Z-leader/two-thread fixture then failed with
+`a zombie leader can still have live threads`; preserving the single-thread guard passed the expanded 15-case fixture.
+With one-shot boot kills, the 32-case fork-loop registry test failed with
+`owned invocation did not complete within eight seconds: Timeout`; repeated boot kills passed the same test.
+A temporary 600 ms fixture startup delay made the deadline readiness assertion fail; the corrected test printed
+`skipped: fixture readiness missed the 500 ms deadline control window under load` and returned. The delay was removed.
+A 1.2-second delayed re-exec made the old escaped-helper test fail with `timed out waiting for escaped.pid`;
+both permanent startup-delay cases passed when the test clock waited for helper readiness.
+The real Linux orphan topology and its disabled-rule red run remain coordinator checks, not local execution evidence.
+That test also asserts that the old signal-only group probe still succeeds for the unreaped zombie while the proc-based
+probe reports no live members, directly recording why the old completion predicate stays pending.

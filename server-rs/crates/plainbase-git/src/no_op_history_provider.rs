@@ -85,8 +85,6 @@ impl HistoryProvider for NoOpHistoryProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     const CONTENT: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -96,46 +94,33 @@ mod tests {
     #[test]
     fn no_git_is_created_and_every_op_is_a_no_op() {
         let path = TreePath::require("page.md").unwrap();
-        let root = std::env::temp_dir().join(format!(
-            "plainbase-noop-git-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        assert!(
+            NoOpHistoryProvider
+                .commit(&path, CONTENT.as_bytes(), None, None)
                 .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        let result = std::panic::catch_unwind(|| {
-            assert!(
-                NoOpHistoryProvider
-                    .commit(&path, CONTENT.as_bytes(), None, None)
-                    .unwrap()
-                    .is_none()
-            );
-            assert!(
-                NoOpHistoryProvider
-                    .last_commits(std::slice::from_ref(&path))
-                    .unwrap()
-                    .is_empty()
-            );
-            assert!(NoOpHistoryProvider.log(&path, None).unwrap().is_empty());
-            assert_eq!(
-                NoOpHistoryProvider
-                    .diff("a", "b", &path)
-                    .unwrap()
-                    .unified_diff,
-                ""
-            );
-            // Preparation creates no repository and starts no process; the startup gate always succeeds.
-            NoOpHistoryProvider.prepare().unwrap();
-            NoOpHistoryProvider.gate_check().unwrap();
-            // As in Kotlin, this directory is not passed to the provider, so this checks only its absence.
-            assert!(!root.join(".git").exists());
-        });
-        fs::remove_dir_all(root).unwrap();
-        if let Err(failure) = result {
-            std::panic::resume_unwind(failure);
-        }
+                .is_none()
+        );
+        assert!(
+            NoOpHistoryProvider
+                .last_commits(std::slice::from_ref(&path))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(NoOpHistoryProvider.log(&path, None).unwrap().is_empty());
+        assert_eq!(
+            NoOpHistoryProvider
+                .diff("a", "b", &path)
+                .unwrap()
+                .unified_diff,
+            ""
+        );
+        // Preparation creates no repository and starts no process; the startup gate always succeeds.
+        NoOpHistoryProvider.prepare().unwrap();
+        NoOpHistoryProvider.gate_check().unwrap();
+        // As in Kotlin, this directory is not passed to the provider, so this checks only its absence.
+        assert!(!root.join(".git").exists());
     }
 
     #[test]

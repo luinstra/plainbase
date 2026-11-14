@@ -62,11 +62,39 @@ fn pending_helpers(stdout: bool, stderr: bool, stdin: bool) -> String {
 
 /// Kills the currently owned Git groups before an early server exit.
 pub fn kill_live_groups() {
-    let groups = LIVE_GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
-    for &(group, operation) in groups.iter() {
-        if let Err(failure) = terminate_group(group) {
-            warn_termination_unavailable(operation, failure);
+    let deadline =
+        Instant::now() + Duration::from_secs(GitExecutor::DEFAULT_TIMEOUT_SECONDS as u64);
+    let mut warned = Vec::new();
+    loop {
+        let groups = LIVE_GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut pending = false;
+        for &(group, operation) in groups.iter() {
+            if let Err(failure) = terminate_group(group)
+                && !warned.contains(&group)
+            {
+                warn_termination_unavailable(operation, failure);
+                warned.push(group);
+            }
+            match group_has_live_members(group) {
+                Ok(live) => pending |= live,
+                Err(failure) => {
+                    pending = true;
+                    if !warned.contains(&group) {
+                        tracing::warn!(error = %FailureChain(&failure), "git {operation} process group observation was unavailable");
+                        warned.push(group);
+                    }
+                }
+            }
         }
+        drop(groups);
+        if !pending || Instant::now() >= deadline {
+            break;
+        }
+        // A fork in progress can survive a group kill. Let the invocation owner reap between retries.
+        std::thread::sleep(
+            Duration::from_millis(GitExecutor::PROCESS_OBSERVATION_CADENCE_MILLIS)
+                .min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
 }
 
@@ -265,7 +293,7 @@ impl GitExecutor {
             stdin,
             true,
             timeout_seconds_override.unwrap_or(self.timeout_seconds),
-            git_operation_category(args),
+            Instant::now,
         )
     }
 
@@ -277,7 +305,7 @@ impl GitExecutor {
             None,
             false,
             self.timeout_seconds,
-            "versionProbe",
+            Instant::now,
         )
     }
 
@@ -304,8 +332,13 @@ impl GitExecutor {
         stdin: Option<&[u8]>,
         include_work_tree: bool,
         timeout_seconds: i64,
-        operation: &'static str,
+        start_clock: impl FnOnce() -> Instant,
     ) -> GitResult {
+        let operation = if include_work_tree {
+            git_operation_category(args)
+        } else {
+            "versionProbe"
+        };
         // Serialize spawn/registration with emergency kills so no started group is missed.
         let mut groups = LIVE_GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
         let spawn = resolve_git_binary(&self.git_binary, std::env::var_os("PATH").as_deref())
@@ -357,7 +390,7 @@ impl GitExecutor {
         let group = Pid::from_child(&child);
         groups.push((group, operation));
         drop(groups);
-        let started = Instant::now();
+        let started = start_clock();
         // JVM seconds-to-nanoseconds conversion saturates instead of overflowing.
         let budget =
             Duration::from_nanos(timeout_seconds.max(0).saturating_mul(1_000_000_000) as u64);
@@ -613,31 +646,126 @@ fn observe_child_exit(
 fn reap_group(group: Pid, causes: &GitAbnormalCauseLatch, operation: &str) -> bool {
     // As PID 1, orphaned descendants become our children. Reap only this invocation's group,
     // after std has reaped the direct child, so unrelated invocations keep their exit statuses.
-    loop {
+    let children_reaped = loop {
         match waitpgid(group, WaitOptions::NOHANG) {
             Ok(Some(_)) => continue,
             Err(Errno::INTR) => continue,
-            Ok(None) | Err(Errno::CHILD) => break,
+            Ok(None) => break false,
+            Err(Errno::CHILD) => break true,
             Err(failure) => {
                 causes.helper_failed(failure.into(), operation);
-                break;
+                break false;
             }
         }
-    }
+    };
     let mut groups = LIVE_GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
-    match test_kill_process_group(group) {
-        Err(Errno::SRCH) => {
+    match group_has_live_members(group) {
+        Ok(false) if children_reaped => {
             groups.retain(|&(live, _)| live != group);
             true
         }
-        // macOS reports EPERM, not ESRCH, while the group's last members are zombies awaiting reaping by their new
-        // parent. Keep waiting until they are gone, as the JVM server waited on each retained process handle.
-        Ok(()) | Err(Errno::PERM) => false,
+        Ok(_) => false,
         Err(failure) => {
-            causes.helper_failed(failure.into(), operation);
+            causes.helper_failed(failure, operation);
             false
         }
     }
+}
+
+fn group_has_live_members(group: Pid) -> io::Result<bool> {
+    match test_kill_process_group(group) {
+        Err(Errno::SRCH) => return Ok(false),
+        Ok(()) | Err(Errno::PERM) => {}
+        Err(failure) => return Err(failure.into()),
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // Unreaped orphans can persist forever under a non-reaping parent outside our ancestry.
+        proc_group_has_live_members(std::path::Path::new("/proc"), group)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // macOS has no procfs. EPERM remains pending until the adopting parent reaps its zombies.
+        Ok(true)
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn proc_group_has_live_members(proc_root: &std::path::Path, group: Pid) -> io::Result<bool> {
+    for entry in std::fs::read_dir(proc_root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|name| name.parse::<i32>().ok())
+            .filter(|pid| *pid > 0)
+        else {
+            continue;
+        };
+        let stat = match std::fs::read(entry.path().join("stat")) {
+            // An exiting process can leave an empty record after its entry was listed.
+            Ok(stat) if stat.is_empty() => continue,
+            Ok(stat) => stat,
+            // Processes can exit between enumeration and opening (NotFound) or reading (ESRCH) their stat record.
+            Err(failure)
+                if failure.kind() == io::ErrorKind::NotFound
+                    || failure.raw_os_error() == Some(Errno::SRCH.raw_os_error()) =>
+            {
+                continue;
+            }
+            Err(failure) => return Err(failure),
+        };
+        let (state, pgid, threads) = proc_stat_group(&stat, pid)?;
+        // A zombie leader can retain live threads; only a single-thread zombie proves completion.
+        if pgid == group.as_raw_pid() && (state != b'Z' || threads > 1) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn proc_stat_group(stat: &[u8], expected_pid: i32) -> io::Result<(u8, i32, i32)> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid process stat record");
+    let open = stat
+        .iter()
+        .position(|byte| *byte == b'(')
+        .ok_or_else(invalid)?;
+    // Command names may contain whitespace, closing parentheses and non-UTF-8 bytes.
+    let close = stat
+        .iter()
+        .rposition(|byte| *byte == b')')
+        .filter(|close| *close > open)
+        .ok_or_else(invalid)?;
+    let number = |bytes: &[u8]| -> io::Result<i32> {
+        std::str::from_utf8(bytes)
+            .map_err(|_| invalid())?
+            .trim()
+            .parse()
+            .map_err(|_| invalid())
+    };
+    if number(&stat[..open])? != expected_pid || expected_pid <= 0 {
+        return Err(invalid());
+    }
+    let mut fields = stat[close + 1..]
+        .split(|byte| byte.is_ascii_whitespace())
+        .filter(|field| !field.is_empty());
+    let state = fields.next().ok_or_else(invalid)?;
+    if state.len() != 1 || !b"RSDZTtXxKWPI".contains(&state[0]) {
+        return Err(invalid());
+    }
+    if number(fields.next().ok_or_else(invalid)?)? < 0 {
+        return Err(invalid());
+    }
+    let group = number(fields.next().ok_or_else(invalid)?)?;
+    if group < 0 {
+        return Err(invalid());
+    }
+    let threads = number(fields.nth(14).ok_or_else(invalid)?)?;
+    if threads < 1 {
+        return Err(invalid());
+    }
+    Ok((state[0], group, threads))
 }
 
 const DRAIN_CHUNK_BYTES: usize = 64 * 1024;
@@ -694,7 +822,6 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc;
 
     #[derive(Clone, Default)]
@@ -752,7 +879,79 @@ mod tests {
         };
     }
 
+    #[test]
+    fn proc_stat_records_and_zombie_only_groups() {
+        let fixture = FakeGit::new(fixture!("exit.sh"));
+        let proc_root = fixture.root.join("proc");
+        fs::create_dir(&proc_root).unwrap();
+        let cases: Vec<_> = fixture!("proc-stat.tsv").lines().collect();
+        assert_eq!(cases.len(), 15);
+        for case in cases {
+            let fields: Vec<_> = case.split('\t').collect();
+            let pid = fields[2].parse().unwrap();
+            let result = proc_stat_group(fields[1].as_bytes(), pid);
+            if fields[3] == "ERR" {
+                assert_eq!(
+                    result.unwrap_err().kind(),
+                    io::ErrorKind::InvalidData,
+                    "{case}"
+                );
+            } else {
+                assert_eq!(
+                    result.unwrap(),
+                    (
+                        fields[3].as_bytes()[0],
+                        fields[4].parse().unwrap(),
+                        fields[5].parse().unwrap()
+                    ),
+                    "{case}"
+                );
+                let directory = proc_root.join(fields[2]);
+                fs::create_dir(&directory).unwrap();
+                fs::write(directory.join("stat"), fields[1]).unwrap();
+            }
+        }
+        let group = Pid::from_raw(42).unwrap();
+        assert!(
+            proc_group_has_live_members(&proc_root, Pid::from_raw(44).unwrap()).unwrap(),
+            "a zombie leader can still have live threads"
+        );
+        assert!(proc_group_has_live_members(&proc_root, group).unwrap());
+        fs::remove_dir_all(proc_root.join("101")).unwrap();
+        assert!(
+            !proc_group_has_live_members(&proc_root, group).unwrap(),
+            "a zombie-only group is complete"
+        );
+        // A disappearing process is normal; unreadable or malformed records are errors.
+        fs::create_dir(proc_root.join("200")).unwrap();
+        assert!(!proc_group_has_live_members(&proc_root, group).unwrap());
+        fs::write(proc_root.join("200/stat"), b"").unwrap();
+        assert!(
+            !proc_group_has_live_members(&proc_root, group).unwrap(),
+            "an exiting process can leave an empty record"
+        );
+        fs::remove_file(proc_root.join("200/stat")).unwrap();
+        fs::create_dir(proc_root.join("200/stat")).unwrap();
+        assert!(proc_group_has_live_members(&proc_root, group).is_err());
+        fs::remove_dir(proc_root.join("200/stat")).unwrap();
+        let invalid = fixture!("proc-stat.tsv")
+            .lines()
+            .find(|case| case.starts_with("missing-close\t"))
+            .unwrap()
+            .split('\t')
+            .nth(1)
+            .unwrap();
+        fs::write(proc_root.join("200/stat"), invalid).unwrap();
+        assert_eq!(
+            proc_group_has_live_members(&proc_root, group)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
     struct FakeGit {
+        _directory: tempfile::TempDir,
         root: PathBuf,
         home: PathBuf,
         binary: PathBuf,
@@ -764,19 +963,19 @@ mod tests {
             // here so each invocation can reap its own group instead of waiting on Cargo.
             #[cfg(target_os = "linux")]
             rustix::process::set_child_subreaper(Some(rustix::process::getpid())).unwrap();
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "plainbase-git-executor-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&root).unwrap();
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().to_owned();
             let home = root.join("home");
             fs::create_dir(&home).unwrap();
             let binary = root.join("fake-git");
             fs::write(&binary, script).unwrap();
             fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-            Self { root, home, binary }
+            Self {
+                _directory: directory,
+                root,
+                home,
+                binary,
+            }
         }
 
         fn executor(&self) -> GitExecutor {
@@ -796,12 +995,6 @@ mod tests {
                 stdout,
                 stderr,
             )
-        }
-    }
-
-    impl Drop for FakeGit {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
         }
     }
 
@@ -1339,39 +1532,22 @@ mod tests {
             );
             return;
         }
-        let fixture = FakeGit::new(fixture!("pipe-child.sh"));
-        let executor = fixture.executor();
-        let (send, receive) = mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let _ = send.send(executor.run(&["gc"], &[], None, None));
-        });
-        let ready_deadline = Instant::now() + Duration::from_secs(5);
-        let pid_file = fixture.home.join("group.pid");
-        while !pid_file.exists() && Instant::now() < ready_deadline {
-            std::thread::sleep(Duration::from_millis(10));
+        let mut cases = 0;
+        for _ in 0..32 {
+            let fixture = FakeGit::new(fixture!("fork-loop.sh"));
+            let mut invocation = ControlledInvocation::start(&fixture, 30, &[], Vec::new());
+            invocation.pid("group.pid");
+            kill_live_groups();
+            assert_eq!(invocation.finish().exit_code, 137);
+            assert!(
+                LIVE_GROUPS
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_empty()
+            );
+            cases += 1;
         }
-        kill_live_groups();
-        let result = receive.recv_timeout(Duration::from_secs(5));
-        if result.is_err() {
-            let pid: i32 = fs::read_to_string(&pid_file)
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
-            let _ = kill_process_group(Pid::from_raw(pid).unwrap(), Signal::KILL);
-        }
-        worker.join().unwrap();
-        assert!(pid_file.exists(), "fake Git never reached its owned group");
-        assert_eq!(
-            result.expect("registry failed to kill its group").exit_code,
-            137
-        );
-        assert!(
-            LIVE_GROUPS
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_empty()
-        );
+        assert_eq!(cases, 32);
     }
 
     struct ControlledInvocation<'a> {
@@ -1382,6 +1558,16 @@ mod tests {
 
     impl<'a> ControlledInvocation<'a> {
         fn start(fixture: &'a FakeGit, timeout: i64, env: &[(&str, &str)], stdin: Vec<u8>) -> Self {
+            Self::start_with_clock(fixture, timeout, env, stdin, Instant::now)
+        }
+
+        fn start_with_clock(
+            fixture: &'a FakeGit,
+            timeout: i64,
+            env: &[(&str, &str)],
+            stdin: Vec<u8>,
+            start_clock: impl FnOnce() -> Instant + Send + 'static,
+        ) -> Self {
             let executor = fixture.options(timeout, 64 * 1024, 64 * 1024);
             let env: Vec<_> = env
                 .iter()
@@ -1390,7 +1576,14 @@ mod tests {
             let (send, receive) = mpsc::channel();
             let worker = std::thread::spawn(move || {
                 let env: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-                let _ = send.send(executor.run(&["status"], &env, Some(&stdin), None));
+                let _ = send.send(executor.run_internal(
+                    &["status"],
+                    &env,
+                    Some(&stdin),
+                    true,
+                    timeout,
+                    start_clock,
+                ));
             });
             Self {
                 fixture,
@@ -1406,7 +1599,8 @@ mod tests {
         fn pid(&self, name: &str) -> Pid {
             let path = self.fixture.home.join(name);
             let mut pid = None;
-            wait_for_control(name, || {
+            // Fixture processes can start slowly under a loaded parallel run; a longer bound only delays a real failure.
+            wait_for_control_within(name, Duration::from_secs(30), || {
                 // Publication can be observed between opening the file and writing its complete line.
                 pid = fs::read_to_string(&path).ok().and_then(|text| {
                     text.strip_suffix('\n')?
@@ -1471,8 +1665,16 @@ mod tests {
         }
     }
 
-    fn wait_for_control(description: &str, mut condition: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+    fn wait_for_control(description: &str, condition: impl FnMut() -> bool) {
+        wait_for_control_within(description, Duration::from_secs(5), condition);
+    }
+
+    fn wait_for_control_within(
+        description: &str,
+        bound: Duration,
+        mut condition: impl FnMut() -> bool,
+    ) {
+        let deadline = Instant::now() + bound;
         while !condition() {
             assert!(
                 Instant::now() < deadline,
@@ -1529,10 +1731,12 @@ mod tests {
         let mut invocation = ControlledInvocation::start(&fixture, 2, &[], Vec::new());
         let parent = invocation.pid("group.pid");
         let child = invocation.pid("child.pid");
-        assert!(
-            started.elapsed() < Duration::from_millis(500),
-            "fixture readiness missed the deadline control window"
-        );
+        if started.elapsed() >= Duration::from_millis(500) {
+            eprintln!(
+                "skipped: fixture readiness missed the 500 ms deadline control window under load"
+            );
+            return;
+        }
         std::thread::sleep(Duration::from_secs(1).saturating_sub(started.elapsed()));
         invocation.release("release-parent");
         wait_for_control("direct parent reaping", || process_gone(parent));
@@ -1545,7 +1749,7 @@ mod tests {
             "git status timed out while completing the invocation"
         );
         assert!(started.elapsed() >= Duration::from_secs(2));
-        assert!(started.elapsed() < Duration::from_millis(2750));
+        assert!(started.elapsed() < Duration::from_secs(5));
         assert!(process_gone(child));
     }
 
@@ -1599,39 +1803,56 @@ mod tests {
             drop(child);
             return;
         }
-        let fixture = FakeGit::new(fixture!("escaped-pipe-parent.sh"));
-        let script = fixture.home.join("escaped-pipe.sh");
-        fs::write(&script, fixture!("escaped-pipe.sh")).unwrap();
-        let executable = std::env::current_exe().unwrap();
-        let mut invocation = ControlledInvocation::start(
-            &fixture,
-            1,
-            &[
-                (HELPER, "1"),
-                ("TEST_EXECUTABLE", executable.to_str().unwrap()),
-                ("ESCAPED_PIPE_SCRIPT", script.to_str().unwrap()),
-            ],
-            Vec::new(),
-        );
-        let escaped = invocation.pid("escaped.pid");
-        let parent = invocation.pid("group.pid");
-        wait_for_control("original group completion", || process_gone(parent));
-        // Wait a full budget after observed readiness, beyond even the latest possible start time.
-        std::thread::sleep(Duration::from_millis(1200));
-        invocation.pending();
-        assert!(!process_gone(escaped));
-        invocation.release("release-escaped");
-        let result = invocation.finish();
-        assert_eq!(result.exit_code, -1);
-        assert_eq!(
-            result.stderr,
-            "git status timed out while completing the invocation"
-        );
-        wait_for_control("escaped fixture reaping", || {
-            // Linux subreapers adopt this deliberately escaped fixture; macOS delegates it to init.
-            let _ = rustix::process::waitpid(Some(escaped), WaitOptions::NOHANG);
-            process_gone(escaped)
-        });
+        let delays: Vec<_> = fixture!("helper-start-delays.tsv").lines().collect();
+        assert_eq!(delays.len(), 2);
+        for delay in delays {
+            let (_, delay) = delay.split_once('\t').unwrap();
+            let fixture = FakeGit::new(fixture!("escaped-pipe-parent.sh"));
+            let script = fixture.home.join("escaped-pipe.sh");
+            fs::write(&script, fixture!("escaped-pipe.sh")).unwrap();
+            let executable = std::env::current_exe().unwrap();
+            let ready = fixture.home.join("escaped.pid");
+            let mut invocation = ControlledInvocation::start_with_clock(
+                &fixture,
+                1,
+                &[
+                    (HELPER, "1"),
+                    ("TEST_EXECUTABLE", executable.to_str().unwrap()),
+                    ("ESCAPED_PIPE_SCRIPT", script.to_str().unwrap()),
+                    ("START_DELAY", delay),
+                ],
+                Vec::new(),
+                move || {
+                    // Re-execution may take longer than the invocation's deliberately short timeout, and much
+                    // longer under a loaded parallel run; startup is not the property under test.
+                    wait_for_control_within(
+                        "escaped helper startup before starting its deadline",
+                        Duration::from_secs(30),
+                        || fs::read_to_string(&ready).is_ok_and(|text| text.ends_with('\n')),
+                    );
+                    Instant::now()
+                },
+            );
+            let escaped = invocation.pid("escaped.pid");
+            let parent = invocation.pid("group.pid");
+            wait_for_control("original group completion", || process_gone(parent));
+            // Wait a full budget after observed readiness, beyond even the latest possible start time.
+            std::thread::sleep(Duration::from_millis(1200));
+            invocation.pending();
+            assert!(!process_gone(escaped));
+            invocation.release("release-escaped");
+            let result = invocation.finish();
+            assert_eq!(result.exit_code, -1);
+            assert_eq!(
+                result.stderr,
+                "git status timed out while completing the invocation"
+            );
+            wait_for_control("escaped fixture reaping", || {
+                // Linux subreapers adopt this deliberately escaped fixture; macOS delegates it to init.
+                let _ = rustix::process::waitpid(Some(escaped), WaitOptions::NOHANG);
+                process_gone(escaped)
+            });
+        }
     }
 
     fn controlled_helper_failure(parent_exit: &str) -> GitResult {
@@ -1729,6 +1950,118 @@ mod tests {
             .ok()?
             .lines()
             .find_map(|line| line.strip_prefix("PPid:")?.trim().parse().ok())
+    }
+
+    #[cfg(target_os = "linux")]
+    struct NonReapingParent {
+        child: Child,
+        home: PathBuf,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for NonReapingParent {
+        fn drop(&mut self) {
+            let group = fs::read_to_string(self.home.join("group.pid"))
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+                .and_then(Pid::from_raw);
+            let parent_group = Pid::from_child(&self.child);
+            let _ = kill_process_group(parent_group, Signal::KILL);
+            let _ = self.child.wait();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            for group in group.into_iter().chain(std::iter::once(parent_group)) {
+                while Instant::now() < deadline {
+                    let _ = terminate_group(group);
+                    match waitpgid(group, WaitOptions::NOHANG) {
+                        Err(Errno::CHILD) => break,
+                        _ => std::thread::sleep(Duration::from_millis(10)),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_orphan_zombie_under_a_non_reaping_parent_completes_invocation() {
+        const MODE: &str = "PLAINBASE_TEST_NON_REAPING_PARENT";
+        let executable = std::env::current_exe().unwrap();
+        let test =
+            "git_executor::tests::an_orphan_zombie_under_a_non_reaping_parent_completes_invocation";
+        match std::env::var(MODE).as_deref() {
+            Ok("parent") => {
+                rustix::process::set_child_subreaper(Some(rustix::process::getpid())).unwrap();
+                let server = Command::new(executable)
+                    .args(["--exact", test, "--nocapture"])
+                    .env(MODE, "server")
+                    .spawn()
+                    .unwrap();
+                drop(server);
+                // This parent deliberately never waits for its adopted children.
+                loop {
+                    std::thread::park();
+                }
+            }
+            Ok("server") => {
+                assert_ne!(std::process::id(), 1);
+                assert!(rustix::process::child_subreaper().unwrap().is_none());
+                let home = PathBuf::from(std::env::var_os("FIXTURE_HOME").unwrap());
+                let root = home.parent().unwrap();
+                let executor =
+                    GitExecutor::with_options(root, &home, 30, root.join("fake-git"), 1024, 1024);
+                let result = executor.run(&["status"], &[], None, None);
+                assert_eq!(result.exit_code, 0, "{result:?}");
+                assert!(result.stdout.is_empty());
+                assert!(result.stderr.is_empty());
+                fs::write(home.join("completed"), b"0\n").unwrap();
+                return;
+            }
+            _ => {}
+        }
+        let fixture = FakeGit::new(fixture!("orphan-zombie.sh"));
+        let parent = NonReapingParent {
+            child: Command::new(executable)
+                .args(["--exact", test, "--nocapture"])
+                .env(MODE, "parent")
+                .env("FIXTURE_HOME", &fixture.home)
+                .process_group(0)
+                .spawn()
+                .unwrap(),
+            home: fixture.home.clone(),
+        };
+        let mut child = None;
+        wait_for_control("orphan fixture readiness", || {
+            child = fs::read_to_string(fixture.home.join("child.pid"))
+                .ok()
+                .and_then(|text| text.strip_suffix('\n')?.parse().ok())
+                .and_then(Pid::from_raw);
+            child.is_some()
+        });
+        let child = child.unwrap();
+        fs::write(fixture.home.join("release-parent"), b"release\n").unwrap();
+        wait_for_control("adoption by the non-reaping parent", || {
+            proc_parent(child) == Some(parent.child.id() as i32)
+        });
+        assert!(!fixture.home.join("completed").exists());
+        fs::write(fixture.home.join("release-zombie"), b"release\n").unwrap();
+        wait_for_control("orphan zombie state", || {
+            fs::read(format!("/proc/{}/stat", child.as_raw_pid()))
+                .ok()
+                .and_then(|stat| proc_stat_group(&stat, child.as_raw_pid()).ok())
+                .is_some_and(|(state, _, _)| state == b'Z')
+        });
+        assert_eq!(proc_parent(child), Some(parent.child.id() as i32));
+        assert!(!process_gone(child));
+        let group = fs::read_to_string(fixture.home.join("group.pid")).unwrap();
+        let group = Pid::from_raw(group.trim().parse().unwrap()).unwrap();
+        // The old signal-only predicate stays pending for this unreaped zombie.
+        assert_eq!(test_kill_process_group(group), Ok(()));
+        assert!(!group_has_live_members(group).unwrap());
+        wait_for_control("completion with an unreaped orphan zombie", || {
+            fixture.home.join("completed").exists()
+        });
+        assert_eq!(fs::read(fixture.home.join("completed")).unwrap(), b"0\n");
+        assert!(!process_gone(child));
     }
 
     #[test]

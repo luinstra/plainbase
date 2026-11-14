@@ -1087,6 +1087,7 @@ dependencies = [
  "plainbase-lifecycle",
  "plainbase-objectstore",
  "rustix",
+ "tempfile",
  "thiserror",
  "tracing",
 ]
