@@ -151,6 +151,18 @@ impl<'a> CalloutNodeRenderer<'a> {
         html: &mut String,
         render_children: impl FnOnce(&mut String),
     ) -> bool {
+        if !self.open(node, source_range, html) {
+            return false;
+        }
+        render_children(html);
+        Self::close(html);
+        true
+    }
+
+    /// Writes a recognized callout's opening markup and fixed title, or nothing for an ordinary quote.
+    /// Iterative callers write the children themselves, then call [`Self::close`].
+    #[must_use]
+    pub fn open(&self, node: usize, source_range: Option<Range<usize>>, html: &mut String) -> bool {
         let Some(kind) = self.metadata.type_of(node) else {
             return false;
         };
@@ -166,12 +178,15 @@ impl<'a> CalloutNodeRenderer<'a> {
         html.push_str("<p class=\"pb-callout-title\">");
         html.push_str(kind.title());
         html.push_str("</p>\n");
-        render_children(html);
+        true
+    }
+
+    /// Ends a callout after its children. The wrapper closes without a trailing newline.
+    pub fn close(html: &mut String) {
         if !html.ends_with('\n') {
             html.push('\n');
         }
         html.push_str("</div>");
-        true
     }
 }
 

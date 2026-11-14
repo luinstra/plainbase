@@ -573,6 +573,24 @@ impl<'a> SourceTree<'a> {
         )
     }
 
+    /// Whether flexmark's text collection omits this source byte, an undefined reference bracket.
+    #[must_use]
+    pub fn omits(&self, offset: usize) -> bool {
+        self.drop.contains(&offset)
+    }
+
+    /// Source span of the reference definition a link label resolved to.
+    #[must_use]
+    pub fn definition_span(&self, label: &str) -> Option<Range<usize>> {
+        self.defs.get(label).cloned()
+    }
+
+    /// Start of the physical line holding `pos`.
+    #[must_use]
+    pub fn line_start(&self, pos: usize) -> usize {
+        self.index.line_start(pos)
+    }
+
     #[must_use]
     pub fn is_undefined_ref(&self, id: usize) -> bool {
         matches!(
