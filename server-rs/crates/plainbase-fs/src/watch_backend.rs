@@ -1166,6 +1166,7 @@ pub use linux::{LinuxWatchBackend, inotify_events};
 mod macos {
     use super::*;
     use crate::FileWatcherOptions;
+    use crate::file_watcher::WatchLogProfile;
     use plainbase_domain::content::TreePath;
     use plainbase_fsevents::{EventStream, FlushError, StreamEvent};
     use plainbase_lifecycle::{CleanupWarningState, CompletionWait};
@@ -1178,8 +1179,11 @@ mod macos {
     pub struct MacWatchBackend {
         sentinel: PathBuf,
         directory_count: usize,
+        log_profile: WatchLogProfile,
         #[cfg(test)]
         stream_paths: Vec<PathBuf>,
+        #[cfg(test)]
+        close_delay: Duration,
         stream: Arc<Mutex<Option<EventStream>>>,
         sender: mpsc::Sender<WatchEvent>,
         receiver: Mutex<mpsc::Receiver<WatchEvent>>,
@@ -1323,8 +1327,11 @@ mod macos {
             Ok(Self {
                 sentinel,
                 directory_count,
+                log_profile: options.log_profile.clone(),
                 #[cfg(test)]
                 stream_paths,
+                #[cfg(test)]
+                close_delay: Duration::ZERO,
                 stream: Arc::new(Mutex::new(stream)),
                 sender,
                 receiver: Mutex::new(receiver),
@@ -1393,28 +1400,42 @@ mod macos {
         fn close(&self) -> Result<(), RootStoreError> {
             self.closing.store(true, Ordering::Release);
             let stream = Arc::clone(&self.stream);
+            let profile = self.log_profile.clone();
+            let dispatch = tracing::dispatcher::get_default(Clone::clone);
+            #[cfg(test)]
+            let close_delay = self.close_delay;
             // Taking ownership can wait for a concurrent flush; include that wait in shutdown diagnostics.
             let closer = thread::Builder::new()
                 .name("plainbase-watch-close".into())
                 .spawn(move || {
-                    if let Some(stream) = lock(&stream).take() {
-                        let closing = stream.close();
-                        wait_for(|| closing.is_finished());
-                        let _ = closing.join();
-                    }
+                    tracing::dispatcher::with_default(&dispatch, || {
+                        if let Some(stream) = lock(&stream).take() {
+                            let closing = stream.close();
+                            #[cfg(test)]
+                            let close_started = Instant::now();
+                            wait_for(&profile, || {
+                                #[cfg(test)]
+                                if close_started.elapsed() < close_delay {
+                                    return false;
+                                }
+                                closing.is_finished()
+                            });
+                            let _ = closing.join();
+                        }
+                    });
                 })
                 .map_err(RootStoreError::Io)?;
-            wait_for(|| closer.is_finished());
+            wait_for(&self.log_profile, || closer.is_finished());
             let _ = closer.join();
             if let Some(relay) = lock(&self.relay).take() {
-                wait_for(|| relay.is_finished());
+                wait_for(&self.log_profile, || relay.is_finished());
                 let _ = relay.join();
             }
             Ok(())
         }
     }
 
-    fn wait_for(done: impl Fn() -> bool) {
+    fn wait_for(profile: &WatchLogProfile, done: impl Fn() -> bool) {
         let warnings = CleanupWarningState::new();
         warnings.enter_phase("content watcher close", 10_000);
         // Nothing in the Rust server interrupts threads; shutdown always finishes joining resources.
@@ -1422,7 +1443,7 @@ mod macos {
             &Mutex::new(()),
             &Condvar::new(),
             |_| done(),
-            || warnings.poll(),
+            || profile.content(|| warnings.poll()),
         );
     }
     fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1479,8 +1500,61 @@ mod macos {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use plainbase_domain::content::WatchCallbacks;
+        use crate::file_watcher::tests::capture;
+        use crate::{DiscussionWatcher, FileWatcher};
+        use plainbase_domain::content::{WatchCallbacks, WatchHandle};
+        use plainbase_domain::discussion::{DiscussionId, DiscussionWatchSink};
         use std::os::unix::fs::PermissionsExt;
+
+        fn slow_close_backend(
+            root: &Path,
+            sentinel: &Path,
+            options: &FileWatcherOptions,
+        ) -> Result<Arc<dyn WatchBackend>, RootStoreError> {
+            let mut backend = MacWatchBackend::new(root, sentinel, options)?;
+            backend.close_delay = Duration::from_millis(8_200);
+            Ok(Arc::new(backend))
+        }
+
+        #[test]
+        fn discussion_watcher_slow_backend_close_is_silent() {
+            struct Sink;
+            impl DiscussionWatchSink for Sink {
+                fn discussion_changed(&self, _: &DiscussionId) {}
+                fn collection_changed(&self) {}
+            }
+            let root = tempfile::tempdir().unwrap();
+            let sentinel = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(root.path().join(".plainbase/discussions")).unwrap();
+            let logs = capture(|| {
+                let watcher = DiscussionWatcher::start_with_backend_factory(
+                    &[root.path().to_owned()],
+                    sentinel.path(),
+                    |_| Arc::new(Sink),
+                    Duration::from_secs(60),
+                    Arc::new(slow_close_backend),
+                )
+                .unwrap();
+                watcher.close().unwrap();
+            });
+            assert!(logs.is_empty(), "{logs:?}");
+        }
+
+        #[test]
+        fn content_watcher_slow_backend_close_keeps_both_warning_polls() {
+            let root = tempfile::tempdir().unwrap();
+            let sentinel = tempfile::tempdir().unwrap();
+            let options =
+                FileWatcherOptions::new(root.path(), WatchCallbacks::new(|_| Ok(()))).unwrap();
+            let backend = slow_close_backend(root.path(), sentinel.path(), &options).unwrap();
+            let watcher = FileWatcher::with_backend(root.path(), options, backend).unwrap();
+            let logs = capture(|| watcher.close().unwrap());
+            // The helper and its caller each poll once at the existing eight-second threshold.
+            assert_eq!(logs.len(), 2, "{logs:?}");
+            assert!(logs.iter().all(|(level, text)| *level == tracing::Level::WARN
+                && text.starts_with("shutdown wait: 8000 ms warning while phase 'content watcher close' has been pending for ")
+                && text.ends_with("ms")), "{logs:?}");
+        }
 
         #[test]
         fn nested_excluded_sentinel_uses_only_the_root_stream_path() {

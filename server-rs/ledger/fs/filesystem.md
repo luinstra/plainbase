@@ -627,3 +627,109 @@ and epoch-establishment calls, before `confirm_epochs` and proof application. Th
 holds neither an epoch lock nor an application write transaction. Store registry and snapshot locks
 are released before calling the delivery barrier. This is a domain-source audit, not a qualification
 of the later concrete app-DB composition.
+
+## Discussion watcher
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| DiscussionWatcherTest.kt | routing table | `discussion_watcher::tests::routing_table` | Ported all seven inputs verbatim in routing.tsv, plus four distinct rejection cases; asserts 11 cases. |
+| DiscussionWatcherTest.kt | a folder created deleted or renamed in the collection raises discussion changed | `discussion_watcher::tests::a_folder_created_deleted_or_renamed_in_the_collection_raises_discussion_changed` | Ported the same ids, create/delete and moves in/out, including exact callback counts. |
+| DiscussionWatcherTest.kt | nested dot plainbase reaches neither content nor the sink | `discussion_watcher::tests::nested_dot_plainbase_reaches_neither_content_nor_the_sink` | Ported both watchers, same ids and file contents, and positive content sentinel. |
+| DiscussionWatcherTest.kt | the content watcher is unchanged and never hears the collection | `discussion_watcher::tests::the_content_watcher_is_unchanged_and_never_hears_the_collection` | Ported both watchers and same content sentinel/id; a delivery barrier establishes the negative content assertion. |
+| DiscussionWatcherTest.kt | a symlinked plainbase is never registered or followed | `discussion_watcher::tests::a_symlinked_plainbase_is_never_registered_or_followed` | Ported the outside target/id; the backend factory is never called, including after two positive ticks. |
+| DiscussionWatcherTest.kt | a discussion overflow rescans and never touches content | `discussion_watcher::tests::a_discussion_overflow_rescans_and_never_touches_content` | Ported two discussion roots, injected overflow, later discussion event and positive content sentinel. |
+| DiscussionWatcherTest.kt | replacing the collection keeps only its current watch key | `discussion_watcher::tests::replacing_the_collection_keeps_only_its_current_watch_key` | Ported five replacements and positive reacquisition checks. Native backend instances replace WatchKey bookkeeping; only one instance remains open after each replacement, and close ends all of them. |
+| DiscussionWatcherTest.kt | an attribute failure on one root keeps another root watched | `discussion_watcher::tests::an_attribute_failure_on_one_root_keeps_another_root_watched` | Ported the two roots and id 198 with a real permission failure instead of a JVM attribute-reader injection; restored permissions on every path. The permission-failure branch does not apply to root and prints a reason there; the coordinator also runs non-root. |
+| DiscussionWatcherTest.kt | a registration IOException on one root keeps another root watched | `discussion_watcher::tests::a_registration_ioexception_on_one_root_keeps_another_root_watched` | Ported a PermissionDenied factory failure on the first root and a real native event for id 201 on the second. |
+| DiscussionWatcherTest.kt | a foreign interrupt stops either worker branch and warns | not applicable | Nothing in the Rust server interrupts threads. Close wakes the condition variable and native polls, then joins. The separate backend-failure test pins consumer death and continuing supervisor ticks/retries. |
+| DiscussionWatcherTest.kt | the first registration pass signals each root once | `discussion_watcher::tests::the_first_registration_pass_signals_each_root_once` | Ported the two roots, startup counts and root order. Asserts TwoLevels for each backend, rather than JVM WatchKey identities. |
+| DiscussionWatcherTest.kt | the tick fires under event traffic and re-registers a replaced plainbase | `discussion_watcher::tests::the_tick_fires_under_event_traffic_and_re_registers_a_replaced_plainbase` | Ported continuous create/delete noise, app inode replacement and later event for id 108; backend replacement is observed through successful delivery. |
+| DiscussionWatcherTest.kt | a watcher that cannot start never fails content | `discussion_watcher::tests::a_watcher_that_cannot_start_never_fails_content` | Ported first-start failure then retry, positive content sentinel, zero interval and failing sink factory. |
+| DiscussionWatcherTest.kt | two watches per scope root and none for other roots | `discussion_watcher::tests::two_watches_per_scope_root_and_none_for_other_roots` | Ported scoped versus read-only roots; asserts the two-directory native registration count and TwoLevels mode. |
+| DiscussionWatcherNativeTest.kt | collectionEventsReachTheSinkAndNeverTheContentCallback | `discussion_watcher::tests::collection_events_reach_the_sink_and_never_the_content_callback` | Ported creation of the previously absent collection, id 1, exact event list and content isolation. |
+| DiscussionWatcherNativeTest.kt | folderCreateInTheCollectionRaisesDiscussionChanged | `discussion_watcher::tests::folder_create_in_the_collection_raises_discussion_changed` | Ported id 2 and the exact single-event list. |
+| DiscussionWatcherNativeTest.kt | symlinkedCollectionIsNeverRegistered | `discussion_watcher::tests::symlinked_collection_is_never_registered` | Ported outside collection and id 3; three observed ticks bound the empty event assertion. |
+| DiscussionWatchFreshnessTest.kt | a folder moved into the collection appears and a deleted one disappears within 5 s | deferred | DiscussionWorld requires LocalDiscussionStore, which remains unported; assigned to that adapter's implementation. |
+| DiscussionWatchFreshnessTest.kt | a folder made with mkdir then written converges within 5 s | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
+| DiscussionWatchFreshnessTest.kt | a folder copied marker first then comments later converges within 5 s | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
+| DiscussionWatchFreshnessTest.kt | a recreated discussions folder is watched again before its scan | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
+| DiscussionWatchFreshnessTest.kt | an in-place edit inside a folder converges within one rescan period | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
+| DiscussionWatchFreshnessTest.kt | a rename out of the collection removes the row | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
+| DiscussionWatchFreshnessTest.kt | twenty rounds of create comment and resolve stay fresh | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
+| DiscussionWatchFreshnessTest.kt | a malformed file becomes unreadable | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
+| DiscussionWatchFreshnessTest.kt | incomplete is listed on the root and never on the page | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
+
+Rust-only tests cover a dead backend's consumer ending while ticks and retries continue, key-cancel refresh failure,
+initial collection notification before queued event delivery, per-event sink panic containment, collection panic logging,
+close/join/idempotence, and deep events being left to periodic collection scans. The mutation stopped the supervisor on a
+backend failure: `backend_failure_ends_its_consumer_but_ticks_and_retries_continue` failed waiting for a replacement
+backend after five seconds (0 passed, 1 failed). Removing that mutation restores periodic recovery.
+
+Permission diagnostics are pinned by `discussion_permission_logs_follow_the_kotlin_tick_cadence`, which runs each case
+in a child test process under a process-global subscriber, so every thread is captured. It covers `.plainbase` at mode
+000 and 100 and `discussions` at mode 000 for four real ticks, and recovery for `.plainbase` at 100 and `discussions` at
+000. The sink marks each tick on the supervisor thread after that tick's registration, and restores the permission
+after tick 2, so the expected sequence is exact. The expected lines are the Kotlin oracle's on macOS and in Linux as
+non-root: one inspection WARN on the caller at start, an INFO `resumed` and WARN pair on each failing tick, one INFO
+after the repair, and nothing afterwards. Before the fix, all five cases failed: `.plainbase` at 000 logged one WARN
+naming `.plainbase/discussions` under the `file_watcher` target, and the other cases logged nothing. Mutations: opening
+`.plainbase` after reading the collection's attributes made `.plainbase` at 000 name `discussions` again; moving the
+three shared discussion lines back to the `file_watcher` target failed this test and the first three tests below. As
+root the test prints why it cannot run.
+`discussion_log_partial_construction_warns_before_its_close_failure`, `discussion_log_failed_service_close_follows_the_fallback`,
+`a_directory_that_vanishes_before_registration_is_an_inspection_failure` and
+`an_unregistered_app_or_collection_leaves_its_retry_to_the_tick` also failed under their mutations: the close failure
+logged before the fallback, the shutdown close text after a failure, a NotFound open logged nothing, and an
+unregistered collection left a partial watcher running whose factory was called once.
+
+The watcher uses the existing TwoLevels native mode and FileWatcher's failure routing. Discussion registration I/O
+failures use the root-local inspection warning; service failures use the periodic-registration fallback warning.
+Each tick checks, in Kotlin's order, that `.plainbase` and then `discussions` can be opened for reading, whenever Kotlin
+would register that directory: no live watcher, a failed one, or a changed identity. `.plainbase` is opened before the
+collection's attributes are read, and `discussions` after them and after the second read of `.plainbase`. A failed check records the failure in the root's shared failure map and starts no watcher, so the
+inspection WARN and the `resumed` INFO come from the tick thread with Kotlin's cadence. Any error from that open is a
+failure, including NotFound, which matches Kotlin's registration of a directory deleted after its attributes were
+read. An app or collection that backend registration leaves uncovered fails that registration silently, after its
+inspection WARN; the consumer never retries it, and the tick does. Every discussion line carries the
+`plainbase_fs::discussion_watcher` target, including those emitted by shared FileWatcher code.
+In the discussion profile a failed delivery of an ordinary event ends the consumer, while the content profile logs an
+ERROR and continues; a failed key cancellation ends the consumer in both profiles. Kotlin's discussion event path has no contained ERROR: a non-I/O failure disables its service with the
+fallback WARN until the next tick, which ending the consumer reproduces, and an I/O registration failure leaves the
+directory unregistered until the tick, which the silent end and the tick's restart reproduce.
+A watcher that fails during construction logs the fallback WARN before closing its backend and then any close failure,
+as Kotlin's fallback does. Closing a failed watcher on a tick restart, or at shutdown after a failure, uses Kotlin's
+fallback close text (`closing the failed discussion watch service failed`); closing a working watcher uses the
+shutdown text (`closing the discussion watch service failed`).
+Content-only startup, coverage, overflow, cancellation and root-loss diagnostics are suppressed for discussions.
+Registration failures for unrelated immediate children are silent, since Kotlin does not register those children.
+The FileWatcher close wait and every macOS backend close wait are also silent for discussions, including the
+separately spawned close helper, which inherits the caller's tracing dispatcher and log profile. A slow discussion close
+logs nothing, as Kotlin's discussion close does; a slow content close keeps its two warning polls.
+Backend/poll, root-probe and key-cancel failures publish WatcherDied before on_failure and end that consumer.
+The supervisor independently retries every 60 seconds, including during native event traffic. Per-root
+(dev, ino) identities and no-follow attribute reads detect replacement and refuse symlinked app/collection directories.
+Root order is retained in a Vec. UUID routing uses the domain's canonical ASCII parser; no locale, Unicode normalization,
+string ordering, numeric parsing or persisted offsets are introduced. Duration overflow falls back to the safe default.
+Mutexes recover poison, sink/factory panics are contained, and close wakes waits and joins rather than interrupting.
+
+The Rust API adds an explicit private sentinel parent for the macOS backend. Each root has a native event consumer and
+an independent supervisor tick, instead of one JVM WatchService consumer for all roots; sinks must be thread-safe.
+Native causes replace JVM exception class names in the corresponding discussion diagnostics. WatchKey
+identity/count hooks have no native counterpart; the tests observe backend lifecycle and actual delivered events.
+The initial signal hook in FileWatcher preserves registration-before-scan and signal-before-worker ordering; existing
+FileWatcher construction uses an empty hook. Construction returns RootStoreError for path normalization or supervisor
+spawn failures. The only Kotlin caller is the composition root (`Application.kt:410-423`,
+`resources.construct("discussion watcher") { DiscussionWatcher.start(...) }`); `ServerResourceOwner.construct`
+(`ServerResourceOwner.kt:81-86`) rolls back construction and rethrows, so startup fails. The composition-root job
+propagates this Err the same way.
+
+| Recorded discussion watcher deviation | Kotlin behavior | Rust behavior and reason |
+| --- | --- | --- |
+| Linux two-level registration | Registers only `.plainbase` and `.plainbase/discussions`. | Registers `.plainbase` and every immediate directory child, using the shared TwoLevels backend. Routing still ignores unrelated children. |
+| Newly created collection | Adds the collection key to the existing service. | The next tick restarts the per-root watcher when the collection identity appears. That tick signals the collection, so the registration gap loses no change. |
+| Initial signals across roots | One worker starts after all roots receive their initial signals. | A root's consumer can deliver events while another root receives its initial signal. Order within each sink is retained. |
+| Concurrent calls to a sink | The synchronized sink serializes worker calls. | A root's consumer and the supervisor can call its sink concurrently. Implementations must be thread-safe. |
+| Service start failures | One WatchService for all roots: one `could not start` line at startup and one `retry failed` line per tick, whatever the number of roots, even when no root has `.plainbase`. | One watcher per root: N roots log N `could not start` lines and N `retry failed` lines per tick, and a root without `.plainbase` logs none. Per-root isolation is the chosen design, so one root's failure never stops another root's watching. |
+| Restarting after an identity change | Cancelling a replaced key cannot fail, so there is no close line. | The per-root watcher is closed; a close failure of a working watcher uses the shutdown close text. |
+| Permission revoked after registration | On Linux the inotify key survives and nothing is logged. On macOS the JDK's polling key dies when the directory cannot be listed, so the next poll re-registers and warns. | A live watcher is not re-opened by the tick, so nothing is logged on either platform until the watcher restarts for another reason. |
+| Deletion after the tick's check | A deletion between attribute read and registration warns; there is no later window. | The tick's open covers that window and warns. A deletion after the open and before the backend's own walk is silent, and the next tick finds the directory missing, as Kotlin's attribute read does. |

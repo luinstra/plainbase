@@ -11,6 +11,7 @@ use plainbase_domain::content::{
 use plainbase_domain::root::BreakCause;
 use plainbase_domain::service::RootStoreError;
 use plainbase_lifecycle::{CleanupWarningState, CompletionWait};
+use std::cell::RefCell;
 use std::error::Error;
 use std::fmt;
 use std::io;
@@ -34,7 +35,181 @@ pub struct FileWatcherOptions {
     pub liveness_interval: Duration,
     pub coverage_retry_interval: Duration,
     pub mode: WatchMode,
+    pub(crate) log_profile: WatchLogProfile,
 }
+
+type AttributeFailures = Arc<Mutex<Vec<(PathBuf, String)>>>;
+
+#[derive(Debug, Clone, Default)]
+pub(crate) enum WatchLogProfile {
+    #[default]
+    Content,
+    Discussion(DiscussionLogProfile),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DiscussionLogProfile {
+    app: PathBuf,
+    failures: AttributeFailures,
+}
+
+// Discussion lines belong to the discussion watcher, wherever the shared watcher code emits them.
+const DISCUSSION_TARGET: &str = "plainbase_fs::discussion_watcher";
+
+impl DiscussionLogProfile {
+    /// Kotlin registers only the app and its collection, so only those two directories carry diagnostics.
+    fn registered(&self, path: &Path) -> Option<PathBuf> {
+        let canonical = self.app.canonicalize().ok();
+        let relative = path.strip_prefix(&self.app).or_else(|error| {
+            canonical
+                .as_ref()
+                .ok_or(error)
+                .and_then(|app| path.strip_prefix(app))
+        });
+        match relative {
+            Ok(relative) if relative.as_os_str().is_empty() => Some(self.app.clone()),
+            Ok(relative) if relative == Path::new("discussions") => Some(self.app.join(relative)),
+            _ => None,
+        }
+    }
+}
+
+thread_local! {
+    // Linux registration uses a static helper, so carry the caller's profile through backend calls.
+    static BACKEND_LOG_PROFILE: RefCell<WatchLogProfile> = const { RefCell::new(WatchLogProfile::Content) };
+}
+
+struct RestoreLogProfile(WatchLogProfile);
+
+impl Drop for RestoreLogProfile {
+    fn drop(&mut self) {
+        BACKEND_LOG_PROFILE.set(self.0.clone());
+    }
+}
+
+impl WatchLogProfile {
+    pub(crate) fn discussion(app: PathBuf, failures: AttributeFailures) -> Self {
+        Self::Discussion(DiscussionLogProfile { app, failures })
+    }
+
+    fn enter(&self) -> RestoreLogProfile {
+        RestoreLogProfile(BACKEND_LOG_PROFILE.replace(self.clone()))
+    }
+
+    pub(crate) fn with_backend_logs<T>(&self, body: impl FnOnce() -> T) -> T {
+        let _profile = self.enter();
+        body()
+    }
+
+    pub(crate) fn content(&self, log: impl FnOnce()) {
+        if matches!(self, Self::Content) {
+            log();
+        }
+    }
+
+    pub(crate) fn inspect_failure(&self, path: &Path, error: &io::Error) {
+        let Self::Discussion(profile) = self else {
+            return;
+        };
+        let Some(path) = profile.registered(path) else {
+            return;
+        };
+        let signature = format!("{}: {error}", path.display());
+        let mut failures = lock(&profile.failures);
+        if let Some((_, old)) = failures.iter_mut().find(|(p, _)| *p == path) {
+            if *old == signature {
+                return;
+            }
+            *old = signature.clone();
+        } else {
+            failures.push((path, signature.clone()));
+        }
+        tracing::warn!(
+            target: DISCUSSION_TARGET,
+            "discussion watcher could not inspect {signature}; that root will retry on the next tick"
+        );
+    }
+
+    fn registration(
+        &self,
+        path: &Path,
+        body: impl FnOnce() -> Result<WatchRegistration, RootStoreError>,
+    ) -> Result<WatchRegistration, RootStoreError> {
+        let result = self.with_backend_logs(body);
+        let Self::Discussion(profile) = self else {
+            return result;
+        };
+        let failure = match result {
+            Err(RootStoreError::Io(error)) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    self.inspect_failure(path, &error);
+                }
+                RootStoreError::Io(error)
+            }
+            // Kotlin keeps no key for a directory it could not register, and its tick retries that directory.
+            // Failing here leaves the retry and its diagnostics to the tick rather than this consumer.
+            Ok(registration)
+                if registration
+                    .uncovered
+                    .iter()
+                    .any(|uncovered| profile.registered(uncovered).is_some()) =>
+            {
+                RootStoreError::Io(io::Error::other(
+                    "a discussion watch directory is not registered",
+                ))
+            }
+            other => return other,
+        };
+        Err(RootStoreError::Other(Box::new(
+            DiscussionRegistrationFailure(failure),
+        )))
+    }
+
+    fn worker_failure(&self, root: &Path, failure: &RootStoreError) {
+        match self {
+            Self::Content => tracing::error!(
+                "the watch worker for {} died; changes under it will NOT converge until a restart: {}",
+                root.display(),
+                error_chain(failure)
+            ),
+            Self::Discussion(_) if matches!(failure, RootStoreError::Io(error) if error.get_ref().is_some_and(|cause| cause.is::<DiscussionWatchDirectoryChanged>())) =>
+                {}
+            Self::Discussion(_) if matches!(failure, RootStoreError::Other(error) if error.is::<DiscussionRegistrationFailure>()) =>
+                {}
+            Self::Discussion(_) => tracing::warn!(
+                target: DISCUSSION_TARGET,
+                "discussion watcher fell back to periodic registration; periodic scans will retry: {}",
+                error_chain(failure)
+            ),
+        }
+    }
+
+    fn close_backend(&self, backend: &dyn WatchBackend) -> Result<(), RootStoreError> {
+        self.with_backend_logs(|| backend.close())
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct DiscussionWatchDirectoryChanged;
+
+impl fmt::Display for DiscussionWatchDirectoryChanged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("discussion watch directory changed")
+    }
+}
+
+impl Error for DiscussionWatchDirectoryChanged {}
+
+#[derive(Debug)]
+pub(crate) struct DiscussionRegistrationFailure(RootStoreError);
+
+impl fmt::Display for DiscussionRegistrationFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Error for DiscussionRegistrationFailure {}
 
 impl fmt::Debug for FileWatcherOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -66,6 +241,7 @@ impl FileWatcherOptions {
             liveness_interval: FileWatcher::LIVENESS_INTERVAL,
             coverage_retry_interval: FileWatcher::COVERAGE_RETRY_INTERVAL,
             mode: WatchMode::Recursive,
+            log_profile: WatchLogProfile::Content,
         })
     }
 }
@@ -117,6 +293,7 @@ impl FileWatcher {
         _sentinel_dir: &Path,
         options: FileWatcherOptions,
     ) -> Result<Self, RootStoreError> {
+        let _profile = options.log_profile.enter();
         let backend = Arc::new(crate::LinuxWatchBackend::new(root, &options)?);
         Self::with_backend(root, options, backend)
     }
@@ -127,6 +304,7 @@ impl FileWatcher {
         sentinel_dir: &Path,
         options: FileWatcherOptions,
     ) -> Result<Self, RootStoreError> {
+        let _profile = options.log_profile.enter();
         let backend = Arc::new(crate::MacWatchBackend::new(root, sentinel_dir, &options)?);
         Self::with_backend(root, options, backend)
     }
@@ -134,9 +312,21 @@ impl FileWatcher {
     /// The backend is already listening; initialization failure closes it before returning the original error.
     pub fn with_backend(
         root: &Path,
-        mut options: FileWatcherOptions,
+        options: FileWatcherOptions,
         backend: Arc<dyn WatchBackend>,
     ) -> Result<Self, RootStoreError> {
+        Self::with_backend_initialized(root, options, backend, || {})
+    }
+
+    /// Registers before the initial scan signal, then starts event delivery so the initial signal cannot arrive last.
+    pub(crate) fn with_backend_initialized(
+        root: &Path,
+        mut options: FileWatcherOptions,
+        backend: Arc<dyn WatchBackend>,
+        initialized: impl FnOnce(),
+    ) -> Result<Self, RootStoreError> {
+        let profile = options.log_profile.clone();
+        let _profile = profile.enter();
         let initialized = catch_unwind(AssertUnwindSafe(|| {
             if options.liveness_interval.is_zero() || options.coverage_retry_interval.is_zero() {
                 return Err(RootStoreError::Io(io::Error::new(
@@ -155,11 +345,11 @@ impl FileWatcher {
             // Resolve once, because deleted and renamed event paths cannot be canonicalized later.
             let root = declared.canonicalize().unwrap_or(declared.clone());
             for dir in &exclusions {
-                tracing::warn!(
+                profile.content(|| tracing::warn!(
                     "{} is nested inside the content root {}: excluded from the watch \u{2014} changes under it never trigger rebuilds (DATA_DIR-in-CONTENT_DIR policy, \u{a7}B1)",
                     dir.display(),
                     declared.display()
-                );
+                ));
             }
             let excluded = exclusions
                 .into_iter()
@@ -185,14 +375,16 @@ impl FileWatcher {
                 break_generation: AtomicU64::new(0),
             });
             // Publish initial coverage before starting the worker: a stale Whole must never overwrite Partial.
-            let uncovered = shared.backend.refresh()?;
+            let uncovered = profile.registration(&shared.log_root, || shared.backend.refresh())?;
             shared.report_registration(&uncovered)?;
+            initialized();
             let worker_shared = Arc::clone(&shared);
+            let dispatch = tracing::dispatcher::get_default(Clone::clone);
             let worker = thread::Builder::new()
                 .name("plainbase-file-watcher".into())
-                .spawn(move || worker_shared.run())
+                .spawn(move || tracing::dispatcher::with_default(&dispatch, || worker_shared.run()))
                 .map_err(RootStoreError::Io)?;
-            tracing::info!("watching {} ({} directories)", shared.log_root.display(), shared.backend.directory_count());
+            profile.content(|| tracing::info!("watching {} ({} directories)", shared.log_root.display(), shared.backend.directory_count()));
             Ok(Self {
                 shared,
                 worker: Mutex::new(Some(worker)),
@@ -201,14 +393,25 @@ impl FileWatcher {
             })
         }))
         .unwrap_or_else(|payload| Err(panic_error(payload)));
-        if initialized.is_err() {
-            let cleanup = catch_unwind(AssertUnwindSafe(|| backend.close()))
+        if let Err(failure) = &initialized {
+            // Kotlin's discussion fallback warns before it closes the failed service.
+            if matches!(profile, WatchLogProfile::Discussion(_)) {
+                profile.worker_failure(root, failure);
+            }
+            let cleanup = catch_unwind(AssertUnwindSafe(|| profile.close_backend(&*backend)))
                 .unwrap_or_else(|payload| Err(panic_error(payload)));
             if let Err(cleanup) = cleanup {
-                tracing::warn!(
-                    "closing a partially constructed file watcher failed: {}",
-                    error_chain(&cleanup)
-                );
+                match &profile {
+                    WatchLogProfile::Content => tracing::warn!(
+                        "closing a partially constructed file watcher failed: {}",
+                        error_chain(&cleanup)
+                    ),
+                    WatchLogProfile::Discussion(_) => tracing::warn!(
+                        target: DISCUSSION_TARGET,
+                        "closing the failed discussion watch service failed: {}",
+                        error_chain(&cleanup)
+                    ),
+                }
             }
         }
         initialized
@@ -219,9 +422,11 @@ impl FileWatcher {
     pub fn barrier(&self) -> bool {
         let complete = self.barrier_until(Instant::now() + Self::BARRIER_TIMEOUT);
         if !complete {
-            tracing::warn!(
-                "watch barrier did not complete within 10s; the scan is not evidence of absence"
-            );
+            self.shared.options.log_profile.content(|| {
+                tracing::warn!(
+                    "watch barrier did not complete within 10s; the scan is not evidence of absence"
+                )
+            });
         }
         complete
     }
@@ -307,10 +512,14 @@ impl FileWatcher {
     /// A delete/recreate race deliberately costs a fresh observation rather than risking a corpus deletion.
     #[must_use]
     pub fn cancellation_is_a_gap(dir: Option<&Path>) -> bool {
-        Self::cancellation_is_a_gap_logged(dir, dir)
+        Self::cancellation_is_a_gap_logged(dir, dir, &WatchLogProfile::Content)
     }
 
-    fn cancellation_is_a_gap_logged(dir: Option<&Path>, log_dir: Option<&Path>) -> bool {
+    fn cancellation_is_a_gap_logged(
+        dir: Option<&Path>,
+        log_dir: Option<&Path>,
+        profile: &WatchLogProfile,
+    ) -> bool {
         let Some(dir) = dir else {
             return true;
         };
@@ -319,28 +528,34 @@ impl FileWatcher {
             return false;
         }
         // Unlike Files.exists, an unreadable path cannot exonerate a cancelled key: fail closed to protect unseen pages.
-        tracing::warn!(
+        profile.content(|| tracing::warn!(
             "the watch key for {} died while the directory is still there (an unmounted submount, a rename-flip, a remount): its pages can change with NO event, so this root's observation is broken until a fresh scan",
             log_dir.unwrap_or(dir).display()
-        );
+        ));
         true
     }
 
     /// Missing paths are deletion races; permission and resource failures leave real directories unwatched.
     #[must_use]
     pub fn log_registration_failure(dir: &Path, failure: &io::Error) -> bool {
+        let profile = BACKEND_LOG_PROFILE.with_borrow(Clone::clone);
         if failure.kind() == io::ErrorKind::NotFound {
-            tracing::debug!(
-                "directory vanished during watch registration (deletion race): {}",
-                dir.display()
-            );
+            profile.content(|| {
+                tracing::debug!(
+                    "directory vanished during watch registration (deletion race): {}",
+                    dir.display()
+                )
+            });
             return false;
         }
-        tracing::warn!(
-            "could not watch {}: edits under it will NOT trigger rebuilds until a restart or a manual rescan: {}",
-            dir.display(),
-            error_chain(failure)
-        );
+        match &profile {
+            WatchLogProfile::Content => tracing::warn!(
+                "could not watch {}: edits under it will NOT trigger rebuilds until a restart or a manual rescan: {}",
+                dir.display(),
+                error_chain(failure)
+            ),
+            WatchLogProfile::Discussion(_) => profile.inspect_failure(dir, failure),
+        }
         true
     }
 }
@@ -365,7 +580,10 @@ impl WatchHandle for FileWatcher {
         // Nothing in the Rust server interrupts threads, so there is no interruption catch or restoration.
         let primary = catch_unwind(AssertUnwindSafe(|| {
             self.shared.backend.wake();
-            self.shared.backend.close()
+            self.shared
+                .options
+                .log_profile
+                .close_backend(&*self.shared.backend)
         }))
         .unwrap_or_else(|payload| Err(panic_error(payload)));
         let warnings = CleanupWarningState::new();
@@ -378,7 +596,7 @@ impl WatchHandle for FileWatcher {
                 &Mutex::new(()),
                 &Condvar::new(),
                 |_| worker.is_finished(),
-                || warnings.poll(),
+                || self.shared.options.log_profile.content(|| warnings.poll()),
             );
             let _ = worker.join();
         }
@@ -390,6 +608,7 @@ impl WatchHandle for FileWatcher {
 
 impl Shared {
     fn run(&self) {
+        let _profile = self.options.log_profile.enter();
         let _ = self.consumer.set(thread::current().id());
         let outcome = catch_unwind(AssertUnwindSafe(|| self.poll_loop()));
         let failure = match outcome {
@@ -398,11 +617,9 @@ impl Shared {
             Err(payload) => Some(panic_error(payload)),
         };
         if let Some(failure) = failure {
-            tracing::error!(
-                "the watch worker for {} died; changes under it will NOT converge until a restart: {}",
-                self.log_root.display(),
-                error_chain(&failure)
-            );
+            self.options
+                .log_profile
+                .worker_failure(&self.log_root, &failure);
             if !self.failed.swap(true, Ordering::AcqRel) {
                 // Even a panicking callback must revoke delete authority before failure publication.
                 let notify = catch_unwind(AssertUnwindSafe(|| {
@@ -411,11 +628,16 @@ impl Shared {
                 }));
                 match notify {
                     Ok(Ok(())) => {}
-                    Ok(Err(error)) => tracing::error!(
-                        "watch failure notification failed: {}",
-                        error_chain(&error)
-                    ),
-                    Err(_) => tracing::error!("watch failure notification panicked"),
+                    Ok(Err(error)) => self.options.log_profile.content(|| {
+                        tracing::error!(
+                            "watch failure notification failed: {}",
+                            error_chain(&error)
+                        )
+                    }),
+                    Err(_) => self
+                        .options
+                        .log_profile
+                        .content(|| tracing::error!("watch failure notification panicked")),
                 }
             }
         }
@@ -443,7 +665,10 @@ impl Shared {
             // unwatched raise no event, and this is the last pass that goes looking for them.
             if self.partial.load(Ordering::Acquire) && Instant::now() >= next_retry {
                 next_retry = deadline_after(self.options.coverage_retry_interval)?;
-                let uncovered = self.backend.refresh()?;
+                let uncovered = self
+                    .options
+                    .log_profile
+                    .registration(&self.log_root, || self.backend.refresh())?;
                 self.report_registration(&uncovered)?;
                 (self.options.callbacks.on_change)(&<dyn ContentStore>::overflow())
                     .map_err(RootStoreError::Other)?;
@@ -466,6 +691,9 @@ impl Shared {
                 Some(event) => {
                     // Ordinary event errors are recoverable; panics escape to the worker's containment above.
                     if let Err(error) = self.deliver(event) {
+                        if matches!(self.options.log_profile, WatchLogProfile::Discussion(_)) {
+                            return Err(error);
+                        }
                         tracing::error!(
                             "watch event handling failed; the next rebuild converges regardless: {}",
                             error_chain(&error)
@@ -484,10 +712,10 @@ impl Shared {
         }
         // Loss is sticky until restart. Revoke the observation before publishing unavailable state.
         self.publish_break(BreakCause::RootLost)?;
-        tracing::error!(
+        self.options.log_profile.content(|| tracing::error!(
             "the content root {} is gone (unmounted, renamed, or deleted); marking it unavailable - it will serve 503 until the path is restored and the server restarted",
             self.log_root.display()
-        );
+        ));
         (self.options.on_root_lost)().map_err(RootStoreError::Other)?;
         self.root_gone.store(true, Ordering::Release);
         Ok(true)
@@ -524,17 +752,17 @@ impl Shared {
             } else {
                 String::new()
             };
-            tracing::warn!(
+            self.options.log_profile.content(|| tracing::warn!(
                 "watch coverage for {} is PARTIAL: could not register {bounded}{suffix} - edits under them raise NO event, so this root converges on a full pass every {} until the registration succeeds (the tree is otherwise healthy and serves normally). Raise the inotify watch limit (fs.inotify.max_user_watches), or fix the directory permissions",
                 self.log_root.display(),
                 kotlin_duration(self.options.coverage_retry_interval)
-            );
+            ));
         } else {
             // INFO, not WARN: the condition is over, and the state an operator acts on is on the health wire.
-            tracing::info!(
+            self.options.log_profile.content(|| tracing::info!(
                 "watch coverage for {} is WHOLE again: its edits converge on their own events, as normal",
                 self.log_root.display()
-            );
+            ));
         }
         (self.options.callbacks.on_coverage)(if partial {
             WatchCoverage::Partial
@@ -556,14 +784,17 @@ impl Shared {
                     .as_deref()
                     .filter(|path| *path != self.root.as_path())
                     .map(|path| self.log_path(path));
-                tracing::warn!(
+                self.options.log_profile.content(|| tracing::warn!(
                     "watch event queue overflow under {}: an UNKNOWN set of events was dropped, so this root's observation has a hole in it. Re-registering the tree and scheduling a full pass",
                     log_dir.as_deref().unwrap_or(&self.log_root).display()
-                );
+                ));
                 // A gap is its own break: the re-registration below can come back whole, and a whole-to-whole report
                 // publishes nothing. Re-register before converging, because dropped events may include directory creations.
                 self.publish_break(BreakCause::Overflow)?;
-                let uncovered = self.backend.refresh()?;
+                let uncovered = self
+                    .options
+                    .log_profile
+                    .registration(&self.log_root, || self.backend.refresh())?;
                 self.report_registration(&uncovered)?;
                 (self.options.callbacks.on_change)(&<dyn ContentStore>::overflow())
                     .map_err(RootStoreError::Other)?;
@@ -576,12 +807,15 @@ impl Shared {
                     // A dead root key over a path still there means the tree was replaced: coverage went with the old
                     // key, and every page the epoch witnessed was witnessed on the tree that just went away.
                     if !self.root_lost()? {
-                        tracing::warn!(
+                        self.options.log_profile.content(|| tracing::warn!(
                             "the watch key for {} was invalidated but the path is still there: re-registering the tree",
                             self.log_root.display()
-                        );
+                        ));
                         self.publish_break(BreakCause::WatchKeyCancelled)?;
-                        let uncovered = self.backend.refresh()?;
+                        let uncovered = self
+                            .options
+                            .log_profile
+                            .registration(&self.log_root, || self.backend.refresh())?;
                         self.report_registration(&uncovered)?;
                         (self.options.callbacks.on_change)(&<dyn ContentStore>::overflow())
                             .map_err(RootStoreError::Other)?;
@@ -589,6 +823,7 @@ impl Shared {
                 } else if FileWatcher::cancellation_is_a_gap_logged(
                     dir.as_deref(),
                     dir.as_deref().map(|path| self.log_path(path)).as_deref(),
+                    &self.options.log_profile,
                 ) {
                     self.publish_break(BreakCause::WatchKeyCancelled)?;
                 }
@@ -628,7 +863,13 @@ impl Shared {
                 };
                 if self.options.mode == WatchMode::TwoLevels {
                     if tree.segments().len() == 1 && kind == WatchChangeKind::Created && directory {
-                        let uncovered = self.backend.register_subtree(&path)?.uncovered;
+                        let uncovered = self
+                            .options
+                            .log_profile
+                            .registration(&self.log_path(&path), || {
+                                self.backend.register_subtree(&path)
+                            })?
+                            .uncovered;
                         if !uncovered.is_empty() {
                             self.report_coverage(&uncovered)?;
                         }
@@ -657,7 +898,13 @@ impl Shared {
                     && directory
                     && self.options.policy.may_traverse(Some(&tree))
                 {
-                    let uncovered = self.backend.register_subtree(&path)?.uncovered;
+                    let uncovered = self
+                        .options
+                        .log_profile
+                        .registration(&self.log_path(&path), || {
+                            self.backend.register_subtree(&path)
+                        })?
+                        .uncovered;
                     // A branch can only lose coverage; it cannot certify that all other branches recovered.
                     if !uncovered.is_empty() {
                         self.report_coverage(&uncovered)?;
@@ -754,7 +1001,7 @@ fn kotlin_duration(duration: Duration) -> String {
 #[error("{0}")]
 struct WatcherPanic(String);
 
-fn panic_error(payload: Box<dyn std::any::Any + Send>) -> RootStoreError {
+pub(crate) fn panic_error(payload: Box<dyn std::any::Any + Send>) -> RootStoreError {
     let message = payload
         .downcast_ref::<&str>()
         .copied()
@@ -777,7 +1024,7 @@ fn deadline_after(interval: Duration) -> Result<Instant, RootStoreError> {
     })
 }
 
-fn error_chain(error: &dyn Error) -> String {
+pub(crate) fn error_chain(error: &dyn Error) -> String {
     let mut text = error.to_string();
     let mut cause = error.source();
     while let Some(source) = cause {
@@ -789,7 +1036,7 @@ fn error_chain(error: &dyn Error) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::WatchFlushError;
     use std::sync::atomic::AtomicUsize;
@@ -2644,7 +2891,7 @@ mod tests {
             lock(&self.0).push((*event.metadata().level(), message.0));
         }
     }
-    fn capture(block: impl FnOnce()) -> Vec<(tracing::Level, String)> {
+    pub(crate) fn capture(block: impl FnOnce()) -> Vec<(tracing::Level, String)> {
         let logs = Arc::new(Mutex::new(Vec::new()));
         // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
         let _interest_guard = tracing::Dispatch::new(Capture(Arc::clone(&logs)));
