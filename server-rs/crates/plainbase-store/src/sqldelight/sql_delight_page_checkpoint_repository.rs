@@ -116,17 +116,14 @@ fn source_chain(failure: &(dyn Error + 'static)) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
     use std::time::Duration;
 
+    use crate::test_support::Warnings;
     use indexmap::IndexSet;
     use plainbase_domain::page::{Frontmatter, IndexedPage, PageId, PageIndex, RootSection};
     use plainbase_domain::render::RenderedSection;
     use plainbase_domain::root::RootName;
-    use tracing::field::{Field, Visit};
-    use tracing::span::{Attributes, Id, Record};
-    use tracing::subscriber::Interest;
-    use tracing::{Event, Level, Metadata, Subscriber};
+    use tracing::Level;
 
     use super::super::begin_immediate_sqlite_driver::tests::DatabaseFile;
     use super::super::sql_delight_transaction_runner::store_error;
@@ -300,49 +297,57 @@ mod tests {
         });
     }
 
-    #[derive(Clone, Default)]
-    struct Warnings(Arc<Mutex<Vec<(Level, String, String)>>>);
+    #[test]
+    fn checkout_and_row_step_failures_warn_and_discard_the_entire_checkpoint() {
+        let repo = SqlDelightPageCheckpointRepository::new(Arc::new(AppDb::new(
+            || Err(rusqlite::Error::InvalidQuery),
+            Duration::ZERO,
+        )));
+        let warnings = Warnings::default();
+        let _interest_guard = tracing::Dispatch::new(warnings.clone());
+        tracing::subscriber::with_default(warnings.clone(), || assert!(repo.load().is_empty()));
+        let events = warnings.0.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].1, UNREADABLE);
+        assert_eq!(events[0].2, rusqlite::Error::InvalidQuery.to_string());
+        drop(events);
 
-    #[derive(Default)]
-    struct Fields {
-        message: String,
-        error: String,
-    }
-
-    impl Visit for Fields {
-        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-            match field.name() {
-                "message" => self.message = format!("{value:?}"),
-                "error" => self.error = format!("{value:?}"),
-                _ => {}
-            }
-        }
-    }
-
-    impl Subscriber for Warnings {
-        fn enabled(&self, _: &Metadata<'_>) -> bool {
-            true
-        }
-        // Parallel tests hit the same callsite without a subscriber; never cache their `never` interest.
-        fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-            Interest::sometimes()
-        }
-        fn new_span(&self, _: &Attributes<'_>) -> Id {
-            Id::from_u64(1)
-        }
-        fn record(&self, _: &Id, _: &Record<'_>) {}
-        fn record_follows_from(&self, _: &Id, _: &Id) {}
-        fn enter(&self, _: &Id) {}
-        fn exit(&self, _: &Id) {}
-        fn event(&self, event: &Event<'_>) {
-            let mut fields = Fields::default();
-            event.record(&mut fields);
-            self.0.lock().unwrap_or_else(|p| p.into_inner()).push((
-                *event.metadata().level(),
-                fields.message,
-                fields.error,
-            ));
-        }
+        with_repo(|repo| {
+            sql(
+                repo,
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/pages/checkpoint-step-failure.sql"
+                )),
+            );
+            repo.db
+                .autocommit::<_, StoreError>(|c| {
+                    assert_eq!(
+                        c.query_row("SELECT count(*) FROM page_checkpoint", [], |r| r
+                            .get::<_, i64>(0))
+                            .unwrap(),
+                        2
+                    );
+                    let mut statement = c.prepare("SELECT * FROM page_checkpoint").unwrap();
+                    let mut rows = statement.query([]).unwrap();
+                    assert!(rows.next().unwrap().is_some());
+                    assert!(
+                        rows.next()
+                            .unwrap_err()
+                            .to_string()
+                            .contains("malformed JSON")
+                    );
+                    Ok(())
+                })
+                .unwrap();
+            let warnings = Warnings::default();
+            let _interest_guard = tracing::Dispatch::new(warnings.clone());
+            tracing::subscriber::with_default(warnings.clone(), || assert!(repo.load().is_empty()));
+            let events = warnings.0.lock().unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].1, UNREADABLE);
+            assert!(events[0].2.contains("malformed JSON"));
+        });
     }
 
     #[test]

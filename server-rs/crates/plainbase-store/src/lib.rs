@@ -6,3 +6,6 @@ pub mod discussion;
 pub mod search;
 pub mod security;
 pub mod sqldelight;
+
+#[cfg(test)]
+mod test_support;

@@ -342,26 +342,19 @@ mod tests {
     use std::error::Error;
     use std::fs;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use rusqlite::OpenFlags;
 
     use super::*;
 
     struct SchemaCopy {
-        directory: PathBuf,
+        directory: tempfile::TempDir,
     }
 
     impl SchemaCopy {
         fn new(version: i64) -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let directory = std::env::temp_dir().join(format!(
-                "plainbase-store-test-schema-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed),
-            ));
-            fs::create_dir_all(&directory).unwrap();
+            let directory = tempfile::tempdir().unwrap();
             let copy = Self { directory };
             fs::copy(
                 manifest.join(format!(
@@ -374,7 +367,7 @@ mod tests {
         }
 
         fn path(&self) -> PathBuf {
-            self.directory.join("plainbase.db")
+            self.directory.path().join("plainbase.db")
         }
 
         fn open(&self) -> Connection {
@@ -382,10 +375,16 @@ mod tests {
         }
     }
 
-    impl Drop for SchemaCopy {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.directory);
-        }
+    #[test]
+    fn schema_copies_are_independent_and_removed_on_drop() {
+        let first = SchemaCopy::new(18);
+        let second = SchemaCopy::new(18);
+        let path = first.path();
+        let directory = path.parent().unwrap();
+        assert_ne!(first.path(), second.path());
+        drop(first);
+        assert!(!directory.exists());
+        assert!(second.path().exists());
     }
 
     #[test]

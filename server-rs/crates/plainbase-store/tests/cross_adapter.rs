@@ -37,7 +37,7 @@ static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 type Statements = Arc<Mutex<Vec<(ThreadId, String)>>>;
 
 #[derive(Debug)]
-pub struct TempDir(PathBuf);
+struct TempDir(PathBuf);
 
 impl Drop for TempDir {
     fn drop(&mut self) {
@@ -46,7 +46,7 @@ impl Drop for TempDir {
 }
 
 #[derive(Debug)]
-pub struct Fixture {
+struct Fixture {
     db: Arc<AppDb>,
     statements: Statements,
     path: PathBuf,
@@ -55,7 +55,7 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    pub fn new() -> Self {
+    fn new() -> Self {
         let dir = TempDir(std::env::temp_dir().join(format!(
             "plainbase-cross-adapter-{}-{}",
             std::process::id(),
@@ -120,22 +120,22 @@ impl Fixture {
         }
     }
 
-    pub fn ids(&self) -> SqlDelightIdMapRepository {
+    fn ids(&self) -> SqlDelightIdMapRepository {
         SqlDelightIdMapRepository::new(Arc::clone(&self.db))
     }
-    pub fn retirements(&self) -> SqlDelightRetirementRepository {
+    fn retirements(&self) -> SqlDelightRetirementRepository {
         SqlDelightRetirementRepository::new(Arc::clone(&self.db))
     }
-    pub fn dirty(&self) -> SqlDelightDirtyPageRepository {
+    fn dirty(&self) -> SqlDelightDirtyPageRepository {
         SqlDelightDirtyPageRepository::new(Arc::clone(&self.db))
     }
-    pub fn checkpoints(&self) -> SqlDelightPageCheckpointRepository {
+    fn checkpoints(&self) -> SqlDelightPageCheckpointRepository {
         SqlDelightPageCheckpointRepository::new(Arc::clone(&self.db))
     }
-    pub fn topologies(&self) -> SqlDelightRootTopologyRepository {
+    fn topologies(&self) -> SqlDelightRootTopologyRepository {
         SqlDelightRootTopologyRepository::new(Arc::clone(&self.db))
     }
-    pub fn statements_on(&self, worker: ThreadId) -> Vec<String> {
+    fn statements_on(&self, worker: ThreadId) -> Vec<String> {
         self.statements
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -144,7 +144,7 @@ impl Fixture {
             .map(|(_, sql)| sql.clone())
             .collect()
     }
-    pub fn clear_trace(&self) {
+    fn clear_trace(&self) {
         self.statements
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -152,31 +152,25 @@ impl Fixture {
     }
 }
 
-impl Default for Fixture {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-pub fn sql_error(error: rusqlite::Error) -> StoreError {
+fn sql_error(error: rusqlite::Error) -> StoreError {
     StoreError::caused_by(error.to_string(), error)
 }
-pub fn path(root: &RootName, path: &str) -> RootedPath {
+fn path(root: &RootName, path: &str) -> RootedPath {
     RootedPath {
         root: root.clone(),
         path: TreePath::require(path).unwrap(),
     }
 }
-pub fn rooted(root: &RootName, id: PageId) -> RootedPageId {
+fn rooted(root: &RootName, id: PageId) -> RootedPageId {
     RootedPageId {
         root: root.clone(),
         id,
     }
 }
-pub fn page(text: &str) -> PageId {
+fn page(text: &str) -> PageId {
     PageId::require(text).unwrap()
 }
-pub fn bind(f: &Fixture, path: &RootedPath, id: PageId, materialized: bool) {
+fn bind(f: &Fixture, path: &RootedPath, id: PageId, materialized: bool) {
     assert_eq!(
         f.ids()
             .bind(path, id, materialized, &Supersession::none())
@@ -184,13 +178,13 @@ pub fn bind(f: &Fixture, path: &RootedPath, id: PageId, materialized: bool) {
         BindOutcome::Bound
     );
 }
-pub fn apply(f: &Fixture, proof: AbsenceProof) -> IndexSet<RootedPageId> {
+fn apply(f: &Fixture, proof: AbsenceProof) -> IndexSet<RootedPageId> {
     // An empty witness set cannot refute the proof, and no checkpoint advance rides along.
     f.retirements()
         .apply_proofs(&[proof], &HashSet::new(), &HashSet::new, &[])
         .unwrap()
 }
-pub fn accepted(f: &Fixture, path: &RootedPath, id: PageId) -> AbsenceProof {
+fn accepted(f: &Fixture, path: &RootedPath, id: PageId) -> AbsenceProof {
     let r = f.retirements();
     AbsenceProof::accepted(
         path.root.clone(),
@@ -204,7 +198,7 @@ pub fn accepted(f: &Fixture, path: &RootedPath, id: PageId) -> AbsenceProof {
     )
     .unwrap()
 }
-pub fn retire(f: &Fixture, path: &RootedPath, id: PageId) {
+fn retire(f: &Fixture, path: &RootedPath, id: PageId) {
     f.retirements().observation(&path.root).unwrap();
     bind(f, path, id, true);
     assert_eq!(
@@ -213,7 +207,7 @@ pub fn retire(f: &Fixture, path: &RootedPath, id: PageId) {
     );
 }
 
-pub fn epoch_proof(f: &Fixture, path: &RootedPath, id: PageId) -> AbsenceProof {
+fn epoch_proof(f: &Fixture, path: &RootedPath, id: PageId) -> AbsenceProof {
     let r = f.retirements();
     let observation = r.observation(&path.root).unwrap();
     let epoch = r.binding_epoch(&path.root).unwrap();
@@ -222,6 +216,7 @@ pub fn epoch_proof(f: &Fixture, path: &RootedPath, id: PageId) -> AbsenceProof {
     tokens
         .db
         .autocommit::<_, StoreError>(|c| {
+            // Observing and establishing each revoke once; recover the observation before both revocations.
             c.execute(query("RootObservation", "upsertObservation")?, named_params! {
             ":root": path.root.value(), ":observationId": observation.value().wrapping_sub(2)
         }).map_err(sql_error)?;
@@ -267,8 +262,7 @@ pub fn epoch_proof(f: &Fixture, path: &RootedPath, id: PageId) -> AbsenceProof {
 // Two rows that share an id under different roots must not die together: the proof-apply deletes are scoped by
 // (root, id), not by id alone, so retiring main's binding leaves extra's same-id recovery rows in place.
 #[test]
-pub fn retiring_main_x_reaps_only_mains_dirty_page_page_checkpoint_rows_extras_same_id_rows_survive()
- {
+fn retiring_main_x_reaps_only_mains_dirty_page_page_checkpoint_rows_extras_same_id_rows_survive() {
     let f = Fixture::new();
     let main = RootName::PRIMARY;
     let extra = RootName::require("extra").unwrap();
@@ -306,8 +300,7 @@ pub fn retiring_main_x_reaps_only_mains_dirty_page_page_checkpoint_rows_extras_s
 }
 
 #[test]
-pub fn unchanged_confirmation_revokes_an_epoch_proof_without_changing_observation_or_recovery_state()
- {
+fn unchanged_confirmation_revokes_an_epoch_proof_without_changing_observation_or_recovery_state() {
     let f = Fixture::new();
     let root = RootName::PRIMARY;
     let path = path(&root, "guides/unchanged.md");
@@ -336,7 +329,7 @@ pub fn unchanged_confirmation_revokes_an_epoch_proof_without_changing_observatio
 }
 
 #[test]
-pub fn a_re_bind_revokes_a_proof_minted_before_it_the_re_created_binding_and_its_dirty_page_recovery_row_survive()
+fn a_re_bind_revokes_a_proof_minted_before_it_the_re_created_binding_and_its_dirty_page_recovery_row_survive()
  {
     let f = Fixture::new();
     let root = RootName::PRIMARY;
@@ -358,7 +351,7 @@ pub fn a_re_bind_revokes_a_proof_minted_before_it_the_re_created_binding_and_its
     assert!(f.dirty().get(&rooted(&root, id)).unwrap().is_some());
 }
 
-pub fn authority_metadata(
+fn authority_metadata(
     f: &Fixture,
     main: &RootName,
     extra: &RootName,
@@ -375,7 +368,7 @@ pub fn authority_metadata(
 }
 
 // Pin the actual repository statement count, not a separate query that could conceal extra reads or a transaction.
-pub fn assert_read(f: &Fixture, label: &str, body: impl FnOnce()) -> String {
+fn assert_read(f: &Fixture, label: &str, body: impl FnOnce()) -> String {
     f.clear_trace();
     body();
     let statements = f.statements_on(thread::current().id());
@@ -383,19 +376,19 @@ pub fn assert_read(f: &Fixture, label: &str, body: impl FnOnce()) -> String {
     assert_eq!(statements[0].trim(), query("IdMap", label).unwrap().trim());
     statements.into_iter().next().unwrap()
 }
-pub fn assert_whole(f: &Fixture, expected: IndexSet<RootedPageId>) -> String {
+fn assert_whole(f: &Fixture, expected: IndexSet<RootedPageId>) -> String {
     assert_read(f, "selectRetiredUnboundIds", || {
         assert_eq!(f.ids().retired_unbound_ids().unwrap(), expected)
     })
 }
-pub fn assert_point(f: &Fixture, rooted: &RootedPageId, expected: bool) -> String {
+fn assert_point(f: &Fixture, rooted: &RootedPageId, expected: bool) -> String {
     assert_read(f, "selectRetiredUnboundByRootId", || {
         assert_eq!(f.ids().is_retired_unbound(rooted).unwrap(), expected)
     })
 }
 
 #[test]
-pub fn a_real_accepted_proof_retires_the_rooted_binding_deletes_recovery_state_and_leaves_authority_reads_read_only()
+fn a_real_accepted_proof_retires_the_rooted_binding_deletes_recovery_state_and_leaves_authority_reads_read_only()
  {
     let f = Fixture::new();
     let main = RootName::PRIMARY;
@@ -458,7 +451,7 @@ pub fn a_real_accepted_proof_retires_the_rooted_binding_deletes_recovery_state_a
 }
 
 #[test]
-pub fn whole_and_point_reads_agree_across_roots_reclaim_and_tombstone_cardinality_in_image() {
+fn whole_and_point_reads_agree_across_roots_reclaim_and_tombstone_cardinality_in_image() {
     let f = Fixture::new();
     let main = RootName::PRIMARY;
     let extra = RootName::require("extra").unwrap();
@@ -553,7 +546,7 @@ pub fn whole_and_point_reads_agree_across_roots_reclaim_and_tombstone_cardinalit
     assert_point(&f, &rooted(&extra, x), false);
 }
 
-pub fn tombstone_count(f: &Fixture, root: &RootName, id: PageId) -> i64 {
+fn tombstone_count(f: &Fixture, root: &RootName, id: PageId) -> i64 {
     f.db.autocommit::<_, StoreError>(|c| {
         c.query_row(
             "SELECT count(*) FROM retired_binding WHERE root = ?1 AND id = ?2",
@@ -566,7 +559,7 @@ pub fn tombstone_count(f: &Fixture, root: &RootName, id: PageId) -> i64 {
 }
 
 #[test]
-pub fn same_root_live_and_retired_imported_state_fails_closed_for_whole_and_point_reads() {
+fn same_root_live_and_retired_imported_state_fails_closed_for_whole_and_point_reads() {
     let f = Fixture::new();
     let main = RootName::PRIMARY;
     let x = page("04040404-0404-0404-0404-040404040404");
@@ -613,7 +606,7 @@ pub fn same_root_live_and_retired_imported_state_fails_closed_for_whole_and_poin
 // Records every event's message and blocks on the first one only: a one-shot block, so the emission that follows
 // the commit cannot wedge the test a second time.
 #[derive(Debug)]
-pub struct BlockingLog {
+struct BlockingLog {
     level: Level,
     messages: Mutex<Vec<String>>,
     blocked: mpsc::Sender<()>,
@@ -633,7 +626,7 @@ impl BlockingLog {
 }
 
 #[derive(Debug, Default)]
-pub struct Message(String);
+struct Message(String);
 impl Visit for Message {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
         if field.name() == "message" {
@@ -678,7 +671,7 @@ impl Subscriber for BlockingLog {
     }
 }
 
-pub fn fixture_value(corpus: &'static str, key: &str, count: usize) -> &'static str {
+fn fixture_value(corpus: &'static str, key: &str, count: usize) -> &'static str {
     assert_eq!(corpus.split_terminator('\n').count(), count);
     corpus
         .split_terminator('\n')
@@ -687,7 +680,7 @@ pub fn fixture_value(corpus: &'static str, key: &str, count: usize) -> &'static 
         .unwrap()
         .1
 }
-pub fn expected_log(key: &str) -> &'static str {
+fn expected_log(key: &str) -> &'static str {
     fixture_value(
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -697,7 +690,7 @@ pub fn expected_log(key: &str) -> &'static str {
         5,
     )
 }
-pub fn rewrite_snapshot(f: &Fixture, root: &RootName, key: &str) {
+fn rewrite_snapshot(f: &Fixture, root: &RootName, key: &str) {
     let snapshot = fixture_value(
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -720,13 +713,33 @@ pub fn rewrite_snapshot(f: &Fixture, root: &RootName, key: &str) {
     .unwrap();
 }
 
-pub fn log_phase(
+// Release a blocked consumer even when setup or a contender assertion unwinds.
+struct Release(mpsc::Sender<()>);
+impl Drop for Release {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+#[test]
+fn a_release_guard_sends_on_setup_unwind() {
+    let (release, released) = mpsc::channel();
+    let panic = std::panic::catch_unwind(|| {
+        let _release = Release(release);
+        panic!("setup failed");
+    });
+    assert!(panic.is_err());
+    assert_eq!(released.recv_timeout(TIMEOUT), Ok(()));
+}
+
+fn log_phase(
     f: &Fixture,
     level: Level,
     trigger: impl FnOnce() + Send + 'static,
 ) -> Arc<BlockingLog> {
     let (blocked, entered) = mpsc::channel();
     let (release, released) = mpsc::channel();
+    let release = Release(release);
     let subscriber = Arc::new(BlockingLog {
         level,
         messages: Mutex::default(),
@@ -758,7 +771,7 @@ pub fn log_phase(
         Ok(())
     };
     // Always release before asserting: a failure must not strand the worker in its consumer.
-    let _ = release.send(());
+    drop(release);
     assert!(
         finished.recv_timeout(TIMEOUT).is_ok(),
         "worker did not finish after release"
@@ -775,7 +788,7 @@ pub fn log_phase(
     );
     subscriber
 }
-pub fn assert_messages(log: &BlockingLog, expected: &[&str]) {
+fn assert_messages(log: &BlockingLog, expected: &[&str]) {
     assert_eq!(
         *log.messages.lock().unwrap_or_else(|p| p.into_inner()),
         expected
@@ -783,7 +796,7 @@ pub fn assert_messages(log: &BlockingLog, expected: &[&str]) {
 }
 
 #[test]
-pub fn a_blocked_log_consumer_does_not_hold_the_write_lock_through_a_stale_proof() {
+fn a_blocked_log_consumer_does_not_hold_the_write_lock_through_a_stale_proof() {
     let f = Fixture::new();
     let root = RootName::require("stale-row").unwrap();
     // The observation row must exist with mismatched tokens: a root with no row renders null tokens, which are
@@ -806,7 +819,7 @@ pub fn a_blocked_log_consumer_does_not_hold_the_write_lock_through_a_stale_proof
 }
 
 #[test]
-pub fn a_blocked_log_consumer_does_not_hold_the_write_lock_through_a_revoke() {
+fn a_blocked_log_consumer_does_not_hold_the_write_lock_through_a_revoke() {
     let f = Fixture::new();
     let root = RootName::require("revoke-row").unwrap();
     let repo = f.retirements();
@@ -817,7 +830,7 @@ pub fn a_blocked_log_consumer_does_not_hold_the_write_lock_through_a_revoke() {
 }
 
 #[test]
-pub fn a_blocked_log_consumer_does_not_hold_the_write_lock_through_a_binding_change() {
+fn a_blocked_log_consumer_does_not_hold_the_write_lock_through_a_binding_change() {
     let f = Fixture::new();
     let root = RootName::require("change-row").unwrap();
     let repo = f.topologies();
@@ -845,7 +858,7 @@ pub fn a_blocked_log_consumer_does_not_hold_the_write_lock_through_a_binding_cha
 }
 
 #[test]
-pub fn a_blocked_log_consumer_does_not_hold_the_write_lock_through_a_corrupt_at_risk_snapshot() {
+fn a_blocked_log_consumer_does_not_hold_the_write_lock_through_a_corrupt_at_risk_snapshot() {
     let f = Fixture::new();
     let root = RootName::require("decode-row").unwrap();
     let binding = RootBinding::new("/only");
@@ -868,7 +881,7 @@ pub fn a_blocked_log_consumer_does_not_hold_the_write_lock_through_a_corrupt_at_
 }
 
 #[test]
-pub fn a_file_backed_bind_waits_for_a_real_writer_in_the_native_image() {
+fn a_file_backed_bind_waits_for_a_real_writer_in_the_native_image() {
     let f = Fixture::new();
     let root = RootName::PRIMARY;
     let holder_path = path(&root, "holder.md");
@@ -936,7 +949,7 @@ pub fn a_file_backed_bind_waits_for_a_real_writer_in_the_native_image() {
 }
 
 #[test]
-pub fn deferred_read_to_write_promotion_reports_busy_without_waiting_for_the_holder() {
+fn deferred_read_to_write_promotion_reports_busy_without_waiting_for_the_holder() {
     let f = Fixture::new();
     let holder = Connection::open(&f.path).unwrap();
     holder.execute_batch("BEGIN IMMEDIATE").unwrap();

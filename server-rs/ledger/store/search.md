@@ -70,7 +70,7 @@ Columns: Kotlin file, Kotlin test name, Rust test (or `deferred` or `not applica
 | frameworks/search/Fts5TrigramFallbackTest.kt | the fallback never fires when the primary MATCH has hits: substring-only matches stay invisible | `fts5_search_provider::tests::the_fallback_never_fires_when_the_primary_match_has_hits_substring_only_matches_stay_invisible` | Same alphabet and xalphabety pages; only the primary hit is returned. |
 | frameworks/search/Fts5TrigramFallbackTest.kt | zero primary hits fall back to substring semantics (non-CJK too), ranked by the trigram bm25 | `fts5_search_provider::tests::zero_primary_hits_fall_back_to_substring_semantics_non_cjk_too_ranked_by_the_trigram_bm25` | Same two pages and lphabe query; exact hit set and snippet substring assertions. |
 | frameworks/search/Fts5TrigramFallbackTest.kt | the fallback respects the same status filter and page window | `fts5_search_provider::tests::the_fallback_respects_the_same_status_filter_and_page_window` | Same active/archived xalphabety pages, active-only result and offset-one window with total 2. |
-| frameworks/search/Bm25GoldenTest.kt | the golden set has the agreed coverage (~10-15 queries) | deferred | Counts the golden rows that the top-1 rows consume; the spec builds its IndexHarness at construction, so this row moves with them. |
+| frameworks/search/Bm25GoldenTest.kt | the golden set has the agreed coverage (~10-15 queries) | plainbase-store `fts5_search_provider::tests::the_golden_set_has_the_agreed_coverage` | Ported without IndexHarness. The external weight-queries.tsv fixture has the original 15 rows, with an explicit at-least-10 assertion and exact case count. |
 | frameworks/search/Bm25GoldenTest.kt | top-1 for '$text' is $expectedPath#$expectedHeading (one dynamic test per golden row) | deferred | Builds its corpus through the unported IndexHarness (testkit), which defaults to LocalContentStore and FlexmarkRenderer. |
 | frameworks/search/SearchEquivalenceTest.kt | criterion 4 variant A: delete search.db + reindex yields the same fixed-query-set sequences | deferred | Needs the unported IndexHarness (testkit). |
 | frameworks/search/SearchEquivalenceTest.kt | criterion 4 variant B: delete search.db + self-healing sync alone yields the same sequences | deferred | Needs the unported IndexHarness (testkit). |
@@ -142,5 +142,18 @@ Rust-only checks in `fts5_search_provider::tests`:
   `i64::MIN` and the new page is searchable.
 - `wrong_storage_classes_decode_as_xerial_coerces_them`: a 16-byte TEXT and a 16-digit INTEGER `page_id` decode from
   their text bytes and a BLOB `root` from its UTF-8, in `indexed_state` and in a search hit.
+
+The concurrent contract and per-page tests share owned reader workers with a 10-second completion receive before
+joining. A scoped thread would still block scope unwinding after a timeout. The stop guard also releases readers
+when writer assertions unwind. `contract::a_stalled_contract_reader_fails_within_ten_seconds` blocks a reader after
+its readiness signal, observes the expected completion timeout, releases it and checks the elapsed bound. Replacing
+the bounded completion receive with recv makes this test fail after its 20-second fallback rather than accepting
+an unbounded join.
+
+The exact JVM-bit test was rerun from the worktree root with CFLAGS unset: it failed on three scores, with actual/JVM
+hex pairs 3ffc8e648d2f9d93/3ffc8e648d2f9d94, 4006cef2e1721933/4006cef2e1721935 and
+40128ceb48dca564/40128ceb48dca565. This is separate from Bm25GoldenTest's original 15-query top-1 scenario, whose
+full IndexHarness corpus is still unported. Its independent coverage-count row above is now ported without that
+fixture. No scratchpad or regeneration was needed for the existing five-page differential corpus.
 - `repeated_page_inserts_reuse_statements`: after indexing two pages, each of the four page insert statements reports
   two runs on the writer's cached statement, so the second page reused it instead of preparing it again.

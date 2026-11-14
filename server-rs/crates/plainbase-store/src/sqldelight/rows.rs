@@ -65,6 +65,14 @@ pub(crate) fn column_bytes(c: &Connection, row: &Row<'_>, name: &str) -> rusqlit
     optional_bytes(c, row, name)?.ok_or_else(|| null_column(row, name))
 }
 
+pub(crate) fn optional_text(
+    c: &Connection,
+    row: &Row<'_>,
+    name: &str,
+) -> rusqlite::Result<Option<String>> {
+    Ok(optional_bytes(c, row, name)?.map(|bytes| kt::decode_to_string(&bytes)))
+}
+
 pub(crate) fn column_text(c: &Connection, row: &Row<'_>, name: &str) -> rusqlite::Result<String> {
     Ok(kt::decode_to_string(&column_bytes(c, row, name)?))
 }
@@ -89,9 +97,7 @@ pub fn xerial_text(
     row: &Row<'_>,
     name: &str,
 ) -> Result<Option<String>, StoreError> {
-    Ok(optional_bytes(c, row, name)
-        .map_err(store_error)?
-        .map(|bytes| kt::decode_to_string(&bytes)))
+    optional_text(c, row, name).map_err(store_error)
 }
 
 pub(crate) fn required_text(

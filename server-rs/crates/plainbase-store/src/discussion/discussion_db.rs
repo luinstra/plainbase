@@ -87,6 +87,9 @@ impl DiscussionDb {
             }
             return Err(store_error(failure));
         }
+        for connection in &mut acquired {
+            connection.constructed = true;
+        }
         Ok(Self {
             writer: Mutex::new(acquired.pop_front()),
             readers: Mutex::new(ReaderPool {
@@ -266,31 +269,41 @@ impl Drop for ReaderLoan<'_> {
     }
 }
 
-struct AcquiredConnection(Option<Box<dyn DiscussionDbConnection>>);
+struct AcquiredConnection {
+    connection: Option<Box<dyn DiscussionDbConnection>>,
+    constructed: bool,
+}
 
 impl AcquiredConnection {
     fn get(&self) -> &dyn DiscussionDbConnection {
         // Only consuming close and Drop remove the handle, so a borrowed owner always has one.
-        self.0.as_deref().expect("live connection owner")
+        self.connection.as_deref().expect("live connection owner")
     }
 
     fn close(mut self) -> Result<(), Arc<StoreError>> {
         // The private owner starts with a handle and can only be closed by consuming it.
-        self.0.take().expect("live connection owner").close()
+        self.connection
+            .take()
+            .expect("live connection owner")
+            .close()
     }
 }
 
 impl Drop for AcquiredConnection {
     fn drop(&mut self) {
-        if let Some(connection) = self.0.take() {
+        if let Some(connection) = self.connection.take() {
             // A cleanup failure must never replace an unwind or make Drop panic.
             match catch_unwind(AssertUnwindSafe(|| connection.close())) {
                 Ok(Err(failure)) => log_cleanup(
                     &failure,
-                    "closing a partially constructed discussions.db connection failed",
+                    if self.constructed {
+                        "closing an unclosed discussions.db connection failed"
+                    } else {
+                        "closing a partially constructed discussions.db connection failed"
+                    },
                 ),
                 Err(_) => {
-                    tracing::warn!("closing a discussions.db connection panicked during unwinding")
+                    tracing::warn!("closing a discussions.db connection panicked during drop")
                 }
                 Ok(Ok(())) => {}
             }
@@ -351,7 +364,10 @@ fn open_connection(
     path: &Path,
     opener: &mut impl FnMut(&Path) -> Result<Box<dyn DiscussionDbConnection>, Arc<StoreError>>,
 ) -> Result<AcquiredConnection, DiscussionDbCleanupFailure> {
-    let connection = AcquiredConnection(Some(opener(path).map_err(cleanup_failure)?));
+    let connection = AcquiredConnection {
+        connection: Some(opener(path).map_err(cleanup_failure)?),
+        constructed: false,
+    };
     let setup = (|| {
         connection.get().execute("PRAGMA journal_mode=WAL")?;
         connection.get().execute(&format!(
@@ -720,7 +736,14 @@ mod tests {
         let fixture = Fixture::new();
         let closed = Arc::new(Mutex::new(Vec::new()));
         let primary = Arc::new(StoreError::new("setup failed"));
-        let cleanup = Arc::new(StoreError::new("close failed"));
+        let cleanup: Vec<_> = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/discussion-db/close-failures.tsv"
+        ))
+        .lines()
+        .map(|message| Arc::new(StoreError::new(message)))
+        .collect();
+        assert_eq!(cleanup.len(), 3);
         let mut next = 0;
         let failure = DiscussionDb::with_connection_opener(&fixture.path(), |path| {
             let id = next;
@@ -729,7 +752,7 @@ mod tests {
             if id == 2 {
                 c.fail_setup = Some(primary.clone());
             }
-            c.fail_close = Some(cleanup.clone());
+            c.fail_close = Some(cleanup[id].clone());
             Ok(Box::new(c))
         })
         .unwrap_err();
@@ -740,8 +763,57 @@ mod tests {
             .unwrap();
         assert!(Arc::ptr_eq(&failure.primary, &primary));
         assert_eq!(failure.suppressed.len(), 3);
-        assert!(failure.suppressed.iter().all(|e| Arc::ptr_eq(e, &cleanup)));
+        for (actual, id) in failure.suppressed.iter().zip([2, 0, 1]) {
+            assert_eq!(actual.to_string(), cleanup[id].to_string());
+            assert!(Arc::ptr_eq(actual, &cleanup[id]));
+        }
         assert_eq!(*closed.lock().unwrap(), vec![2, 0, 1]);
+    }
+
+    #[test]
+    fn drop_backstop_distinguishes_partial_construction_from_an_unclosed_database() {
+        use crate::test_support::Warnings;
+        let cases: Vec<_> = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/discussion-db/drop-messages.tsv"
+        ))
+        .lines()
+        .map(|line| line.split_once('\t').unwrap())
+        .collect();
+        assert_eq!(cases.len(), 2);
+        for (case, message) in cases {
+            let fixture = Fixture::new();
+            let closed = Arc::new(Mutex::new(Vec::new()));
+            let warnings = Warnings::default();
+            let _interest_guard = tracing::Dispatch::new(warnings.clone());
+            tracing::subscriber::with_default(warnings.clone(), || {
+                let mut next = 0;
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    DiscussionDb::with_connection_opener(&fixture.path(), |path| {
+                        let id = next;
+                        next += 1;
+                        if case == "partial" && id == 2 {
+                            panic!("opener panic");
+                        }
+                        let mut c = tracked(path, id, &closed);
+                        c.fail_close = Some(Arc::new(StoreError::new("close failed")));
+                        Ok(Box::new(c))
+                    })
+                    .unwrap()
+                }));
+                if case == "partial" {
+                    assert!(result.is_err());
+                } else {
+                    drop(result.unwrap());
+                }
+            });
+            let events = warnings.0.lock().unwrap();
+            assert_eq!(events.len(), if case == "partial" { 2 } else { 5 });
+            assert!(
+                events.iter().all(|event| event.1 == message),
+                "{case}: {events:?}"
+            );
+        }
     }
 
     #[test]
@@ -967,42 +1039,50 @@ mod tests {
 
     #[test]
     fn writer_reentry_and_close_inside_access_return_errors_without_deadlocking() {
-        let fixture = Fixture::new();
-        let db = DiscussionDb::new(&fixture.path()).unwrap();
-        db.writing(|_| {
-            assert!(db.is_write_locked_by_current_thread());
-            let failure = db
-                .writing(|_| Ok::<_, DiscussionPersistenceFailure>(()))
-                .unwrap_err();
-            assert!(failure.source().unwrap().is::<rusqlite::Error>());
+        let (done, finished) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let fixture = Fixture::new();
+            let db = DiscussionDb::new(&fixture.path()).unwrap();
+            db.writing(|_| {
+                assert!(db.is_write_locked_by_current_thread());
+                let failure = db
+                    .writing(|_| Ok::<_, DiscussionPersistenceFailure>(()))
+                    .unwrap_err();
+                assert!(failure.source().unwrap().is::<rusqlite::Error>());
+                assert!(
+                    db.try_writing(|_| Ok::<_, DiscussionPersistenceFailure>(()))
+                        .is_err()
+                );
+                assert!(db.close().is_err());
+                Ok::<_, DiscussionPersistenceFailure>(())
+            })
+            .unwrap();
+            db.read(|_| {
+                assert!(db.close().is_err());
+                Ok::<_, DiscussionPersistenceFailure>(())
+            })
+            .unwrap();
+            assert!(!db.is_write_locked_by_current_thread());
+            db.close().unwrap();
+            assert!(
+                db.read(|_| Ok::<_, DiscussionPersistenceFailure>(()))
+                    .is_err()
+            );
+            assert!(
+                db.writing(|_| Ok::<_, DiscussionPersistenceFailure>(()))
+                    .is_err()
+            );
             assert!(
                 db.try_writing(|_| Ok::<_, DiscussionPersistenceFailure>(()))
                     .is_err()
             );
             assert!(db.close().is_err());
-            Ok::<_, DiscussionPersistenceFailure>(())
-        })
-        .unwrap();
-        db.read(|_| {
-            assert!(db.close().is_err());
-            Ok::<_, DiscussionPersistenceFailure>(())
-        })
-        .unwrap();
-        assert!(!db.is_write_locked_by_current_thread());
-        db.close().unwrap();
-        assert!(
-            db.read(|_| Ok::<_, DiscussionPersistenceFailure>(()))
-                .is_err()
-        );
-        assert!(
-            db.writing(|_| Ok::<_, DiscussionPersistenceFailure>(()))
-                .is_err()
-        );
-        assert!(
-            db.try_writing(|_| Ok::<_, DiscussionPersistenceFailure>(()))
-                .is_err()
-        );
-        assert!(db.close().is_err());
+            done.send(()).unwrap();
+        });
+        finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("recursive access did not return within 10 s");
+        worker.join().unwrap();
     }
 
     #[test]

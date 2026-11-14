@@ -12,13 +12,13 @@
 | domain/principal/ApiTokenMintTest.kt | structurally invalid bearers parse to null, not thrown | not applicable | Already ported in domain `api_token::tests::structurally_invalid_bearers_parse_to_null_not_thrown`; no minter called. |
 | domain/principal/ApiTokenMintTest.kt | the documented format is enforced: non-hex / overlong id, wrong secret length, oversized bearer reject | not applicable | Already ported in domain `api_token::tests::the_documented_format_is_enforced_non_hex_overlong_id_wrong_secret_length_oversized_bearer_reject`; no minter called. |
 | domain/principal/ApiTokenMintTest.kt | a legit minted token (incl. a secret containing `_`) still parses to a 32-byte secret | not applicable | Already ported in domain `api_token::tests::a_legit_minted_token_incl_a_secret_containing_still_parses_to_a_32_byte_secret`; the input is a literal and no minter is called. |
-| domain/service/SecretHygieneTest.kt | mint and authenticate never log the plaintext or the secret segment | deferred | Needs the SQL repository and a Rust log-capture harness, neither available to this crate. These adapters emit no log records and expose no secret-bearing Debug implementation. |
-| nativeTest/frameworks/ktor/TokenAntiEnumerationTest.kt | unknown-id and wrong-secret are HTTP-indistinguishable and both run the compare once | deferred | Needs the unported HTTP extraction/application harness and SQL repository; unit assertions are not HTTP or compare-count evidence. |
-| nativeTest/frameworks/cli/MintTokenCommandNativeTest.kt | admin mint-token prints a recoverable token whose plaintext is never persisted | deferred | Needs the CLI invocation/stdout harness and on-disk SQL repository, outside this job. |
-| frameworks/cli/SetupTokenCommandTest.kt | setup-token mints on an empty builtin DB and the printed token consumes successfully | deferred | Needs the CLI invocation/output harness and on-disk SQL repository, outside this job. |
+| domain/service/SecretHygieneTest.kt | mint and authenticate never log the plaintext or the secret segment | deferred | The complete mint/authenticate log-capture scenario is not ported. The SQL repository, production token adapters and tracing capture are available in plainbase-store (`ledger/store/sqldelight.md`); none is an unported production dependency. These adapters emit no log records and expose no secret-bearing Debug implementation, which does not establish the scenario assertion. |
+| nativeTest/frameworks/ktor/TokenAntiEnumerationTest.kt | unknown-id and wrong-secret are HTTP-indistinguishable and both run the compare once | deferred | Needs the unported HTTP extraction/application fixture; the SQL repository is ported in plainbase-store (`ledger/store/sqldelight.md`); unit assertions are not HTTP or compare-count evidence. |
+| nativeTest/frameworks/cli/MintTokenCommandNativeTest.kt | admin mint-token prints a recoverable token whose plaintext is never persisted | deferred | Needs the CLI invocation/stdout fixture. The on-disk SQL repository is ported in plainbase-store (`ledger/store/sqldelight.md`). |
+| frameworks/cli/SetupTokenCommandTest.kt | setup-token mints on an empty builtin DB and the printed token consumes successfully | deferred | Needs the CLI invocation/output fixture. The on-disk SQL repository is ported in plainbase-store (`ledger/store/sqldelight.md`). |
 
 The other service, route, policy and repository tests that construct these adapters use them as fixture providers
-for their own subjects. Their ledger rows remain with those subjects. No domain ledger or other crate was edited.
+for their own subjects. Their ledger rows remain with those subjects. Adapter availability is reconciled with the domain and store ledgers.
 
 Rust-only tests:
 

@@ -6,7 +6,7 @@ Columns: Kotlin file, Kotlin test name, Rust test (or `deferred` or `not applica
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | frameworks/sqldelight/PageIdColumnAdapterTest.kt | a known UUID encodes to exactly its msb\|\|lsb big-endian 16 bytes | `page_id_column_adapter::tests::a_known_uuid_encodes_to_exactly_its_msb_lsb_big_endian_16_bytes` | Ported with the same UUID and expected 16 bytes. |
-| frameworks/sqldelight/PageIdColumnAdapterTest.kt | encode equals msb\|\|lsb for arbitrary UUIDs and decode(encode) is the identity | `page_id_column_adapter::tests::encode_equals_msb_lsb_for_arbitrary_uuids_and_decode_encode_is_the_identity` | Ported as 1000 proptest cases over two arbitrary signed 64-bit halves; expected bytes are their big-endian concatenation. Kotlin specifies no seed; concrete random samples differ. |
+| frameworks/sqldelight/PageIdColumnAdapterTest.kt | encode equals msb\|\|lsb for arbitrary UUIDs and decode(encode) is the identity | `page_id_column_adapter::tests::encode_equals_msb_lsb_for_arbitrary_uuids_and_decode_encode_is_the_identity` | Ported as 1000 proptest cases over two signed 64-bit halves, explicitly sampling MIN, MAX, 0, 1 and -1 as well as arbitrary values. every_pair_of_long_edges_keeps_its_big_endian_bits checks all 25 edge pairs from the counted external fixture; expected bytes are the big-endian concatenation. Kotlin specifies no seed; concrete random samples differ. |
 | frameworks/sqldelight/InstallationOriginTest.kt | required username key must be global rather than partial uniqueness partial=false | not applicable | dropped by the 2026-11-13 ruling. |
 | frameworks/sqldelight/InstallationOriginTest.kt | required username key must be global rather than partial uniqueness partial=true | not applicable | dropped by the 2026-11-13 ruling. |
 | frameworks/sqldelight/InstallationOriginTest.kt | every current required table and the version specific unique identity key are structural admission requirements | not applicable | dropped by the 2026-11-13 ruling. |
@@ -50,6 +50,60 @@ Rust-only checks:
 - `installation_schema::tests::index_direction_and_collation_are_not_admission_requirements`
 - `installation_schema::tests::schema_query_failures_keep_the_sql_source_in_a_store_error`
 - `sq::tests::pooled_connection_keeps_all_app_statements_cached`
+- `sq::tests::statement_boundaries_ignore_comments_and_quoted_semicolons`: six executable fixture statements plus
+  a comment-only body. Line/block comments and SQLite's four quoting forms cannot end a statement early. A label-shaped line inside a body comment cannot add a query.
+- `page_id_column_adapter::tests::every_pair_of_long_edges_keeps_its_big_endian_bits`: all 25 pairs of five explicit
+  signed-long edges. Reversing the encoded halves' byte order fails this test.
+
+Schema copies use tempfile's automatically removed directories, independent of Cargo's target path. `schema_copies_are_independent_and_removed_on_drop` checks two copies and cleanup; disabling automatic cleanup fails its directory-removal assertion.
+The old target-relative directory and test-purpose prefixes are absent. The shared AppDb fixture is named
+`plainbase-store-test-appdb`, describing the resource under test.
+
+## Stored identity read audit
+
+Kotlin's DatabaseFactory installs PageId/ProposalId byte adapters and RootName/TreePath string adapters.
+SQLDelight's JDBC cursor and the raw search/discussion JDBC readers use getBytes/getString before validation.
+Old Kotlin writes use their canonical classes, but a hand-edited database can contain another class. BLOB affinity
+preserves TEXT/numeric values; TEXT affinity converts numeric values to TEXT but preserves BLOB values. Therefore
+every selected user-data identity below must coerce before decoding. These paths already use the shared readers.
+
+| Reader and selected identity columns | Conversion and execution evidence |
+| --- | --- |
+| IdMap: id_map.id; retired_binding.id; confirmation tombstone_id; identity_issue.page_id; roots and issue other_root; paths and other_path | xerial_required_bytes/text. `every_selected_read_site_coerces_values_without_changing_sql_predicates`, `wrong_storage_classes_are_coerced_at_repository_read_sites`, and `xerial_coercions_match_the_frozen_jdbc_oracle` in sql_delight_id_map_repository. Empty issue page_id retains its sentinel meaning. |
+| DirtyPage: id, root, path, including list and point reads | named_bytes/text. `wrong_storage_classes_coerce_as_xerial_does_before_every_column_adapter` in sql_delight_dirty_page_repository. |
+| UrlAlias: id, root, target_root, path in find/list/shadow reads | named_bytes/text. `wrong_storage_classes_coerce_as_xerial_does_before_every_column_adapter` in sql_delight_url_alias_repository. |
+| PageCheckpoint: id, root, nullable url_path | named_bytes/text and xerial_text. `wrong_storage_classes_coerce_as_xerial_does_and_a_repeated_key_keeps_its_first_position_with_the_last_value` in sql_delight_page_checkpoint_repository. |
+| Retirement: selected id_map id/root/path; observations root; git checkpoint head | column_bytes/text. `jdbc_column_coercions_match_the_twelve_case_jvm_corpus` in sql_delight_retirement_repository. Observation and epoch counters use column_long, not UUID adapters. |
+| RootTopology: current-binding id/root/path; topology root/binding and serialized at_risk identities | stored_bytes/text. `xerial_storage_class_coercions_apply_before_every_column_adapter`. JSON identities are validated after text coercion; wrong JSON value types return errors rather than receiving SQLite coercion inside JSON. |
+| Proposal: proposal id, nullable page_id, root, target_path; author/approver issuer and external_id | shared stored_bytes, named_text and xerial_text through SqlRow. `jdbc_wrong_storage_class_conversions_match_the_xerial_oracle`. |
+| API token: id, issuer, external_id; audit: id, issuer, external_id, resource | xerial_required_text/xerial_text. `wrong_storage_classes_are_coerced_like_xerial_at_every_token_read_site` and `wrong_storage_classes_are_coerced_like_xerial_in_audit_rows`. |
+| User: id; session: token_hash, user_id; setup token: token_hash, nullable user_id; role: issuer, external_id | named_bytes/text and xerial_text. `user_reads_coerce_wrong_storage_classes_like_xerial`, `session_reads_coerce_text_csrf_and_blob_identity_and_touch_keeps_fractional_millisecond_carry`, `setup_reads_coerce_blob_purpose_and_numeric_user_id_and_reject_unknown_purpose`, `role_reads_coerce_blob_text_and_reject_unknown_enum_names`, plus the shared `column_coercions_match_the_pinned_xerial_oracle`. |
+| Search: search_page and section_doc page_id/root; primary/trigram hit page_id/root/heading_id | named_bytes/text and xerial_text. `wrong_storage_classes_decode_as_xerial_coerces_them` in fts5_search_provider. |
+| Discussion: discussion id/root/nullable page_id/page_path; discussion_entry id/root/name; ids cursor | column_text and optional_text. `stored_values_use_jdbc_coercion_and_invalid_identities_keep_decode_errors` in jdbc_discussion_rows. Discussion UUIDs are text, unlike app/search PageId BLOBs. |
+
+Point-query predicates retain SQLite equality and binding classes, as Kotlin does. A BLOB-bound UUID does not match a
+TEXT-stored UUID, and TEXT-bound roots do not match BLOB roots. This makes those particular point rows unselected,
+not a reason to reject the same stored value when a list or another predicate selects it. The IdMap read-site test
+pins both selected coercions and these unselected cases. No remaining strict user-data ID read was found.
+InstallationSchema's PRAGMA names/types and SearchDb's sqlite_master names are SQLite-produced TEXT metadata, not
+stored content identities; strict reads there cannot encounter an alternate class through ordinary SQL DDL.
+
+`sqldelight::rows` is the single private implementation of StoreError conversion, xerial byte/text/long coercion
+and epoch-millisecond conversion. All four former error-helper sites and all repositories use it. SearchDb metadata
+now delegates its remaining duplicated getString conversion to optional_text too. NULL policies and source-preserving
+error messages stay unchanged; oracle, NULL, fractional-instant, negative-millisecond and metadata-format tests cover
+those boundaries. `tokens-audit/coercions.sql` already correctly states that TEXT affinity stores 42.5 as TEXT.
+
+`drop_shadowed_takes_the_write_lock_even_when_the_alias_is_absent` already pins a write checkout with an independent
+file-backed BEGIN IMMEDIATE holder. Replacing write with autocommit makes it fail on Ok(None), proving that a bare
+read cannot pass. `checkout_and_row_step_failures_warn_and_discard_the_entire_checkpoint` now injects an opener error
+and a two-row SQL view whose second step fails. It proves the first step succeeds, the second is an SQLite error,
+the load is empty and exactly one warning retains each cause. Making checkout failures unwrap panics; swallowing
+the stepping error returns a partial checkpoint and fails the same test.
+
+Cross-adapter tests and helpers are private and Fixture no longer has an unused Default implementation. The
+wrapping subtraction explains the two revocations. log_phase releases through a Drop guard, including setup unwind;
+`cross_adapter::a_release_guard_sends_on_setup_unwind` fails with Disconnected when that guard's send is removed.
 
 One row per assigned Kotlin test. File names identify the JVM or native source set by class name.
 

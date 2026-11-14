@@ -128,9 +128,14 @@ pub fn query(source: &str, label: &str) -> Result<&'static str, StoreError> {
 
 fn labeled_queries(sql: &str) -> impl Iterator<Item = (&str, &str)> {
     let mut offset = 0;
+    let mut consumed = 0;
     // These are checked-in LF-delimited ASCII labels, not Kotlin String offsets or user SQL.
     sql.split_inclusive('\n').filter_map(move |line| {
+        let start = offset;
         offset += line.len();
+        if start < consumed {
+            return None;
+        }
         let label = line.strip_suffix('\n').unwrap_or(line).strip_suffix(':')?;
         if label.is_empty()
             || !label
@@ -140,11 +145,53 @@ fn labeled_queries(sql: &str) -> impl Iterator<Item = (&str, &str)> {
             return None;
         }
         let rest = &sql[offset..];
-        // shortcut: the checked-in labeled statements contain no semicolons inside literals/comments;
-        // use a SQL lexer here if a future query needs one. The prepare-all test checks every source.
-        let end = rest.find(';')?;
+        let end = statement_end(rest)?;
+        consumed = offset + end + 1;
         Some((label, &rest[..=end]))
     })
+}
+
+fn statement_end(sql: &str) -> Option<usize> {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    let mut has_sql = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < bytes.len() && &bytes[i..i + 2] != b"*/" {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
+            b';' => return has_sql.then_some(i),
+            quote @ (b'\'' | b'"' | b'`' | b'[') => {
+                has_sql = true;
+                let end = if quote == b'[' { b']' } else { quote };
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == end {
+                        i += 1;
+                        if quote == b'[' || bytes.get(i) != Some(&end) {
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            byte => {
+                has_sql |= !byte.is_ascii_whitespace();
+                i += 1;
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -153,6 +200,22 @@ mod tests {
 
     use super::super::begin_immediate_sqlite_driver::tests::DatabaseFile;
     use super::*;
+
+    #[test]
+    fn statement_boundaries_ignore_comments_and_quoted_semicolons() {
+        let sql = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/sq/comments.sq"
+        ));
+        let statements: Vec<_> = labeled_queries(sql).collect();
+        assert_eq!(statements.len(), 6);
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        for (label, sql) in statements {
+            let mut statement = c.prepare(sql).unwrap_or_else(|e| panic!("{label}: {e}"));
+            assert_eq!(statement.column_count(), 1, "{label}: {sql}");
+            assert!(statement.query([]).unwrap().next().unwrap().is_some());
+        }
+    }
 
     #[test]
     fn pooled_connection_keeps_all_app_statements_cached() {

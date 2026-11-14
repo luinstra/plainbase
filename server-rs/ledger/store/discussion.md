@@ -40,6 +40,15 @@ writer_reentry_and_close_inside_access_return_errors_without_deadlocking;
 block_errors_and_unwinding_return_loans_and_release_writer_ownership;
 non_sql_block_errors_pass_through_unchanged.
 
+`drop_backstop_distinguishes_partial_construction_from_an_unclosed_database` uses two external message cases and
+the shared Warnings subscriber, Interest::sometimes() and its dispatch guard. It exercises constructor unwind and
+dropping a complete database without close, with two and five failed closes respectively. The previous message
+fails the complete-database case. Constructed connections now retain their lifecycle state for the Drop diagnostic.
+The re-entry/close-inside-access test runs on an owned worker with a 10-second completion timeout; removing the
+writer re-entry guard fails with that timeout instead of hanging. Construction cleanup uses three distinct external
+failure messages, asserting both source identity and order: failed second reader, writer, first reader. Reversing
+the earlier-acquisition cleanup loop fails on the writer/first-reader message comparison.
+
 ## API and error boundaries
 
 `DiscussionDb::{new, with_connection_opener}` and `close` return `StoreError` retaining the original acquisition,
@@ -84,7 +93,7 @@ The other string, regex, normalization, numeric and parser hazards do not occur 
 | frameworks/discussion/DiscussionProjectionNativeTest.kt | metadataScanEnforcesGlobalSymlinkAndTooManyPrecedence | deferred | Requires LocalDiscussionStore and filesystem metadata scans. |
 | frameworks/discussion/DiscussionProjectionNativeTest.kt | knownEntryReadKeepsNoFollowGuards | deferred | Requires LocalDiscussionStore and its no-follow filesystem reads. |
 
-The existing domain ledger remains unchanged. Its two PageAttachment fake-backed rows now have
+The existing domain/discussion ledger keeps its original ownership. Its two PageAttachment fake-backed rows now have
 `_on_sqlite` twins above. The digest/path derivation row is completed above. Other service tests
 remain deferred on LocalDiscussionStore, the filesystem world or unported integration harnesses.
 The interrupted-reader row is not applicable: nothing in the Rust server interrupts threads.

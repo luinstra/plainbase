@@ -490,21 +490,8 @@ fn create_schema(connection: &dyn SearchDbConnection) -> Result<(), SearchDbClea
 fn query_value(connection: &Connection, sql: &str) -> Result<Option<String>, rusqlite::Error> {
     connection
         .query_row(sql, [], |row| {
-            // JDBC getString renders every storage class as text, so INTEGER 3 and BLOB X'33' are
-            // the current version to Kotlin; a strict String read would refuse them and rebuild.
-            Ok(match row.get_ref(0)? {
-                rusqlite::types::ValueRef::Null => None,
-                rusqlite::types::ValueRef::Integer(value) => Some(value.to_string()),
-                // SQLite renders REAL itself (1.0e+20), as JDBC getString does; Rust's float formatting differs.
-                rusqlite::types::ValueRef::Real(value) => Some(connection.query_row(
-                    "SELECT CAST(?1 AS TEXT)",
-                    [value],
-                    |cast| cast.get::<_, String>(0),
-                )?),
-                rusqlite::types::ValueRef::Text(value) | rusqlite::types::ValueRef::Blob(value) => {
-                    Some(plainbase_domain::kt::decode_to_string(value))
-                }
-            })
+            // Metadata uses the same JDBC storage-class conversion as repository columns.
+            crate::sqldelight::rows::optional_text(connection, row, row.as_ref().column_name(0)?)
         })
         .optional()
         .map(Option::flatten)

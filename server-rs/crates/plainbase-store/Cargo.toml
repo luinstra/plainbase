@@ -24,6 +24,7 @@ uuid.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 plainbase-domain = { workspace = true, features = ["test-mint"] }
 plainbase-security.workspace = true
 proptest.workspace = true

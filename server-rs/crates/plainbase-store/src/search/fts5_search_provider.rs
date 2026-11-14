@@ -2155,6 +2155,20 @@ mod tests {
     }
 
     #[test]
+    fn the_golden_set_has_the_agreed_coverage() {
+        let rows: Vec<_> = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/fts5-bm25/weight-queries.tsv"
+        ))
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+        assert!(rows.len() >= 10);
+        assert_eq!(rows.len(), 15);
+        assert!(rows.iter().all(|row| row.split('\t').count() == 3));
+    }
+
+    #[test]
     fn bm25_scores_match_jvm_bits_exactly() {
         let pages = fixture_pages(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -2800,9 +2814,9 @@ mod tests {
             });
         }
 
-        struct StopReaders<'a>(&'a std::sync::atomic::AtomicBool);
+        struct StopReaders(Arc<std::sync::atomic::AtomicBool>);
 
-        impl Drop for StopReaders<'_> {
+        impl Drop for StopReaders {
             fn drop(&mut self) {
                 self.0.store(true, Ordering::Release);
             }
@@ -2812,55 +2826,113 @@ mod tests {
             provider: &Fts5SearchProvider,
             text: &str,
             readers: usize,
-            consistent: impl Fn(&SearchResults) -> bool + Sync,
+            consistent: impl Fn(&SearchResults) -> bool + Send + Sync + 'static,
             write: impl FnOnce(),
         ) {
             use std::sync::{atomic::AtomicBool, mpsc};
             use std::time::Duration;
-            let stop = AtomicBool::new(false);
-            std::thread::scope(|scope| {
-                let (ready, started) = mpsc::channel();
-                let handles: Vec<_> = (0..readers)
-                    .map(|_| {
-                        let ready = ready.clone();
-                        let stop = &stop;
-                        let consistent = &consistent;
-                        scope.spawn(move || {
-                            let mut count = 0;
-                            let mut failure = None;
-                            loop {
-                                match provider.search(&SearchQuery::new(text.to_owned(), 50, 0)) {
-                                    Ok(results) if consistent(&results) => {}
-                                    other => {
-                                        failure = Some(format!(
-                                            "inconsistent concurrent answer: {other:?}"
-                                        ));
-                                    }
-                                }
-                                count += 1;
-                                if count == 1 {
-                                    let _ = ready.send(());
-                                }
-                                if failure.is_some() || stop.load(Ordering::Acquire) {
-                                    break;
+            let stop = Arc::new(AtomicBool::new(false));
+            let consistent = Arc::new(consistent);
+            let (ready, started) = mpsc::channel();
+            let (done, finished) = mpsc::channel();
+            let handles: Vec<_> = (0..readers)
+                .map(|_| {
+                    let ready = ready.clone();
+                    let done = done.clone();
+                    let stop = Arc::clone(&stop);
+                    let consistent = Arc::clone(&consistent);
+                    let provider = Fts5SearchProvider::new(Arc::clone(&provider.db));
+                    let text = text.to_owned();
+                    std::thread::spawn(move || {
+                        let mut count = 0;
+                        let mut failure = None;
+                        loop {
+                            match provider.search(&SearchQuery::new(text.clone(), 50, 0)) {
+                                Ok(results) if consistent(&results) => {}
+                                other => {
+                                    failure =
+                                        Some(format!("inconsistent concurrent answer: {other:?}"));
                                 }
                             }
-                            (count, failure)
-                        })
+                            count += 1;
+                            if count == 1 {
+                                let _ = ready.send(());
+                            }
+                            if failure.is_some() || stop.load(Ordering::Acquire) {
+                                break;
+                            }
+                        }
+                        let _ = done.send((count, failure));
                     })
-                    .collect();
-                // Set stop even if the writer assertion fails, so scoped reader joins cannot wait forever.
-                let stop_readers = StopReaders(&stop);
-                for _ in 0..readers {
-                    started.recv_timeout(Duration::from_secs(10)).unwrap();
-                }
-                write();
-                drop(stop_readers);
-                for handle in handles {
-                    let (count, failure) = handle.join().unwrap();
-                    assert!(count > 0);
-                    assert_eq!(failure, None);
-                }
+                })
+                .collect();
+            drop(ready);
+            drop(done);
+            // Owned workers let a timeout fail without a scoped join blocking unwinding.
+            let stop_readers = StopReaders(stop);
+            for _ in 0..readers {
+                started
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("reader did not start within 10 s");
+            }
+            write();
+            drop(stop_readers);
+            for _ in 0..readers {
+                let (count, failure) = finished
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("reader did not finish within 10 s");
+                assert!(count > 0);
+                assert_eq!(failure, None);
+            }
+            for handle in handles {
+                handle.join().unwrap();
+            }
+        }
+
+        #[test]
+        fn a_stalled_contract_reader_fails_within_ten_seconds() {
+            use std::sync::{Mutex, mpsc};
+            use std::time::{Duration, Instant};
+            let (blocked, entered) = mpsc::channel();
+            let (release, resumed) = mpsc::channel();
+            let (done, finished) = mpsc::channel();
+            let resumed = Mutex::new(resumed);
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            with_provider(|provider, _| {
+                let started = Instant::now();
+                let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    read_during_writes(
+                        provider,
+                        "",
+                        1,
+                        move |_| {
+                            if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                                blocked.send(()).unwrap();
+                                let _ = resumed
+                                    .lock()
+                                    .unwrap()
+                                    .recv_timeout(Duration::from_secs(20));
+                                let _ = done.send(());
+                            }
+                            true
+                        },
+                        || entered.recv_timeout(Duration::from_secs(10)).unwrap(),
+                    );
+                }));
+                let elapsed = started.elapsed();
+                let _ = release.send(());
+                finished.recv_timeout(Duration::from_secs(10)).unwrap();
+                let panic = panic.expect_err("a stalled reader must fail the test");
+                let message = panic
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                    .unwrap();
+                assert!(
+                    message.contains("reader did not finish within 10 s"),
+                    "{message}"
+                );
+                assert!(elapsed < Duration::from_secs(15), "{elapsed:?}");
             });
         }
 
@@ -2897,7 +2969,7 @@ mod tests {
                 provider,
                 text,
                 3,
-                |results| {
+                move |results| {
                     let pages: IndexSet<_> = results.hits.iter().map(|hit| hit.page_id).collect();
                     (results.total == 3 && pages == ids_a) || (results.total == 5 && pages == ids_b)
                 },
@@ -3026,7 +3098,7 @@ mod tests {
                 provider,
                 "atomprobe",
                 1,
-                |results| {
+                move |results| {
                     let ids: IndexSet<_> = results
                         .hits
                         .iter()

@@ -27,6 +27,42 @@ mod tests {
     use proptest::prelude::*;
     use uuid::Uuid;
 
+    fn long_edges() -> Vec<i64> {
+        let edges: Vec<_> = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/page-id/i64-edges.tsv"
+        ))
+        .lines()
+        .map(|line| line.parse::<i64>().unwrap())
+        .collect();
+        assert_eq!(edges.len(), 5);
+        edges
+    }
+
+    fn arb_long() -> impl Strategy<Value = i64> {
+        prop_oneof![proptest::sample::select(long_edges()), any::<i64>()]
+    }
+
+    #[test]
+    fn every_pair_of_long_edges_keeps_its_big_endian_bits() {
+        let edges = long_edges();
+        let mut count = 0;
+        for msb in &edges {
+            for lsb in &edges {
+                let expected: Vec<_> = msb
+                    .to_be_bytes()
+                    .into_iter()
+                    .chain(lsb.to_be_bytes())
+                    .collect();
+                let id = PageId::of_uuid(Uuid::from_u64_pair(*msb as u64, *lsb as u64));
+                assert_eq!(PageIdColumnAdapter::encode(id).as_slice(), expected);
+                assert_eq!(PageIdColumnAdapter::decode(&expected).unwrap(), id);
+                count += 1;
+            }
+        }
+        assert_eq!(count, 25);
+    }
+
     #[test]
     fn a_known_uuid_encodes_to_exactly_its_msb_lsb_big_endian_16_bytes() {
         let id = PageId::require("00112233-4455-6677-8899-aabbccddeeff").unwrap();
@@ -44,7 +80,7 @@ mod tests {
 
         #[test]
         fn encode_equals_msb_lsb_for_arbitrary_uuids_and_decode_encode_is_the_identity(
-            msb in any::<i64>(), lsb in any::<i64>(),
+            msb in arb_long(), lsb in arb_long(),
         ) {
             let id = PageId::of_uuid(Uuid::from_u128(
                 (u128::from(msb as u64) << 64) | u128::from(lsb as u64),
