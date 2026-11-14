@@ -1,0 +1,8 @@
+http://user:pass@localhost/start	http://localhost/next	next=http://user:pass@localhost/next port=80 Host=localhost cur=user:pass@localhost nextAuth=user:pass@localhost removeAuth=false downgrade=false
+http://user:pass@localhost/start	http://other/next	next=http://user:pass@other/next port=80 Host=other cur=user:pass@localhost nextAuth=user:pass@other removeAuth=true downgrade=false
+http://user:pass@localhost/start	http://new:secret@localhost/next	next=http://new:secret@localhost/next port=80 Host=localhost cur=user:pass@localhost nextAuth=new:secret@localhost removeAuth=true downgrade=false
+http://user:pass@localhost/start	//localhost/next	next=http://user:pass@localhost/next port=80 Host=localhost cur=user:pass@localhost nextAuth=user:pass@localhost removeAuth=false downgrade=false
+http://user:pass@localhost/start	http://new@localhost/next	next=http://new:pass@localhost/next port=80 Host=localhost cur=user:pass@localhost nextAuth=new:pass@localhost removeAuth=true downgrade=false
+http://user@localhost/start	http://localhost/next	next=http://user@localhost/next port=80 Host=localhost cur=user@localhost nextAuth=user@localhost removeAuth=false downgrade=false
+http://user:pass@localhost/start	http://:new@localhost/next	next=http://:new@localhost/next port=80 Host=localhost cur=user:pass@localhost nextAuth=:new@localhost removeAuth=true downgrade=false
+http://localhost/start	http://localhost/next	next=http://localhost/next port=80 Host=localhost cur=localhost nextAuth=localhost removeAuth=false downgrade=false

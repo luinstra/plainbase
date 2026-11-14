@@ -21,6 +21,14 @@ pub struct SessionTokenMinter {
 }
 
 impl SessionTokenMinter {
+    /// Uses the operating system's cryptographic random source with the supplied hasher.
+    pub fn with_hasher(hasher: TokenHasher) -> Self {
+        Self::new(
+            hasher,
+            Arc::new(|bytes| secure_random(bytes, "cryptographic random source failed")),
+        )
+    }
+
     pub fn new(hasher: TokenHasher, random: Arc<RandomBytes>) -> Self {
         Self { hasher, random }
     }
@@ -34,10 +42,7 @@ impl std::fmt::Debug for SessionTokenMinter {
 
 impl Default for SessionTokenMinter {
     fn default() -> Self {
-        Self::new(
-            TokenHasher,
-            Arc::new(|bytes| secure_random(bytes, "cryptographic random source failed")),
-        )
+        Self::with_hasher(TokenHasher)
     }
 }
 

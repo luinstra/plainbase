@@ -88,6 +88,31 @@ async fn body(response: Response<Incoming>) -> Result<Bytes, ClientError> {
 }
 
 #[test]
+fn dual_family_localhost_prefers_the_ipv4_listener() {
+    let ipv6 = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+    let port = ipv6.local_addr().unwrap().port();
+    let ipv4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let ipv6 = Peer::with_listener(ipv6);
+    let ipv4 = Peer::with_listener(ipv4);
+    let io = ObjectIo::new().unwrap();
+    let addresses: Vec<_> =
+        io.run(async { ("localhost", port).to_socket_addrs().unwrap().collect() });
+    assert_eq!(addresses.len(), 2);
+    assert!(
+        addresses[0].is_ipv6(),
+        "the resolver must expose the order regression: {addresses:?}"
+    );
+    assert!(addresses[1].is_ipv4());
+    assert_eq!(
+        io.run(io.send(ipv4.request(), ObjectTimeouts::default(), body))
+            .unwrap(),
+        "ok"
+    );
+    assert_eq!(ipv4.requests.load(Ordering::Relaxed), 1);
+    assert_eq!(ipv6.requests.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn dual_family_localhost_connects_to_an_ipv6_only_listener() {
     let listener = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();

@@ -1,6 +1,11 @@
+# Managed by `plainbase root` - do not edit by hand.
+# Rewritten in full by every `plainbase root add|remove`; hand edits are lost.
+# Declare hand-written roots in plainbase.conf instead (they merge with these).
 roots {
   "wrong" {
     backend = local
     path = "/tmp/w"
+    editable = true
+    history = off
   }
 }

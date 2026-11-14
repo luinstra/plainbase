@@ -4,10 +4,20 @@ Literal dot segments, query-only references, and empty references have distinct 
 `redirect-wire.tsv` pins the method/status policy separately from URL resolution.
 
 `authority.tsv` records 22 per-hop Ktor 3.5.2 authorization and downgrade decisions from
-`AuthorityOracle.java`, extended from the validator's oracle. Columns are the current URL,
+`AuthorityOracle.java`. Columns are the current URL,
 Location, resolved next URL, current authority, next authority, remove-Authorization flag,
 and downgrade-refused flag. Authority tests compare the built URLs, including inherited
 userinfo, directly; this corpus does not claim broader Location-resolution coverage.
+
+`userinfo.tsv` records eight LocationOracle.java results for absolute and scheme-relative references onto URLs
+with userinfo. Both omitted fields inherit; supplying only a username preserves the current password.
+Tests resolve each Location before comparing the resulting URI and authority decision. Regenerate from the
+worktree root with the matching Ktor runtime jars in ORACLE_CP:
+
+```sh
+java -cp "$ORACLE_CP" server-rs/crates/plainbase-objectstore/tests/fixtures/object-io/LocationOracle.java server-rs/crates/plainbase-objectstore/tests/fixtures/object-io/userinfo-input.tsv > server-rs/crates/plainbase-objectstore/tests/fixtures/object-io/userinfo.tsv
+```
+
 Regenerate from the worktree root with the cached Ktor jars:
 
 ```sh

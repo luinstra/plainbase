@@ -176,6 +176,12 @@ impl SignedRequest {
                     ClientError::Protocol(e.to_string())
                 })?,
         );
+        headers
+            .entry(http::header::ACCEPT)
+            .or_insert(http::HeaderValue::from_static("*/*"));
+        headers
+            .entry(http::header::USER_AGENT)
+            .or_insert(http::HeaderValue::from_static("ktor-client"));
         builder
             .body(body)
             .map_err(|e| ClientError::Protocol(e.to_string()))
@@ -195,6 +201,15 @@ pub struct S3ObjectClient {
     clock: Arc<dyn kt::Clock>,
     sleeper: Arc<dyn Fn(u64) -> ThrottleSleep + Send + Sync>,
     closed: CancellationToken,
+    active_exchanges: AtomicUsize,
+}
+
+struct ActiveExchange<'a>(&'a AtomicUsize);
+
+impl Drop for ActiveExchange<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl fmt::Debug for S3ObjectClient {
@@ -257,6 +272,7 @@ impl S3ObjectClient {
             clock,
             sleeper,
             closed: CancellationToken::new(),
+            active_exchanges: AtomicUsize::new(0),
         })
     }
 
@@ -399,6 +415,8 @@ impl S3ObjectClient {
         F: FnOnce(Response<Incoming>) -> Fut,
         Fut: Future<Output = Result<T, ClientError>>,
     {
+        self.active_exchanges.fetch_add(1, Ordering::SeqCst);
+        let _exchange = ActiveExchange(&self.active_exchanges);
         let mut cancelled = pin!(self.closed.cancelled());
         let mut send = pin!(self.io.send(request, self.bounds(timeout), consume));
         // Closing drops the connection future too. The shared runtime belongs to the transport owner,
@@ -475,10 +493,10 @@ impl S3ObjectClient {
         self.closed.is_cancelled()
     }
 
-    /// Whether this client still admits transport work, independently of the shared runtime's lifetime.
+    /// Whether this client has an in-flight ObjectIo exchange, including one draining after close.
     #[must_use]
     pub fn transport_active_for_test(&self) -> bool {
-        !self.closed.is_cancelled()
+        self.active_exchanges.load(Ordering::SeqCst) != 0
     }
 
     /// The first allocation is bounded because a sender's declared length is only a claim.
@@ -1397,6 +1415,45 @@ mod tests {
                 &request.signed_headers["x-amz-date"]
             )
             .authorization
+        );
+    }
+
+    #[test]
+    fn exact_duplicate_header_names_keep_the_last_value_before_signing() {
+        let io = transport();
+        let client = client(
+            S3ClientConfig::new(
+                "https://s3.example.test:9443".into(),
+                "auto".into(),
+                "scratch".into(),
+                "AKIDTEST".into(),
+                "SECRETTEST".into(),
+            ),
+            &io,
+        );
+        let extra: Vec<_> = include_str!("../tests/fixtures/s3-client/duplicate-headers.tsv")
+            .lines()
+            .map(|row| row.split_once('\t').unwrap())
+            .collect();
+        assert_eq!(extra.len(), 6);
+        let signed = client
+            .signed_request(
+                Method::PUT,
+                Some("dir/sp ace & ガ.md"),
+                SigningOptions {
+                    body: Some(b"# created\n"),
+                    content_type: Some("text/markdown;charset=UTF-8"),
+                    extra_headers: &extra,
+                    ..SigningOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(signed.signed_headers.len(), 5);
+        assert_eq!(signed.signed_headers["Content-Type"], "text/plain");
+        assert_eq!(signed.signed_headers["X-Trace"], "last");
+        assert_eq!(
+            signed.authorization.as_str(),
+            include_str!("../tests/fixtures/s3-client/duplicate-authorization.txt").trim_end()
         );
     }
 
@@ -2794,6 +2851,104 @@ mod tests {
     }
 
     #[test]
+    fn engine_headers_are_unsigned_on_every_request_shape() {
+        let peer = WireServer::start(|_| response(200, &[("ETag", "\"ok\"")], b""));
+        let io = transport();
+        let client = client(config(&peer), &io);
+        let methods = include_str!("../tests/fixtures/s3-client/methods.txt");
+        let mut cases = 0;
+        for method in methods.lines() {
+            let request = client
+                .byte_request(
+                    method.parse().unwrap(),
+                    Some("a.md"),
+                    SigningOptions::default(),
+                )
+                .unwrap();
+            io.run(client.send(request, None, |response| async move {
+                response.into_body().collect().await?;
+                Ok(())
+            }))
+            .unwrap();
+            cases += 1;
+        }
+        assert_eq!(cases, 4);
+        let source = tempfile::NamedTempFile::new().unwrap();
+        io.run(client.put_from_file("bundle", source.path(), None, None))
+            .unwrap();
+        let requests = peer.requests.lock().unwrap();
+        assert_eq!(requests.len(), 5);
+        let expected: Vec<_> = include_str!("../tests/fixtures/s3-client/engine-headers.tsv")
+            .lines()
+            .map(|line| line.split_once('\t').unwrap())
+            .collect();
+        assert_eq!(expected.len(), 2);
+        for request in requests.iter() {
+            for (name, value) in &expected {
+                assert_eq!(
+                    request.header(name),
+                    Some(*value),
+                    "{} {name}",
+                    request.method
+                );
+                assert!(!request.header("authorization").unwrap().contains(name));
+            }
+            verify_signature(request);
+        }
+    }
+
+    #[test]
+    fn transport_activity_observes_pending_io_and_drains_after_close() {
+        let peer = WireServer::start(|_| response(200, &[("ETag", "\"ok\"")], b""));
+        let io = transport();
+        let client = client(config(&peer), &io);
+        assert!(
+            !client.transport_active_for_test(),
+            "an open idle client has no exchange"
+        );
+        io.run(client.get("a.md", None)).unwrap();
+        assert!(
+            !client.transport_active_for_test(),
+            "a completed exchange is idle"
+        );
+        let consuming = std::cell::Cell::new(false);
+        io.run(async {
+            let mut request = pin!(
+                client.send(
+                    client
+                        .byte_request(Method::GET, Some("a.md"), SigningOptions::default())
+                        .unwrap(),
+                    None,
+                    |_| {
+                        consuming.set(true);
+                        std::future::pending::<Result<(), ClientError>>()
+                    }
+                )
+            );
+            poll_fn(|cx| {
+                assert!(request.as_mut().poll(cx).is_pending());
+                assert!(client.transport_active_for_test());
+                if !consuming.get() {
+                    return Poll::Pending;
+                }
+                client.close();
+                assert!(
+                    client.transport_active_for_test(),
+                    "close has not yet drained the future"
+                );
+                assert!(matches!(
+                    request.as_mut().poll(cx),
+                    Poll::Ready(Err(ClientError::Cancelled))
+                ));
+                Poll::Ready(())
+            })
+            .await;
+        });
+        assert!(!client.transport_active_for_test());
+        assert_eq!(peer.requests.lock().unwrap().len(), 2);
+    }
+
+    #[test]
     fn close_refuses_new_requests_and_bundle_overrides_keep_the_socket_gap_bound() {
         let peer = WireServer::start(|_| panic!("closed clients cannot send"));
         let io = transport();
@@ -2811,7 +2966,7 @@ mod tests {
             Duration::from_secs(30)
         );
         assert!(!client.is_closed_for_test());
-        assert!(client.transport_active_for_test());
+        assert!(!client.transport_active_for_test());
         client.close();
         client.close();
         assert!(client.is_closed_for_test());

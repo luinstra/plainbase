@@ -20,6 +20,14 @@ pub struct ApiTokenMinter {
 }
 
 impl ApiTokenMinter {
+    /// Uses the operating system's cryptographic random source with the supplied hasher.
+    pub fn with_hasher(hasher: TokenHasher) -> Self {
+        Self::new(
+            hasher,
+            Arc::new(|bytes| secure_random(bytes, "cryptographic random source failed")),
+        )
+    }
+
     pub fn new(hasher: TokenHasher, random: Arc<RandomBytes>) -> Self {
         Self { hasher, random }
     }
@@ -33,10 +41,7 @@ impl std::fmt::Debug for ApiTokenMinter {
 
 impl Default for ApiTokenMinter {
     fn default() -> Self {
-        Self::new(
-            TokenHasher,
-            Arc::new(|bytes| secure_random(bytes, "cryptographic random source failed")),
-        )
+        Self::with_hasher(TokenHasher)
     }
 }
 

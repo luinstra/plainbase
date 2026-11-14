@@ -246,6 +246,171 @@ mod tests {
         "/tests/fixtures/transport/partial.txt"
     ));
 
+    fn message(name: &str, path: &Path) -> String {
+        let rows: Vec<_> = include_str!("../tests/fixtures/transport/messages.tsv")
+            .lines()
+            .map(|row| row.split_once('\t').unwrap())
+            .collect();
+        assert_eq!(rows.len(), 4);
+        rows.iter()
+            .find(|(key, _)| *key == name)
+            .unwrap()
+            .1
+            .replace("{path}", &path.display().to_string())
+            .replace("{parent}", &path.parent().unwrap().display().to_string())
+    }
+
+    #[derive(Clone, Default)]
+    struct Logs(std::sync::Arc<Mutex<Vec<(tracing::Level, String)>>>);
+
+    impl tracing::Subscriber for Logs {
+        fn register_callsite(
+            &self,
+            _: &'static tracing::Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            tracing::subscriber::Interest::sometimes()
+        }
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.target() == module_path!().trim_end_matches("::tests")
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Message(String);
+            impl tracing::field::Visit for Message {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "message" {
+                        self.0 = format!("{value:?}");
+                    }
+                }
+            }
+            let mut message = Message(String::new());
+            event.record(&mut message);
+            self.0
+                .lock()
+                .unwrap()
+                .push((*event.metadata().level(), message.0));
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    fn capture_logs(action: impl FnOnce()) -> Vec<(tracing::Level, String)> {
+        let logs = Logs::default();
+        let _interest_guard = tracing::Dispatch::new(logs.clone());
+        tracing::subscriber::with_default(logs.clone(), action);
+        logs.0.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn configured_managed_roots_paths_always_produce_the_named_backup() {
+        let rows = include_str!("../tests/fixtures/transport/backup-paths.tsv");
+        let mut cases = 0;
+        for row in rows.lines() {
+            let (data, expected) = row.split_once('\t').unwrap();
+            let config = crate::PlainbaseConfig::new(
+                "content".into(),
+                data.into(),
+                "127.0.0.1".into(),
+                8080,
+            );
+            let path = config.managed_roots_path();
+            assert_eq!(
+                path.file_name().unwrap(),
+                crate::PlainbaseConfig::MANAGED_ROOTS_FILE
+            );
+            assert_eq!(
+                ManagedRootsFile::backup_path(&path).unwrap().as_os_str(),
+                Path::new(expected).as_os_str()
+            );
+            cases += 1;
+        }
+        assert_eq!(cases, 7);
+    }
+
+    #[test]
+    fn mismatch_message_counts_utf16_units_on_disk_and_in_the_promoted_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("roots.conf");
+        let landed = include_bytes!("../tests/fixtures/transport/diagnostic-landed.txt");
+        let expected = include_bytes!("../tests/fixtures/transport/diagnostic-expected.txt");
+        fs::write(&path, landed).unwrap();
+        let error = ManagedRootsFile::verify_landed(&path, expected).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert_eq!(error.to_string(), message("mismatch", &path));
+    }
+
+    #[test]
+    fn fallback_warning_text_is_exact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("roots.conf");
+        let logs = capture_logs(|| {
+            ManagedRootsFile::write_atomically(
+                &path,
+                ALPHA.as_bytes(),
+                &TestAtomics {
+                    move_mode: MoveMode::Unsupported,
+                    ..TestAtomics::default()
+                },
+            )
+            .unwrap();
+        });
+        assert_eq!(logs, [(tracing::Level::WARN, message("fallback", &path))]);
+    }
+
+    #[test]
+    fn directory_fsync_warning_text_is_exact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("roots.conf");
+        let logs = capture_logs(|| {
+            ManagedRootsFile::write_atomically(
+                &path,
+                ALPHA.as_bytes(),
+                &TestAtomics {
+                    sync_mode: SyncMode::DirectoryFailed,
+                    ..TestAtomics::default()
+                },
+            )
+            .unwrap();
+        });
+        assert_eq!(logs, [(tracing::Level::WARN, message("directory", &path))]);
+    }
+
+    #[test]
+    fn failed_restore_error_text_is_exact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("roots.conf");
+        fs::write(&path, ALPHA).unwrap();
+        let logs = capture_logs(|| {
+            assert!(
+                ManagedRootsFile::write_atomically(
+                    &path,
+                    BETA.as_bytes(),
+                    &TestAtomics {
+                        move_mode: MoveMode::Unsupported,
+                        copy_mode: CopyMode::RestoreBlocked,
+                        ..TestAtomics::default()
+                    }
+                )
+                .is_err()
+            );
+        });
+        assert_eq!(
+            logs,
+            [
+                (tracing::Level::WARN, message("fallback", &path)),
+                (tracing::Level::ERROR, message("restore", &path)),
+            ]
+        );
+    }
+
     #[derive(Default)]
     enum MoveMode {
         #[default]
@@ -259,6 +424,7 @@ mod tests {
         #[default]
         Real,
         Partial,
+        PartialFirst,
         Wrong,
         RestoreBlocked,
     }
@@ -301,6 +467,13 @@ mod tests {
                 CopyMode::Real => RealFileAtomics.copy_replace(source, target),
                 CopyMode::Partial => {
                     fs::write(target, PARTIAL)?;
+                    Err(io::Error::other("the copy failed midway"))
+                }
+                CopyMode::PartialFirst => {
+                    fs::write(
+                        target,
+                        include_bytes!("../tests/fixtures/transport/partial-first.txt"),
+                    )?;
                     Err(io::Error::other("the copy failed midway"))
                 }
                 CopyMode::Wrong => fs::write(target, WRONG),
@@ -398,7 +571,7 @@ mod tests {
         let target = dir.path().join("roots.conf");
         let atomics = TestAtomics {
             move_mode: MoveMode::Unsupported,
-            copy_mode: CopyMode::Partial,
+            copy_mode: CopyMode::PartialFirst,
             ..TestAtomics::default()
         };
         assert!(ManagedRootsFile::write_atomically(&target, ALPHA.as_bytes(), &atomics).is_err());

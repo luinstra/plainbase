@@ -1,0 +1,4 @@
+mismatch	{path} did not land as written (3 chars on disk, 5 promoted): the write reported success and the filesystem disagrees, so the promote is not trustworthy
+fallback	ATOMIC_MOVE unsupported for {path}; falling back to a backed-up copy+delete (non-atomic)
+directory	could not fsync {parent}: {path} is written, but its directory entry is not flushed
+restore	could not restore {path} after a failed write: the previous config is in {path}.bak

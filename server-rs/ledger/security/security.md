@@ -32,6 +32,15 @@ Rust-only tests:
   random source, session string hashing and separate CSRF draws.
 - `setup_token_minter::tests::default_mints_distinct_setup_tokens_and_hashes_the_token_string`: exercises the real OS
   random source and setup string hashing.
+- `default_minters::public_hasher_only_constructors_mint_valid_distinct_tokens`: external-crate integration test
+  covers all three fixture kinds with public `with_hasher(TokenHasher)` constructors and the default OS random
+  source; API secret/hash round trip, session/setup string hashes, independent CSRF draws and fresh tokens.
+  Before the constructors were added all three calls failed with E0599 (exit 101). Existing injectable `new`
+  constructors remain available and `Default` delegates to `with_hasher`.
+- `argon2_zeroize::argon2_memory_wiping_feature_is_enabled`: compiles and executes a `Block::zeroize` call on a
+  nonzero block. Already fixed before this task: the crate's existing argon2 workspace dependency explicitly enables
+  `zeroize`, confirmed by `cargo tree -e features -i argon2`. The pinned 0.6.0 source clears H0 and both final-block
+  hash buffers under that feature. No Cargo.toml or Cargo.lock change, so no fetch or lockfile diff was needed.
 
 Random-source exhaustion is not induced. The existing domain minter signatures are infallible, so an OS-random
 failure panics rather than issuing a credential. Kotlin SecureRandom provider exceptions and their exact messages

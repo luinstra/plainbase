@@ -646,7 +646,7 @@ fn resolve_location(current: &Uri, location: &str) -> Result<Uri, ClientError> {
         .ok_or_else(|| ClientError::Protocol("object URL has no authority".into()))?;
     // Absoluteness is syntactic: a reference with a scheme that http::Uri cannot parse is still absolute and must
     // refuse, never resolve as a path under the current authority while carrying its credentials.
-    let absolute = if has_scheme(location) {
+    let mut absolute = if has_scheme(location) {
         location.to_owned()
     } else if location.starts_with("//") {
         format!("{scheme}:{location}")
@@ -663,6 +663,20 @@ fn resolve_location(current: &Uri, location: &str) -> Result<Uri, ClientError> {
         };
         format!("{scheme}://{authority}{path}")
     };
+    // URLBuilder replaces only userinfo fields explicitly present in the reference.
+    if let Some((old_userinfo, _)) = authority.as_str().rsplit_once('@')
+        && let Some((next_scheme, rest)) = absolute.split_once("://")
+    {
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (userinfo, host) = rest[..end]
+            .rsplit_once('@')
+            .unwrap_or((old_userinfo, &rest[..end]));
+        let userinfo = match (userinfo.contains(':'), old_userinfo.split_once(':')) {
+            (false, Some((_, password))) => format!("{userinfo}:{password}"),
+            _ => userinfo.to_owned(),
+        };
+        absolute = format!("{next_scheme}://{userinfo}@{host}{}", &rest[end..]);
+    }
     // Ktor parses the port before following, including ports http::Uri rejects outright (`h:1:2`, `h:80:`).
     if let Some((_, rest)) = absolute.split_once("://") {
         let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
@@ -985,6 +999,31 @@ mod tests {
 
     async fn status(response: Response<Incoming>) -> Result<u16, ClientError> {
         Ok(response.status().as_u16())
+    }
+
+    #[test]
+    fn redirect_userinfo_inheritance_matches_ktor_locations() {
+        let rows = include_str!("../tests/fixtures/object-io/userinfo.tsv");
+        let mut cases = 0;
+        for row in rows.lines() {
+            let cells: Vec<_> = row.split('\t').collect();
+            assert_eq!(cells.len(), 3);
+            let current: Uri = cells[0].parse().unwrap();
+            let expected = cells[2]
+                .strip_prefix("next=")
+                .unwrap()
+                .split_once(" port=")
+                .unwrap()
+                .0;
+            let next = resolve_location(&current, cells[1]).unwrap();
+            assert_eq!(next.to_string(), expected, "{row}");
+            assert_eq!(
+                !same_authority(&current, &next).unwrap(),
+                cells[2].contains("removeAuth=true")
+            );
+            cases += 1;
+        }
+        assert_eq!(cases, 8);
     }
 
     #[test]
