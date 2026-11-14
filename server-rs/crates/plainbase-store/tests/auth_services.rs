@@ -1,5 +1,8 @@
 //! Auth services over a temporary app database file, real SQL repositories and real security adapters.
 
+#[path = "support/log_capture.rs"]
+mod log_capture;
+
 use std::fs;
 use std::ops::Deref;
 use std::path::PathBuf;
@@ -154,6 +157,30 @@ fn bootstrap_creates_a_user_a_builtin_admin_grant_and_marks_the_token_used_on_sq
     assert_eq!(users.find_by_username("alice")?.unwrap().id, user_id);
     assert_eq!(roles.role_of("builtin", &user_id)?, Some(Role::Admin));
     assert_eq!(users.count_enabled_admins()?, 1);
+    Ok(())
+}
+
+#[test]
+fn mint_consume_and_login_never_log_the_setup_token_or_the_session_cookie_plaintext_on_sqlite()
+-> Result<(), StoreError> {
+    let fixture = AppFixture::new()?;
+    let sessions = sessions_over(&fixture.db);
+    let setup = setup_over(&fixture.db, &sessions);
+    let capture = log_capture::Capture::default();
+    let (setup_plaintext, cookie_plaintext) = capture.capture(|| -> Result<_, StoreError> {
+        let token = setup.mint_bootstrap_token()?;
+        let user_id = created(setup.consume_bootstrap(&token.plaintext, "alice", &units("pw"))?);
+        let session = sessions.create(&user_id)?;
+        // A successful read, the path that touches the stored hash.
+        assert!(sessions.authenticate(&session.plaintext)?.is_some());
+        Ok((token.plaintext, session.plaintext))
+    })?;
+    let leaks: Vec<_> = capture
+        .lines()
+        .into_iter()
+        .filter(|line| line.contains(&setup_plaintext) || line.contains(&cookie_plaintext))
+        .collect();
+    assert!(leaks.is_empty(), "{leaks:?}");
     Ok(())
 }
 
