@@ -1,6 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/render/HeadingSlugger.kt`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use icu_properties::props::GeneralCategory;
 
@@ -116,17 +116,19 @@ fn is_kept(c: char) -> bool {
     )
 }
 
-/// PB-SLUG-1 step 7: per-page dedup via linear probe. Stateful, single-page-scoped: construct one
+/// PB-SLUG-1 step 7: per-page dedup with memoized next suffixes. Stateful, single-page-scoped: construct one
 /// [`HeadingIdAllocator`] per page and feed it heading text in document order. All heading levels h1 to h6
 /// share one namespace per page.
 ///
 /// The probe is provably collision-free: each emitted id is recorded; a clashing candidate gets
 /// `{candidate}-1`, `{candidate}-2`, ... until an unused id is found (and the probed suffix is itself
-/// recorded). Deterministic and order-dependent.
+/// recorded). Used ids are never released, so remembering each candidate's next suffix skips only occupied ids
+/// and preserves the naive probe's exact sequence. Deterministic, order-dependent and amortized linear.
 #[derive(Debug, Clone, Default)]
 pub struct HeadingIdAllocator {
     // Membership only, never iterated, so a `HashSet` keeps Kotlin's behavior.
     used: HashSet<String>,
+    next_suffix: HashMap<String, u64>,
 }
 
 impl HeadingIdAllocator {
@@ -134,21 +136,25 @@ impl HeadingIdAllocator {
         Self::default()
     }
 
-    /// Slugs `text` via [`HeadingSlugger::heading_id`], then linear-probes to a unique id for this page.
+    /// Slugs `text` via [`HeadingSlugger::heading_id`], then allocates a unique id for this page.
     pub fn allocate(&mut self, text: &str) -> String {
         self.allocate_candidate(&HeadingSlugger::heading_id(text))
     }
 
-    /// Linear-probes an already-slugged `candidate` to a unique id for this page, recording the winner.
+    /// Allocates an already-slugged `candidate`, resuming at its next suffix and recording the winner.
     pub fn allocate_candidate(&mut self, candidate: &str) -> String {
         if self.used.insert(candidate.to_owned()) {
             return candidate.to_owned();
         }
         // Kotlin's `Int` counter would wrap only after 2^31 recorded probes, which no page reaches.
-        (1u64..)
-            .map(|n| format!("{candidate}-{n}"))
-            .find(|probe| self.used.insert(probe.clone()))
-            .expect("an unbounded probe always finds an unused id")
+        let suffix = self.next_suffix.entry(candidate.to_owned()).or_insert(1);
+        loop {
+            let probe = format!("{candidate}-{suffix}");
+            *suffix += 1;
+            if self.used.insert(probe.clone()) {
+                return probe;
+            }
+        }
     }
 }
 
@@ -156,7 +162,134 @@ impl HeadingIdAllocator {
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    use std::collections::HashMap;
+    use proptest::test_runner::RngSeed;
+    use std::hint::black_box;
+    use std::time::{Duration, Instant};
+
+    fn allocator_cases() -> Vec<(String, String, String)> {
+        let cases: Vec<(String, String, String)> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/heading-allocator.json"
+        )))
+        .unwrap();
+        assert_eq!(cases.len(), 32);
+        cases
+    }
+
+    #[test]
+    fn allocator_preserves_mixed_candidates_and_cloned_state() {
+        let mut allocator = HeadingIdAllocator::default();
+        for (method, input, expected) in allocator_cases() {
+            let mut cloned = allocator.clone();
+            for current in [&mut allocator, &mut cloned] {
+                let actual = match method.as_str() {
+                    "candidate" => current.allocate_candidate(&input),
+                    "text" => current.allocate(&input),
+                    other => panic!("unknown allocation method: {other}"),
+                };
+                assert_eq!(actual, expected, "{method}: {input:?}");
+            }
+        }
+    }
+
+    fn allocation_inputs() -> impl Strategy<Value = (bool, String)> {
+        let collisions = proptest::sample::select(
+            allocator_cases()
+                .into_iter()
+                .map(|(method, input, _)| (method == "text", input))
+                .collect::<Vec<_>>(),
+        );
+        prop_oneof![
+            6 => collisions.clone(),
+            2 => (any::<bool>(), collisions, 0u8..=4)
+                .prop_map(|(text, (_, input), suffix)| (text, format!("{input}-{suffix}"))),
+            1 => (any::<bool>(), spicy_strings()),
+        ]
+    }
+
+    fn naive_allocate(used: &mut HashSet<String>, candidate: &str) -> String {
+        let mut id = candidate.to_owned();
+        let mut suffix = 1u64;
+        while used.contains(&id) {
+            id = format!("{candidate}-{suffix}");
+            suffix += 1;
+        }
+        used.insert(id.clone());
+        id
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 1000,
+            rng_seed: RngSeed::Fixed(20_261_114),
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn allocator_matches_naive_probe(
+            sequence in proptest::collection::vec(allocation_inputs(), 0..=128),
+        ) {
+            let mut allocator = HeadingIdAllocator::new();
+            let mut used = HashSet::new();
+            for (text, input) in sequence {
+                let candidate = if text {
+                    HeadingSlugger::heading_id(&input)
+                } else {
+                    input.clone()
+                };
+                let expected = naive_allocate(&mut used, &candidate);
+                let actual = if text {
+                    allocator.allocate(&input)
+                } else {
+                    allocator.allocate_candidate(&input)
+                };
+                prop_assert_eq!(actual, expected, "text={}, input={:?}", text, input);
+            }
+        }
+    }
+
+    #[test]
+    fn allocator_repeated_text_scales_linearly() {
+        fn measure(texts: &[String]) -> Duration {
+            let samples = std::array::from_fn::<_, 3, _>(|_| {
+                let mut allocator = HeadingIdAllocator::new();
+                let start = Instant::now();
+                for text in texts {
+                    black_box(allocator.allocate(black_box(text)));
+                }
+                let elapsed = start.elapsed();
+                black_box(allocator);
+                elapsed
+            });
+            let minimum = *samples.iter().min().unwrap();
+            eprintln!(
+                "allocator_repeated_text_scales_linearly: n={}, samples={samples:?}, min={minimum:?}",
+                texts.len()
+            );
+            minimum
+        }
+
+        let mut n = 256;
+        let baseline = loop {
+            let texts = vec!["a".to_owned(); n];
+            let elapsed = measure(&texts);
+            if elapsed >= Duration::from_millis(20) {
+                break elapsed;
+            }
+            n *= 2;
+        };
+        let texts = vec!["a".to_owned(); 4 * n];
+        let scaled = measure(&texts);
+        eprintln!(
+            "allocator_repeated_text_scales_linearly: t(4n)/t(n)={:.3}",
+            scaled.as_secs_f64() / baseline.as_secs_f64()
+        );
+        assert!(
+            scaled < 10 * baseline,
+            "allocator_repeated_text_scales_linearly: n={n}, t(n)={baseline:?}, t(4n)={scaled:?}; required t(4n) < 10 * t(n)"
+        );
+    }
 
     // ---- HeadingIdsGoldenTest: golden/heading-ids.tsv -------------------------------------------------
 
@@ -211,7 +344,7 @@ mod tests {
     }
 
     /// The Kotlin test generates one test per golden row, named `[$group] "$text" -> $expected`. Rows sharing
-    /// a group go in document order through ONE allocator, so the dedup rows exercise the linear probe.
+    /// a group go in document order through ONE allocator, so the dedup rows exercise suffix collisions.
     #[test]
     fn group_text_expected() {
         let mut allocators: HashMap<String, HeadingIdAllocator> = HashMap::new();

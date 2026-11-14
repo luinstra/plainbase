@@ -97,8 +97,10 @@ the unit that ports that consumer.
 
 ## Unit: HeadingSlugger
 
-Ported in this unit: `HeadingSlugger` and `HeadingIdAllocator` (both in `HeadingSlugger.kt`). There is no `HeadingSluggerTest.kt`; the slugger's own tests are `HeadingIdsGoldenTest.kt` and
-`HeadingSluggerPropertyTest.kt`. No native test asserts slug output.
+Ported in this unit: `HeadingSlugger` and `HeadingIdAllocator` (both in `HeadingSlugger.kt`). The allocator remembers
+each candidate's next suffix; used ids are never released, so it skips only occupied ids and preserves the naive
+probe's exact sequence with amortized linear work. There is no `HeadingSluggerTest.kt`; the slugger's own tests are
+`HeadingIdsGoldenTest.kt` and `HeadingSluggerPropertyTest.kt`. No native test asserts slug output.
 
 | Kotlin file | Kotlin test name | Rust test | Reason |
 | --- | --- | --- | --- |
@@ -109,7 +111,7 @@ Ported in this unit: `HeadingSlugger` and `HeadingIdAllocator` (both in `Heading
 | domain/render/HeadingSluggerPropertyTest.kt | slugify output is never empty (fallback guarantees a non-empty id) | heading_slugger::slugify_output_is_never_empty_fallback_guarantees_a_non_empty_id | As above |
 | domain/render/HeadingSluggerPropertyTest.kt | slugify output contains only kept code points (no disallowed categories survive) | heading_slugger::slugify_output_contains_only_kept_code_points_no_disallowed_categories_survive | As above; `allowedInOutput` is ported as the test helper `allowed_in_output` over `kt::character_get_type` |
 | domain/render/HeadingSluggerPropertyTest.kt | slugify never splits a surrogate pair (output is always valid UTF-16) | not applicable | Rust `String` cannot contain lone surrogates; its UTF-16 encoding is valid by construction |
-| domain/render/HeadingSluggerPropertyTest.kt | allocator never emits a duplicate for any input sequence | heading_slugger::allocator_never_emits_a_duplicate_for_any_input_sequence | As above, sequences of 0 to 20 strings |
+| domain/render/HeadingSluggerPropertyTest.kt | allocator never emits a duplicate for any input sequence | heading_slugger::allocator_never_emits_a_duplicate_for_any_input_sequence | Unchanged uniqueness property, 1000 cases, sequences of 0 to 20 strings; the memoized allocator shares one used-id set across all candidates; no fixed seed (Kotlin sets none); generator: see the note below |
 | domain/render/HeadingSluggerPropertyTest.kt | U+0085 (NEL) is White_Space -> maps to space -> hyphen | heading_slugger::u_0085_nel_is_white_space_maps_to_space_hyphen | |
 | domain/render/HeadingSluggerPropertyTest.kt | U+001C (FILE SEPARATOR) is NOT White_Space -> deleted, not hyphenated | heading_slugger::u_001c_file_separator_is_not_white_space_deleted_not_hyphenated | |
 | domain/render/HeadingSluggerPropertyTest.kt | an NFD heading slugs to an NFC id (re + U+0301 union -> NFC reunion) | heading_slugger::an_nfd_heading_slugs_to_an_nfc_id_re_u_0301_union_nfc_reunion | |
@@ -139,3 +141,11 @@ Rust tests with no Kotlin counterpart, expected values from the compiled Kotlin 
 `heading_slugger::slugs_match_the_jdk_on_case_mapping_and_unassigned_code_points`,
 `heading_slugger::greek_capital_sigma_slugs_like_the_jdk` (the JDK final-sigma rule, with controls where Unicode's
 rule agrees), and `heading_slugger::unescape_matches_the_kotlin_golden_loader` (the ported `GoldenTsv` escapes).
+
+Allocator regression tests with no Kotlin counterpart:
+
+| Rust test | Evidence |
+| --- | --- |
+| `heading_slugger::allocator_matches_naive_probe` | Independent naive membership/probe oracle, 1000 generated sequences of 0 to 128 mixed `allocate` and `allocate_candidate` calls, fixed proptest seed `RngSeed::Fixed(20_261_114)`. Generator weights are 6 parts collision-fixture inputs, 2 parts those inputs with generated suffixes 0 to 4, and 1 part arbitrary spicy strings. |
+| `heading_slugger::allocator_preserves_mixed_candidates_and_cloned_state` | 32 ordered cases in `tests/fixtures/heading-allocator.json`, count asserted. Pins interleaved base and pre-suffixed ids, empty candidates, Unicode NFC/NFD candidates, numeric/zero-padded suffixes and slug collisions; starts with `default` and checks an independent clone before every call. |
+| `heading_slugger::allocator_repeated_text_scales_linearly` | Dev-profile `allocate` over prebuilt identical texts, minimum of 3 runs. Doubles n until t(n) >= 20 ms and requires t(4n) < 10 * t(n). Observed failing against the old production probe before memoization. |
