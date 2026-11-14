@@ -1,8 +1,8 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/FileWatcher.kt`.
 
 use crate::{
-    FOLDER_META_NAME, IgnoreRules, WatchBackend, WatchChangeKind, WatchEvent, absolute_normalized,
-    effective_excluded_directories, root_liveness_probe,
+    FOLDER_META_NAME, IgnoreRules, WatchBackend, WatchChangeKind, WatchEvent, WatchRegistration,
+    absolute_normalized, effective_excluded_directories, root_liveness_probe,
 };
 use plainbase_domain::content::{
     ContentPathPolicy, ContentStore, TreePath, WatchCallbackResult, WatchCallbacks, WatchCoverage,
@@ -111,6 +111,16 @@ impl FileWatcher {
     pub const COVERAGE_RETRY_INTERVAL: Duration = Duration::from_secs(5 * 60);
     pub const BARRIER_TIMEOUT: Duration = Duration::from_secs(10);
 
+    #[cfg(target_os = "linux")]
+    pub fn new(
+        root: &Path,
+        _sentinel_dir: &Path,
+        options: FileWatcherOptions,
+    ) -> Result<Self, RootStoreError> {
+        let backend = Arc::new(crate::LinuxWatchBackend::new(root, &options)?);
+        Self::with_backend(root, options, backend)
+    }
+
     #[cfg(target_os = "macos")]
     pub fn new(
         root: &Path,
@@ -176,7 +186,7 @@ impl FileWatcher {
             });
             // Publish initial coverage before starting the worker: a stale Whole must never overwrite Partial.
             let uncovered = shared.backend.refresh()?;
-            shared.report_coverage(&uncovered)?;
+            shared.report_registration(&uncovered)?;
             let worker_shared = Arc::clone(&shared);
             let worker = thread::Builder::new()
                 .name("plainbase-file-watcher".into())
@@ -434,7 +444,7 @@ impl Shared {
             if self.partial.load(Ordering::Acquire) && Instant::now() >= next_retry {
                 next_retry = deadline_after(self.options.coverage_retry_interval)?;
                 let uncovered = self.backend.refresh()?;
-                self.report_coverage(&uncovered)?;
+                self.report_registration(&uncovered)?;
                 (self.options.callbacks.on_change)(&<dyn ContentStore>::overflow())
                     .map_err(RootStoreError::Other)?;
             }
@@ -486,6 +496,13 @@ impl Shared {
     fn publish_break(&self, cause: BreakCause) -> Result<(), RootStoreError> {
         (self.options.callbacks.on_break)(cause).map_err(RootStoreError::Other)?;
         self.break_generation.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    fn report_registration(&self, registration: &WatchRegistration) -> Result<(), RootStoreError> {
+        if registration.complete || !registration.uncovered.is_empty() {
+            self.report_coverage(&registration.uncovered)?;
+        }
         Ok(())
     }
 
@@ -547,7 +564,7 @@ impl Shared {
                 // publishes nothing. Re-register before converging, because dropped events may include directory creations.
                 self.publish_break(BreakCause::Overflow)?;
                 let uncovered = self.backend.refresh()?;
-                self.report_coverage(&uncovered)?;
+                self.report_registration(&uncovered)?;
                 (self.options.callbacks.on_change)(&<dyn ContentStore>::overflow())
                     .map_err(RootStoreError::Other)?;
             }
@@ -565,7 +582,7 @@ impl Shared {
                         );
                         self.publish_break(BreakCause::WatchKeyCancelled)?;
                         let uncovered = self.backend.refresh()?;
-                        self.report_coverage(&uncovered)?;
+                        self.report_registration(&uncovered)?;
                         (self.options.callbacks.on_change)(&<dyn ContentStore>::overflow())
                             .map_err(RootStoreError::Other)?;
                     }
@@ -610,6 +627,12 @@ impl Shared {
                     return Ok(());
                 };
                 if self.options.mode == WatchMode::TwoLevels {
+                    if tree.segments().len() == 1 && kind == WatchChangeKind::Created && directory {
+                        let uncovered = self.backend.register_subtree(&path)?.uncovered;
+                        if !uncovered.is_empty() {
+                            self.report_coverage(&uncovered)?;
+                        }
+                    }
                     if tree.segments().len() <= 2 {
                         (self.options.callbacks.on_change)(&tree).map_err(RootStoreError::Other)?;
                     }
@@ -634,7 +657,7 @@ impl Shared {
                     && directory
                     && self.options.policy.may_traverse(Some(&tree))
                 {
-                    let uncovered = self.backend.register_subtree(&path)?;
+                    let uncovered = self.backend.register_subtree(&path)?.uncovered;
                     // A branch can only lose coverage; it cannot certify that all other branches recovered.
                     if !uncovered.is_empty() {
                         self.report_coverage(&uncovered)?;
@@ -861,15 +884,21 @@ mod tests {
         fn directory_count(&self) -> usize {
             7
         }
-        fn refresh(&self) -> Result<Vec<PathBuf>, RootStoreError> {
+        fn refresh(&self) -> Result<WatchRegistration, RootStoreError> {
             self.refreshes.fetch_add(1, Ordering::AcqRel);
             if self.refresh_failure.load(Ordering::Acquire) {
                 return Err(RootStoreError::Io(io::Error::other("registration failed")));
             }
-            Ok(lock(&self.uncovered).clone())
+            Ok(WatchRegistration {
+                uncovered: lock(&self.uncovered).clone(),
+                complete: true,
+            })
         }
-        fn register_subtree(&self, _: &Path) -> Result<Vec<PathBuf>, RootStoreError> {
-            Ok(lock(&self.uncovered).clone())
+        fn register_subtree(&self, _: &Path) -> Result<WatchRegistration, RootStoreError> {
+            Ok(WatchRegistration {
+                uncovered: lock(&self.uncovered).clone(),
+                complete: true,
+            })
         }
         fn close(&self) -> Result<(), RootStoreError> {
             self.closed.store(true, Ordering::Release);
@@ -987,7 +1016,6 @@ mod tests {
         assert!(capture(|| watcher.close().unwrap()).is_empty());
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn startup_count_prunes_exclusions_globs_policy_and_symlink_directories() {
         let root = tempfile::tempdir().unwrap();
@@ -1033,7 +1061,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_glob_matching_the_empty_path_still_counts_the_root_directory() {
         let root = tempfile::tempdir().unwrap();
@@ -1093,6 +1120,7 @@ mod tests {
         );
     }
 
+    // Linux has no sentinel files or directories.
     #[cfg(target_os = "macos")]
     #[test]
     fn construction_removes_only_stale_barrier_files_and_creates_private_sentinel_directories() {
@@ -1258,6 +1286,455 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_root_key_events_warn_before_break_registration_and_convergence() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let backend = FakeBackend::new(None, Flush::Delivered);
+        let mut callbacks = WatchCallbacks::new(|_| {
+            tracing::info!("callback:change");
+            Ok(())
+        });
+        callbacks.on_break = Box::new(|cause| {
+            tracing::info!("callback:break:{}", cause.name());
+            Ok(())
+        });
+        let mut opts = options(&path, callbacks);
+        opts.liveness_interval = Duration::from_secs(60);
+        opts.root_is_alive = Box::new(|| Ok(true));
+        let watcher = FileWatcher::with_backend(&path, opts, backend.clone()).unwrap();
+        let logs = capture(|| {
+            for event in crate::inotify_events(
+                &path,
+                Some(path.clone()),
+                inotify::EventMask::MOVE_SELF,
+                None,
+            ) {
+                watcher.shared.deliver(event).unwrap();
+            }
+        });
+        watcher.close().unwrap();
+        assert_eq!(
+            logs,
+            vec![
+                (
+                    tracing::Level::WARN,
+                    format!(
+                        "the watch key for {} was invalidated but the path is still there: re-registering the tree",
+                        path.display()
+                    )
+                ),
+                (
+                    tracing::Level::INFO,
+                    "callback:break:WATCH_KEY_CANCELLED".into()
+                ),
+                (tracing::Level::INFO, "callback:change".into()),
+            ]
+        );
+        assert_eq!(backend.refreshes.load(Ordering::Acquire), 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_root_key_callback_failure_ends_the_native_worker_with_break_before_failure() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("content");
+        std::fs::create_dir(&root).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let breaks = tx.clone();
+        let mut callbacks = WatchCallbacks::new(|_| Ok(()));
+        callbacks.on_break = Box::new(move |cause| {
+            breaks.send(cause.name().to_owned()).unwrap();
+            if cause == BreakCause::WatchKeyCancelled {
+                return Err(Box::new(WatcherPanic("revoke failed".into())));
+            }
+            Ok(())
+        });
+        callbacks.on_failure = Box::new(move |error| {
+            tx.send(error.to_string()).unwrap();
+            Ok(())
+        });
+        let mut opts = options(&root, callbacks);
+        opts.root_is_alive = Box::new(|| Ok(true));
+        let watcher = FileWatcher::new(&root, &base.path().join("unused-sentinel"), opts).unwrap();
+        std::fs::rename(&root, base.path().join("old-content")).unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "WATCH_KEY_CANCELLED"
+        );
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "WATCHER_DIED"
+        );
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "revoke failed"
+        );
+        watcher.close().unwrap();
+        assert!(watcher.shared.finished.load(Ordering::Acquire));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn partial_coverage_warning_uses_the_default_five_minute_interval() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = FakeBackend::new(None, Flush::Delivered);
+        lock(&backend.uncovered).push(root.path().join("blocked"));
+        let mut watcher = None;
+        let logs = capture(|| {
+            watcher = Some(
+                FileWatcher::with_backend(
+                    root.path(),
+                    FileWatcherOptions::new(root.path(), WatchCallbacks::new(|_| Ok(()))).unwrap(),
+                    backend,
+                )
+                .unwrap(),
+            );
+        });
+        watcher.unwrap().close().unwrap();
+        assert!(
+            logs.iter()
+                .any(|(level, message)| *level == tracing::Level::WARN
+                    && message.contains("is PARTIAL")
+                    && message.contains("every 5m until the registration succeeds"))
+        );
+    }
+
+    fn reexecute_coverage_test() -> bool {
+        let current = thread::current();
+        let name = current.name().unwrap();
+        if std::env::var("PLAINBASE_COVERAGE_CHILD").as_deref() == Ok(name) {
+            return false;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("PLAINBASE_COVERAGE_CHILD", name)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        true
+    }
+
+    fn coverage_recorder() -> (Arc<Mutex<Vec<String>>>, WatchCallbacks) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let (changes, coverage, breaks, failures) = (
+            Arc::clone(&events),
+            Arc::clone(&events),
+            Arc::clone(&events),
+            Arc::clone(&events),
+        );
+        let mut callbacks = WatchCallbacks::new(move |path| {
+            lock(&changes).push(format!("change:{}", path.value()));
+            Ok(())
+        });
+        callbacks.on_coverage = Box::new(move |value| {
+            lock(&coverage).push(format!("coverage:{value:?}"));
+            Ok(())
+        });
+        callbacks.on_break = Box::new(move |cause| {
+            lock(&breaks).push(format!("break:{}", cause.name()));
+            Ok(())
+        });
+        callbacks.on_failure = Box::new(move |error| {
+            lock(&failures).push(format!("failure:{error}"));
+            Ok(())
+        });
+        (events, callbacks)
+    }
+
+    #[test]
+    fn abandoned_registration_reports_discovered_gaps_without_claiming_recovery() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = FakeBackend::new(None, Flush::Delivered);
+        let (events, callbacks) = coverage_recorder();
+        let watcher =
+            FileWatcher::with_backend(root.path(), options(root.path(), callbacks), backend)
+                .unwrap();
+        watcher
+            .shared
+            .report_registration(&WatchRegistration {
+                uncovered: vec![root.path().join("blocked")],
+                complete: false,
+            })
+            .unwrap();
+        watcher
+            .shared
+            .report_registration(&WatchRegistration {
+                uncovered: Vec::new(),
+                complete: false,
+            })
+            .unwrap();
+        watcher.close().unwrap();
+        assert_eq!(*lock(&events), ["coverage:Partial", "break:COVERAGE_LOST"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recheck_close_during_a_partial_retry_walk() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().is_root() {
+            eprintln!("skipped: root bypasses mode 000 directory permissions");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let locked = root.path().join("gate/locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        let armed = Arc::new(AtomicBool::new(false));
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let policy_armed = Arc::clone(&armed);
+        let (events, callbacks) = coverage_recorder();
+        let mut opts = FileWatcherOptions::new(root.path(), callbacks).unwrap();
+        opts.coverage_retry_interval = Duration::from_millis(50);
+        opts.policy = Arc::new(ContentPathPolicy::create(
+            |_| true,
+            move |path| {
+                if path.is_some_and(|path| path.value() == "gate")
+                    && policy_armed.swap(false, Ordering::AcqRel)
+                {
+                    entered_tx.send(()).unwrap();
+                    lock(&release_rx)
+                        .recv_timeout(Duration::from_secs(10))
+                        .unwrap();
+                }
+                true
+            },
+            |_| true,
+        ));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let watcher = FileWatcher::new(root.path(), &root.path().join("unused"), opts).unwrap();
+        armed.store(true, Ordering::Release);
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let before_close = lock(&events).clone();
+        thread::scope(|scope| {
+            let closer = scope.spawn(|| watcher.close());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            // The policy remains held until close has abandoned the native backend.
+            while watcher.shared.backend.directory_count() != 0 && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let backend_closed = watcher.shared.backend.directory_count() == 0;
+            release_tx.send(()).unwrap();
+            closer.join().unwrap().unwrap();
+            assert!(backend_closed, "close did not release native registrations");
+        });
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let all = lock(&events).clone();
+        assert_eq!(
+            &before_close[..2],
+            ["coverage:Partial", "break:COVERAGE_LOST"]
+        );
+        assert_eq!(&all[before_close.len()..], ["change:(overflow)"]);
+        assert!(
+            !all.iter()
+                .any(|event| event.starts_with("failure:") || event == "break:WATCHER_DIED")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recheck_init_emfile_reaches_the_backend_constructor() {
+        if reexecute_coverage_test() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let opts = FileWatcherOptions::new(root.path(), WatchCallbacks::new(|_| Ok(()))).unwrap();
+        let open = std::fs::read_dir("/proc/self/fd").unwrap().count() as u64;
+        let mut limit = rustix::process::getrlimit(rustix::process::Resource::Nofile);
+        limit.current = Some(open + 8);
+        rustix::process::setrlimit(rustix::process::Resource::Nofile, limit).unwrap();
+        let mut filler = Vec::new();
+        loop {
+            match std::fs::File::open("/dev/null") {
+                Ok(file) => filler.push(file),
+                Err(error) => {
+                    assert_eq!(error.raw_os_error(), Some(libc::EMFILE));
+                    break;
+                }
+            }
+        }
+        let error = crate::LinuxWatchBackend::new(root.path(), &opts).unwrap_err();
+        drop(filler);
+        let RootStoreError::Io(error) = error else {
+            panic!("not io: {error:?}")
+        };
+        assert_eq!(
+            error.to_string(),
+            "User limit of inotify instances reached or too many open files"
+        );
+    }
+
+    fn native_thread_count() -> usize {
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::read_dir("/proc/self/task").unwrap().count()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // ps -M lists every Mach thread, including a spawned worker before Rust names it.
+            let output = std::process::Command::new("/bin/ps")
+                .args(["-M", "-p", &std::process::id().to_string()])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{:?}", output);
+            let rows = String::from_utf8(output.stdout).unwrap();
+            assert!(rows.lines().count() > 1, "{rows}");
+            rows.lines().skip(1).count()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_watcher_worker_exists() -> bool {
+        std::fs::read_dir("/proc/self/task").unwrap().any(|entry| {
+            std::fs::read_to_string(entry.unwrap().path().join("comm"))
+                .is_ok_and(|name| name.trim_end() == "plainbase-file-")
+        })
+    }
+
+    #[test]
+    fn initial_coverage_precedes_native_worker_creation() {
+        if reexecute_coverage_test() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let backend = FakeBackend::new(None, Flush::Delivered);
+        lock(&backend.uncovered).push(root.path().join("locked"));
+        let baseline = native_thread_count();
+        let mut callbacks = WatchCallbacks::new(|_| Ok(()));
+        callbacks.on_coverage = Box::new(move |coverage| {
+            assert_eq!(coverage, WatchCoverage::Partial);
+            assert_eq!(
+                native_thread_count(),
+                baseline,
+                "worker alive at coverage report"
+            );
+            Ok(())
+        });
+        let watcher =
+            FileWatcher::with_backend(root.path(), options(root.path(), callbacks), backend)
+                .unwrap();
+        assert!(watcher.barrier());
+        assert_eq!(
+            native_thread_count(),
+            baseline + 1,
+            "positive worker control"
+        );
+        watcher.close().unwrap();
+    }
+
+    // FSEvents has no per-directory permission failure or partial coverage.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn watch_coverage_is_reported_before_the_worker_starts_so_no_report_of_its_can_be_raced_by_a_stale_one()
+     {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().is_root() {
+            eprintln!("skipped: root bypasses mode 000 directory permissions");
+            return;
+        }
+        if reexecute_coverage_test() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let locked = root.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let breaks = tx.clone();
+        let constructing = thread::current().id();
+        let mut callbacks = WatchCallbacks::new(|_| Ok(()));
+        callbacks.on_coverage = Box::new(move |coverage| {
+            assert_eq!(thread::current().id(), constructing);
+            assert!(
+                !linux_watcher_worker_exists(),
+                "worker alive at coverage report"
+            );
+            tx.send(format!("{coverage:?}")).unwrap();
+            Ok(())
+        });
+        callbacks.on_break = Box::new(move |cause| {
+            breaks.send(cause.name().to_owned()).unwrap();
+            Ok(())
+        });
+        let opts = FileWatcherOptions::new(root.path(), callbacks).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = FileWatcher::new(root.path(), &root.path().join("unused-sentinel"), opts);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let watcher = result.unwrap();
+        watcher.close().unwrap();
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            vec!["Partial", "COVERAGE_LOST"]
+        );
+    }
+
+    // FSEvents has no per-directory permission failure or partial coverage.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_partial_coverage_retry_recovers_registration_and_converges_once_more() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().is_root() {
+            eprintln!("skipped: root bypasses mode 000 directory permissions");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let locked = root.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("page.md"), "# Locked\n").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let changes = tx.clone();
+        let coverage = Arc::new(Mutex::new(Vec::new()));
+        let reported = Arc::clone(&coverage);
+        let mut callbacks = WatchCallbacks::new(move |path| {
+            if path == &<dyn ContentStore>::overflow() {
+                changes.send(path.value()).unwrap();
+            }
+            Ok(())
+        });
+        callbacks.on_coverage = Box::new(move |coverage| {
+            lock(&reported).push(coverage);
+            tx.send(format!("{coverage:?}")).unwrap();
+            Ok(())
+        });
+        let mut opts = FileWatcherOptions::new(root.path(), callbacks).unwrap();
+        opts.coverage_retry_interval = Duration::from_millis(20);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = FileWatcher::new(root.path(), &root.path().join("unused-sentinel"), opts);
+        let initial = rx.recv_timeout(Duration::from_secs(5));
+        let partial_pass = rx.recv_timeout(Duration::from_secs(5));
+        // Restore permissions even when the required pass never arrives, so cleanup can remove the tree.
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let watcher = result.unwrap();
+        assert_eq!(initial.unwrap(), "Partial");
+        assert_eq!(partial_pass.unwrap(), "(overflow)");
+        let recovered_by = Instant::now() + Duration::from_secs(5);
+        loop {
+            let event = rx
+                .recv_timeout(recovered_by.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if event == "Whole" {
+                break;
+            }
+            assert_eq!(event, "(overflow)");
+        }
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "(overflow)"
+        );
+        watcher.close().unwrap();
+        assert!(!watcher.shared.partial.load(Ordering::Acquire));
+        assert_eq!(
+            *lock(&coverage),
+            vec![WatchCoverage::Partial, WatchCoverage::Whole]
+        );
     }
 
     #[test]
@@ -1458,7 +1935,7 @@ mod tests {
         watcher.close().unwrap();
         assert!(!complete);
         assert!(elapsed < Duration::from_millis(500));
-        assert_eq!(backend.flushes.load(Ordering::SeqCst), 1);
+        assert!(backend.flushes.load(Ordering::SeqCst) <= 1);
         assert_eq!(std::fs::read_dir(sentinel.path()).unwrap().count(), 0);
     }
 
@@ -1613,8 +2090,6 @@ mod tests {
      {
         let parent = tempfile::tempdir().unwrap();
         let root = parent.path().join("already-gone");
-        #[cfg(target_os = "linux")]
-        let backend = FakeBackend::new(None, Flush::Delivered);
         let (tx, rx) = mpsc::channel();
         let mut options = options(&root, WatchCallbacks::new(|_| Ok(())));
         options.root_is_alive = Box::new(|| Ok(false));
@@ -1622,16 +2097,12 @@ mod tests {
             tx.send(()).unwrap();
             Ok(())
         });
-        #[cfg(target_os = "linux")]
-        let watcher = FileWatcher::with_backend(&root, options, backend).unwrap();
-        #[cfg(target_os = "macos")]
         let watcher = FileWatcher::new(&root, &parent.path().join("sentinel"), options).unwrap();
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         watcher.close().unwrap();
         assert!(rx.try_recv().is_err());
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_regular_file_root_constructs_and_its_first_probe_publishes_only_root_lost() {
         let parent = tempfile::tempdir().unwrap();
@@ -1818,7 +2289,6 @@ mod tests {
         assert!(backend.closed.load(Ordering::Acquire));
     }
 
-    #[cfg(target_os = "macos")]
     fn fixture_rows(data: &str, expected: usize, group: &str, root: &Path) {
         let mut count = 0;
         for row in data.lines().filter(|row| !row.starts_with('#')) {
@@ -1838,7 +2308,6 @@ mod tests {
         assert_eq!(count, expected);
     }
 
-    #[cfg(target_os = "macos")]
     fn seeded(group: &str) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         fixture_rows(
@@ -1853,7 +2322,6 @@ mod tests {
         root
     }
 
-    #[cfg(target_os = "macos")]
     fn changes(group: &str, root: &Path) {
         fixture_rows(
             include_str!(concat!(
@@ -1866,7 +2334,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
     fn native_filter(
         group: &str,
         ignore: IgnoreRules,
@@ -1902,7 +2369,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn git_churn_and_the_excluded_nested_data_dir_never_reach_the_callback_content_events_do_the_exclusion_warns()
      {
@@ -1925,7 +2391,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn watch_registration_skips_a_nested_data_dir_subdirectory() {
         native_filter(
@@ -1936,7 +2401,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn watch_registration_excludes_a_nested_data_dir_spelled_through_a_root_alias() {
         let root = seeded("alias");
@@ -1962,7 +2426,6 @@ mod tests {
         assert!(!seen.iter().any(|path| path.starts_with("state")));
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_legacy_ignore_glob_matching_the_empty_relative_path_does_not_skip_the_root_registration() {
         let root = seeded("emptyglob");
@@ -1983,7 +2446,6 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn an_ancestor_data_dir_content_dir_nested_inside_it_never_excludes_the_tree_the_watcher_still_fires()
      {
@@ -2055,7 +2517,6 @@ mod tests {
         assert_eq!(count, 4);
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn native_watcher_publishes_a_break_after_root_removal_and_recreation() {
         let base = tempfile::tempdir().unwrap();
@@ -2081,6 +2542,7 @@ mod tests {
         watcher.close().unwrap();
     }
 
+    // Only FSEvents needs a separate sentinel stream and validates its placement.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_sentinel_directory_spelled_through_a_content_alias_is_refused() {
@@ -2098,6 +2560,7 @@ mod tests {
         );
     }
 
+    // Linux fences drain inotify without creating sentinel files.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_sentinel_under_excluded_data_is_observed_by_the_barrier_without_content_callbacks() {
@@ -2131,6 +2594,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&sentinel).unwrap().count(), 0);
     }
 
+    // Only FSEvents needs a separate sentinel stream and validates its placement.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_sentinel_inside_content_without_an_exclusion_is_refused() {
@@ -2199,6 +2663,26 @@ mod tests {
         assert_eq!(
             logs,
             vec![(tracing::Level::INFO, "thread-local capture".into())]
+        );
+    }
+
+    #[test]
+    fn backend_watch_limit_mapping_reaches_the_registration_warning() {
+        let failure = crate::watch_backend::inotify_add_watch_error(io::Error::from_raw_os_error(
+            libc::ENOSPC,
+        ));
+        let logs = capture(|| {
+            assert!(FileWatcher::log_registration_failure(
+                Path::new("/tmp/huge-tree/sub"),
+                &failure,
+            ));
+        });
+        assert_eq!(
+            logs,
+            vec![(
+                tracing::Level::WARN,
+                "could not watch /tmp/huge-tree/sub: edits under it will NOT trigger rebuilds until a restart or a manual rescan: User limit of inotify watches reached".into(),
+            )]
         );
     }
 

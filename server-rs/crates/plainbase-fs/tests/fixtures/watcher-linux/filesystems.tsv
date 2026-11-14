@@ -1,0 +1,4 @@
+# filesystem magic eligible
+docker-desktop	6a656a63	false
+ext4	ef53	true
+overlay	794c7630	true

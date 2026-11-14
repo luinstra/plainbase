@@ -1,0 +1,18 @@
+# directory mask name expected directory-event
+root	8000	-	cancel	false
+root	2000	-	cancel	false
+root	400	-	cancel	false
+root	800	-	cancel	false
+sub	8000	-	cancel	false
+sub	2000	-	cancel	false
+unknown	100	page.md	overflow	false
+sub	4000	-	overflow	false
+root	4000	-	overflow	false
+sub	400	-	none	false
+root	100	page.md	create	false
+root	40000100	sub	create	true
+root	80	incoming.md	create	false
+root	40	outgoing.md	remove	false
+root	200	deleted.md	remove	false
+root	2	edited.md	change	false
+root	4	attributes.md	change	false
