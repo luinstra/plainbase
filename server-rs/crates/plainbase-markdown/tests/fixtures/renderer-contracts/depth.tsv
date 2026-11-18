@@ -1,0 +1,8 @@
+# name<TAB>repeated prefix<TAB>count<TAB>middle<TAB>repeated suffix
+unmatched-quotes	>	100000	 a	
+unmatched-items	- 	50000	a	
+unmatched-links	[	50000	a	
+unmatched-emphasis	*	50000	a	
+balanced-images	![	20000	a	](u)
+balanced-links	[	20000	a	](u)
+balanced-emphasis	*	50000	a	*

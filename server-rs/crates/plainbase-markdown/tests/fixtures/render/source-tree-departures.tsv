@@ -1,6 +1,0 @@
-# name	input UTF-8 hex	field	JVM UTF-8 hex	Rust UTF-8 hex	owner	cause
-F-table3-html	7c203c623e783c2f623e207c2026616d703b207c0a7c202d2d2d207c202d2d2d207c0a7c203c212d2d2063202d2d3e207c20227122207c0a	section-text	260a227122	78260a227122	source-tree	inherited parser or collector difference
-G-IHC-pi	3e2078203c3f610a3e20623f3e20790a	section-text	78203c3f610a623f3e2079	78202079	source-tree	inherited parser or collector difference
-G-IHC-decl	3e2078203c21410a3e20623e20790a	section-text	78202079	7820623e2079	source-tree	inherited parser or collector difference
-H-hard-break	3e206120200a3e20620a3e203d3d3d	heading-id	612d2d2d62	612d62	source-tree	flexmark sequence builder fills the hard break's syntax before its line ending
-H-hard-break	3e206120200a3e20620a3e203d3d3d	heading-text	6120200a62	610a62	source-tree	flexmark sequence builder fills the hard break's syntax before its line ending

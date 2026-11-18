@@ -2,8 +2,8 @@
 
 use crate::model::LinkOutcome;
 
-/// One link or image occurrence on a rendered page: the raw `target` exactly as written in the Markdown, the
-/// link's `text` content (alt text for images, the address for autolinks), and the [`LinkOutcome`] the resolver
+/// One link or image occurrence on a rendered page: the `target` destination as CommonMark decodes it, the link's
+/// `text` content (alt text for images, the address for autolinks), and the [`LinkOutcome`] the resolver
 /// produced at render time.
 ///
 /// This is the link checker's unit of input. Outcomes are resolved exactly once, during render, and aggregated

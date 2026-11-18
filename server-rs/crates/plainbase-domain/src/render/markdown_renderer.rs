@@ -16,8 +16,7 @@ pub trait MarkdownRenderer: Send + Sync {
     /// resolver needs it to resolve relative hrefs). The shared frontmatter detector finds the frontmatter BOUNDARY so
     /// only the body region renders to HTML. Frontmatter VALUE extraction is the `FrontmatterParser`'s job: exactly one
     /// parse per page, owned by the `IndexBuilder`, never re-run here.
-    // The port declares no recoverable failure, as in the JVM server. The Flexmark adapter's internal
-    // invariant violation is a programming error.
+    // Rendering is total, so the port declares no recoverable failure.
     fn render(&self, source_path: &TreePath, source: &[u8]) -> RenderedPage;
 
     /// Renders a Markdown fragment without page frontmatter handling, page anchors, or source ranges.
@@ -29,9 +28,9 @@ pub trait MarkdownRenderer: Send + Sync {
 /// - `html`: body HTML, raw HTML escaped, anchor ids from PB-SLUG-1, hrefs and srcs rewritten per PB-LINK-1 (a resolved
 ///   link becomes a `/{root}` or `/assets` URL; a broken or blocked one is inert, see `links`).
 /// - `headings`: document order, each carrying its allocated id, level, and text.
-/// - `links`: every link and image occurrence as a `PageLink` (raw target, text, resolved outcome). This is the
-///   link checker's input.
-/// - `sections`: the plain-text section stream for search, produced by the SAME render pass's AST walk. No second
+/// - `links`: every link and image occurrence as a `PageLink` (CommonMark-decoded destination, text, resolved outcome).
+///   This is the link checker's input.
+/// - `sections`: the plain-text section stream for search, produced by the same render pass's event walk. No second
 ///   Markdown parser ever runs (single-renderer rule).
 /// - `blocks`: one half-open UTF-8 byte range for each attributed rendered block in the raw page file.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -49,6 +48,7 @@ pub struct RenderedPage {
 pub enum SourceBlockKind {
     Heading,
     Paragraph,
+    /// Footnote definitions deliberately share this container kind for source attribution.
     Blockquote,
     List,
     ListItem,
@@ -58,11 +58,9 @@ pub enum SourceBlockKind {
     HtmlBlock,
 }
 
-/// A rendered Markdown block's half-open UTF-8 byte range in the original page file. This is the AST node span, not
-/// the rendered text: heading and fenced-code spans end before the trailing EOL, while paragraph and indented-code
-/// spans include it. `data-pb-src` values are not unique per element: an indented code block that is a container's
-/// sole content can share its range, so consumers should use the nearest attributed ancestor. HTML block ranges cover
-/// `HtmlBlock` and `HtmlCommentBlock` nodes.
+/// A rendered Markdown block's half-open UTF-8 byte range in the original page file. This is the parser's span for
+/// the element, not the rendered text. A container and its sole child can share a `data-pb-src` range, so consumers
+/// should use the nearest attributed ancestor.
 // The bounds are UTF-8 byte offsets, not UTF-16 units. The Kotlin KDoc defines them as byte ranges, so the
 // port keeps the numbers as Kotlin `Int`s and does no conversion.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -84,7 +82,7 @@ pub struct SourceBlock {
 pub struct RenderedSection {
     /// The PB-SLUG-1 id of the heading that opens this section; `None` for the preamble.
     pub heading_id: Option<String>,
-    /// Plain text (AST text collection, blocks joined by `\n`): never HTML, never Markdown.
+    /// Plain text (event text collection, blocks joined by `\n`): never HTML, never Markdown.
     pub text: String,
 }
 

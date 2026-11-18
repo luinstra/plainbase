@@ -1,0 +1,21 @@
+# name<TAB>raw page
+paragraph	A paragraph with é & " < and >.
+headings	# Same\n\n## Same\n\n###### Last\n
+inline	*emphasis* **strong** ~~deleted~~ ~single~ `code & " <` a <span>html</span>\n
+quote	> ordinary\n>\n> paragraph\n
+alerts	> [!NOTE]\n>\n> note\n\n> [!warning]\n>\n> warning\n
+fenced	```rust"<& more\n<&"\n```\n
+indented	    code < & "\n
+html	<div title="<&">\nraw & "\n</div>\n
+lists	- first\n- second\n\n3. third\n4. fourth\n
+tasks	- [ ] todo\n- [x] done\n\n1. [ ] ordered\n2. [x] finished\n
+table	| left | center | right |\n| :--- | :---: | ---: |\n| a | b | c |\n
+footnotes	x[^a]\n\n[^a]: note\n
+definition-list	term\n: def\n
+rule	before\n\n***\n\nafter\n
+links	[page](page.md) ![logo](logo.png) [missing](missing.md) ![absent](absent.png)\n
+escaping	[label](missing"<draft>&.md "title &quot; &lt; &amp;") ![alt " & <](absent.png "title &quot; &lt; &amp;") [external](<https://x.io/?q=&lt;&quot;&amp;> "title &lt;&quot;&amp;") ![alt " & <](<https://x.io/?q=&lt;&quot;&amp;> "title &lt;&quot;&amp;")\n
+breaks	soft\nline  \nhard\n
+frontmatter	---\ntitle: hidden\n---\n# Visible\n\né [missing](missing.md)\n
+crlf	---\r\ntitle: hidden\r\n...\r\n# Visible\r\n\r\n> é\r\n
+lone-cr	---\rtitle: hidden\r---\r# Visible\r\r```rust\r<&"\r```\r

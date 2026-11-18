@@ -1,5 +1,0 @@
-# name	Rust collected text UTF-8 hex	flexmark collected text UTF-8 hex	reason
-space-after-backslash	214e4f54455c0a626f6479	214e4f54455c200a626f6479	The CommonMark parser omits trailing soft-break spaces.
-space-before-close	214e4f544520	214e4f5445	The source collector preserves space inside an unresolved reference label.
-def-first-title	214e4f54450a626f6479	2274220a214e4f54455d0a626f6479	Pulldown consumes the quote-prefixed continuation title as part of the definition; flexmark keeps it as paragraph text and also appends its stray closing bracket.
-hard-body-break	6f6e650a74776f	6f6e6520200a74776f	Flexmark's sequence builder fills the hard break's syntax before its line ending; Rust collects only the authored line ending.

@@ -2,19 +2,12 @@
 
 #![forbid(unsafe_code)]
 
-mod callout_adapter;
-mod flexmark_renderer;
+mod autolink;
 mod frontmatter_reader;
-mod html_writer;
-mod source_tree;
+mod pulldown_renderer;
 
-#[allow(unused_imports)]
-pub use callout_adapter::*;
-#[allow(unused_imports)]
-pub use flexmark_renderer::*;
-#[allow(unused_imports)]
-pub use frontmatter_reader::*;
-#[allow(unused_imports)]
-pub use html_writer::*;
-#[allow(unused_imports)]
-pub use source_tree::*;
+pub use frontmatter_reader::FrontmatterReader;
+pub use pulldown_renderer::{PAGE_OPTIONS, PulldownRenderer};
+
+#[cfg(test)]
+mod renderer_tests;

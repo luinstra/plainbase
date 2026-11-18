@@ -12,9 +12,8 @@ workspace = true
 plainbase-domain.workspace = true
 pulldown-cmark.workspace = true
 indexmap.workspace = true
-htmlize.workspace = true
+unicase.workspace = true
 tracing.workspace = true
-thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

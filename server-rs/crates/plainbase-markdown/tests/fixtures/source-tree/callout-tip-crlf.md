@@ -1,2 +1,0 @@
-> [!TIP]
-> callout text

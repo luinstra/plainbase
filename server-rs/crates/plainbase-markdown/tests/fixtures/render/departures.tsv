@@ -1,5 +1,0 @@
-# case	Rust link targets hex CSV	Rust link text s:hex CSV	reason
-reference-hostile			CommonMark rejects an unescaped < inside an angle destination; flexmark accepts it.
-control-tab	6a617661097363726970743a616c657274283129	s:78	CommonMark accepts a tab in an angle destination; flexmark leaves this input as prose. The resolver receives the tab unchanged and returns an inert missing target.
-control-cr			CommonMark rejects a line ending inside an angle destination; flexmark accepts a lone CR.
-nested-image-entity	69,69	s:612062202620412064,s:6220262041	Flexmark corrupts numeric entity text inside image alt text by adding brackets. Rust keeps the correct decoded text.

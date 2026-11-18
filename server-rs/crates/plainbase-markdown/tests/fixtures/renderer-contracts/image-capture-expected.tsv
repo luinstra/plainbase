@@ -1,0 +1,28 @@
+# name	exact HTML	decoded image alts	public page reports (target|text|kind|path|url)	public page section text
+page-defined-ordinary	<p data-pb-src="0-26">![a <sup class="footnote-reference"><a href="#fn:1">1</a></sup> b](resolved.png)</p>\n<div class="footnote-definition" id="fn:1" data-pb-src="27-34"><sup class="footnote-definition-label">1</sup><p data-pb-src="33-34">n</p>\n</div>\n			![a  b](resolved.png)\nn
+page-defined-emphasis	<p data-pb-src="0-28">![a <em><sup class="footnote-reference"><a href="#fn:1">1</a></sup></em> b](resolved.png)</p>\n<div class="footnote-definition" id="fn:1" data-pb-src="29-36"><sup class="footnote-definition-label">1</sup><p data-pb-src="35-36">n</p>\n</div>\n			![a  b](resolved.png)\nn
+page-defined-links	<p data-pb-src="0-43">![a <a href="/docs/resolved">c</a> <sup class="footnote-reference"><a href="#fn:1">1</a></sup> b](resolved.png)</p>\n<div class="footnote-definition" id="fn:1" data-pb-src="44-51"><sup class="footnote-definition-label">1</sup><p data-pb-src="50-51">n</p>\n</div>\n		resolved.md|c|Page|resolved.md|/docs/resolved	![a c  b](resolved.png)\nn
+page-defined-nested-image	<p data-pb-src="0-41">![a <img src="/assets/docs/logo.png" alt="c" /> <sup class="footnote-reference"><a href="#fn:1">1</a></sup> b](resolved.png)</p>\n<div class="footnote-definition" id="fn:1" data-pb-src="42-49"><sup class="footnote-definition-label">1</sup><p data-pb-src="48-49">n</p>\n</div>\n	c	logo.png|c|Asset|logo.png|/assets/docs/logo.png	![a c  b](resolved.png)\nn
+page-undefined-ordinary	<p data-pb-src="0-25"><img src="/assets/docs/resolved.png" alt="a [^1] b" /></p>\n	a [^1] b	resolved.png|a [^1] b|Asset|resolved.png|/assets/docs/resolved.png	a [^1] b
+page-undefined-emphasis	<p data-pb-src="0-27"><img src="/assets/docs/resolved.png" alt="a [^1] b" /></p>\n	a [^1] b	resolved.png|a [^1] b|Asset|resolved.png|/assets/docs/resolved.png	a [^1] b
+page-undefined-links	<p data-pb-src="0-42"><img src="/assets/docs/resolved.png" alt="a c [^1] b" /></p>\n	a c [^1] b	resolved.png|a c [^1] b|Asset|resolved.png|/assets/docs/resolved.png	a c [^1] b
+page-undefined-nested-image	<p data-pb-src="0-40"><img src="/assets/docs/resolved.png" alt="a c [^1] b" /></p>\n	a c [^1] b	resolved.png|a c [^1] b|Asset|resolved.png|/assets/docs/resolved.png	a c [^1] b
+fragment-defined-ordinary	<p><img src="/assets/docs/resolved.png" alt="a ^1 b" /></p>\n	a ^1 b	HTML-only	HTML-only
+fragment-defined-emphasis	<p><img src="/assets/docs/resolved.png" alt="a ^1 b" /></p>\n	a ^1 b	HTML-only	HTML-only
+fragment-defined-links	<p><img src="/assets/docs/resolved.png" alt="a c ^1 b" /></p>\n	a c ^1 b	HTML-only	HTML-only
+fragment-defined-nested-image	<p><img src="/assets/docs/resolved.png" alt="a c ^1 b" /></p>\n	a c ^1 b	HTML-only	HTML-only
+fragment-undefined-ordinary	<p><img src="/assets/docs/resolved.png" alt="a [^1] b" /></p>\n	a [^1] b	HTML-only	HTML-only
+fragment-undefined-emphasis	<p><img src="/assets/docs/resolved.png" alt="a [^1] b" /></p>\n	a [^1] b	HTML-only	HTML-only
+fragment-undefined-links	<p><img src="/assets/docs/resolved.png" alt="a c [^1] b" /></p>\n	a c [^1] b	HTML-only	HTML-only
+fragment-undefined-nested-image	<p><img src="/assets/docs/resolved.png" alt="a c [^1] b" /></p>\n	a c [^1] b	HTML-only	HTML-only
+fragment-exact-witness	<p><img data-pb-link-error="broken_missing" data-pb-link-target="x.png" alt="a ^1 b" /></p>\n	a ^1 b	HTML-only	HTML-only
+fragment-outer-link	<p>[<img src="/assets/docs/resolved.png" alt="a ^1 b" />](resolved.md)</p>\n	a ^1 b	HTML-only	HTML-only
+page-outer-link	<p data-pb-src="0-40"><a href="/docs/resolved"><img src="/assets/docs/resolved.png" alt="a [^1] b" /></a></p>\n	a [^1] b	resolved.md|a [^1] b|Page|resolved.md|/docs/resolved\nresolved.png|a [^1] b|Asset|resolved.png|/assets/docs/resolved.png	a [^1] b
+fragment-neighbors	<p>[^1] before <img src="/assets/docs/resolved.png" alt="a ^1 b" /> after [^1]</p>\n	a ^1 b	HTML-only	HTML-only
+fragment-escaping	<p><img src="/assets/docs/resolved.png" title="t &amp; &quot;" alt="a &amp; &lt; &quot; ^1 b" /></p>\n	a & < " ^1 b	HTML-only	HTML-only
+page-escaping	<p data-pb-src="0-60"><img src="/assets/docs/resolved.png" title="t &amp; &quot;" alt="a &amp; &lt; &quot; [^1] b" /></p>\n	a & < " [^1] b	resolved.png|a & < " [^1] b|Asset|resolved.png|/assets/docs/resolved.png	a & < " [^1] b
+page-balance	<p data-pb-src="0-79"><img src="/assets/docs/resolved.png" alt="a b c d e" /> tail <a href="/docs/resolved">ok</a></p>\n	a b c d e	resolved.png|a b c d e|Asset|resolved.png|/assets/docs/resolved.png\nresolved.md|ok|Page|resolved.md|/docs/resolved	a b c d e tail ok
+fragment-balance	<p><img src="/assets/docs/resolved.png" alt="a b c d e" /> tail <a href="/docs/resolved">ok</a></p>\n	a b c d e	HTML-only	HTML-only
+fragment-outside-defined	<p>a [^1] b</p>\n		HTML-only	HTML-only
+fragment-outside-undefined	<p>a [^1] b</p>\n		HTML-only	HTML-only
+fragment-outer-link-undefined	<p><a href="/docs/resolved"><img src="/assets/docs/resolved.png" alt="a [^1] b" /></a></p>\n	a [^1] b	HTML-only	HTML-only

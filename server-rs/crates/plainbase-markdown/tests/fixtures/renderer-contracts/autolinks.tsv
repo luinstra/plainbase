@@ -1,0 +1,39 @@
+# name<TAB>markdown<TAB>reported targets, newline separated<TAB>heading text<TAB>heading id
+# GFM examples 622-632: https://github.github.com/gfm/#autolinks-extension-
+www	www.example.com	http://www.example.com		
+http	http://example.com	http://example.com		
+https	https://example.com/a	https://example.com/a		
+upper-scheme	HTTPS://EXAMPLE.COM/a	HTTPS://EXAMPLE.COM/a		
+email	foo.bar+tag@example.com	mailto:foo.bar+tag@example.com		
+email-underscore	a@b_c.example	mailto:a@b_c.example		
+punctuation	https://example.com/a?!.,:*_~	https://example.com/a		
+balanced	https://example.com/a(b)	https://example.com/a(b)		
+unbalanced	(https://example.com/a(b)))	https://example.com/a(b)		
+entity-suffix	https://example.com/a&hl;	https://example.com/a		
+underscore-final	https://example.c_m			
+underscore-penultimate	https://b_c.example			
+underscore-earlier	https://a_b.example.com	https://a_b.example.com		
+single-domain	https://localhost			
+email-invalid-end	a@example.com_			
+inner-candidate	https://(https://example.com)	https://example.com		
+star-boundary	*https://example.com*	https://example.com		
+code-span	`www.x.io`			
+code-block	```text\nhttps://example.com\n```\n			
+existing-link	[www.x.io](page.md)	page.md		
+image-alt	![www.x.io](logo.png)	logo.png		
+html-block	<div>https://example.com</div>\n			
+nested-angle	[a <https://b.c> d](page.md)	page.md\nhttps://b.c		
+heading-url	## See https://x.io for docs\n	https://x.io	See https://x.io for docs	see-httpsxio-for-docs
+angle-email	<a@example.com>	mailto:a@example.com		
+multiple	https://one.example and www.two.example or a@three.example	https://one.example\nhttp://www.two.example\nmailto:a@three.example		
+gfm-622	www.commonmark.org	http://www.commonmark.org		
+gfm-623	Visit www.commonmark.org/help for more information.	http://www.commonmark.org/help		
+gfm-624	Visit www.commonmark.org.\n\nVisit www.commonmark.org/a.b.	http://www.commonmark.org\nhttp://www.commonmark.org/a.b		
+gfm-625	www.google.com/search?q=Markup+(business)\n\nwww.google.com/search?q=Markup+(business)))\n\n(www.google.com/search?q=Markup+(business))\n\n(www.google.com/search?q=Markup+(business)	http://www.google.com/search?q=Markup+(business)\nhttp://www.google.com/search?q=Markup+(business)\nhttp://www.google.com/search?q=Markup+(business)\nhttp://www.google.com/search?q=Markup+(business)		
+gfm-626	www.google.com/search?q=(business))+ok	http://www.google.com/search?q=(business))+ok		
+gfm-627	www.google.com/search?q=commonmark&hl=en\n\nwww.google.com/search?q=commonmark&hl;	http://www.google.com/search?q=commonmark&hl=en\nhttp://www.google.com/search?q=commonmark		
+gfm-628	www.commonmark.org/he<lp	http://www.commonmark.org/he		
+gfm-629	http://commonmark.org\n\n(Visit https://encrypted.google.com/search?q=Markup+(business))	http://commonmark.org\nhttps://encrypted.google.com/search?q=Markup+(business)		
+gfm-630	foo@bar.baz	mailto:foo@bar.baz		
+gfm-631	hello@mail+xyz.example isn't valid, but hello+xyz@mail.example is.	mailto:hello+xyz@mail.example		
+gfm-632	a.b-c_d@a.b\n\na.b-c_d@a.b.\n\na.b-c_d@a.b-\n\na.b-c_d@a.b_	mailto:a.b-c_d@a.b\nmailto:a.b-c_d@a.b		

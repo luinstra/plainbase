@@ -1,0 +1,2 @@
+# name	Markdown	section ids	section text (tab between sections)	words (tab between sections)	headings (level|text|id)
+section-attribution	preamble only\n\n## Anchor\n- outer open\n  - nested done\n  - ### Child\n    child body\n\n## Empty\n\n## Tail\ntail only\n	-\nanchor\nchild\nempty\ntail	preamble only\touter open\nnested done\tchild body\t\ttail only	preamble only\touter open nested done\tchild body\t\ttail only	2|Anchor|anchor\n3|Child|child\n2|Empty|empty\n2|Tail|tail

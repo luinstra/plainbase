@@ -1,0 +1,20 @@
+# name<TAB>mode<TAB>markdown<TAB>required HTML snippets, newline separated<TAB>forbidden snippets
+single-strike	page	~x~	<del>x</del>	<sub>
+double-strike	page	~~x~~	<del>x</del>	<sub>
+definition-list	page	term\n: def\n	<dl\n<dt\n<dd	
+footnote	page	x[^a]\n\n[^a]: note\n	class="footnote-reference"\nhref="#fn:1"\nid="fn:1"\nclass="footnote-definition-label"	
+folded-footnote	page	x[^SS]\n\n[^ß]: n\n	class="footnote-reference"\nhref="#fn:1"\nid="fn:1"	fn:2
+fragment-footnote	fragment	x[^1]\n\n[^1]: n\n	[^1]	footnote-reference\nfn:1
+lowercase-alert	page	> [!note]\n>\n> body\n	class="pb-callout"\ndata-pb-callout="note"\nrole="note"\nclass="pb-callout-title"	[!note]
+caution-setext	page	> [!CAUTION]\n>\n> ===\n	data-pb-callout="caution"\n===	<h1\n<h2
+table	page	| a | b |\n| --- | --- |\n| c | d |\n	<table data-pb-src=\n<thead>\n<tbody>	
+unordered-tasks	page	- [ ] todo\n- [x] done\n	<ul\nclass="task-list-item"\nclass="task-list-item-checkbox"\ndisabled\nchecked\naria-label="Completed task"\naria-label="Incomplete task"	
+ordered-tasks	page	1. [ ] todo\n2. [x] done\n	<ol\nclass="task-list-item"\nclass="task-list-item-checkbox"\naria-label="Completed task"\naria-label="Incomplete task"	
+fenced-code	page	```mermaid\ngraph TD\n```\n	<pre data-pb-src=\n<code class="language-mermaid">	
+raw-html	page	<script>alert("x")</script>\n	&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;	<script>
+wikilink-off	page	[[Paper]](page.md)	href="/docs/page"\n[Paper]	data-wikilink
+math-off	page	$x$ $$y$$	$x$ $$y$$	math\n<sup>
+superscript-off	page	^x^	^x^	<sup>
+heading-attributes-off	page	# Name {#custom}\n	{#custom}	id="custom"
+smart-punctuation-off	page	--draft-- "quote"	--draft-- &quot;quote&quot;	“\n”\n–
+fragment-rule	fragment	---\n\ntext\n	<hr	data-pb-src\nid=

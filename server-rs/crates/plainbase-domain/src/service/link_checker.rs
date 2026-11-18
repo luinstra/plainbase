@@ -160,7 +160,7 @@ impl LinkReport {
     }
 }
 
-/// One broken link: the rooted page it appears on, the raw target as written, the link text, and the error class.
+/// One broken link: the rooted page it appears on, the CommonMark-decoded destination, the link text, and the error class.
 /// `page` is a [`RootedPath`] so reports from identical relative paths in two roots never merge (the wire DTO keeps
 /// emitting the bare path string, so no wire shape changes).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

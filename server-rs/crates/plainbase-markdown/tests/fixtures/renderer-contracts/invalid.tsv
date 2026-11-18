@@ -1,0 +1,5 @@
+# name<TAB>raw bytes in hexadecimal<TAB>body start<TAB>ranges on
+invalid-tail	2320480a0a61ff	0	false
+invalid-leading	ff2320480a0a5b785d286d697373696e672e6d6429	0	false
+invalid-sequence	2320480a0af0808061	0	false
+invalid-frontmatter-only	2d2d2d0a783a20ff0a2d2d2d0a2320480a	13	true

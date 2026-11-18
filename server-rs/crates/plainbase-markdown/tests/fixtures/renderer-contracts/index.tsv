@@ -1,0 +1,5 @@
+# path<TAB>kind<TAB>emitted URL
+page.md	page	/docs/page
+logo.png	asset	/assets/docs/logo.png
+resolved.md	page	/docs/resolved
+resolved.png	asset	/assets/docs/resolved.png
