@@ -35,3 +35,35 @@ service), `PublicAllowlistLetsLoginThroughTest.kt` (the public allowlist and pro
 `nativeTest/frameworks/ktor/AuthDtoContentNegotiationNativeTest.kt` (the auth DTO encodings),
 `frameworks/local/CompanionProtectedRoutingTest.kt` and `CompanionClientIsolationObservation.kt` (companion routing and
 authority); `ChokePointArchitectureTest.kt` scans route sources and never names the facade.
+
+## TreeJsonCache
+
+The Kotlin tests below are deferred. The Rust-only tests in
+`tree_json_cache.rs` cover reuse of memoized bytes, invalidation after an equal-content index
+publication, registry rank and empty startup folders, and hiding carried content when availability
+changes independently. Removing availability identity from the key makes
+`an_availability_only_publication_invalidates_the_carried_tree` fail with stale `available: true`.
+
+`TreeJsonCache::current` returns a typed JSON encoding error. In Kotlin, the `StatusPages`
+`exception<Throwable>` handler at `KtorServer.kt:605-614` logs the error and sends the HTTP 500
+`internal_error` envelope.
+
+The Rust cache tests supply snapshots directly. The Kotlin test `tree JSON is memoized per snapshot
+and invalidated by a rescan (§C4)` (`RestRoutingTest.kt:163`) is the one to port to cover
+`TreeJsonCache::new` with a real index builder. It checks that a rescan produces a new cached string
+with the same contents. A cache that captured the initial snapshot in `new` would fail the identity check.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/ktor/MultiRootRuntimeTest.kt | the tree's `primary` flag is the REGISTRY's primary, never the list's first entry | deferred | `MultiRootRuntimeTest.kt:94` needs application wiring for the tree route and the multi-root REST harness. Cache coverage is `the_initial_index_lists_empty_roots_in_registry_rank`, which checks `zeta`, then `docs`, with `primary` false, then true. |
+| frameworks/ktor/RootPolicyAuthzMatrixTest.kt | ... and it is ON THE WIRE, per root: without it the SPA offers Edit/New on a root whose every write 403s | deferred | `RootPolicyAuthzMatrixTest.kt:500` needs the REST conformance harness. `the_initial_index_lists_empty_roots_in_registry_rank` checks writable and read-only roots. `an_availability_only_publication_invalidates_the_carried_tree` checks that a down writable root still emits `editable: true`. |
+| RootWiringArchitectureTest.kt | every `registry.isPrimary(...)` call site is ledgered: the projection may ask, a per-root fold may not | deferred | `RootWiringArchitectureTest.kt:216` counts the one `isPrimary` call in `TreeJsonCache.kt` and checks the full source inventory. The architectural census belongs with the `RootStoreFactory` wiring. |
+
+Existing deferred rows and their cache coverage
+
+- `RestRoutingTest.kt:163` (`domain/root.md:66`, `domain/service.md:1048`). `a_new_page_snapshot_with_equal_content_rebuilds_the_memo` checks reuse and equal bytes with a new identity after a snapshot swap.
+- `MultiRootRuntimeTest.kt:77` (`protocol/protocol.md:285`). `the_initial_index_lists_empty_roots_in_registry_rank` checks configured order and availability for both listed roots.
+- `MultiRootRuntimeTest.kt:108` (`domain/service.md:1050`). `the_initial_index_lists_empty_roots_in_registry_rank` checks omitted display names. `an_availability_only_publication_invalidates_the_carried_tree` checks the configured `Archive` label and the `/archive` URL.
+- `MultiRootRuntimeTest.kt:228` (`domain/service.md:1051`). `an_availability_only_publication_invalidates_the_carried_tree` checks that a carried root remains listed with `available: false` and an empty subtree.
+- `RestGoldenTest.kt:127` (`domain/service.md:1045`, `protocol/protocol.md:349`). `the_initial_index_lists_empty_roots_in_registry_rank` pins compact root and folder JSON, including flags and URLs, for empty startup folders. The populated fixture remains part of the REST golden.
+- `RestApiNativeTest.kt:39` (`domain/service.md:1052`). `the_initial_index_lists_empty_roots_in_registry_rank` checks the `docs` entry and the `folder` tag. The native REST test checks the populated `guides` child and its URL through the route.
