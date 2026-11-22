@@ -1,0 +1,35 @@
+error[E0425]: cannot find function `grant_for_tests` in module `principal`
+ --> tests/compile_fail/without_test_mint/grant_test_factories.rs:6:28
+  |
+6 |     let _edit = principal::grant_for_tests();
+  |                            ^^^^^^^^^^^^^^^ not found in `principal`
+
+error[E0425]: cannot find function `create_grant_for_tests` in module `principal`
+ --> tests/compile_fail/without_test_mint/grant_test_factories.rs:7:30
+  |
+7 |     let _create = principal::create_grant_for_tests();
+  |                              ^^^^^^^^^^^^^^^^^^^^^^ not found in `principal`
+
+error[E0425]: cannot find function `manage_grant_for_tests` in module `principal`
+ --> tests/compile_fail/without_test_mint/grant_test_factories.rs:8:30
+  |
+8 |     let _manage = principal::manage_grant_for_tests();
+  |                              ^^^^^^^^^^^^^^^^^^^^^^ not found in `principal`
+
+error[E0425]: cannot find function `approve_grant_for_tests` in module `principal`
+ --> tests/compile_fail/without_test_mint/grant_test_factories.rs:9:31
+  |
+9 |     let _approve = principal::approve_grant_for_tests();
+  |                               ^^^^^^^^^^^^^^^^^^^^^^^ not found in `principal`
+
+error[E0425]: cannot find function `discussion_grant_for_tests` in module `principal`
+  --> tests/compile_fail/without_test_mint/grant_test_factories.rs:10:34
+   |
+10 |     let _discussion = principal::discussion_grant_for_tests(
+   |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in `principal`
+
+error[E0599]: no associated function or constant named `for_tests` found for struct `GrantMint` in the current scope
+  --> tests/compile_fail/without_test_mint/grant_test_factories.rs:15:28
+   |
+15 |     let _mint = GrantMint::for_tests();
+   |                            ^^^^^^^^^ associated function or constant not found in `GrantMint`

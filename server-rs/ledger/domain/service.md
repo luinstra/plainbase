@@ -2323,7 +2323,7 @@ omitting the revoke fails the live-agent discussion case.
 | nativeTest/frameworks/ktor/ProposalDtoNativeTest.kt | checkApprove enforced deny+allow holds natively | `policy_service::tests::check_approve_enforced_deny_allow_holds_natively` | ported, same assertions. Kotlin mints the agent with the CSPRNG `ApiTokenMinter` and label `ci`; a fixed id (`pb_ci`) and the shared helper's label `agent` stand in, and the policy never reads the label. The native-image concern (in-image SQLite) belongs to the store's repositories; the Rust test is native code under `cargo test` already |
 | domain/service/DiscussionWriterTest.kt | an author appearing after policy facts cannot be edited or retracted without a relied identity | deferred | the subject is `DiscussionWriter` refusing a grant whose ownership was required but relied on nothing; the grant comes from a real `checkDiscussion` over SQLDelight. Needs `DiscussionWriter` (U7) and its writer fixture (T2) |
 | frameworks/koin/DiscussionConfigWiringTest.kt | production policy and facade honor disabled detail and PURGE with an enabled sibling | deferred | gets `PolicyService` from the Koin module built from config. Needs the composition root (`plainbase-cli`) and `ConfigLoader` (`plainbase-config`). Also a row under "D3 error types" |
-| GrantUnforgeabilityTest.kt | no production file outside PolicyService mints a grant or calls grantForTests* | deferred | its row is in `ledger/domain/principal.md` and stays deferred on D10's tripwire check 2 (a CI job). The production mint sites are now `PolicyService::gate` and `PolicyService::check_discussion`, each building `GrantMint { _private: () }` after its allowed row; nothing calls `GrantMint::for_tests` outside `cfg(any(test, feature = "test-mint"))` |
+| GrantUnforgeabilityTest.kt | no production file outside PolicyService mints a grant or calls grantForTests* | `capabilities::the_capabilities_cannot_be_forged`, `release_graph::release_graph_excludes_test_mint` | Ported. The probes check grant and mint construction from outside the crate and test factory availability without `test-mint`. The graph check covers normal/build targets. See `principal.md` for the scope and residues. The production mint sites are `PolicyService::gate` and `PolicyService::check_discussion`, each building `GrantMint { _private: () }` after its allowed row. |
 | domain/service/IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | `EXPECTED_SERVICE_PATHS` names `PolicyService.kt` (:4422). Checks the Kotlin source tree, not behavior |
 | domain/service/IndexCollaboratorAuthorityTest.kt | service-declaration inventory | not applicable | `EXPECTED_SERVICE_DECLARATIONS` names `PolicyService`, its companion and `DiscussionOwnership` (:4585-4587). Checks the Kotlin source tree, not behavior |
 
@@ -2549,7 +2549,7 @@ names it.
 | domain/root/AbsenceProofSurvivesTest.kt | a NON-inferred proof (OPERATOR) survives whole even when its own root witnesses the id - caused, not inferred | root/absence_proof.rs `a_non_inferred_proof_operator_survives_whole_even_when_its_own_root_witnesses_the_id_caused_not_inferred` | ported; built through `AbsenceProof::accepted` with `AcceptedSource::Operator`. The same row is in `root.md`, which this unit updated |
 | domain/root/AbsenceProofSurvivesTest.kt | an empty witness never refutes anything, whatever the source | root/absence_proof.rs `an_empty_witness_never_refutes_anything_whatever_the_source` | ported, inferred proof as above. The same row is in `root.md`, which this unit updated |
 | domain/root/InferredMintTripwireTest.kt | the marker token occurs exactly four times in the two authority files | not applicable | D10 section 4, tripwire check 1: there is no opt-in marker to count. Who may mint is a signature fact: `AbsenceProof`'s fields are private, the only constructor that takes any `ProofSource` (`AbsenceProof::new`) is private to absence_proof.rs, and the three inferred mints (`epoch`, `object_list`, `git`) each require a `&PassStamps`, which only the absence pass constructs (`service/index_builder/absence_pass.rs`, `Captured::capture`). The compile_fail probes in `crates/plainbase-domain/tests/capabilities.rs` watch the compiler refuse a `PassStamps` built (E0451) or defaulted (E0599) outside the pass, a `BindingWitness` built outside it (E0423), a plain witness map handed to binding (E0308) and a late token handed to the GIT mint (E0061). Each of the five was watched red under both feature sets (with and without `test-mint`), by making its target compile (public fields, a `Default` derive, the old map parameter, an extra `ObservationId` on `git`), and then restored. The same row is in `root.md`, which this unit updated |
-| domain/root/InferredMintTripwireTest.kt | no Gradle compiler option grants the inferred mint marker | deferred | becomes a CI feature check (D10 sections 3 and 4, tripwire check 2): the release binary's normal dependency graph must not enable the `test-mint` feature of `plainbase-domain`. The feature exists (it gates `PassStamps::for_tests` and `BindingWitness::for_tests`); the CI job that checks the release graph does not, and is a coordinator follow-up. The same row is in `root.md`, which this unit updated |
+| domain/root/InferredMintTripwireTest.kt | no Gradle compiler option grants the inferred mint marker | `release_graph::release_graph_excludes_test_mint`, `release_graph::no_compiler_option_grants_test_mint` | Ported. The graph test checks normal/build feature resolution for the CLI package (default and `--all-features`) and the default workspace. The compiler-option test checks Cargo config files and workspace crates' `build.rs` files for `test-mint`. See `root.md` for the scope and limits. |
 | domain/root/InferredMintTripwireTest.kt | the inferred factory directly declares the marker | not applicable | D10 section 4, tripwire check 3: Rust has no marker to place on a factory. The restriction the marker carried is the `&PassStamps` parameter every inferred mint takes (`AbsenceProof::epoch`, `object_list`, `git`), which only the absence pass can supply. The same row is in `root.md`, which this unit updated |
 | domain/root/InferredMintTripwireTest.kt | the marker annotation declaration exists | not applicable | D10 section 4, tripwire check 4: Rust has no opt-in annotation to declare; a comment in root/absence_proof.rs records the marker's message and points at D10. The same row is in `root.md`, which this unit updated |
 | domain/root/InferredMintTripwireTest.kt | the pass and Git projection field lists match the reviewed token-free surface | not applicable | the owner ruled the field golden dropped (execution plan section 7, D10 defaults; D10 section 4, tripwire check 5). The stamps the golden guarded now live in `PassStamps`, whose fields are private and whose only constructor runs in `Captured::capture`; the GIT, EPOCH and OBJECT_LIST mints take no stamp parameter the pass could fill late (probe `git_mint_observation_id`, E0061). The same row is in `root.md`, which this unit updated |
@@ -2562,8 +2562,8 @@ The `root.md` rows for the two root test files above were updated by this unit:
   fixes its source by signature); "inferred rejects empty covers" is ported as
   `absence_proof::tests::inferred_rejects_empty_covers`; the "built with the module-private constructor" reasons no
   longer say the mint is missing.
-- `InferredMintTripwireTest.kt`: checks 1, 3, 5 and 6 cite the `PassStamps` signatures and the probes; check 2
-  stays deferred on the CI job that must keep `test-mint` out of the release graph (the feature now exists).
+- `InferredMintTripwireTest.kt`: checks 1, 3, 5 and 6 cite the `PassStamps` signatures and the probes. Check 2 is
+  ported as `release_graph_excludes_test_mint` and `no_compiler_option_grants_test_mint`.
 
 Every other ledger's deferred row that named `IndexBuilder` as a blocker (177 rows in `model.md`, `page.md`,
 `repository.md`, `root.md` and this file) now says the builder is ported and names the harness its test runs on,
@@ -2627,7 +2627,7 @@ from the Kotlin source:
   OBJECT_LIST token (:377). Seen red (`ObservationId(2)` for 1) when the mint read the token live
 - `index_builder::tests::an_epoch_proof_carries_the_binding_epoch_captured_before_the_scan_not_one_advanced_during_it`: the
   EPOCH binding epoch (:352). Seen red (`BindingEpoch(5)` for 4) when the mint read the binding epoch live
-- `tests/capabilities.rs` `the_absence_pass_capabilities_cannot_be_forged`: five compile-fail probes,
+- `tests/capabilities.rs` `the_capabilities_cannot_be_forged` originally held five absence compile-fail probes,
   `pass_stamps_literal` (E0451), `pass_stamps_default` (E0599), `binding_witness_literal` (E0423),
   `resolve_identities_map` (E0308) and `git_mint_observation_id` (E0061). All five were watched red under both feature
   sets (with and without `test-mint`) by making each target compile (public `PassStamps` fields; a `Default` derive on
@@ -2635,7 +2635,7 @@ from the Kotlin source:
   `ObservationId`), then restored. Each `.stderr` was checked for its code after generation. Three snapshots are the
   same with and without `test-mint`; `pass_stamps_default` and `binding_witness_literal` keep one snapshot per feature
   set (`compile_fail/without_test_mint/`, `compile_fail/with_test_mint/`), because rustc's note names `for_tests` when
-  the feature compiles it in
+  the feature compiles it in. The suite now also holds the grant probes listed in `principal.md`.
 
 After the D10 review panel, the stages were narrowed so the guarantees above hold in the types:
 
@@ -2748,7 +2748,7 @@ in-memory journal, and a real `IndexBuilder` over them), a Rust-only test pins i
 Rows elsewhere that named `WritePipeline` as a blocker (76, in `model.md` and this file, two of them through "Same
 blockers") now say the pipeline is ported and name the harness their test runs on, found from that Kotlin test file's own
 text. The other ledgers mention the pipeline only in survey prose, and `principal.md`'s ChokePointArchitectureTest row
-is blocked on `plainbase-http` and `plainbase-protocol`, not on the pipeline.
+is blocked on the unported route-facing tree, not on the pipeline.
 
 Left out, read and judged to need no row here:
 

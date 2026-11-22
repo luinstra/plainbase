@@ -1186,6 +1186,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "plainbase-testkit"
+version = "0.0.0"
+dependencies = [
+ "indexmap",
+ "plainbase-cli",
+ "plainbase-config",
+ "plainbase-domain",
+ "plainbase-fs",
+ "plainbase-git",
+ "plainbase-guard",
+ "plainbase-lifecycle",
+ "plainbase-markdown",
+ "plainbase-objectstore",
+ "plainbase-protocol",
+ "plainbase-security",
+ "plainbase-store",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
+ "tracing",
+]
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
