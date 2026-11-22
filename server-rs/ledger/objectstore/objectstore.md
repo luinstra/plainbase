@@ -188,16 +188,16 @@ Mirror-state persistence tests below are under `server/src/nativeTest/kotlin/`; 
 | nativeTest/.../ObjectMirrorApplyFailureTest.kt | GET-heal apply failure - map-absent CAS whose read-back heal write throws still resolves correctly, no NPE | deferred | requires unported ObjectContentStore, LocalContentStore and the native fake-client harness |
 | nativeTest/.../ObjectMirrorApplyFailureTest.kt | precondition read-back heal failure - Mismatch still serves the authoritative bucket bytes, entry stays absent | deferred | requires unported ObjectContentStore and native apply-failure harness |
 | nativeTest/.../ObjectMirrorApplyFailureTest.kt | hydrate-apply failure - boot does NOT fail on a single-key mirror-write error, the key stays absent | deferred | requires unported ObjectContentStore and native apply-failure harness |
-| ObjectContentStoreExoticFsTest.kt | a poll falls back to copy-and-delete when the mirror filesystem cannot atomically rename | deferred | requires unported ObjectContentStore poll and HybridFixture; direct mirror-state fallback is separately tested |
+| ObjectContentStoreExoticFsTest.kt | a poll falls back to copy-and-delete when the mirror filesystem cannot atomically rename | deferred | requires unported ObjectContentStore poll and HybridFixture. Direct fallback is covered by `mirror_state::tests::unsupported_atomic_moves_copy_but_other_failures_keep_memory_and_clean_the_temp` and by the forced-copy cases in `object_mirror_support::tests::sweep_panic_keeps_published_target_and_cleans_live_copy_temp` and `object_mirror_support::tests::sweep_io_removes_published_target_and_cleans_live_copy_temp` |
 | ObjectContentStoreFetchBoundTest.kt | F2b: hydrate does not re-queue a failed GET into the worklist | deferred | requires unported ObjectContentStore hydrate and HybridFixture |
 | ObjectContentStoreFetchBoundTest.kt | F4: an all-zero-misdeclaring provider still heals every key, over multiple passes with applies in between | deferred | requires unported ObjectContentStore hydrate and HybridFixture |
 | ObjectContentStoreFetchBoundTest.kt | F5: hydrate terminates when every entry after the first defers, pass after pass | deferred | requires unported ObjectContentStore hydrate and HybridFixture |
 | ObjectContentStoreFetchBoundTest.kt | F6: pollOnce under the same misdeclaring provider converges within one cycle | deferred | requires unported ObjectContentStore poll and HybridFixture |
 | ObjectContentStoreFetchBoundTest.kt | F6b: the poll's 404 silent-drop survives the shared helper, and the next cycle reconciles it | deferred | requires unported ObjectContentStore poll and HybridFixture |
 | ObjectContentStoreFetchBoundTest.kt | F8: deferral is structural at production parallelism, with more entries than permits | deferred | requires unported ObjectContentStore hydrate and HybridFixture |
-| ObjectMirrorNfcSweepTest.kt | a confirmed poll apply sweeps the stale NFC-equivalent sibling; no stale sibling wins a later read | deferred | requires unported ObjectContentStore apply, ObjectMirrorFiles sweep and HybridFixture |
-| ObjectMirrorNfcSweepTest.kt | a REPLACE-IN-PLACE apply still sweeps the stale sibling (O2: no `replacingInPlace` skip) | deferred | requires unported ObjectContentStore apply, ObjectMirrorFiles sweep and HybridFixture |
-| ObjectMirrorNfcSweepTest.kt | a sweep FAILURE leaves state unrecorded and rolls back, then a later poll re-adds + re-sweeps | deferred | requires unported ObjectContentStore apply, ObjectMirrorFiles sweep and HybridFixture |
+| ObjectMirrorNfcSweepTest.kt | a confirmed poll apply sweeps the stale NFC-equivalent sibling; no stale sibling wins a later read | deferred | requires unported ObjectContentStore apply and HybridFixture |
+| ObjectMirrorNfcSweepTest.kt | a REPLACE-IN-PLACE apply still sweeps the stale sibling (O2: no `replacingInPlace` skip) | deferred | requires unported ObjectContentStore apply and HybridFixture |
+| ObjectMirrorNfcSweepTest.kt | a sweep FAILURE leaves state unrecorded and rolls back, then a later poll re-adds + re-sweeps | deferred | requires unported ObjectContentStore apply and HybridFixture |
 | ObjectPollDirtyLiveCheckTest.kt | a dirty mark added mid-poll (after the LIST, before the delete decision) protects the path from deletion | deferred | requires unported ObjectContentStore poll and HybridFixture |
 | ObjectPollDirtyLiveCheckTest.kt | MINOR-1: the poll guard consults the per-path isDirty predicate per candidate | deferred | requires unported ObjectContentStore poll and HybridFixture |
 | ObjectBootOrderTest.kt | BLOCKING 1: a hydrate GET that FAILS for a mirror-file-missing key invalidates its state entry so a later hydrate re-detects and heals (never wedged absent by the retained old etag) | deferred | requires unported ObjectContentStore hydrate and HybridFixture |
@@ -347,3 +347,63 @@ Validation mutation (throttle and fault tests): retrying a GET whose exchange ti
 and without it, made `s3_object_client::tests::a_get_timeout_is_ambiguous_closes_the_connection_and_never_retries` fail
 at its Timeout(Exchange) match with `Connect(... ConnectionRefused ...)` (exit 101): the retried connect reached the
 peer after it stopped listening. Restored by editing; the full crate suite passed.
+
+## Raw mirror file operations
+
+`ObjectMirrorSupport.kt:1-198` has no assigned Kotlin test declarations or assertion gaps. Kotlin tests that exercise it through
+`ObjectContentStore` belong to the poll, hydrate, CAS and object-store integration suites. `ObjectContentStore.kt:1129-1141`
+retries a returned write failure once using its display message and lets panics propagate. `delete` returns false on
+target IO so the caller retains mirror state (`ObjectContentStore.kt:616-625,697-709`).
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | unwind during post-publication sweep | `object_mirror_support::tests::sweep_panic_keeps_published_target_and_cleans_live_copy_temp` | forced copy fallback leaves a live mode-0600 temp at the sweep seam; the original panic propagates, temp disappears and published bytes survive; widening rollback to panics failed on missing published bytes before the mutation was removed |
+| none (Rust-only) | typed post-publication sweep IO | `object_mirror_support::tests::sweep_io_removes_published_target_and_cleans_live_copy_temp` | same live copy temp; typed IO rolls back published bytes, cleans the temp and retains the error cause and message |
+| none (Rust-only) | atomic move IO without fallback | `object_mirror_support::tests::ordinary_move_error_cleans_temp_without_copying_or_removing_previous_bytes` | permission-denied, unsupported and invalid-input move errors stay typed IO, leave previous bytes and clean the temp; extending the copy fallback to either of the latter kinds returned success and failed the test |
+| none (Rust-only) | final cleanup precedence | `object_mirror_support::tests::cleanup_io_takes_precedence_over_sweep_io` | nonempty temp replacement makes cleanup fail with typed IO; that failure supersedes the sweep error after target rollback |
+| none (Rust-only) | raw name, lexical escape and no-follow presence | `object_mirror_support::tests::raw_write_and_presence_keep_literal_names_and_refuse_escape_or_final_links` | real write preserves decomposed filename bytes, refuses an escaping key, excludes final symlinks and directories from held-file checks, and replaces a final symlink without writing to its referent |
+| none (Rust-only) | targeted and full NFC sweep | `object_mirror_support::tests::targeted_and_full_sweeps_keep_same_file_aliases_and_remove_distinct_stale_spellings` | both modes verify published bytes. On distinct-name volumes the targeted sweep removes the NFD sibling and leaves the mixed spelling for the full sweep to remove. On aliasing volumes the alternate spellings still resolve |
+| none (Rust-only) | no-follow NFC sibling filtering | `object_mirror_support::tests::sweeps_skip_real_directories_but_unlink_a_distinct_symlink_to_a_directory` | on distinct-name volumes both sweeps preserve the equivalent directory and the full sweep unlinks a mixed-spelling symlink while its referent survives. On aliasing volumes publication fails before either sweep and the aliased directory survives |
+| none (Rust-only) | dangling NFC sibling and retry | `object_mirror_support::tests::a_dangling_distinct_nfc_sibling_fails_identity_check_and_retry_sweeps_again` | on distinct-name volumes both sweep modes report typed identity IO and roll back. After replacing the link with stale bytes, a full-sweep retry removes them. On aliasing volumes publication replaces the aliased link and the write succeeds |
+| none (Rust-only) | scan-sidecar order and raw-name-aware delete | `object_mirror_support::tests::paths_adds_metadata_and_delete_uses_retained_raw_name_and_prunes_only_empty_parents` | real scan contributes files before metadata sidecars. Delete prunes empty parents, tolerates a missing file and returns false on target IO. Only distinct-name volumes (Linux in the qualified hosts) distinguish raw-name delete from canonical-name delete. On aliasing APFS both spellings delete the same entry, and the `on_disk_target` assertion only checks the store's resolution |
+| none (Rust-only) | mirror-root pruning stop | `object_mirror_support::tests::deleting_the_last_file_keeps_the_empty_mirror_root` | deleting the only file and its empty parent leaves the mirror root empty; removing the root stop removed the root |
+| none (Rust-only) | parent symlink pruning | `object_mirror_support::tests::delete_prunes_a_directory_symlink_only_when_its_referent_is_empty` | the same parent link is retained while its referent contains a file and unlinked after the last file is deleted, leaving the referent directory intact |
+| none (Rust-only) | targeted sweep during replacement | `object_mirror_support::tests::targeted_sweep_removes_a_distinct_sibling_when_replacing_an_existing_target` | updates the existing target and removes a stale equivalent sibling on distinct-name filesystems; on aliasing filesystems both names still resolve |
+| none (Rust-only) | sibling identity and unlink | `object_mirror_support::tests::remove_sibling_keeps_a_link_to_the_target_and_unlinks_a_distinct_file` | independent of Unicode aliasing, a link to the published inode survives and a separate file is unlinked; forcing unequal identity or omitting the unlink failed the corresponding assertion |
+
+Temp creation diagnostics differ when the mirror parent is unwritable. The JVM access-denied message gives the
+temporary path alone. Rust preserves the tempfile error, which includes the OS reason and the randomly named
+`.pbtmp*.tmp` path. This reaches apply and hydrate warnings and strict hydrate refusal.
+
+Open defect. Rust does not yet report a failed close of the written temp. The JVM reports that failure.
+
+Unix IO diagnostics differ at these Kotlin call sites, as traced through the JDK NIO implementation.
+
+| Failure | JVM message | Rust message |
+| --- | --- | --- |
+| Creating parents for `a/b/c/d.md` when `a` is unwritable | Names `root/a/b` | Names `root/a/b/c` |
+| ENOSPC during the temp write | OS reason only | Temp path and OS reason |
+| Fallback copy cannot unlink or create the target | Names only the target | Names `tmp -> target` |
+| A self-looping sibling during identity check or a self-looping ancestor during directory creation | Adds ` or unable to access attributes of symbolic link` to the OS reason | Uses the OS reason without that suffix |
+| The sweep's parent has been replaced by a file | Path only (`NotDirectoryException`) | Path and `Not a directory` |
+
+Recorded deviation for temp-name length. On macOS with PATH_MAX 1024, a legal short-leaf key with a parent path
+of about 993 to 1006 bytes can fit while the JVM's `.pbtmp` plus up to 20 decimal digits plus `.tmp` exceeds the
+limit. Rust's 16-byte temp leaf fits and the write can proceed.
+
+`write_raw` and `holds_raw` take the original spelling of a key accepted by `eligible_tree_path`. The
+`ObjectContentStore` integration must pass `absolute_normalized(root)` to `ObjectMirrorFiles::new` so parent
+pruning stops at the configured mirror root, as it does with the normalized root in Kotlin.
+
+Eligibility and presence retain path-parse failures, and `paths` propagates scan errors. Poll catches eligibility
+failures at the LIST boundary (`ObjectContentStore.kt:548-554`) and catches presence and `paths` failures at the
+poll-cycle boundary (`:469-481`). Hydrate wraps eligibility failures in `bootRefusal` (`:664-666`), while presence
+and `paths` failures propagate out of hydrate to boot (`:670,697`). Presence failures also reach `scan` callers
+through the generation check (`:222`). `paths` takes a scan callback on each call. `ObjectContentStore` must supply
+its own scan so its liveness and generation-completeness checks apply to the local mirror scan (`:105,203-208`).
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| ObjectBootOrderTest.kt | hydrate's delete-absent step DOES remove a mirror file absent from LIST and not dirty-journaled | deferred | requires unported ObjectContentStore hydrate and HybridFixture |
+| ObjectBootOrderTest.kt | finding 2: applying a new raw key removes the stale NFC-equivalent mirror sibling, so exactly one raw file backs each TreePath (no B3 collision serving a stale generation) | deferred | requires unported ObjectContentStore hydrate and HybridFixture |
+| ObjectBootOrderTest.kt | BLOCKING 2: hydrate's delete-absent phase sweeps an orphaned _folder.yaml sidecar even with EMPTY mirror-state (mirrorFilePaths enumerates sidecars, which scan().files excludes) | deferred | requires unported ObjectContentStore hydrate and HybridFixture |

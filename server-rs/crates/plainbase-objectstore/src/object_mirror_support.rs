@@ -1,1 +1,773 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/objectstore/ObjectMirrorSupport.kt`.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+use indexmap::IndexSet;
+use plainbase_domain::content::{Nfc, ScanResult, TreePath};
+use plainbase_domain::kt;
+use plainbase_domain::service::RootStoreError;
+use plainbase_fs::{FOLDER_META_NAME, FileAtomics, GlobPathError, IgnoreRules, LocalContentStore};
+
+use crate::{MirrorKeyFunnel, ObjectStoreException};
+
+const APP_OWNED_PREFIX: &str = ".plainbase/";
+
+/// Failures applying raw bucket bytes, distinguished for the caller's retry and reporting.
+#[derive(Debug, thiserror::Error)]
+pub enum MirrorWriteError {
+    /// Filesystem failure while preparing, publishing or cleaning up the temporary file.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    /// A raw name that the host cannot interpret as a path.
+    #[error(transparent)]
+    InvalidPath(#[from] GlobPathError),
+    /// A refused destination or a failed sweep of stale siblings after publication.
+    #[error(transparent)]
+    ObjectStore(#[from] ObjectStoreException),
+}
+
+/// Local file operations for the derived object mirror.
+pub struct ObjectMirrorFiles<'a> {
+    root: &'a Path,
+    mirror: &'a LocalContentStore,
+    ignore_rules: &'a IgnoreRules,
+    atomics: &'a dyn FileAtomics,
+}
+
+impl fmt::Debug for ObjectMirrorFiles<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ObjectMirrorFiles")
+            .field("root", &self.root)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> ObjectMirrorFiles<'a> {
+    /// Borrows the mirror and the rules and primitives used for apply.
+    /// Pass the mirror root through [`plainbase_fs::absolute_normalized`] before constructing this.
+    pub fn new(
+        root: &'a Path,
+        mirror: &'a LocalContentStore,
+        ignore_rules: &'a IgnoreRules,
+        atomics: &'a dyn FileAtomics,
+    ) -> Self {
+        Self {
+            root,
+            mirror,
+            ignore_rules,
+            atomics,
+        }
+    }
+
+    /// Checks whether a bucket key can participate in the mirror and reports skips.
+    #[must_use = "eligibility must be checked before applying a mirror key"]
+    pub fn eligible_tree_path(
+        &self,
+        raw_relative: &str,
+    ) -> Result<Option<TreePath>, GlobPathError> {
+        // Keep the decision in the shared funnel. It rejects escapes before admitting a write target.
+        let path = MirrorKeyFunnel::eligible(raw_relative, self.root, self.ignore_rules)?;
+        if path.is_none() {
+            if MirrorKeyFunnel::escapes_root(raw_relative, self.root)? {
+                tracing::warn!(
+                    "skipping bucket key that could escape the mirror root: '{raw_relative}'"
+                );
+            } else if raw_relative.starts_with(APP_OWNED_PREFIX) {
+                tracing::debug!("skipping app-owned bucket key: '{raw_relative}'");
+            } else {
+                tracing::warn!(
+                    "skipping ineligible bucket key (ignored or unparseable): '{raw_relative}'"
+                );
+            }
+        }
+        Ok(path)
+    }
+
+    /// Applies bucket bytes at the literal raw name so hydration and polling preserve its spelling.
+    /// The local content store owns NFC normalization, collision resolution and raw-name retention.
+    /// Pass the raw spelling of a key accepted by [`Self::eligible_tree_path`].
+    pub fn write_raw(
+        &self,
+        raw_relative: &str,
+        bytes: &[u8],
+        full_nfc_sweep: bool,
+    ) -> Result<(), MirrorWriteError> {
+        let sweep = if full_nfc_sweep {
+            remove_stale_nfc_siblings
+        } else {
+            remove_stale_nfc_siblings_targeted
+        };
+        self.write_raw_with_sweep(raw_relative, bytes, sweep)
+    }
+
+    fn write_raw_with_sweep(
+        &self,
+        raw_relative: &str,
+        bytes: &[u8],
+        sweep: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), MirrorWriteError> {
+        if MirrorKeyFunnel::escapes_root(raw_relative, self.root)? {
+            tracing::warn!(
+                "refusing mirror write of a key that escapes the mirror root: '{raw_relative}'"
+            );
+            return Err(ObjectStoreException::new(format!(
+                "mirror key '{raw_relative}' resolves outside the mirror root"
+            ))
+            .into());
+        }
+        let target = self.root.join(raw_relative);
+        let parent = target.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "mirror target has no parent directory",
+            )
+        })?;
+        fs::create_dir_all(parent).map_err(|error| path_io(parent, None, error))?;
+        // Owner-only, dot-prefixed sibling: a crash leftover must stay invisible to scans.
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".pbtmp")
+            .suffix(".tmp")
+            .tempfile_in(parent)?
+            .into_temp_path();
+        let result = (|| {
+            fs::write(&tmp, bytes).map_err(|error| path_io(&tmp, None, error))?;
+            match self.atomics.atomic_move(&tmp, &target) {
+                Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+                    tracing::warn!("ATOMIC_MOVE unsupported for '{raw_relative}'; falling back to copy+delete (non-atomic)");
+                    self.atomics.copy_replace(&tmp, &target)
+                }
+                result => result,
+            }
+            .map_err(|error| path_io(&tmp, Some(&target), error))?;
+
+            // Always sweep so a retry cannot confirm a generation while a stale NFC-equivalent
+            // sibling can still win collision resolution in the local content store.
+            // Only a typed sweep IO error rolls back published bytes. A panic still cleans the temp.
+            if let Err(failure) = sweep(&target) {
+                if let Err(rollback_failure) = delete_if_exists(&target) {
+                    tracing::warn!(
+                        "rollback delete of '{raw_relative}' after a failed NFC sweep ALSO failed ({rollback_failure}); the next apply always re-sweeps"
+                    );
+                }
+                return Err(ObjectStoreException::with_source(
+                    format!("mirror NFC-sibling sweep failed for '{raw_relative}': {failure}"),
+                    failure,
+                )
+                .into());
+            }
+            Ok(())
+        })();
+        // A normal cleanup failure supersedes the write result. During unwind TempPath cleans up.
+        let cleanup = delete_if_exists(&tmp);
+        tmp.disable_cleanup(true);
+        cleanup?;
+        result
+    }
+
+    /// Checks for a regular file at the raw location, without following a final symlink.
+    /// Directories and symlinks do not hold mirror bytes.
+    /// Pass the raw spelling of a key accepted by [`Self::eligible_tree_path`].
+    #[must_use = "raw mirror presence must be checked before trusting the recorded bytes"]
+    pub fn holds_raw(&self, raw_relative: &str) -> Result<bool, GlobPathError> {
+        if raw_relative.contains('\0') {
+            return Err(GlobPathError::Nul {
+                path: raw_relative.to_owned(),
+            });
+        }
+        Ok(self
+            .root
+            .join(raw_relative)
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file()))
+    }
+
+    /// Enumerates held bucket-managed files, including metadata sidecars, in scan order.
+    pub fn paths(
+        &self,
+        scan: impl FnOnce() -> Result<ScanResult, RootStoreError>,
+    ) -> Result<IndexSet<TreePath>, RootStoreError> {
+        let scanned = scan()?;
+        // Delete callers visit this set in order. Keep first occurrence, with files before sidecars.
+        let mut paths: IndexSet<_> = scanned.files.into_iter().map(|file| file.path).collect();
+        for folder in scanned
+            .folders
+            .into_iter()
+            .filter(|folder| folder.meta.is_some())
+        {
+            let sidecar = folder
+                .path
+                .resolve_child(FOLDER_META_NAME)
+                .map_err(|error| RootStoreError::Other(Box::new(error)))?;
+            paths.insert(sidecar);
+        }
+        Ok(paths)
+    }
+
+    /// Deletes the retained raw file and its empty parents. False means the caller must keep state.
+    #[must_use = "the mirror can still serve the file when deletion fails"]
+    pub fn delete(&self, path: &TreePath) -> bool {
+        let target = self.mirror.on_disk_target(path);
+        tracing::info!("deleting mirror file absent from the bucket: {path}");
+        if let Err(failure) = delete_if_exists(&target) {
+            tracing::warn!("mirror delete of '{path}' failed ({failure}); keeping state");
+            return false;
+        }
+        self.drop_empty_parents(target.parent());
+        true
+    }
+
+    fn drop_empty_parents(&self, start: Option<&Path>) {
+        let Some(dir) = start.and_then(|path| plainbase_fs::absolute_normalized(path).ok()) else {
+            return;
+        };
+        for dir in dir.ancestors() {
+            // Delete a parent link itself if its referent is an empty directory, as on the JVM.
+            // Parent pruning is best effort, and must stop before reaching the mirror root.
+            if dir == self.root
+                || !dir.starts_with(self.root)
+                || !dir.is_dir()
+                || !fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none())
+                || delete_entry(dir).is_err()
+            {
+                break;
+            }
+        }
+    }
+}
+
+fn remove_stale_nfc_siblings_targeted(target: &Path) -> io::Result<()> {
+    let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
+        return Ok(());
+    };
+    let name = kt::decode_to_string(name.as_encoded_bytes());
+    let nfc = Nfc::normalize(&name);
+    let nfd = Nfc::decompose(&name);
+    // Probe these spellings in order. Equal spellings must be visited only once.
+    for candidate in std::iter::once(&nfc).chain((nfd != nfc).then_some(&nfd)) {
+        if candidate == &name {
+            continue;
+        }
+        let entry = parent.join(candidate);
+        if entry
+            .symlink_metadata()
+            .is_ok_and(|metadata| !metadata.is_dir())
+        {
+            remove_sibling(&entry, target, candidate, &name)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_stale_nfc_siblings(target: &Path) -> io::Result<()> {
+    let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
+        return Ok(());
+    };
+    let name = kt::decode_to_string(name.as_encoded_bytes());
+    let want_nfc = Nfc::normalize(&name);
+    for entry in fs::read_dir(parent).map_err(|error| path_io(parent, None, error))? {
+        // An iteration failure is IO just like a failure to open the directory.
+        let entry = entry.map_err(|error| path_io(parent, None, error))?;
+        let path = entry.path();
+        if path
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_dir())
+        {
+            continue;
+        }
+        // Compare display names as the JVM did, but look up and delete the original OS name.
+        let candidate = kt::decode_to_string(entry.file_name().as_encoded_bytes());
+        if Nfc::normalize(&candidate) == want_nfc {
+            remove_sibling(&path, target, &candidate, &name)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_sibling(entry: &Path, target: &Path, candidate: &str, name: &str) -> io::Result<()> {
+    // The alias can be the published inode, especially on normalization-insensitive volumes.
+    // Identity follows links. A dangling candidate is an IO failure, even though unlink could work.
+    if entry.as_os_str() == target.as_os_str() {
+        return Ok(());
+    }
+    let current = entry
+        .metadata()
+        .map_err(|error| path_io(entry, None, error))?;
+    let published = target
+        .metadata()
+        .map_err(|error| path_io(target, None, error))?;
+    if current.dev() == published.dev() && current.ino() == published.ino() {
+        return Ok(());
+    }
+    tracing::warn!(
+        "removing stale NFC-equivalent mirror sibling '{candidate}' superseded by '{name}'"
+    );
+    delete_if_exists(entry)
+}
+
+fn delete_entry(path: &Path) -> io::Result<()> {
+    // Inspect without following links so a symlink is unlinked regardless of what it points to.
+    if path.symlink_metadata()?.is_dir() {
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+fn delete_if_exists(path: &Path) -> io::Result<()> {
+    match delete_entry(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(path_io(path, None, error)),
+        Ok(()) => Ok(()),
+    }
+}
+
+fn path_io(path: &Path, destination: Option<&Path>, error: io::Error) -> io::Error {
+    // Add JVM-style path diagnostics only to raw OS errors.
+    let Some(errno) = error.raw_os_error() else {
+        return error;
+    };
+    let kind = error.kind();
+    let mut message = kt::decode_to_string(path.as_os_str().as_encoded_bytes());
+    if let Some(destination) = destination {
+        message.push_str(" -> ");
+        message.push_str(&kt::decode_to_string(
+            destination.as_os_str().as_encoded_bytes(),
+        ));
+    }
+    // EACCES translates to a path-only AccessDeniedException, while EPERM keeps its OS reason.
+    if errno != 13
+        && !matches!(
+            kind,
+            io::ErrorKind::NotFound
+                | io::ErrorKind::AlreadyExists
+                | io::ErrorKind::DirectoryNotEmpty
+        )
+    {
+        let text = error.to_string();
+        let suffix = format!(" (os error {errno})");
+        message.push_str(": ");
+        message.push_str(text.strip_suffix(&suffix).unwrap_or(&text));
+    }
+    io::Error::new(kind, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plainbase_fs::RealFileAtomics;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
+    use std::path::PathBuf;
+
+    struct MoveFault(io::ErrorKind);
+
+    impl FileAtomics for MoveFault {
+        fn create_link(&self, link: &Path, existing: &Path) -> io::Result<()> {
+            RealFileAtomics.create_link(link, existing)
+        }
+
+        fn atomic_move(&self, _: &Path, _: &Path) -> io::Result<()> {
+            Err(io::Error::new(self.0, "injected move failure"))
+        }
+
+        fn copy_replace(&self, source: &Path, target: &Path) -> io::Result<()> {
+            RealFileAtomics.copy_replace(source, target)
+        }
+
+        fn fsync(&self, path: &Path) -> io::Result<()> {
+            RealFileAtomics.fsync(path)
+        }
+    }
+
+    fn with_mirror(atomics: &dyn FileAtomics, test: impl FnOnce(ObjectMirrorFiles<'_>)) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("mirror");
+        fs::create_dir(&root).unwrap();
+        let mirror = LocalContentStore::new(root.clone()).unwrap();
+        test(ObjectMirrorFiles::new(
+            &root,
+            &mirror,
+            &IgnoreRules::default(),
+            atomics,
+        ));
+    }
+
+    fn mirror_temps(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| {
+                let name = entry.file_name();
+                name.as_encoded_bytes().starts_with(b".pbtmp")
+                    && name.as_encoded_bytes().ends_with(b".tmp")
+            })
+            .map(|entry| entry.path())
+            .collect()
+    }
+
+    #[test]
+    fn sweep_panic_keeps_published_target_and_cleans_live_copy_temp() {
+        with_mirror(&MoveFault(io::ErrorKind::CrossesDevices), |files| {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                files.write_raw_with_sweep("page.md", b"published", |target| {
+                    assert_eq!(fs::read(target).unwrap(), b"published");
+                    let temps = mirror_temps(files.root);
+                    assert_eq!(temps.len(), 1);
+                    assert_eq!(fs::read(&temps[0]).unwrap(), b"published");
+                    assert_eq!(
+                        temps[0].metadata().unwrap().permissions().mode() & 0o777,
+                        0o600
+                    );
+                    panic_any("injected sweep panic");
+                })
+            }));
+            let payload = result.unwrap_err();
+            assert_eq!(
+                payload.downcast_ref::<&str>(),
+                Some(&"injected sweep panic")
+            );
+            assert!(mirror_temps(files.root).is_empty());
+            assert_eq!(
+                fs::read(files.root.join("page.md"))
+                    .expect("published target must survive a sweep panic"),
+                b"published"
+            );
+        });
+    }
+
+    #[test]
+    fn sweep_io_removes_published_target_and_cleans_live_copy_temp() {
+        with_mirror(&MoveFault(io::ErrorKind::CrossesDevices), |files| {
+            let result = files.write_raw_with_sweep("page.md", b"published", |target| {
+                assert_eq!(fs::read(target).unwrap(), b"published");
+                assert_eq!(mirror_temps(files.root).len(), 1);
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "injected sweep failure",
+                ))
+            });
+            let Err(MirrorWriteError::ObjectStore(failure)) = result else {
+                panic!("expected an object-store sweep failure, got {result:?}");
+            };
+            assert_eq!(
+                failure.message(),
+                "mirror NFC-sibling sweep failed for 'page.md': injected sweep failure"
+            );
+            let source = std::error::Error::source(&failure)
+                .unwrap()
+                .downcast_ref::<io::Error>()
+                .unwrap();
+            assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+            assert!(!files.holds_raw("page.md").unwrap());
+            assert!(mirror_temps(files.root).is_empty());
+        });
+    }
+
+    #[test]
+    fn ordinary_move_error_cleans_temp_without_copying_or_removing_previous_bytes() {
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::Unsupported,
+            io::ErrorKind::InvalidInput,
+        ] {
+            with_mirror(&MoveFault(kind), |files| {
+                let target = files.root.join("page.md");
+                fs::write(&target, b"previous").unwrap();
+                let result = files.write_raw("page.md", b"new", false);
+                assert!(
+                    matches!(&result, Err(MirrorWriteError::Io(cause)) if cause.kind() == kind),
+                    "expected {kind:?} without copy fallback, got {result:?}"
+                );
+                assert_eq!(fs::read(target).unwrap(), b"previous");
+                assert!(mirror_temps(files.root).is_empty());
+            });
+        }
+    }
+
+    #[test]
+    fn cleanup_io_takes_precedence_over_sweep_io() {
+        with_mirror(&MoveFault(io::ErrorKind::CrossesDevices), |files| {
+            let error = files
+                .write_raw_with_sweep("page.md", b"published", |_| {
+                    let temps = mirror_temps(files.root);
+                    assert_eq!(temps.len(), 1);
+                    let temp = &temps[0];
+                    fs::remove_file(temp).unwrap();
+                    fs::create_dir(temp).unwrap();
+                    fs::write(temp.join("child"), b"keeps the directory nonempty").unwrap();
+                    Err(io::Error::other("sweep failure"))
+                })
+                .unwrap_err();
+            assert!(
+                matches!(error, MirrorWriteError::Io(ref cause) if cause.kind() == io::ErrorKind::DirectoryNotEmpty)
+            );
+            assert!(!files.holds_raw("page.md").unwrap());
+        });
+    }
+
+    #[test]
+    fn raw_write_and_presence_keep_literal_names_and_refuse_escape_or_final_links() {
+        with_mirror(&RealFileAtomics, |files| {
+            let decomposed = "dir/re\u{301}union.md";
+            let expected = TreePath::of("dir/réunion.md");
+            assert_eq!(files.eligible_tree_path(decomposed).unwrap(), expected);
+            assert_eq!(files.eligible_tree_path(".plainbase/state").unwrap(), None);
+            assert_eq!(files.eligible_tree_path("../outside.md").unwrap(), None);
+            let error = files
+                .write_raw("../outside.md", b"outside", true)
+                .unwrap_err();
+            assert!(matches!(error, MirrorWriteError::ObjectStore(_)));
+            assert_eq!(
+                error.to_string(),
+                "mirror key '../outside.md' resolves outside the mirror root"
+            );
+            assert!(!files.root.join("../outside.md").exists());
+            assert!(matches!(
+                files.holds_raw("nul\0.md"),
+                Err(GlobPathError::Nul { .. })
+            ));
+
+            files.write_raw(decomposed, b"raw content", true).unwrap();
+            let stored = files.root.join(decomposed);
+            assert_eq!(fs::read(&stored).unwrap(), b"raw content");
+            let name = fs::read_dir(stored.parent().unwrap())
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .file_name();
+            assert_eq!(name, "re\u{301}union.md");
+            assert!(files.holds_raw(decomposed).unwrap());
+            symlink(&stored, files.root.join("link.md")).unwrap();
+            symlink("missing.md", files.root.join("dangling.md")).unwrap();
+            assert!(!files.holds_raw("link.md").unwrap());
+            assert!(!files.holds_raw("dangling.md").unwrap());
+            assert!(!files.holds_raw("dir").unwrap());
+            files.write_raw("link.md", b"replacement", true).unwrap();
+            assert!(files.holds_raw("link.md").unwrap());
+            assert_eq!(
+                fs::read(files.root.join("link.md")).unwrap(),
+                b"replacement"
+            );
+            assert_eq!(fs::read(stored).unwrap(), b"raw content");
+        });
+    }
+
+    #[test]
+    fn targeted_and_full_sweeps_keep_same_file_aliases_and_remove_distinct_stale_spellings() {
+        with_mirror(&RealFileAtomics, |files| {
+            let composed = "éá.md";
+            let decomposed = "e\u{301}a\u{301}.md";
+            let mixed = "éa\u{301}.md";
+            fs::write(files.root.join(decomposed), b"stale NFD").unwrap();
+            let names_alias = files.root.join(composed).exists();
+            if !names_alias {
+                fs::write(files.root.join(mixed), b"stale mixed").unwrap();
+            }
+            files.write_raw(composed, b"targeted", false).unwrap();
+            assert_eq!(fs::read(files.root.join(composed)).unwrap(), b"targeted");
+            assert_eq!(files.root.join(decomposed).exists(), names_alias);
+            if !names_alias {
+                assert_eq!(fs::read(files.root.join(mixed)).unwrap(), b"stale mixed");
+            }
+            files.write_raw(composed, b"full", true).unwrap();
+            assert_eq!(fs::read(files.root.join(composed)).unwrap(), b"full");
+            assert_eq!(files.root.join(mixed).exists(), names_alias);
+            assert!(mirror_temps(files.root).is_empty());
+        });
+    }
+
+    #[test]
+    fn targeted_sweep_removes_a_distinct_sibling_when_replacing_an_existing_target() {
+        with_mirror(&RealFileAtomics, |files| {
+            let composed = "réunion.md";
+            let target = files.root.join(composed);
+            let sibling = files.root.join("re\u{301}union.md");
+            fs::write(&target, b"previous").unwrap();
+            let names_alias = sibling.exists();
+            if !names_alias {
+                fs::write(&sibling, b"stale sibling").unwrap();
+            }
+
+            files.write_raw(composed, b"replacement", false).unwrap();
+
+            assert_eq!(fs::read(target).unwrap(), b"replacement");
+            assert_eq!(sibling.exists(), names_alias);
+        });
+    }
+
+    #[test]
+    fn sweeps_skip_real_directories_but_unlink_a_distinct_symlink_to_a_directory() {
+        with_mirror(&RealFileAtomics, |files| {
+            let composed = "éá.md";
+            let decomposed = files.root.join("e\u{301}a\u{301}.md");
+            let mixed = files.root.join("éa\u{301}.md");
+            fs::create_dir(&decomposed).unwrap();
+            if files.root.join(composed).exists() {
+                // There is no distinct equivalent directory on this volume. A replacement must fail.
+                assert!(matches!(
+                    files.write_raw(composed, b"new", true),
+                    Err(MirrorWriteError::Io(_))
+                ));
+                assert!(decomposed.is_dir());
+            } else {
+                files.write_raw(composed, b"targeted", false).unwrap();
+                assert!(
+                    decomposed.is_dir(),
+                    "targeted sweep must keep the equivalent directory"
+                );
+
+                let referent = files.root.join("keep");
+                fs::create_dir(&referent).unwrap();
+                symlink(&referent, &mixed).unwrap();
+                files.write_raw(composed, b"new", true).unwrap();
+                assert!(decomposed.is_dir());
+                assert_eq!(
+                    mixed.symlink_metadata().unwrap_err().kind(),
+                    io::ErrorKind::NotFound
+                );
+                assert!(referent.is_dir());
+                assert_eq!(fs::read(files.root.join(composed)).unwrap(), b"new");
+            }
+        });
+    }
+
+    #[test]
+    fn remove_sibling_keeps_a_link_to_the_target_and_unlinks_a_distinct_file() {
+        with_mirror(&RealFileAtomics, |files| {
+            let target = files.root.join("target.md");
+            let alias = files.root.join("alias.md");
+            let stale = files.root.join("stale.md");
+            fs::write(&target, b"published").unwrap();
+            symlink(&target, &alias).unwrap();
+            fs::write(&stale, b"stale").unwrap();
+
+            remove_sibling(&alias, &target, "alias.md", "target.md").unwrap();
+            assert!(
+                alias.is_symlink(),
+                "link to the published inode must survive"
+            );
+
+            remove_sibling(&stale, &target, "stale.md", "target.md").unwrap();
+            assert!(!stale.exists(), "distinct stale file must be unlinked");
+        });
+    }
+
+    #[test]
+    fn a_dangling_distinct_nfc_sibling_fails_identity_check_and_retry_sweeps_again() {
+        with_mirror(&RealFileAtomics, |files| {
+            let composed = "réunion.md";
+            let decomposed = files.root.join("re\u{301}union.md");
+            let target = files.root.join(composed);
+            symlink("missing.md", &decomposed).unwrap();
+            if target.symlink_metadata().is_ok() {
+                // The alternate spelling refers to the same directory entry on this volume.
+                files.write_raw(composed, b"replacement", true).unwrap();
+            } else {
+                for full_sweep in [false, true] {
+                    let error = files
+                        .write_raw(composed, b"replacement", full_sweep)
+                        .unwrap_err();
+                    assert!(matches!(error, MirrorWriteError::ObjectStore(_)));
+                    assert_eq!(
+                        error.to_string(),
+                        format!(
+                            "mirror NFC-sibling sweep failed for '{composed}': {}",
+                            decomposed.display()
+                        )
+                    );
+                    assert!(!files.holds_raw(composed).unwrap());
+                    assert!(decomposed.symlink_metadata().unwrap().is_symlink());
+                }
+                fs::remove_file(&decomposed).unwrap();
+                fs::write(&decomposed, b"stale sibling").unwrap();
+                files.write_raw(composed, b"replacement", true).unwrap();
+                assert!(!decomposed.exists());
+            }
+            assert_eq!(fs::read(target).unwrap(), b"replacement");
+            assert!(mirror_temps(files.root).is_empty());
+        });
+    }
+
+    #[test]
+    fn paths_adds_metadata_and_delete_uses_retained_raw_name_and_prunes_only_empty_parents() {
+        with_mirror(&RealFileAtomics, |files| {
+            let raw = "vanishing/nested/re\u{301}union.md";
+            let sidecar = format!("retained/{FOLDER_META_NAME}");
+            files.write_raw(raw, b"raw", false).unwrap();
+            files
+                .write_raw("retained/other.md", b"other", false)
+                .unwrap();
+            files
+                .write_raw(&sidecar, b"title: Retained\n", false)
+                .unwrap();
+            let scanned = files.mirror.scan().unwrap();
+            let expected_order: Vec<_> = scanned
+                .files
+                .iter()
+                .map(|file| file.path.value())
+                .chain(std::iter::once(sidecar))
+                .collect();
+            let paths = files.paths(|| Ok(scanned)).unwrap();
+            assert_eq!(paths.len(), 3);
+            assert_eq!(
+                paths.iter().map(TreePath::value).collect::<Vec<_>>(),
+                expected_order
+            );
+
+            let canonical = TreePath::of("vanishing/nested/réunion.md").unwrap();
+            assert_eq!(
+                files.mirror.on_disk_target(&canonical),
+                files.root.join(raw)
+            );
+            assert!(files.delete(&canonical));
+            assert!(!files.root.join("vanishing").exists());
+            assert!(files.root.is_dir());
+            assert!(!files.delete(&TreePath::of("retained").unwrap()));
+            assert!(files.holds_raw("retained/other.md").unwrap());
+            assert!(files.delete(&TreePath::of("retained/missing.md").unwrap()));
+            assert!(files.root.join("retained").is_dir());
+        });
+    }
+
+    #[test]
+    fn deleting_the_last_file_keeps_the_empty_mirror_root() {
+        with_mirror(&RealFileAtomics, |files| {
+            files
+                .write_raw("nested/only.md", b"only file", false)
+                .unwrap();
+
+            assert!(files.delete(&TreePath::of("nested/only.md").unwrap()));
+            let mut remaining = fs::read_dir(files.root).expect("empty mirror root must survive");
+            assert!(remaining.next().is_none());
+        });
+    }
+
+    #[test]
+    fn delete_prunes_a_directory_symlink_only_when_its_referent_is_empty() {
+        with_mirror(&RealFileAtomics, |files| {
+            let referent = files.root.join("referent");
+            let link = files.root.join("link");
+            fs::create_dir(&referent).unwrap();
+            fs::write(referent.join("first.md"), b"first").unwrap();
+            fs::write(referent.join("last.md"), b"last").unwrap();
+            symlink(&referent, &link).unwrap();
+
+            assert!(files.delete(&TreePath::of("link/first.md").unwrap()));
+            assert!(
+                link.is_symlink(),
+                "parent link must survive while its referent contains a file"
+            );
+            assert!(files.delete(&TreePath::of("link/last.md").unwrap()));
+            assert_eq!(
+                link.symlink_metadata().unwrap_err().kind(),
+                io::ErrorKind::NotFound
+            );
+            assert!(referent.is_dir());
+        });
+    }
+}
