@@ -113,7 +113,7 @@ One row per assigned Kotlin test. File names identify the JVM or native source s
 | SqliteBusyBeginImmediateNativeTest.kt | a file-backed bind waits for a real writer in the native image | `cross_adapter::a_file_backed_bind_waits_for_a_real_writer_in_the_native_image` | Ported with the same holder/contender paths and ids on independent file connections and the 3000 ms budget. Statement trace observes the binder at BEGIN IMMEDIATE, with no later statement during the 200 ms held window; release allows bind to return Bound and both bindings survive. |
 | SqliteBusyBeginImmediateNativeTest.kt | a failed begin leaves the same native worker transaction clean | `begin_immediate_sqlite_driver::tests::a_failed_begin_leaves_the_same_native_worker_transaction_clean` | ported raw-SQL recovery row: same 3000 ms budget, paths, ids and rollback probe. The busy failure is asserted as rusqlite's `DatabaseBusy` code where Kotlin matches xerial's `[SQLITE_BUSY]` message text. Holder is a second real file connection; both worker transactions run on the test thread. |
 | BeginImmediateSqliteDriverRecoveryTest.kt | should clean up when the opened BEGIN statement throws from close on threaded manager | `begin_immediate_sqlite_driver::tests::should_clean_up_when_the_opened_begin_statement_throws_from_close_on_threaded_manager` | ported with real file SQLite and an injected finalization failure after BEGIN/write; same write ids/paths, body exclusion, fresh second BEGIN and rollback assertions. D2 pools the clean connection instead of Kotlin's threaded close; JDBC proxy event identities do not apply. |
-| BeginImmediateSqliteDriverRecoveryTest.kt | should clean up when the opened BEGIN statement throws from close on static manager | `begin_immediate_sqlite_driver::tests::should_clean_up_when_the_opened_begin_statement_throws_from_close_on_static_manager` | ported shared-connection recovery with an in-memory opener and the id_map schema needed by the original raw SQL. Same ids/paths and rollback assertions. Kotlin's static-manager selector actually opens a file through its proxy; Rust tests the retained memory connection directly. JDBC close failure is injected after successful real finalization, not reproduced by SQLite. |
+| BeginImmediateSqliteDriverRecoveryTest.kt | should clean up when the opened BEGIN statement throws from close on static manager | `begin_immediate_sqlite_driver::tests::should_clean_up_when_the_opened_begin_statement_throws_from_close_on_static_manager` | ported shared-connection recovery with the id_map schema needed by the original raw SQL. Same ids/paths and rollback assertions. Kotlin's static-manager selector opens a file through its proxy. The Rust test uses the `AppDb::new` pool with an in-memory opener. The test injects the JDBC close failure after SQLite successfully finalizes the statement. |
 | AppDbMigrationTest.kt | v2 baseline migrates to current: page_search dropped, checkpoint/dirty_page/api_tokens/subject_role/audit_log/users/sessions/setup_tokens/proposals created | deferred | round 2: DatabaseFactory and migration/open paths are unported. |
 | AppDbMigrationTest.kt | v10 baseline migrates to v11 preserving EVERY affected table's data, all rows stamped root='main' | deferred | round 2: DatabaseFactory and migration/open paths are unported. |
 | AppDbMigrationTest.kt | v14 baseline migrates to v15: three PKs re-key to (root, id), url_alias.target_root backfilled from the id's REAL root | deferred | round 2: DatabaseFactory and migration/open paths are unported. |
@@ -510,3 +510,45 @@ Not reproduced exactly: a `load` from inside a write on the same thread gets the
 checkpoint, where Kotlin would join the open transaction and read it. No production caller loads inside a transaction
 (IndexBuilder.kt:169 and `replace_from` call it bare).
 
+## App database lifetime
+
+The driver lifetime change has no assigned Kotlin test or assertion gap. Existing driver and factory rows above
+retain their dispositions. Rust-only coverage in `begin_immediate_sqlite_driver::tests` includes:
+
+- `memory_leases_keep_the_initialized_schema_and_bytes` reads a connection-local TEMP table and its BLOB across leases,
+  with a 3000 ms busy timeout and foreign keys off. Opening fresh memory on every lease failed with
+  `no such table: initial_state`. The mutation was removed.
+- `memory_leases_wait_for_the_current_borrower_to_return` checks exclusive access across threads.
+- `close_bars_new_and_waiting_memory_leases_before_the_lease_returns` and
+  `close_also_joins_a_file_lease_whose_opener_has_not_finished` check that close bars new leases and drains outstanding leases.
+- `same_thread_memory_reentry_and_close_inside_either_kind_of_lease_fail_promptly` checks self-wait prevention
+  while retaining nested file-backed autocommit.
+- `close_attempts_all_handles_and_keeps_failures_in_close_order`,
+  `initialization_keeps_the_typed_failure_and_suppresses_the_close_failure`, and
+  `initialization_unwind_closes_the_database_before_resuming` exercise real SQLite handles. The close failures
+  are injected after SQLite closes the handles so the error paths leave no leaked handles.
+
+The factory can preserve the typed initialization error through the caller's catch boundary, with any secondary
+close error attached as a suppressed failure. At shutdown, `ServerResourceOwner.closeEntries` records resource
+close failures. Ordinary statement failures remain `StoreError` at the port and reach the REST and MCP catch-alls.
+The CLI and serve boot paths handle them as described below.
+
+- `AdminCommand.run` logs unexpected database exceptions, prints `admin: unexpected failure`, and returns 1.
+- `ReindexCommand.run` logs unexpected database exceptions and returns 1.
+- `AdoptCommand` catches failures inside object hydrate, including app database reads by `dirtyPaths()`, logs `adopt hydrate failed`, prints `adopt: <message>`, and returns 1. It rethrows an `Error`. All other database exceptions escape `main`.
+- During serve boot, failures inside object hydrate or bundle restore are caught, including app database reads by `dirtyPaths()` during hydrate. The handler rethrows an `Error`. For other caught failures, it logs `serve object hydrate or bundle restore failed` and refuses startup with the failure message, and serve exits 1. `ServerResourceOwner.construct` retains and rethrows construction failures, and `runServer` rethrows unexpected failures after unwrapping opener failures when present.
+
+Both drain tests check that no handles remain idle after the borrower returns. A poisoned wakeup also leaves close
+waiting for the active lease. The failed-BEGIN finalization scenario now also runs on an exclusive memory lease.
+A discarded memory handle returns a typed unavailable error on the next checkout. Pooled opener errors and panics
+release both autocommit and write reservations, allowing a new checkout and close on the same thread. A busy timeout
+beyond the signed 32-bit millisecond limit returns `StoreError`.
+
+On initialization unwind, the warning logs the primary close failure once and each suppressed failure once in order.
+The initialization and close failure seams are crate-visible for factory tests.
+
+- Kotlin's file driver makes `close` a no-op and later statements reopen connections, and Rust waits for outstanding leases, closes the handles, refuses later leases with `Connection is closed`, and returns the completed close result on repeated calls.
+- During a memory transaction, another thread uses Kotlin's shared connection and joins the open transaction, and in Rust it waits for the lease to return.
+- A same-thread borrower can use Kotlin's shared memory connection and join any open transaction, and Rust rejects a second lease on that thread even outside a write.
+- After a failed END or ROLLBACK on memory, Kotlin retains the shared connection and its database contents, and Rust discards the connection and loses the database.
+- Kotlin's `IN_MEMORY` opens a private temporary database with `jdbc:sqlite:`, and Rust uses a private `:memory:` database.

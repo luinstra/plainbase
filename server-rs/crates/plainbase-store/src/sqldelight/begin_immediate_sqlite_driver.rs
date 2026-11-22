@@ -2,20 +2,19 @@
 
 use crate::sqldelight::rows::store_error;
 
-use std::cell::RefCell;
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::error::Error;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use plainbase_domain::repository::StoreError;
 use rusqlite::{Connection, Statement, TransactionBehavior};
 
-thread_local! {
-    // The JVM server joins same-thread statements to its open transaction through a thread-local connection.
-    // Record the open write to refuse a same-thread checkout instead.
-    static WRITING: RefCell<Vec<*const AppDb>> = const { RefCell::new(Vec::new()) };
-}
+type Opener = Box<dyn Fn() -> rusqlite::Result<Connection> + Send + Sync>;
 
-/// Application database connections, opened by the caller and held in an idle pool.
+/// Application database with a file connection pool or one exclusive in-memory connection.
 ///
 /// Every transaction takes the write lock at BEGIN. A deferred read-to-write promotion skips SQLite's busy
 /// handler, so even a read-only transaction must use IMMEDIATE and may fail after the busy budget. Keep bodies
@@ -26,15 +25,46 @@ thread_local! {
 /// reopen the promotion bug as soon as a write was added. Keep hashing, blocking crypto, file IO and network
 /// outside transactions; cheap per-call crypto needed for a DB result, such as session minting, is permitted.
 ///
-/// The opener owns path/URL selection (including temporary and shared-memory lifetimes). It must open the
-/// same database every time. Query listeners are intentionally dropped; there are no Rust subscribers.
+/// The caller selects how to open file-backed SQLite. The in-memory constructor owns one connection because
+/// opening another private memory connection would lose the schema and data.
 /// Unlike the pinned SQLDelight fork, this uses rusqlite directly; changes to its transaction and busy-handler
 /// defaults still need review on dependency upgrades. The timeout is always explicit, even when it equals
 /// xerial's current 3000 ms default, so a driver upgrade cannot silently change the budget.
 pub struct AppDb {
-    opener: Box<dyn Fn() -> rusqlite::Result<Connection> + Send + Sync>,
+    opener: Option<Opener>,
     busy_timeout: Duration,
-    idle: Mutex<Vec<Connection>>,
+    pool: Mutex<Pool>,
+    changed: Condvar,
+}
+
+/// Keeps the original failure and any secondary close failures in the order they occurred.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{primary}")]
+pub struct AppDbCleanupFailure<E> {
+    #[source]
+    pub primary: E,
+    pub suppressed: Vec<Arc<StoreError>>,
+}
+
+type CloseFailure = AppDbCleanupFailure<Arc<StoreError>>;
+
+enum Status {
+    Open,
+    Closing(ThreadId),
+    Closed(Option<CloseFailure>),
+}
+
+struct Pool {
+    status: Status,
+    idle: Vec<Connection>,
+    borrowers: HashMap<ThreadId, Borrower>,
+    failed_discards: Vec<Arc<StoreError>>,
+}
+
+#[derive(Default)]
+struct Borrower {
+    leases: usize,
+    writing: bool,
 }
 
 impl std::fmt::Debug for AppDb {
@@ -47,15 +77,147 @@ impl std::fmt::Debug for AppDb {
 // There are no Rust query subscribers, so no listener order or lock is needed.
 
 impl AppDb {
+    /// Opens pooled connections on demand. Each invocation of the opener must address the same database.
+    /// The caller can select read-only flags without changing the driver's transaction or checkout rules.
     pub fn new(
         opener: impl Fn() -> rusqlite::Result<Connection> + Send + Sync + 'static,
         busy_timeout: Duration,
     ) -> Self {
+        Self::with_pool(Some(Box::new(opener)), busy_timeout, Vec::new())
+    }
+
+    /// Opens one private in-memory database for schema initialization and subsequent exclusive leases.
+    pub fn in_memory(busy_timeout: Duration) -> Result<Self, StoreError> {
+        let connection = Connection::open_in_memory().map_err(store_error)?;
+        let connection = configure(connection, busy_timeout)?;
+        Ok(Self::with_pool(None, busy_timeout, vec![connection]))
+    }
+
+    fn with_pool(opener: Option<Opener>, busy_timeout: Duration, idle: Vec<Connection>) -> Self {
         Self {
-            opener: Box::new(opener),
+            opener,
             busy_timeout,
-            idle: Mutex::new(Vec::new()),
+            pool: Mutex::new(Pool {
+                status: Status::Open,
+                idle,
+                borrowers: HashMap::new(),
+                failed_discards: Vec::new(),
+            }),
+            changed: Condvar::new(),
         }
+    }
+
+    /// Runs schema setup or migration on an acquired database and closes it if initialization fails.
+    /// The initialization error keeps its type and message, with the close error available separately.
+    pub fn initialize<E: Error + Send + Sync + 'static>(
+        self,
+        initialize: impl FnOnce(&Self) -> Result<(), E>,
+    ) -> Result<Self, AppDbCleanupFailure<E>> {
+        self.initialize_with(initialize, Self::close)
+    }
+
+    pub(crate) fn initialize_with<E>(
+        self,
+        initialize: impl FnOnce(&Self) -> Result<(), E>,
+        close: impl FnOnce(&Self) -> Result<(), StoreError>,
+    ) -> Result<Self, AppDbCleanupFailure<E>> {
+        // An unexpected unwind must also release the acquired driver before it leaves the factory.
+        match catch_unwind(AssertUnwindSafe(|| initialize(&self))) {
+            Ok(Ok(())) => Ok(self),
+            Ok(Err(primary)) => Err(with_cleanup(primary, close(&self))),
+            Err(panic) => {
+                if let Err(cleanup) = close(&self) {
+                    let primary = cleanup.to_string();
+                    let mut chain = primary.clone();
+                    let mut source = cleanup.source();
+                    let close_failure =
+                        source.and_then(|error| error.downcast_ref::<CloseFailure>());
+                    while let Some(error) = source {
+                        let message = error.to_string();
+                        if message != primary {
+                            chain.push_str(": ");
+                            chain.push_str(&message);
+                        }
+                        source = error.source();
+                    }
+                    if let Some(failure) = close_failure {
+                        for error in &failure.suppressed {
+                            chain.push_str("; suppressed: ");
+                            chain.push_str(&error.to_string());
+                        }
+                    }
+                    tracing::warn!(error = %chain, "failed to close the app database after an initialization panic");
+                }
+                resume_unwind(panic);
+            }
+        }
+    }
+
+    /// Bars new leases, joins active ones and attempts to close every handle.
+    /// Repeated or concurrent closes observe the completed result.
+    /// A caller holding its own lease receives an error before closing begins.
+    pub fn close(&self) -> Result<(), StoreError> {
+        self.close_with(close_connection)
+    }
+
+    pub(crate) fn close_with(
+        &self,
+        mut close_connection: impl FnMut(Connection) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let thread = thread::current().id();
+        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+        if pool.borrowers.contains_key(&thread) {
+            return Err(StoreError::new("cannot close app database inside a lease"));
+        }
+        loop {
+            match &pool.status {
+                Status::Open => break,
+                Status::Closing(owner) if *owner == thread => {
+                    return Err(StoreError::new("same-thread app database close re-entry"));
+                }
+                Status::Closing(_) => {
+                    pool = self
+                        .changed
+                        .wait(pool)
+                        .unwrap_or_else(PoisonError::into_inner)
+                }
+                Status::Closed(failure) => return close_result(failure.as_ref()),
+            }
+        }
+        pool.status = Status::Closing(thread);
+        self.changed.notify_all();
+        // Nothing in the Rust server interrupts threads. A lease returns even if its body unwinds.
+        while !pool.borrowers.is_empty() {
+            pool = self
+                .changed
+                .wait(pool)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        let connections = std::mem::take(&mut pool.idle);
+        let mut failures = std::mem::take(&mut pool.failed_discards);
+        drop(pool);
+
+        // A borrowed connection stays on its thread. rusqlite can move returned handles to this
+        // thread for close because it owns them exclusively, unlike a JDBC thread-local connection.
+        // Close outside the mutex so SQLite cleanup never holds the pool lock.
+        // A failure cannot short-circuit closure of the remaining handles.
+        for connection in connections {
+            if let Err(failure) = close_connection(connection) {
+                failures.push(Arc::new(failure));
+            }
+        }
+        let mut failures = failures.into_iter();
+        let failure = failures.next().map(|primary| AppDbCleanupFailure {
+            primary,
+            suppressed: failures.collect(),
+        });
+        let result = close_result(failure.as_ref());
+        self.pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .status = Status::Closed(failure);
+        self.changed.notify_all();
+        result
     }
 
     /// Runs ordinary statements in autocommit, without taking the transaction's write lock.
@@ -63,7 +225,7 @@ impl AppDb {
         &self,
         body: impl FnOnce(&Connection) -> Result<T, E>,
     ) -> Result<T, E> {
-        let checked = self.checkout()?;
+        let checked = self.checkout(false)?;
         body(checked.connection())
     }
 
@@ -84,12 +246,10 @@ impl AppDb {
         body: impl FnOnce(&Connection) -> Result<T, E>,
         finish_begin: impl FnOnce(&Connection, Statement<'_>) -> rusqlite::Result<()>,
     ) -> Result<T, E> {
-        let mut checked = self.checkout()?;
-        WRITING.with(|writing| writing.borrow_mut().push(self));
-        checked.guard = Some(WriteGuard(self));
+        let mut checked = self.checkout(true)?;
 
-        // BEGIN can succeed before statement close fails. Cleanup must roll back BEFORE releasing
-        // the guard/connection, preserving the original BEGIN failure even if that best-effort rollback fails.
+        // BEGIN can succeed before statement close fails. Cleanup must roll back before releasing
+        // the lease, preserving the original BEGIN failure even if that best-effort rollback fails.
         // Testing finalization separately preserves the Kotlin JDBC close-failure recovery falsifier.
         let began = (|| {
             let mut statement = checked.connection().prepare("BEGIN IMMEDIATE")?;
@@ -112,80 +272,153 @@ impl AppDb {
         outcome
     }
 
-    fn checkout(&self) -> Result<CheckedOut<'_>, StoreError> {
-        // The JVM server rejects closing a connection off its opening thread. Here a checkout is a local
-        // returned by its own Drop, so that failure cannot occur.
-        // Key the guard on AppDb identity, matching the JVM server's per-driver thread-local state.
-        if WRITING.with(|writing| writing.borrow().contains(&(self as *const Self))) {
-            return Err(StoreError::new(
-                "same-thread app database checkout during a write",
-            ));
-        }
-        let pooled = self.idle.lock().unwrap_or_else(|p| p.into_inner()).pop();
-        let connection = match pooled {
-            Some(connection) => connection,
-            None => {
-                let mut connection = (self.opener)().map_err(store_error)?;
-                connection
-                    .busy_timeout(self.busy_timeout)
-                    .map_err(store_error)?;
-                connection.set_transaction_behavior(TransactionBehavior::Immediate);
-                // Keep all 91 labeled statements and both coercion queries across transactions.
-                connection.set_prepared_statement_cache_capacity(96);
-                // xerial leaves foreign_keys off; never tune journal_mode or other persistent pragmas.
-                connection
-                    .pragma_update(None, "foreign_keys", false)
-                    .map_err(store_error)?;
-                connection
+    fn checkout(&self, writing: bool) -> Result<CheckedOut<'_>, StoreError> {
+        let thread = thread::current().id();
+        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if !matches!(pool.status, Status::Open) {
+                return Err(StoreError::new("Connection is closed"));
             }
-        };
-        Ok(CheckedOut {
+            if let Some(borrower) = pool.borrowers.get(&thread) {
+                // The JVM server joins same-thread statements to its open transaction through a
+                // thread-local connection. Transaction repositories here borrow the write directly,
+                // so refuse unbound reentry during a write to avoid a second connection or a self-wait.
+                if borrower.writing {
+                    return Err(StoreError::new(
+                        "same-thread app database checkout during a write",
+                    ));
+                }
+                if self.opener.is_none() {
+                    return Err(StoreError::new("same-thread app database memory checkout"));
+                }
+            }
+            if self.opener.is_some() || !pool.idle.is_empty() {
+                break;
+            }
+            if pool.borrowers.is_empty() {
+                // A damaged private connection has no replacement with the same database contents.
+                return Err(StoreError::new(
+                    "app database memory connection is unavailable",
+                ));
+            }
+            pool = self
+                .changed
+                .wait(pool)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        let borrower = pool.borrowers.entry(thread).or_default();
+        borrower.leases += 1;
+        borrower.writing = writing;
+        let mut lease = CheckedOut {
             db: self,
-            connection: Some(connection),
+            thread,
+            writing,
+            connection: pool.idle.pop(),
             reusable: true,
-            guard: None,
-        })
+        };
+        drop(pool);
+        // Reserve before invoking the opener so close also joins an in-flight acquisition.
+        if let Some(open) = &self.opener
+            && lease.connection.is_none()
+        {
+            lease.connection = Some(configure(open().map_err(store_error)?, self.busy_timeout)?);
+        }
+        Ok(lease)
     }
 }
 
-struct WriteGuard<'a>(&'a AppDb);
+fn with_cleanup<E>(primary: E, cleanup: Result<(), StoreError>) -> AppDbCleanupFailure<E> {
+    AppDbCleanupFailure {
+        primary,
+        suppressed: cleanup.err().map(Arc::new).into_iter().collect(),
+    }
+}
 
-impl Drop for WriteGuard<'_> {
-    fn drop(&mut self) {
-        WRITING.with(|writing| writing.borrow_mut().retain(|db| !std::ptr::eq(*db, self.0)));
+fn close_result(failure: Option<&CloseFailure>) -> Result<(), StoreError> {
+    match failure {
+        Some(failure) => Err(store_error(failure.clone())),
+        None => Ok(()),
+    }
+}
+
+fn close_connection(connection: Connection) -> Result<(), StoreError> {
+    connection
+        .close()
+        .map_err(|(_, failure)| store_error(failure))
+}
+
+fn configure(mut connection: Connection, busy_timeout: Duration) -> Result<Connection, StoreError> {
+    let setup = (|| {
+        // rusqlite expects a signed 32-bit millisecond count and panics outside that range.
+        i32::try_from(busy_timeout.as_millis())
+            .map_err(|_| StoreError::new("SQLite busy timeout exceeds the supported range"))?;
+        connection.busy_timeout(busy_timeout).map_err(store_error)?;
+        connection.set_transaction_behavior(TransactionBehavior::Immediate);
+        // Keep all 91 labeled statements and both coercion queries across transactions.
+        connection.set_prepared_statement_cache_capacity(96);
+        // xerial leaves foreign_keys off. Never tune journal_mode or other persistent pragmas,
+        // which would change the database file.
+        connection
+            .pragma_update(None, "foreign_keys", false)
+            .map_err(store_error)
+    })();
+    match setup {
+        Ok(()) => Ok(connection),
+        Err(primary) => match close_connection(connection) {
+            Ok(()) => Err(primary),
+            Err(cleanup) => Err(store_error(with_cleanup(primary, Err(cleanup)))),
+        },
     }
 }
 
 struct CheckedOut<'a> {
     db: &'a AppDb,
+    thread: ThreadId,
+    writing: bool,
     connection: Option<Connection>,
     reusable: bool,
-    guard: Option<WriteGuard<'a>>,
 }
 
 impl CheckedOut<'_> {
     fn connection(&self) -> &Connection {
+        // Checkout only returns a lease after taking an idle connection or configuring a new one.
         self.connection.as_ref().expect("checked-out connection")
     }
 }
 
 impl Drop for CheckedOut<'_> {
     fn drop(&mut self) {
-        let Some(connection) = self.connection.take() else {
-            return;
-        };
-        // Unwinding must still clean up the transaction. A failed rollback can leave a live transaction,
-        // so discard it even for memory openers, where the JVM server's static connection could retain it.
-        // guard drops AFTER this rollback and pool/connection cleanup, on every exit including a failed BEGIN.
-        let clean =
-            connection.is_autocommit() || connection.execute_batch("ROLLBACK TRANSACTION").is_ok();
-        if self.reusable && clean {
-            self.db
-                .idle
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(connection);
+        let mut cleanup_failure = None;
+        let mut connection = self.connection.take();
+        if let Some(leased) = connection.as_ref() {
+            // Clean up before clearing the borrower even on a failed BEGIN or unwind. A failed
+            // rollback can leave a live transaction on the JVM server's static connection. Discard
+            // the handle here to keep that transaction out of later leases, even though discarding
+            // a memory handle loses the database.
+            let clean =
+                leased.is_autocommit() || leased.execute_batch("ROLLBACK TRANSACTION").is_ok();
+            // A failed END or ROLLBACK requires discard even if the handle is back in autocommit.
+            if !self.reusable || !clean {
+                cleanup_failure = connection.take().and_then(|c| close_connection(c).err());
+            }
         }
+        let mut pool = self.db.pool.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(connection) = connection {
+            pool.idle.push(connection);
+        }
+        if let Some(failure) = cleanup_failure {
+            pool.failed_discards.push(Arc::new(failure));
+        }
+        if let Some(borrower) = pool.borrowers.get_mut(&self.thread) {
+            if self.writing {
+                borrower.writing = false;
+            }
+            borrower.leases -= 1;
+            if borrower.leases == 0 {
+                pool.borrowers.remove(&self.thread);
+            }
+        }
+        self.db.changed.notify_all();
     }
 }
 
@@ -202,6 +435,7 @@ pub(crate) mod tests {
     use std::time::Instant;
 
     use super::*;
+    use crate::test_support::Warnings;
 
     static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
@@ -478,6 +712,8 @@ pub(crate) mod tests {
         assert_eq!(db.autocommit(|c| count(c, "committed.md")).unwrap(), 1);
     }
 
+    const RECOVERY_SCHEMA: &str = "CREATE TABLE id_map(root TEXT, path TEXT, id BLOB, materialized INTEGER, PRIMARY KEY(root,path))";
+
     fn recovery_scenario(memory: bool) {
         let file = DatabaseFile::copy_of_schema();
         let path = file.path.clone();
@@ -488,7 +724,7 @@ pub(crate) mod tests {
                 opened.fetch_add(1, Ordering::Relaxed);
                 if memory {
                     let connection = Connection::open_in_memory()?;
-                    connection.execute_batch("CREATE TABLE id_map(root TEXT, path TEXT, id BLOB, materialized INTEGER, PRIMARY KEY(root,path))")?;
+                    connection.execute_batch(RECOVERY_SCHEMA)?;
                     Ok(connection)
                 } else {
                     Connection::open(&path)
@@ -496,6 +732,11 @@ pub(crate) mod tests {
             },
             Duration::from_millis(3000),
         );
+        assert_failed_begin_recovery(&db);
+        assert_eq!(opens.load(Ordering::Relaxed), 1);
+    }
+
+    fn assert_failed_begin_recovery(db: &AppDb) {
         // The BODY must not run: inject a write immediately after BEGIN and fail finalization, as the JDBC proxy does.
         let first = db.writing::<(), StoreError>(|_| panic!("the first transaction body must not run"), |c, statement| {
             c.execute_batch("INSERT INTO id_map(root, path, id, materialized) VALUES ('main', 'begin-close.md', X'01010101010101010101010101010101', 1)")?;
@@ -517,7 +758,6 @@ pub(crate) mod tests {
         assert_eq!(second.to_string(), "second transaction rollback probe");
         assert_eq!(db.autocommit(|c| count_id(c, &[1; 16])).unwrap(), 0);
         assert_eq!(db.autocommit(|c| count_id(c, &[2; 16])).unwrap(), 0);
-        assert_eq!(opens.load(Ordering::Relaxed), 1);
     }
 
     #[test]
@@ -528,6 +768,18 @@ pub(crate) mod tests {
     #[test]
     fn should_clean_up_when_the_opened_begin_statement_throws_from_close_on_static_manager() {
         recovery_scenario(true);
+    }
+
+    #[test]
+    fn failed_begin_finalization_rolls_back_on_the_exclusive_memory_lease() {
+        on_worker(|| {
+            let db = AppDb::in_memory(Duration::ZERO).unwrap();
+            db.autocommit::<_, StoreError>(|c| {
+                c.execute_batch(RECOVERY_SCHEMA).map_err(store_error)
+            })
+            .unwrap();
+            assert_failed_begin_recovery(&db);
+        });
     }
 
     #[test]
@@ -597,5 +849,460 @@ pub(crate) mod tests {
         })
         .unwrap();
         assert_eq!(db.autocommit(|c| count(c, "uncommitted.md")).unwrap(), 1);
+    }
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    fn on_worker<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> T {
+        let (result_tx, result_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let _ = result_tx.send(catch_unwind(AssertUnwindSafe(run)));
+        });
+        let result = result_rx
+            .recv_timeout(WAIT)
+            .expect("database worker did not finish");
+        worker.join().unwrap();
+        match result {
+            Ok(result) => result,
+            Err(panic) => resume_unwind(panic),
+        }
+    }
+
+    #[test]
+    fn discarded_memory_handle_makes_the_database_unavailable() {
+        let (result_tx, result_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let db = AppDb::in_memory(Duration::ZERO).unwrap();
+            db.write::<(), StoreError>(|c| {
+                c.execute_batch("ROLLBACK").map_err(store_error)?;
+                Err(StoreError::new("body failed"))
+            })
+            .unwrap_err();
+            let result = db
+                .autocommit::<(), StoreError>(|_| Ok(()))
+                .map_err(|error| error.to_string());
+            result_tx.send(result).unwrap();
+        });
+        assert_eq!(
+            result_rx.recv_timeout(WAIT),
+            Ok(Err("app database memory connection is unavailable".into()))
+        );
+    }
+
+    fn assert_opener_failure_releases_reservation(
+        writing: bool,
+        fail_open: fn() -> rusqlite::Result<Connection>,
+        expected: Result<String, &str>,
+    ) {
+        let outcome = on_worker(move || {
+            let opened = AtomicUsize::new(0);
+            let db = AppDb::new(
+                move || {
+                    if opened.fetch_add(1, Ordering::Relaxed) == 0 {
+                        return fail_open();
+                    }
+                    Connection::open_in_memory()
+                },
+                Duration::ZERO,
+            );
+            let checkout = || {
+                if writing {
+                    db.write::<(), StoreError>(|_| Ok(()))
+                } else {
+                    db.autocommit::<(), StoreError>(|_| Ok(()))
+                }
+            };
+            let first = match catch_unwind(AssertUnwindSafe(checkout)) {
+                Ok(result) => Ok(result.unwrap_err().to_string()),
+                Err(panic) => Err(*panic.downcast::<&str>().unwrap()),
+            };
+            let reopened = checkout().map_err(|error| error.to_string());
+            let closed = db.close().map_err(|error| error.to_string());
+            (first, reopened, closed)
+        });
+        assert_eq!(outcome, (expected, Ok(()), Ok(())));
+    }
+
+    #[test]
+    fn autocommit_releases_its_reservation_when_the_opener_returns_an_error() {
+        assert_opener_failure_releases_reservation(
+            false,
+            || Err(rusqlite::Error::InvalidQuery),
+            Ok(rusqlite::Error::InvalidQuery.to_string()),
+        );
+    }
+
+    #[test]
+    fn write_releases_its_reservation_when_the_opener_returns_an_error() {
+        assert_opener_failure_releases_reservation(
+            true,
+            || Err(rusqlite::Error::InvalidQuery),
+            Ok(rusqlite::Error::InvalidQuery.to_string()),
+        );
+    }
+
+    #[test]
+    fn autocommit_releases_its_reservation_when_the_opener_panics() {
+        assert_opener_failure_releases_reservation(
+            false,
+            || panic!("open failed"),
+            Err("open failed"),
+        );
+    }
+
+    #[test]
+    fn write_releases_its_reservation_when_the_opener_panics() {
+        assert_opener_failure_releases_reservation(
+            true,
+            || panic!("open failed"),
+            Err("open failed"),
+        );
+    }
+
+    #[test]
+    fn oversized_busy_timeout_returns_a_store_error() {
+        assert_eq!(
+            AppDb::in_memory(Duration::from_millis(i32::MAX as u64 + 1))
+                .unwrap_err()
+                .to_string(),
+            "SQLite busy timeout exceeds the supported range"
+        );
+    }
+
+    #[test]
+    fn memory_leases_keep_the_initialized_schema_and_bytes() {
+        let db = AppDb::in_memory(Duration::from_millis(3000))
+            .unwrap()
+            .initialize(|db| {
+                db.write::<_, StoreError>(|c| {
+                    c.execute_batch(
+                        "CREATE TEMP TABLE initial_state (bytes BLOB);
+                         INSERT INTO initial_state VALUES (X'0080FF');",
+                    )
+                    .map_err(store_error)
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            db.autocommit::<_, StoreError>(|c| {
+                let bytes = c
+                    .prepare_cached("SELECT bytes FROM initial_state")
+                    .map_err(store_error)?
+                    .query_row([], |r| r.get::<_, Vec<u8>>(0))
+                    .map_err(store_error)?;
+                let timeout = c
+                    .pragma_query_value(None, "busy_timeout", |r| r.get::<_, i64>(0))
+                    .map_err(store_error)?;
+                let foreign_keys = c
+                    .pragma_query_value(None, "foreign_keys", |r| r.get::<_, i64>(0))
+                    .map_err(store_error)?;
+                Ok((bytes, timeout, foreign_keys))
+            })
+            .unwrap(),
+            (vec![0, 128, 255], 3000, 0)
+        );
+        db.close().unwrap();
+        db.close().unwrap();
+    }
+
+    #[test]
+    fn memory_leases_wait_for_the_current_borrower_to_return() {
+        let db = Arc::new(AppDb::in_memory(Duration::ZERO).unwrap());
+        let (started_tx, started_rx) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
+        db.autocommit::<_, StoreError>(|c| {
+            let other = Arc::clone(&db);
+            thread::spawn(move || {
+                started_tx.send(()).unwrap();
+                let result = other.autocommit::<_, StoreError>(|c| {
+                    c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                        .map_err(store_error)
+                });
+                result_tx.send(result).unwrap();
+            });
+            started_rx.recv_timeout(WAIT).unwrap();
+            assert!(matches!(
+                result_rx.recv_timeout(Duration::from_millis(100)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+            c.pragma_update(None, "user_version", 18)
+                .map_err(store_error)
+        })
+        .unwrap();
+        assert_eq!(result_rx.recv_timeout(WAIT).unwrap().unwrap(), 18);
+    }
+
+    #[test]
+    fn close_bars_new_and_waiting_memory_leases_before_the_lease_returns() {
+        let db = Arc::new(AppDb::in_memory(Duration::ZERO).unwrap());
+        let (waiting_tx, waiting_rx) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
+        let (closed_tx, closed_rx) = mpsc::channel();
+        db.write::<_, StoreError>(|_| {
+            let other = Arc::clone(&db);
+            thread::spawn(move || {
+                waiting_tx.send(()).unwrap();
+                let result = other.autocommit::<(), StoreError>(|_| panic!("lease granted"));
+                result_tx.send(result).unwrap();
+            });
+            waiting_rx.recv_timeout(WAIT).unwrap();
+            assert!(matches!(
+                result_rx.recv_timeout(Duration::from_millis(100)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+
+            let closing = Arc::clone(&db);
+            thread::spawn(move || {
+                closed_tx.send(closing.close()).unwrap();
+            });
+            let failure = result_rx.recv_timeout(WAIT).unwrap().unwrap_err();
+            assert_eq!(failure.to_string(), "Connection is closed");
+            assert!(matches!(
+                closed_rx.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+            Ok(())
+        })
+        .unwrap();
+        closed_rx.recv_timeout(WAIT).unwrap().unwrap();
+        assert!(db.pool.lock().unwrap().idle.is_empty());
+        assert!(
+            db.autocommit::<(), StoreError>(|_| panic!("lease granted after close"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn close_keeps_waiting_for_the_borrower_after_the_pool_is_poisoned() {
+        let db = Arc::new(AppDb::in_memory(Duration::ZERO).unwrap());
+        let (closed_tx, closed_rx) = mpsc::channel();
+        db.autocommit::<_, StoreError>(|_| {
+            let closing = Arc::clone(&db);
+            thread::spawn(move || closed_tx.send(closing.close()).unwrap());
+            let pool = db.pool.lock().unwrap();
+            let (pool, _) = db
+                .changed
+                .wait_timeout_while(pool, WAIT, |pool| matches!(pool.status, Status::Open))
+                .unwrap();
+            let _ = catch_unwind(AssertUnwindSafe(move || {
+                let _pool = pool;
+                panic!("poison the pool mutex");
+            }));
+            db.changed.notify_all();
+            let before_release = closed_rx.recv_timeout(Duration::from_millis(100));
+            assert!(
+                matches!(before_release, Err(mpsc::RecvTimeoutError::Timeout)),
+                "close returned while the lease was held: {before_release:?}"
+            );
+            Ok(())
+        })
+        .unwrap();
+        closed_rx.recv_timeout(WAIT).unwrap().unwrap();
+    }
+
+    #[test]
+    fn same_thread_memory_reentry_and_close_inside_either_kind_of_lease_fail_promptly() {
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let memory = AppDb::in_memory(Duration::ZERO).unwrap();
+            memory
+                .autocommit::<_, StoreError>(|_| {
+                    assert_eq!(
+                        memory
+                            .autocommit::<_, StoreError>(|_| Ok(()))
+                            .unwrap_err()
+                            .to_string(),
+                        "same-thread app database memory checkout"
+                    );
+                    assert!(memory.write::<_, StoreError>(|_| Ok(())).is_err());
+                    assert!(memory.close().is_err());
+                    Ok(())
+                })
+                .unwrap();
+            memory
+                .write::<_, StoreError>(|_| {
+                    assert!(memory.close().is_err());
+                    Ok(())
+                })
+                .unwrap();
+            memory.close().unwrap();
+
+            let file = DatabaseFile::copy_of_schema();
+            let pooled = file.db(0);
+            pooled
+                .autocommit::<_, StoreError>(|_| {
+                    pooled.autocommit::<_, StoreError>(|_| Ok(()))?;
+                    assert!(pooled.close().is_err());
+                    Ok(())
+                })
+                .unwrap();
+            pooled.close().unwrap();
+            done_tx.send(()).unwrap();
+        });
+        done_rx.recv_timeout(WAIT).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn close_also_joins_a_file_lease_whose_opener_has_not_finished() {
+        let file = DatabaseFile::copy_of_schema();
+        let path = file.path.clone();
+        let (opening_tx, opening_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let db = Arc::new(AppDb::new(
+            move || {
+                opening_tx.send(()).unwrap();
+                release_rx.lock().unwrap().recv_timeout(WAIT).unwrap();
+                Connection::open(&path)
+            },
+            Duration::ZERO,
+        ));
+        let held = Arc::clone(&db);
+        let borrower = thread::spawn(move || held.autocommit(|c| count(c, "opening.md")));
+        opening_rx.recv_timeout(WAIT).unwrap();
+        let (closed_tx, closed_rx) = mpsc::channel();
+        let closing = Arc::clone(&db);
+        let closer = thread::spawn(move || closed_tx.send(closing.close()).unwrap());
+        let pool = db.pool.lock().unwrap();
+        let (pool, _) = db
+            .changed
+            .wait_timeout_while(pool, WAIT, |pool| matches!(pool.status, Status::Open))
+            .unwrap();
+        assert!(matches!(pool.status, Status::Closing(_)));
+        drop(pool);
+        assert!(matches!(
+            closed_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        assert!(db.autocommit::<_, StoreError>(|_| Ok(())).is_err());
+        release_tx.send(()).unwrap();
+        closed_rx.recv_timeout(WAIT).unwrap().unwrap();
+        assert_eq!(borrower.join().unwrap().unwrap(), 0);
+        assert!(db.pool.lock().unwrap().idle.is_empty());
+        closer.join().unwrap();
+    }
+
+    #[test]
+    fn close_attempts_all_handles_and_keeps_failures_in_close_order() {
+        let file = DatabaseFile::copy_of_schema();
+        let db = file.db(0);
+        db.autocommit::<_, StoreError>(|_| {
+            db.autocommit::<_, StoreError>(|_| db.autocommit::<_, StoreError>(|_| Ok(())))
+        })
+        .unwrap();
+        let mut attempts = 0;
+        let failure = db
+            .close_with(|connection| {
+                close_connection(connection)?;
+                attempts += 1;
+                match attempts {
+                    1 => Err(StoreError::new("first close failed")),
+                    2 => Err(StoreError::new("second close failed")),
+                    _ => Ok(()),
+                }
+            })
+            .unwrap_err();
+        assert_eq!(attempts, 3);
+        assert_eq!(failure.to_string(), "first close failed");
+        let failure = failure
+            .source()
+            .unwrap()
+            .downcast_ref::<CloseFailure>()
+            .unwrap();
+        assert_eq!(failure.suppressed.len(), 1);
+        assert_eq!(failure.suppressed[0].to_string(), "second close failed");
+        assert_eq!(db.close().unwrap_err().to_string(), "first close failed");
+    }
+
+    #[test]
+    fn initialization_keeps_the_typed_failure_and_suppresses_the_close_failure() {
+        let db = AppDb::in_memory(Duration::ZERO).unwrap();
+        let failure = db
+            .initialize_with(
+                |db| {
+                    db.autocommit::<_, StoreError>(|c| {
+                        c.execute_batch("CREATE TEMP TABLE setup (id INTEGER)")
+                            .map_err(store_error)
+                    })
+                    .unwrap();
+                    Err(std::io::Error::other("initialization failed"))
+                },
+                |db| {
+                    db.close_with(|connection| {
+                        close_connection(connection)?;
+                        Err(StoreError::new("close failed"))
+                    })
+                },
+            )
+            .unwrap_err();
+        assert_eq!(failure.primary.kind(), std::io::ErrorKind::Other);
+        assert_eq!(failure.to_string(), "initialization failed");
+        assert_eq!(failure.suppressed.len(), 1);
+        assert_eq!(failure.suppressed[0].to_string(), "close failed");
+    }
+
+    #[test]
+    fn initialization_unwind_closes_the_database_before_resuming() {
+        let db = AppDb::in_memory(Duration::ZERO).unwrap();
+        let mut closed = false;
+        let failure = catch_unwind(AssertUnwindSafe(|| {
+            db.initialize_with::<StoreError>(
+                |_| panic!("initialization panic"),
+                |db| {
+                    db.close_with(|connection| {
+                        close_connection(connection)?;
+                        closed = true;
+                        Ok(())
+                    })
+                },
+            )
+        }));
+        assert_eq!(
+            *failure.unwrap_err().downcast::<&str>().unwrap(),
+            "initialization panic"
+        );
+        assert!(closed);
+    }
+
+    #[test]
+    fn initialization_unwind_logs_each_close_failure_once() {
+        let db = AppDb::new(Connection::open_in_memory, Duration::ZERO);
+        db.autocommit::<_, StoreError>(|_| {
+            db.autocommit::<_, StoreError>(|_| db.autocommit::<_, StoreError>(|_| Ok(())))
+        })
+        .unwrap();
+        let warnings = Warnings::default();
+        let _interest_guard = tracing::Dispatch::new(warnings.clone());
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            tracing::subscriber::with_default(warnings.clone(), || {
+                db.initialize_with::<StoreError>(
+                    |_| panic!("initialization panic"),
+                    |db| {
+                        let mut failures = [
+                            StoreError::caused_by(
+                                "primary close failed",
+                                std::io::Error::other("SQLite detail"),
+                            ),
+                            StoreError::new("second close failed"),
+                            StoreError::new("third close failed"),
+                        ]
+                        .into_iter();
+                        db.close_with(|connection| {
+                            close_connection(connection)?;
+                            Err(failures.next().unwrap())
+                        })
+                    },
+                )
+            })
+        }));
+        assert_eq!(
+            warnings.0.lock().unwrap().as_slice(),
+            &[(
+                tracing::Level::WARN,
+                "failed to close the app database after an initialization panic".into(),
+                "primary close failed: SQLite detail; suppressed: second close failed; suppressed: third close failed".into(),
+            )]
+        );
     }
 }
