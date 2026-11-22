@@ -9,6 +9,7 @@ mod guarded_mutating_facade;
 mod guarded_proposal_facade;
 mod guarded_read_facade;
 mod index_proposal_base_reader;
+mod serving_runtime;
 mod tree_json_cache;
 
 #[allow(unused_imports)]
@@ -25,5 +26,7 @@ pub use guarded_proposal_facade::*;
 pub use guarded_read_facade::*;
 #[allow(unused_imports)]
 pub use index_proposal_base_reader::*;
+#[allow(unused_imports)]
+pub use serving_runtime::*;
 #[allow(unused_imports)]
 pub use tree_json_cache::*;

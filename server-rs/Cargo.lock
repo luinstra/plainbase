@@ -929,6 +929,7 @@ name = "plainbase-cli"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "indexmap",
  "libc",
  "plainbase-config",
  "plainbase-domain",
@@ -946,6 +947,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "time",
  "tokio",
  "uuid",
 ]
@@ -962,6 +964,7 @@ dependencies = [
  "rustix",
  "tempfile",
  "thiserror",
+ "toml_edit",
  "tracing",
 ]
 
@@ -998,6 +1001,8 @@ dependencies = [
 name = "plainbase-fs"
 version = "0.0.0"
 dependencies = [
+ "base16ct",
+ "getrandom 0.4.3",
  "indexmap",
  "inotify",
  "libc",
@@ -1005,9 +1010,12 @@ dependencies = [
  "plainbase-fsevents",
  "plainbase-lifecycle",
  "proptest",
+ "regex",
  "rustix",
+ "sha2",
  "tempfile",
  "thiserror",
+ "time",
  "tracing",
 ]
 
@@ -1039,12 +1047,16 @@ dependencies = [
 name = "plainbase-guard"
 version = "0.0.0"
 dependencies = [
+ "arc-swap",
+ "indexmap",
  "plainbase-domain",
  "plainbase-markdown",
  "plainbase-protocol",
  "plainbase-security",
  "plainbase-store",
  "rusqlite",
+ "serde_json",
+ "tempfile",
  "time",
  "tracing",
 ]
@@ -1092,6 +1104,7 @@ dependencies = [
 name = "plainbase-objectstore"
 version = "0.0.0"
 dependencies = [
+ "arc-swap",
  "bytes",
  "getrandom 0.4.3",
  "hmac",
@@ -1804,6 +1817,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

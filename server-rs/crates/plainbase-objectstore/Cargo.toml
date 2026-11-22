@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+arc-swap.workspace = true
 indexmap.workspace = true
 tempfile.workspace = true
 plainbase-domain.workspace = true
@@ -30,11 +31,12 @@ sha2.workspace = true
 hmac.workspace = true
 thiserror.workspace = true
 time.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 tokio-rustls.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+plainbase-domain = { workspace = true, features = ["test-mint"] }
 proptest.workspace = true

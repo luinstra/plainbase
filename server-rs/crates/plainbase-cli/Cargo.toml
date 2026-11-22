@@ -29,6 +29,7 @@ plainbase-protocol.workspace = true
 plainbase-guard.workspace = true
 plainbase-http.workspace = true
 clap.workspace = true
+indexmap.workspace = true
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -38,3 +39,4 @@ uuid.workspace = true
 [dev-dependencies]
 rusqlite.workspace = true
 tempfile.workspace = true
+time.workspace = true

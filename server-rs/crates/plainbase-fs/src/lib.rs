@@ -24,5 +24,7 @@ pub use ignore_rules::*;
 pub use jdk_glob::*;
 pub use local_content_policy::*;
 pub use local_content_store::*;
+#[allow(unused_imports)]
+pub use local_discussion_store::*;
 pub use local_theme_stylesheets::*;
 pub use watch_backend::*;
