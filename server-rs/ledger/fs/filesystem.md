@@ -110,15 +110,15 @@ One row per Kotlin test assigned to or directly exercising this unit. Parameteri
 | LocalContentStoreExoticFsTest.kt | a racing page create preserves the winning file and cleans up its temporary file | `local_content_store::write::tests::a_racing_page_create_preserves_the_winning_file_and_cleans_up_its_temporary_file` | Ported with the same filesystem inputs, payload bytes and expected outcomes; fixture payloads are loaded from store-write/bytes.tsv. |
 | LocalContentStoreExoticFsTest.kt | a racing asset create preserves the winning file and cleans up its temporary file | `local_content_store::write::tests::a_racing_asset_create_preserves_the_winning_file_and_cleans_up_its_temporary_file` | Ported with the same filesystem inputs, payload bytes and expected outcomes; fixture payloads are loaded from store-write/bytes.tsv. |
 | LocalContentStoreExoticFsTest.kt | an atomic CAS move failure reports the target as unmutated and cleans up its temporary file | `local_content_store::write::tests::an_atomic_cas_move_failure_reports_the_target_as_unmutated_and_cleans_up_its_temporary_file` | Ported with the same filesystem inputs, payload bytes and expected outcomes; fixture payloads are loaded from store-write/bytes.tsv. |
-| LocalDiscussionStoreTest.kt | a second create of the same id is exists | deferred | LocalDiscussionStore is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
-| LocalDiscussionStoreTest.kt | a failed marker link removes what the create wrote | deferred | LocalDiscussionStore is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
-| LocalDiscussionStoreTest.kt | a failed comment create in an existing discussion is not a residual | deferred | LocalDiscussionStore is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
-| LocalDiscussionStoreTest.kt | a later put that exists rolls back and fails | deferred | LocalDiscussionStore is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
-| LocalDiscussionStoreTest.kt | a failed rollback reports a residual | deferred | LocalDiscussionStore is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
-| LocalDiscussionStoreTest.kt | create rollback leaves an identity-changed entry and reports a residual | deferred | LocalDiscussionStore is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
-| LocalDiscussionStoreTest.kt | atomic move unavailable fails closed | deferred | LocalDiscussionStore is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
-| LocalDiscussionStoreTest.kt | a root lost mid replace throws root unavailable | deferred | LocalDiscussionStore is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
-| LocalDiscussionStoreNativeTest.kt | createIsExclusiveAndLinksTheMarkerLast | deferred | LocalDiscussionStore is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
+| LocalDiscussionStoreTest.kt | a second create of the same id is exists | deferred | LocalDiscussionStore's `createFiles` is not ported yet. The test checks FileAtomics link order and exclusive creation. |
+| LocalDiscussionStoreTest.kt | a failed marker link removes what the create wrote | deferred | LocalDiscussionStore's `createFiles` is not ported yet. The test checks cleanup after a FileAtomics marker-link failure. |
+| LocalDiscussionStoreTest.kt | a failed comment create in an existing discussion is not a residual | deferred | LocalDiscussionStore's `createFiles` is not ported yet. The test checks that a FileAtomics link failure leaves the existing discussion intact. |
+| LocalDiscussionStoreTest.kt | a later put that exists rolls back and fails | deferred | LocalDiscussionStore's `createFiles` is not ported yet. The test checks rollback after a FileAtomics link collides with a later put. |
+| LocalDiscussionStoreTest.kt | a failed rollback reports a residual | deferred | LocalDiscussionStore's `createFiles` is not ported yet. The test checks residual reporting when a FileAtomics link fails and rollback cannot delete a comment. |
+| LocalDiscussionStoreTest.kt | create rollback leaves an identity-changed entry and reports a residual | deferred | LocalDiscussionStore's `createFiles` is not ported yet. The test checks that rollback after a FileAtomics link failure preserves the replaced entry and reports a residual. |
+| LocalDiscussionStoreTest.kt | atomic move unavailable fails closed | deferred | LocalDiscussionStore's `replace` is not ported yet. The test checks that an unsupported FileAtomics move preserves the old bytes and skips the copy fallback. |
+| LocalDiscussionStoreTest.kt | a root lost mid replace throws root unavailable | deferred | LocalDiscussionStore's `replace` is not ported yet. The test removes the root during a FileAtomics move and checks for `RootUnavailable`. |
+| LocalDiscussionStoreNativeTest.kt | createIsExclusiveAndLinksTheMarkerLast | deferred | LocalDiscussionStore's `createFiles` is not ported yet. The test checks FileAtomics link order and exclusive creation in the native image. |
 | ManagedRootsFileNativeTest.kt | the promote is atomic and a failed promote leaves the previous file intact | deferred | ManagedRootsFile is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
 | ManagedRootsFileNativeTest.kt | a filesystem with no ATOMIC_MOVE degrades to copy-replace rather than throwing | deferred | ManagedRootsFile is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
 | ManagedRootsFileNativeTest.kt | a copy-fallback that fails mid-write restores the previous roots dot conf byte-identically | deferred | ManagedRootsFile is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
@@ -692,7 +692,7 @@ of the later concrete app-DB composition.
 | DiscussionWatcherNativeTest.kt | collectionEventsReachTheSinkAndNeverTheContentCallback | `discussion_watcher::tests::collection_events_reach_the_sink_and_never_the_content_callback` | Ported creation of the previously absent collection, id 1, exact event list and content isolation. |
 | DiscussionWatcherNativeTest.kt | folderCreateInTheCollectionRaisesDiscussionChanged | `discussion_watcher::tests::folder_create_in_the_collection_raises_discussion_changed` | Ported id 2 and the exact single-event list. |
 | DiscussionWatcherNativeTest.kt | symlinkedCollectionIsNeverRegistered | `discussion_watcher::tests::symlinked_collection_is_never_registered` | Ported outside collection and id 3; three observed ticks bound the empty event assertion. |
-| DiscussionWatchFreshnessTest.kt | a folder moved into the collection appears and a deleted one disappears within 5 s | deferred | DiscussionWorld requires LocalDiscussionStore, which remains unported; assigned to that adapter's implementation. |
+| DiscussionWatchFreshnessTest.kt | a folder moved into the collection appears and a deleted one disappears within 5 s | deferred | DiscussionWorld requires LocalDiscussionStore operations that are not ported yet. Assigned to that adapter's implementation. |
 | DiscussionWatchFreshnessTest.kt | a folder made with mkdir then written converges within 5 s | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
 | DiscussionWatchFreshnessTest.kt | a folder copied marker first then comments later converges within 5 s | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
 | DiscussionWatchFreshnessTest.kt | a recreated discussions folder is watched again before its scan | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
@@ -776,3 +776,48 @@ propagates this Err the same way.
 | Restarting after an identity change | Cancelling a replaced key cannot fail, so there is no close line. | The per-root watcher is closed; a close failure of a working watcher uses the shutdown close text. |
 | Permission revoked after registration | On Linux the inotify key survives and nothing is logged. On macOS the JDK's polling key dies when the directory cannot be listed, so the next poll re-registers and warns. | A live watcher is not re-opened by the tick, so nothing is logged on either platform until the watcher restarts for another reason. |
 | Deletion after the tick's check | A deletion between attribute read and registration warns; there is no later window. | The tick's open covers that window and warns. A deletion after the open and before the backend's own walk is silent, and the next tick finds the directory missing, as Kotlin's attribute read does. |
+
+## LocalDiscussionStore root resolution
+
+The direct Rust tests in `local_discussion_store::tests` cover publication before returning
+unavailability on entry and recheck, the typed unknown-root error, exact probe counts, and lexical
+normalization of configured paths. No Kotlin declaration or assertion gap is assigned to these tests.
+
+The resolver retains IO and unavailability as distinct store failures. An unregistered root keeps
+the `unknown root: <name>` error as a non-IO store failure. Production wiring makes this error
+unreachable. The store, sync state, reparser and boot share the `supportsDiscussions` root filter
+(`DiscussionModule.kt:68,83-86,133-136`, `DiscussionBoot.kt:43`).
+
+Reads, matches and index publication check `sync.current` before accessing the store. The reparser
+checks `requireRoot`. The facade returns a pinned root without discussions (`GuardedDiscussionFacade.kt:291-293`).
+The policy's topology check refuses every write to that root (`PolicyService.kt:115,126-131`).
+If an unknown-root error reached a caller, the Kotlin handling would be as follows.
+
+| Kotlin site | Handling |
+| --- | --- |
+| `DiscussionReparser.kt:37-45,140-148` | Contains this error and other remaining failures as `ReparseOutcome.Failed` after rethrowing `RootUnavailable`, `DiscussionPersistenceFailure` and interruption. The inner catch is closest to the store. |
+| `DiscussionReparser.kt:85-86,108-116` | The stamp catch yields null. The whole-root catch logs and returns `ReparseRootResult.Failed`. |
+| `DiscussionBoot.kt:66-73` | Logs the failure, records the root as unsynced with `symlink` for a `symlink:` message prefix or the message otherwise, and continues with the next root. |
+| `DiscussionReads.kt:145,211,393,532,546` | The claim becomes `Unknown` at 145, the summary becomes failed at 532, and the other catches throw `DiscussionReadFailed` with the message. |
+| The purge read at `DiscussionWriter.kt:353`, `DiscussionWriter.kt:389` and the primary `createFiles`, `replace` and `purge` calls | The error propagates. REST returns 500 (`KtorServer.kt:607-614`). MCP logs the error and returns an `internal` tool error (`PlainbaseMcpServer.kt:219-226,346-356`). |
+| `DiscussionWriter.kt:539,575,601` | Discard warns, undo returns the exception as its failure, and publication calls `publishFailed`. |
+| `SyncedDiscussionIndex.kt:23` | A stamp error propagates to the writer's publish catch. |
+| `AnchorMatches.kt:111` | Throws `DiscussionReadFailed` with the message. |
+| `AnchorPrecompute.kt:158` | Retries. |
+
+Kotlin path normalization uses the JVM's captured working directory (`LocalDiscussionStore.kt:58`).
+Rust calls `getcwd` during construction for a relative path, including an empty path, and returns
+`Err` if that fails, for example after the working directory is removed. Absolute paths skip
+`getcwd`. The store maps an empty path to the working directory because the shared
+`absolute_normalized` helper rejects empty paths. Configured roots are already absolute in
+production (`ConfigDecoder.kt:324-327,628`, `ResolvedStatePaths.kt:25`), so this error is unreachable.
+
+The corresponding Kotlin store is constructed lazily (`DiscussionModule.kt:66-79`) under
+`resources.construct("discussion boot")` (`Application.kt:344`). A constructor error at that
+boundary would fail startup after `ServerResourceOwner.kt:81-86` rolls back and rethrows.
+
+The root resolver is ported, the store operations are still pending, and tests that need them stay with their census owners.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| LocalDiscussionStoreTest.kt | an unknown root name is a programming error | deferred | Needs LocalDiscussionStore's `visit` operation. |

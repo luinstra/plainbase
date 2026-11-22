@@ -95,7 +95,7 @@ The other string, regex, normalization, numeric and parser hazards do not occur 
 
 The existing domain/discussion ledger keeps its original ownership. Its two PageAttachment fake-backed rows now have
 `_on_sqlite` twins above. The digest/path derivation row is completed above. Other service tests
-remain deferred on LocalDiscussionStore, the filesystem world or unported integration harnesses.
+remain deferred on unported LocalDiscussionStore operations, the filesystem world or unported integration harnesses.
 The interrupted-reader row is not applicable: nothing in the Rust server interrupts threads.
 
 `JdbcDiscussionRows::new(Arc<DiscussionDb>) -> Self` implements the public `DiscussionRows` API:
