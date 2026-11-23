@@ -215,6 +215,7 @@ impl DiscussionRowWriter for Writer<'_> {
                 RowUpdate::Failed { reason } => self.failed(root, id, reason)?,
                 RowUpdate::Upsert(upsert) => self.upsert(root, id, upsert, stamp, drop_match)?,
                 RowUpdate::Unknown { .. } => {
+                    // ApplicableUpdate's field is private to the domain, and its only constructor, TryFrom, refuses Unknown.
                     unreachable!("ApplicableUpdate refuses unknown observations")
                 }
             }

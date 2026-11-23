@@ -1,7 +1,6 @@
 //! Kotlin package `com.plainbase.domain.content`.
 //!
 //! Private modules are re-exported through `crate::content`.
-#![allow(unused_imports, clippy::module_inception)]
 
 mod content_entry;
 mod content_path_policy;

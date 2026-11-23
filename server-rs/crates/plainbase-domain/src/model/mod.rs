@@ -1,7 +1,6 @@
 //! Kotlin package `com.plainbase.domain.model`.
 //!
 //! Private modules are re-exported through `crate::model`.
-#![allow(unused_imports, clippy::module_inception)]
 
 mod identity_issue;
 mod link_outcome;

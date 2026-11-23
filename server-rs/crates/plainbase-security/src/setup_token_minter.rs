@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use plainbase_domain::principal::{
-    HashCookie, MintedSetupToken, SetupTokenMinter as SetupMinterPort, encode_token_secret,
+    CredentialError, HashCookie, MintedSetupToken, SetupTokenMinter as SetupMinterPort,
+    encode_token_secret,
 };
 use zeroize::Zeroizing;
 
@@ -22,10 +23,7 @@ pub struct SetupTokenMinter {
 impl SetupTokenMinter {
     /// Uses the operating system's cryptographic random source with the supplied hasher.
     pub fn with_hasher(hasher: TokenHasher) -> Self {
-        Self::new(
-            hasher,
-            Arc::new(|bytes| secure_random(bytes, "cryptographic random source failed")),
-        )
+        Self::new(hasher, Arc::new(secure_random))
     }
 
     pub fn new(hasher: TokenHasher, random: Arc<RandomBytes>) -> Self {
@@ -46,14 +44,14 @@ impl Default for SetupTokenMinter {
 }
 
 impl SetupMinterPort for SetupTokenMinter {
-    fn mint(&self) -> MintedSetupToken {
+    fn mint(&self) -> Result<MintedSetupToken, CredentialError> {
         let mut token = Zeroizing::new([0; 32]);
-        (self.random)(&mut token[..]);
+        (self.random)(&mut token[..])?;
         let plaintext = encode_token_secret(&token[..]);
-        MintedSetupToken {
+        Ok(MintedSetupToken {
             token_hash: self.hasher.hash_cookie(&plaintext),
             plaintext,
-        }
+        })
     }
 }
 
@@ -64,8 +62,8 @@ mod tests {
     #[test]
     fn default_mints_distinct_setup_tokens_and_hashes_the_token_string() {
         let minter = SetupTokenMinter::default();
-        let first = minter.mint();
-        let second = minter.mint();
+        let first = minter.mint().unwrap();
+        let second = minter.mint().unwrap();
         assert_eq!(first.plaintext.len(), 43);
         assert_eq!(first.token_hash, TokenHasher.hash_cookie(&first.plaintext));
         assert_ne!(first.plaintext, second.plaintext);

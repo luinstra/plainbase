@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Instant;
 
 use indexmap::{IndexMap, IndexSet};
@@ -1046,8 +1046,8 @@ fn nano_time() -> i64 {
 #[cfg(test)]
 mod tests {
     use std::ops::ControlFlow;
-    use std::sync::Condvar;
     use std::sync::atomic::AtomicUsize;
+    use std::sync::{Condvar, PoisonError};
     use std::thread;
     use std::time::Duration;
 

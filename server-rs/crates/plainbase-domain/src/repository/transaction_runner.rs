@@ -5,6 +5,7 @@
 
 use std::error::Error;
 
+use crate::principal::CredentialError;
 use crate::repository::{RoleRepository, SessionRepository, SetupTokenRepository, UserRepository};
 
 /// The repositories a transaction body may use, each bound to the one open transaction. The list is fixed: these four
@@ -74,7 +75,8 @@ impl dyn TransactionRunner + '_ {
 }
 
 /// An app-database failure that no caller handles as an outcome: a lock still busy after the busy budget, an IO error,
-/// an unreadable row. Kotlin lets these escape as unchecked SQL exceptions.
+/// an unreadable row. Kotlin lets these escape as unchecked SQL exceptions. The credential services also return a
+/// [`CredentialError`] through it, which reaches the same catch-all.
 // The HTTP layer answers with 500 `internal_error`, MCP with an `internal` tool error, and the admin CLI
 // with `admin: unexpected failure`, matching the JVM server's handling of unchecked SQL exceptions.
 #[derive(Debug, thiserror::Error)]
@@ -101,6 +103,12 @@ impl StoreError {
             message: message.into(),
             source: Some(Box::new(source)),
         }
+    }
+
+    // Not a `From` impl: a second conversion into `StoreError` leaves the store's `?` closures with an
+    // ambiguous error type.
+    pub fn credential(failure: CredentialError) -> Self {
+        Self::caused_by("a credential primitive failed", failure)
     }
 }
 

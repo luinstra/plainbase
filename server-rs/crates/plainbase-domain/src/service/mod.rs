@@ -1,5 +1,4 @@
 //! Domain services, with private implementation modules and flat re-exports under `crate::service`.
-#![allow(unused_imports, clippy::module_inception)]
 
 mod absence_classifier;
 mod admin_facade;

@@ -186,6 +186,7 @@ settings! {
 
 impl Setting {
     pub fn id(self) -> &'static str {
+        // Every Setting variant declares at least one alias as a literal in the catalog.
         self.file_path()
             .or(self.env_name())
             .expect("a setting has an alias")

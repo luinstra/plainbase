@@ -83,10 +83,12 @@ struct AcquiredConnection(Option<Box<dyn SearchDbConnection>>);
 
 impl AcquiredConnection {
     fn get(&self) -> &dyn SearchDbConnection {
+        // open_connection is the only constructor and always stores Some; only consuming close and Drop take it.
         self.0.as_deref().expect("connection has not been closed")
     }
 
     fn close(mut self) -> Result<(), Arc<StoreError>> {
+        // Consuming self means neither close nor Drop has run yet, so the handle is still present.
         self.0
             .take()
             .expect("connection has not been closed")
@@ -225,6 +227,7 @@ impl SearchDb {
             connection: Some(self.take_reader()?),
         };
         // The loan returns the reader on both Err and unwinding, as the JVM server's finally cleanup does.
+        // It is built with Some just above, and only Drop removes it, after this borrow ends.
         block(
             loan.connection
                 .as_ref()

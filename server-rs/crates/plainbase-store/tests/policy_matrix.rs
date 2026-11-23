@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use plainbase_domain::discussion::IdentityDigest;
 use plainbase_domain::kt::Clock;
 use plainbase_domain::page::PageId;
-use plainbase_domain::principal::{Agent, Human, MintedToken, Principal, SubjectKey, TokenMinter};
+use plainbase_domain::principal::{
+    Agent, CredentialError, Human, MintedToken, Principal, SubjectKey, TokenMinter,
+};
 use plainbase_domain::repository::{AgentMode, ApiTokenRepository, Role, RoleRepository};
 use plainbase_domain::root::RootName;
 use plainbase_domain::service::{
@@ -81,12 +83,12 @@ impl Clock for FixedClock {
 
 struct FixedMinter(MintedToken);
 impl TokenMinter for FixedMinter {
-    fn mint(&self) -> MintedToken {
-        MintedToken {
+    fn mint(&self) -> Result<MintedToken, CredentialError> {
+        Ok(MintedToken {
             id: self.0.id.clone(),
             plaintext: self.0.plaintext.clone(),
             secret_hash: self.0.secret_hash,
-        }
+        })
     }
 }
 

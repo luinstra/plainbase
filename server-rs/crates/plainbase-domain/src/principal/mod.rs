@@ -1,9 +1,9 @@
 //! Kotlin package `com.plainbase.domain.principal`.
 //!
 //! Private modules are re-exported flat through `crate::principal`.
-#![allow(unused_imports, clippy::module_inception)]
 
 mod api_token;
+mod credential_error;
 mod grants;
 mod password_hasher;
 mod principal;
@@ -12,6 +12,7 @@ mod setup_token;
 mod subject_key;
 
 pub use api_token::*;
+pub use credential_error::*;
 pub use grants::*;
 pub use password_hasher::*;
 pub use principal::*;

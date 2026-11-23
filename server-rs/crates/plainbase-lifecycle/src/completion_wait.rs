@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 pub struct CompletionWait;
 
 impl CompletionWait {
+    // A fixed nonzero literal is checked during const evaluation.
     pub const WAIT_SLICE_MILLIS: NonZeroU64 = NonZeroU64::new(100).unwrap();
 
     /// Waits until the predicate holds under the mutex. Ticks run outside that mutex.

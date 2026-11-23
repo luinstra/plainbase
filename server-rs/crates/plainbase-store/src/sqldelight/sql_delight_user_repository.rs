@@ -168,6 +168,7 @@ impl UserRepository for Bound<'_> {
         })
     }
     fn count_enabled_admins(&self) -> Result<i64, StoreError> {
+        // The compiled-in query is COUNT(*) with no GROUP BY, so SQLite returns exactly one row whatever the tables hold.
         Ok(
             read_one(self.connection, "Users", "countEnabledAdmins", [], |r| {
                 long(self.connection, r, "COUNT(*)")

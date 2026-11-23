@@ -86,10 +86,10 @@ colons, misuse of the `xmlns` or `xml` prefix, and an attribute duplicated after
 closed, and S3 bodies use only the default namespace. The empty-prefix refusal is the parser's own check: roxmltree reads
 `<:Contents>` as an unprefixed name and accepts it closed by `</Contents>`, which Kotlin and the DOM refuse, and the
 listing would then silently omit that block. The real parser also accepts some malformed XML that Kotlin refused, with
-no field value changing: an unchecked `standalone` value or a declaration attribute name that only begins with
-`encoding`, a processing instruction with no space after its target or with a reserved `xml` target outside the
-declaration, and a duplicate default `xmlns`. Names valid only under the fifth edition of XML 1.0, such as one
-containing U+FEFF, are accepted as valid XML.
+no field value changing: an unchecked `standalone` or `encoding` value (such as `encoding="1"`), a declaration
+attribute name that only begins with `encoding`, a processing instruction with no space after its target or with a
+reserved `xml` target outside the declaration, and a duplicate default `xmlns`. Names valid only under the fifth
+edition of XML 1.0, such as one containing U+FEFF, are accepted as valid XML.
 Rust strings cannot contain lone raw UTF-16 surrogates. Diagnostic caps retain complete scalars within 80 UTF-16 units,
 so a boundary that Kotlin would split inside a surrogate pair ends one unit earlier in Rust.
 
@@ -609,3 +609,11 @@ Poll warns and retries after LIST refusal, per-key GET failure, exhausted mirror
 | none (Rust-only) | hydrate refusal after untrusted TLS | `object_transport_tests::hydrate_reports_the_tls_refusal_for_an_untrusted_certificate` | Hydrate retains the typed certificate error and emits the full Kotlin-authored TLS wording, including the certificate-validation instruction, with Rustls's cause detail. |
 | none (Rust-only) | full cache-miss CAS under blocking pool saturation | `object_transport_tests::cache_miss_cas_completes_on_the_only_server_blocking_worker` | The test uses direct `spawn_blocking` on a test-built runtime with one worker and one blocking thread as a stand-in until the server's admission hop is ported. An authority GET and conditional PUT against localhost complete within the independent watchdog, and the mirror reads back the replacement. The job that ports the admission hop and server runtime must rerun this cache-miss CAS through the real hop. |
 | none (Rust-only) | borrowed resolver watchdog control for cache-miss CAS | `object_transport_tests::cache_miss_cas_with_borrowed_resolution_trips_the_watchdog` | On the same stand-in runtime, the control queues the localhost lookup on the occupied blocking pool, where it cannot run while the hop holds the only blocking thread; the test never observes it resolve. The independent watchdog fires before the connection deadline and the control releases the hop. |
+
+## List response declaration refusals
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | Missing reference terminator in a malformed XML declaration | `list_response_parser::tests::unterminated_reference_after_a_false_declaration_terminator_is_refused` | A quoted `?>` exposes a raw `&#` to the scalar scan. A missing semicolon returns the same malformed-declaration error Kotlin gives this input. With the illegal code point `&#xD800;` after the quoted `?>`, Kotlin refuses with `malformed XML declaration` and Rust refuses with `character reference is not a legal XML character`. |
+| none (Rust-only) | Invalid reference digits in a malformed XML declaration | `list_response_parser::tests::invalid_reference_digits_after_a_false_declaration_terminator_are_refused` | A quoted `?>` exposes `&#z;` to the scalar scan. Invalid digits return the same malformed-declaration error Kotlin gives this input. If the root also contains a `<!--` comment, Kotlin refuses with `unsupported markup '<!--' in a ListObjectsV2 response` and Rust refuses with `malformed XML declaration`. |
+| none (Rust-only) | Markup opener after a false declaration terminator | `list_response_parser::tests::markup_openers_after_a_false_declaration_terminator_are_refused_by_the_parser` | A comment, CDATA or instruction opener inside a quoted declaration value is refused by the XML parser at its `<`, so the scalar scan never meets an opener without a terminator. |

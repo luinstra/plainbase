@@ -5,7 +5,8 @@ use std::sync::Arc;
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
-use plainbase_domain::{kt, principal::PasswordHasher};
+use plainbase_domain::kt;
+use plainbase_domain::principal::{CredentialError, PasswordHasher};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -105,12 +106,15 @@ impl Argon2PasswordHasher {
             parallelism,
             salt_length: salt_length as usize,
             hash_length: hash_length as usize,
-            random: Arc::new(|bytes| secure_random(bytes, "secure randomness unavailable")),
+            random: Arc::new(secure_random),
         })
     }
 
     /// Supplies the constructor's SecureRandom equivalent; the default uses the OS CSPRNG.
-    pub fn with_random(mut self, random: impl Fn(&mut [u8]) + Send + Sync + 'static) -> Self {
+    pub fn with_random(
+        mut self,
+        random: impl Fn(&mut [u8]) -> Result<(), CredentialError> + Send + Sync + 'static,
+    ) -> Self {
         self.random = Arc::new(random);
         self
     }
@@ -119,13 +123,10 @@ impl Argon2PasswordHasher {
     /// #![deny(unused_must_use)]
     /// plainbase_security::Argon2PasswordHasher::new().verify(&[], "");
     /// ```
-    #[must_use]
-    pub fn verify(&self, plain: &[u16], encoded: &str) -> bool {
+    pub fn verify(&self, plain: &[u16], encoded: &str) -> Result<bool, CredentialError> {
         let Some(phc) = parse_phc(encoded) else {
-            return false;
+            return Ok(false);
         };
-        // parse_phc admits only parameters and lengths Argon2 accepts; only allocator failure or a
-        // password over 4 GiB can fail here, and the boolean domain port has no error channel.
         let actual = compute(
             plain,
             &phc.salt,
@@ -134,17 +135,16 @@ impl Argon2PasswordHasher {
             phc.parallelism,
             phc.hash.len(),
         )
-        .expect("validated Argon2 inputs");
+        .map_err(password_hash_failure)?;
         // Like Bouncy Castle's constantTimeAreEqual, compare the full digest without a data-dependent exit.
-        bool::from(phc.hash.ct_eq(&actual[..]))
+        Ok(bool::from(phc.hash.ct_eq(&actual[..])))
     }
 }
 
 impl PasswordHasher for Argon2PasswordHasher {
-    fn hash(&self, plain: &[u16]) -> String {
+    fn hash(&self, plain: &[u16]) -> Result<String, CredentialError> {
         let mut salt = vec![0; self.salt_length];
-        (self.random)(&mut salt);
-        // The infallible domain port cannot return allocation or Argon2 computation errors.
+        (self.random)(&mut salt)?;
         let hash = compute(
             plain,
             &salt,
@@ -153,20 +153,26 @@ impl PasswordHasher for Argon2PasswordHasher {
             self.parallelism,
             self.hash_length,
         )
-        .expect("validated Argon2 inputs");
-        format!(
+        .map_err(password_hash_failure)?;
+        Ok(format!(
             "$argon2id$v={PHC_VERSION}$m={},t={},p={}${}${}",
             self.memory_kb,
             self.iterations,
             self.parallelism,
             STANDARD_NO_PAD.encode(&salt),
             STANDARD_NO_PAD.encode(&hash[..])
-        )
+        ))
     }
 
-    fn verify(&self, plain: &[u16], encoded: &str) -> bool {
+    fn verify(&self, plain: &[u16], encoded: &str) -> Result<bool, CredentialError> {
         self.verify(plain, encoded)
     }
+}
+
+// Parameters and lengths are validated before computing, so what remains is allocation failure (the work
+// memory is up to 64 MiB per call) or a password over 4 GiB of UTF-8: a failed primitive, never a mismatch.
+fn password_hash_failure(error: argon2::Error) -> CredentialError {
+    CredentialError::PasswordHash(error.to_string())
 }
 
 // No derived equality: salt and hash are byte arrays, as in Kotlin's plain Phc class.
@@ -252,6 +258,16 @@ fn decode_base64(value: &str) -> Option<Vec<u8>> {
     engine.decode(value).ok()
 }
 
+fn password_buffer(utf16_len: usize) -> Result<Zeroizing<Vec<u8>>, argon2::Error> {
+    // Reserve the UTF-16 worst case so reallocations cannot leave uncleared password bytes behind.
+    let capacity = utf16_len.checked_mul(3).ok_or(argon2::Error::PwdTooLong)?;
+    let mut bytes = Zeroizing::new(Vec::new());
+    bytes
+        .try_reserve_exact(capacity)
+        .map_err(|_| argon2::Error::OutOfMemory)?;
+    Ok(bytes)
+}
+
 fn compute(
     plain: &[u16],
     salt: &[u8],
@@ -269,8 +285,7 @@ fn compute(
     // Encode without an immutable String, which cannot be cleared and would retain the password.
     // The caller supplies UTF-16, including lone surrogates. JDK UTF-8 encoding replaces
     // malformed units with '?' rather than U+FFFD; valid surrogate pairs encode as one scalar.
-    // Reserve the UTF-16 worst case so reallocations cannot leave uncleared password bytes behind.
-    let mut bytes = Zeroizing::new(Vec::with_capacity(plain.len().saturating_mul(3)));
+    let mut bytes = password_buffer(plain.len())?;
     for decoded in char::decode_utf16(plain.iter().copied()) {
         let mut buffer = Zeroizing::new([0; 4]);
         bytes.extend_from_slice(
@@ -304,6 +319,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn hash_returns_the_random_source_failure() {
+        let hasher =
+            fast_hasher().with_random(|_| Err(CredentialError::Random("injected".to_owned())));
+        assert_eq!(
+            hasher.hash(&units(PASSWORD)),
+            Err(CredentialError::Random("injected".to_owned()))
+        );
+    }
+
+    #[test]
+    fn password_buffer_refuses_lengths_that_exceed_capacity() {
+        assert_eq!(
+            password_buffer(usize::MAX)
+                .map_err(password_hash_failure)
+                .err(),
+            Some(CredentialError::PasswordHash(
+                "password is too long".to_owned()
+            ))
+        );
+        assert_eq!(
+            password_buffer(isize::MAX as usize / 3 + 1)
+                .map_err(password_hash_failure)
+                .err(),
+            Some(CredentialError::PasswordHash("out of memory".to_owned()))
+        );
+    }
+
+    #[test]
+    fn argon2_allocation_and_password_length_failures_become_password_hash_errors() {
+        assert_eq!(
+            password_hash_failure(argon2::Error::OutOfMemory),
+            CredentialError::PasswordHash("out of memory".to_owned())
+        );
+        assert_eq!(
+            password_hash_failure(argon2::Error::PwdTooLong),
+            CredentialError::PasswordHash("password is too long".to_owned())
+        );
+    }
+
     const PASSWORD: &str = "correct horse battery staple";
     // Generated by the actual Kotlin Argon2PasswordHasher with a SecureRandom that emits 0..saltLength.
     const ASCII_PHC: &str = "$argon2id$v=19$m=256,t=1,p=1$AAECAwQFBgcICQoLDA0ODw$izTkpYiKsEjpYsB0oxTVRU9PJb2Iq+jj0CE4hnLB0aQ";
@@ -321,95 +376,103 @@ mod tests {
         text.encode_utf16().collect()
     }
 
-    fn fixed_random(bytes: &mut [u8]) {
+    fn fixed_random(bytes: &mut [u8]) -> Result<(), CredentialError> {
         for (index, byte) in bytes.iter_mut().enumerate() {
             *byte = index as u8;
         }
+        Ok(())
     }
 
     #[test]
     fn hash_then_verify_round_trips() {
         let hasher = hasher();
-        let encoded = hasher.hash(&units(PASSWORD));
+        let encoded = hasher.hash(&units(PASSWORD)).unwrap();
         assert!(
             encoded.starts_with("$argon2id$v=19$"),
             "unexpected PHC prefix: {encoded}"
         );
-        assert!(hasher.verify(&units(PASSWORD), &encoded));
+        assert!(hasher.verify(&units(PASSWORD), &encoded).unwrap());
     }
 
     #[test]
     fn wrong_password_is_rejected() {
         let hasher = hasher();
-        let encoded = hasher.hash(&units(PASSWORD));
-        assert!(!hasher.verify(&units("incorrect horse"), &encoded));
+        let encoded = hasher.hash(&units(PASSWORD)).unwrap();
+        assert!(!hasher.verify(&units("incorrect horse"), &encoded).unwrap());
     }
 
     #[test]
     fn domain_trait_verify_accepts_the_correct_password_and_rejects_a_wrong_one() {
         let hasher = fast_hasher();
         let hasher: &dyn PasswordHasher = &hasher;
-        assert!(hasher.verify(&units(PASSWORD), ASCII_PHC));
-        assert!(!hasher.verify(&units("incorrect horse"), ASCII_PHC));
+        assert!(hasher.verify(&units(PASSWORD), ASCII_PHC).unwrap());
+        assert!(!hasher.verify(&units("incorrect horse"), ASCII_PHC).unwrap());
     }
 
     #[test]
     fn same_password_hashes_to_different_encodings_salted() {
         let hasher = hasher();
         let chars = units(PASSWORD);
-        assert_ne!(hasher.hash(&chars.clone()), hasher.hash(&chars.clone()));
+        assert_ne!(
+            hasher.hash(&chars.clone()).unwrap(),
+            hasher.hash(&chars.clone()).unwrap()
+        );
     }
 
     #[test]
     fn hashing_zeroes_nothing_in_the_callers_char_array_but_still_verifies_a_copy() {
         let hasher = hasher();
         let mut chars = units(PASSWORD);
-        let encoded = hasher.hash(&chars);
+        let encoded = hasher.hash(&chars).unwrap();
         // Callers can clear their CharArray; the hasher cannot depend on it after returning.
         assert_eq!(chars, units(PASSWORD));
         chars.fill(0);
-        assert!(hasher.verify(&units(PASSWORD), &encoded));
+        assert!(hasher.verify(&units(PASSWORD), &encoded).unwrap());
     }
 
     #[test]
     fn wrong_version_hash_is_rejected() {
         let hasher = hasher();
-        let encoded = hasher.hash(&units(PASSWORD));
+        let encoded = hasher.hash(&units(PASSWORD)).unwrap();
         let v16 = encoded.replace("$v=19$", "$v=16$");
         assert_ne!(encoded, v16, "test setup: version segment not found");
-        assert!(!hasher.verify(&units(PASSWORD), &v16));
+        assert!(!hasher.verify(&units(PASSWORD), &v16).unwrap());
     }
 
     #[test]
     fn missing_or_malformed_version_segment_is_rejected() {
         let hasher = hasher();
-        let encoded = hasher.hash(&units(PASSWORD));
+        let encoded = hasher.hash(&units(PASSWORD)).unwrap();
         for replacement in ["$v=banana$", "$version=19$", "$$"] {
-            assert!(!hasher.verify(&units(PASSWORD), &encoded.replace("$v=19$", replacement)));
+            assert!(
+                !hasher
+                    .verify(&units(PASSWORD), &encoded.replace("$v=19$", replacement))
+                    .unwrap()
+            );
         }
     }
 
     #[test]
     fn tampered_hash_segment_is_rejected() {
         let hasher = hasher();
-        let encoded = hasher.hash(&units(PASSWORD));
+        let encoded = hasher.hash(&units(PASSWORD)).unwrap();
         let mut parts: Vec<_> = encoded.split('$').map(str::to_owned).collect();
         // Change a digest byte by flipping its first base64 character.
         let flipped = if parts[5].starts_with('A') { "B" } else { "A" };
         parts[5].replace_range(..1, flipped);
         let tampered = parts.join("$");
         assert_ne!(encoded, tampered);
-        assert!(!hasher.verify(&units(PASSWORD), &tampered));
+        assert!(!hasher.verify(&units(PASSWORD), &tampered).unwrap());
     }
 
     #[test]
     fn tampered_salt_segment_is_rejected() {
         let hasher = hasher();
-        let encoded = hasher.hash(&units(PASSWORD));
+        let encoded = hasher.hash(&units(PASSWORD)).unwrap();
         let mut parts: Vec<_> = encoded.split('$').map(str::to_owned).collect();
         let flipped = if parts[4].starts_with('A') { "B" } else { "A" };
         parts[4].replace_range(..1, flipped);
-        assert!(!hasher.verify(&units(PASSWORD), &parts.join("$")));
+        assert!(!hasher.verify(&units(PASSWORD), &parts.join("$")).unwrap());
     }
 
     #[test]
@@ -428,7 +491,7 @@ mod tests {
             "$argon2id$v=19$m=oops,t=1,p=1$AAAA$AAAA",
         ] {
             assert!(
-                !hasher.verify(&units(PASSWORD), bad),
+                !hasher.verify(&units(PASSWORD), bad).unwrap(),
                 "should reject: {bad}"
             );
         }
@@ -438,7 +501,11 @@ mod tests {
         ($name:ident, $encoded:expr) => {
             #[test]
             fn $name() {
-                assert!(!fast_hasher().verify(&units(PASSWORD), &$encoded.to_string()));
+                assert!(
+                    !fast_hasher()
+                        .verify(&units(PASSWORD), &$encoded.to_string())
+                        .unwrap()
+                );
             }
         };
     }
@@ -542,31 +609,43 @@ mod tests {
     #[test]
     fn should_reject_a_duplicate_parameter() {
         let hasher = fast_hasher();
-        let valid = hasher.hash(&units(PASSWORD));
-        assert!(!hasher.verify(
-            &units(PASSWORD),
-            &valid.replacen("m=256,t=1,p=1", "m=256,t=1,p=1,m=256", 1)
-        ));
+        let valid = hasher.hash(&units(PASSWORD)).unwrap();
+        assert!(
+            !hasher
+                .verify(
+                    &units(PASSWORD),
+                    &valid.replacen("m=256,t=1,p=1", "m=256,t=1,p=1,m=256", 1)
+                )
+                .unwrap()
+        );
     }
 
     #[test]
     fn should_reject_an_unknown_parameter() {
         let hasher = fast_hasher();
-        let valid = hasher.hash(&units(PASSWORD));
-        assert!(!hasher.verify(
-            &units(PASSWORD),
-            &valid.replacen("m=256,t=1,p=1", "m=256,t=1,p=1,x=1", 1)
-        ));
+        let valid = hasher.hash(&units(PASSWORD)).unwrap();
+        assert!(
+            !hasher
+                .verify(
+                    &units(PASSWORD),
+                    &valid.replacen("m=256,t=1,p=1", "m=256,t=1,p=1,x=1", 1)
+                )
+                .unwrap()
+        );
     }
 
     #[test]
     fn should_accept_the_required_parameters_in_a_different_order() {
         let hasher = fast_hasher();
-        let valid = hasher.hash(&units(PASSWORD));
-        assert!(hasher.verify(
-            &units(PASSWORD),
-            &valid.replacen("m=256,t=1,p=1", "p=1,t=1,m=256", 1)
-        ));
+        let valid = hasher.hash(&units(PASSWORD)).unwrap();
+        assert!(
+            hasher
+                .verify(
+                    &units(PASSWORD),
+                    &valid.replacen("m=256,t=1,p=1", "p=1,t=1,m=256", 1)
+                )
+                .unwrap()
+        );
     }
 
     #[test]
@@ -608,8 +687,8 @@ mod tests {
             ),
         ] {
             let golden = format!("{prefix}{digest}");
-            assert!(hasher.verify(&plain, &golden), "{plain:?}");
-            assert_eq!(hasher.hash(&plain), golden);
+            assert!(hasher.verify(&plain, &golden).unwrap(), "{plain:?}");
+            assert_eq!(hasher.hash(&plain).unwrap(), golden);
         }
     }
 
@@ -630,8 +709,8 @@ mod tests {
                 .unwrap()
                 .with_random(fixed_random);
             let plain = units("café 漢🚀");
-            assert!(fast_hasher().verify(&plain, golden));
-            assert_eq!(hasher.hash(&plain), golden);
+            assert!(fast_hasher().verify(&plain, golden).unwrap());
+            assert_eq!(hasher.hash(&plain).unwrap(), golden);
         }
     }
 
@@ -640,7 +719,7 @@ mod tests {
         let hasher = fast_hasher();
         let plain = units(PASSWORD);
         let padded = ASCII_PHC.replace("DA0ODw$", "DA0ODw==$") + "=";
-        assert!(hasher.verify(&plain, &padded));
+        assert!(hasher.verify(&plain, &padded).unwrap());
         for encoded in [
             ASCII_PHC.replace("DA0ODw$", "DA0ODw=$"),
             ASCII_PHC.replace("DA0ODw$", "DA0ODw===$"),
@@ -650,7 +729,7 @@ mod tests {
             format!("{ASCII_PHC}\n"),
             ASCII_PHC.replace('+', "-"),
         ] {
-            assert!(!hasher.verify(&plain, &encoded), "{encoded}");
+            assert!(!hasher.verify(&plain, &encoded).unwrap(), "{encoded}");
         }
         // The JVM decode oracle also pinned both final-quantum sizes and both alphabets.
         for (encoded, accepted) in [
@@ -680,7 +759,7 @@ mod tests {
             ASCII_PHC.replace("v=19", "v=+١٩"),
             ASCII_PHC.replace("m=256,t=1,p=1", "p=+１,t=01,m=+٢٥٦"),
         ] {
-            assert!(hasher.verify(&plain, &encoded), "{encoded}");
+            assert!(hasher.verify(&plain, &encoded).unwrap(), "{encoded}");
         }
         let remaining = MAX_PHC_CHARS - kt::utf16_len(ASCII_PHC);
         let prefix = format!(
@@ -689,15 +768,19 @@ mod tests {
             "a".repeat(remaining % 2)
         );
         let at_limit = format!("{prefix}{ASCII_PHC}");
-        assert!(hasher.verify(&plain, &at_limit));
-        assert!(!hasher.verify(&plain, &format!("x{at_limit}")));
+        assert!(hasher.verify(&plain, &at_limit).unwrap());
+        assert!(!hasher.verify(&plain, &format!("x{at_limit}")).unwrap());
         for params in [
             "m=256,t=1,p=1,",
             "m=256,t=1,p=1=1",
             "m=256,t=1,p= 1",
             "m=256,t=1,p=2147483648",
         ] {
-            assert!(!hasher.verify(&plain, &ASCII_PHC.replace("m=256,t=1,p=1", params)));
+            assert!(
+                !hasher
+                    .verify(&plain, &ASCII_PHC.replace("m=256,t=1,p=1", params))
+                    .unwrap()
+            );
         }
     }
 

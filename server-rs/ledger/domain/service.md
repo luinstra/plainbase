@@ -3483,3 +3483,10 @@ These tests validate domain decisions with fakes. They establish no future store
 | none (Rust-only) | | `write_pipeline::tests::parent_missing_from_a_page_create_returns_internal_and_keeps_the_mark` | An adapter returning the asset-only result for page creation yields the catch-all error with the original message and retains the write-ahead mark. |
 | none (Rust-only) | | `discussion_reads::tests::unscoped_facts_return_the_scope_error_before_reading` | Facts returns the typed scope refusal with its original message before reading rows or files. |
 | none (Rust-only) | | `discussion_reads::tests::an_unscoped_claim_returns_the_scope_error_before_reading` | Claim returns the typed scope refusal with its original message before reading rows or files. |
+
+## Credential primitive failures
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | | `login_service::tests::a_verify_failure_is_an_internal_error_not_a_rejected_password` | A hasher whose `verify` fails makes `login` return a store error whose source is the `CredentialError`, which converts to `ServiceError::Internal`, on both the known user's real verify and the unknown user's dummy verify. No session is created and no transaction begins. Mapping the failure to `false` on the real path, then ignoring it on the dummy path, each returned `InvalidCredentials` (edited back). |
+| none (Rust-only) | | `setup_service::tests::a_mint_failure_is_an_internal_error_and_stores_no_token` | A failing setup minter makes `mint_bootstrap_token` return a store error whose source is the `CredentialError`, which converts to `ServiceError::Internal`, and no setup token row is inserted. Restoring an `expect` on the mint panicked with the injected failure (edited back). |

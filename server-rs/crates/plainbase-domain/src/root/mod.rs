@@ -2,7 +2,6 @@
 //! Kotlin package `com.plainbase.frameworks.runtime`.
 //!
 //! Private modules are re-exported flat through `crate::root`.
-#![allow(unused_imports, clippy::module_inception)]
 
 mod absence_proof;
 mod binding_latch;

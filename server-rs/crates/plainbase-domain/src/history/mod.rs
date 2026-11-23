@@ -2,7 +2,6 @@
 //! Kotlin package `com.plainbase.frameworks.runtime`.
 //!
 //! Private modules are re-exported through `crate::history`.
-#![allow(unused_imports, clippy::module_inception)]
 
 mod file_diff;
 mod history_provider;

@@ -97,7 +97,11 @@ impl SetupService {
         if !self.looks_consumable(&token_hash, SetupTokenPurpose::Bootstrap, now)? {
             return Ok(BootstrapOutcome::TokenInvalid);
         }
-        let password_hash = self.ports.password_hasher.hash(password);
+        let password_hash = self
+            .ports
+            .password_hasher
+            .hash(password)
+            .map_err(StoreError::credential)?;
         // A duplicate username comes back from `insert` as `Err(DuplicateUsername)`. It stays an `Err` OUT of the
         // transaction so `mark_used` rolls back too (the token is NOT burned; the admin retries with a free name), and
         // only then maps to the 409 outcome here (the class: every `insert` path maps the unique violation).
@@ -153,11 +157,16 @@ impl SetupService {
             .ports
             .password_hasher
             .verify(current, &user.password_hash)
+            .map_err(StoreError::credential)?
         {
             return Ok(ChangeOutcome::WrongCurrentPassword);
         }
         // argon2 OUTSIDE the transaction (keeps BEGIN IMMEDIATE's write lock short)
-        let new_hash = self.ports.password_hasher.hash(new);
+        let new_hash = self
+            .ports
+            .password_hasher
+            .hash(new)
+            .map_err(StoreError::credential)?;
         // The hash update and the revoke-all are ONE transaction: a crash between them would leave the new password
         // active but the old sessions un-revoked (a stolen session surviving a password change). Re-read inside the
         // transaction so a concurrent delete is reported, not silently mis-reported as Changed.
@@ -220,7 +229,11 @@ impl SetupService {
         if !self.looks_consumable(&token_hash, SetupTokenPurpose::Reset, now)? {
             return Ok(ResetOutcome::TokenInvalid);
         }
-        let new_hash = self.ports.password_hasher.hash(new_password);
+        let new_hash = self
+            .ports
+            .password_hasher
+            .hash(new_password)
+            .map_err(StoreError::credential)?;
         // Only `uow`'s token, user and session repositories join this transaction; held repositories do not.
         // The JVM server joins them through a thread-local connection.
         self.ports.transactions.in_transaction(|uow| {
@@ -264,7 +277,7 @@ impl SetupService {
         purpose: SetupTokenPurpose,
         user_id: Option<&str>,
     ) -> Result<MintedSetupToken, StoreError> {
-        let minted = self.ports.minter.mint();
+        let minted = self.ports.minter.mint().map_err(StoreError::credential)?;
         let now = self.ports.clock.now();
         self.ports.setup_tokens.insert(SetupTokenRow {
             token_hash: minted.token_hash.to_vec(),
@@ -322,12 +335,12 @@ pub(super) mod tests {
 
     use super::*;
     use crate::kt::SystemClock;
-    use crate::principal::{MintedSession, SessionTokenMinter};
+    use crate::principal::{CredentialError, MintedSession, SessionTokenMinter};
     use crate::repository::{
         RoleRepository, SessionRepository, SessionRow, SubjectRoleRow, TransactionBody, UnitOfWork,
         UserMeta,
     };
-    use crate::service::UuidV7IdProvider;
+    use crate::service::{ServiceError, UuidV7IdProvider};
 
     /// The app database's auth tables. `SetupTokenRow` and `SessionRow` derive nothing, so their fields live in records.
     #[derive(Clone, Default)]
@@ -950,14 +963,14 @@ pub(super) mod tests {
     pub(crate) struct FakeSessionMinter;
 
     impl SessionTokenMinter for FakeSessionMinter {
-        fn mint(&self) -> MintedSession {
+        fn mint(&self) -> Result<MintedSession, CredentialError> {
             let n = MINTS.fetch_add(1, Ordering::SeqCst);
             let plaintext = format!("session-{n}");
-            MintedSession {
+            Ok(MintedSession {
                 token_hash: sha256(plaintext.as_bytes()),
                 csrf_token: sha256(format!("csrf-{n}").as_bytes()),
                 plaintext,
-            }
+            })
         }
     }
 
@@ -965,12 +978,12 @@ pub(super) mod tests {
     pub(crate) struct FakeSetupMinter;
 
     impl SetupTokenMinter for FakeSetupMinter {
-        fn mint(&self) -> MintedSetupToken {
+        fn mint(&self) -> Result<MintedSetupToken, CredentialError> {
             let plaintext = format!("setup-{}", MINTS.fetch_add(1, Ordering::SeqCst));
-            MintedSetupToken {
+            Ok(MintedSetupToken {
                 token_hash: sha256(plaintext.as_bytes()),
                 plaintext,
-            }
+            })
         }
     }
 
@@ -1010,20 +1023,23 @@ pub(super) mod tests {
     }
 
     impl PasswordHasher for FakeArgon2 {
-        fn hash(&self, plain: &[u16]) -> String {
+        fn hash(&self, plain: &[u16]) -> Result<String, CredentialError> {
             assert!(
                 !self.store.holds_transaction(),
                 "a password hash inside a transaction"
             );
             self.hashes.fetch_add(1, Ordering::SeqCst);
-            format!("fake${}${plain:?}", SALTS.fetch_add(1, Ordering::SeqCst))
+            Ok(format!(
+                "fake${}${plain:?}",
+                SALTS.fetch_add(1, Ordering::SeqCst)
+            ))
         }
-        fn verify(&self, plain: &[u16], encoded: &str) -> bool {
+        fn verify(&self, plain: &[u16], encoded: &str) -> Result<bool, CredentialError> {
             assert!(
                 !self.store.holds_transaction(),
                 "a password verify inside a transaction"
             );
-            encoded.splitn(3, '$').nth(2) == Some(format!("{plain:?}").as_str())
+            Ok(encoded.splitn(3, '$').nth(2) == Some(format!("{plain:?}").as_str()))
         }
     }
 
@@ -1534,6 +1550,36 @@ pub(super) mod tests {
         Ok(())
     }
 
+    /// A setup minter whose random source has failed.
+    struct FailingSetupMinter;
+
+    impl SetupTokenMinter for FailingSetupMinter {
+        fn mint(&self) -> Result<MintedSetupToken, CredentialError> {
+            Err(CredentialError::Random("injected".to_owned()))
+        }
+    }
+
+    #[test]
+    fn a_mint_failure_is_an_internal_error_and_stores_no_token() {
+        let store = FakeStore::new();
+        let sessions = Arc::new(session_service_over(&store));
+        let setup = SetupService::new(SetupServicePorts {
+            minter: Arc::new(FailingSetupMinter),
+            ..ports(&store, &sessions)
+        });
+        let Err(failure) = setup.mint_bootstrap_token() else {
+            panic!("a mint failure is not a token");
+        };
+        let cause = std::error::Error::source(&failure)
+            .and_then(|cause| cause.downcast_ref::<CredentialError>());
+        assert_eq!(cause, Some(&CredentialError::Random("injected".to_owned())));
+        assert!(matches!(
+            ServiceError::from(failure),
+            ServiceError::Internal(_)
+        ));
+        assert!(store.committed.lock().unwrap().setup_tokens.is_empty());
+    }
+
     /// Marks the token used, as a racing consumer would, while this request computes its password hash.
     struct ConsumingHasher {
         delegate: FakeArgon2,
@@ -1542,7 +1588,7 @@ pub(super) mod tests {
     }
 
     impl PasswordHasher for ConsumingHasher {
-        fn hash(&self, plain: &[u16]) -> String {
+        fn hash(&self, plain: &[u16]) -> Result<String, CredentialError> {
             let tokens: &dyn SetupTokenRepository = &*self.store;
             assert!(matches!(
                 tokens.mark_used(&self.token_hash, OffsetDateTime::now_utc()),
@@ -1550,7 +1596,7 @@ pub(super) mod tests {
             ));
             self.delegate.hash(plain)
         }
-        fn verify(&self, plain: &[u16], encoded: &str) -> bool {
+        fn verify(&self, plain: &[u16], encoded: &str) -> Result<bool, CredentialError> {
             self.delegate.verify(plain, encoded)
         }
     }

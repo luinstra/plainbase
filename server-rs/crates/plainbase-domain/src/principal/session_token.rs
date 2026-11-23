@@ -1,6 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/principal/SessionToken.kt`.
 
-use super::TokenSecretHasher;
+use super::{CredentialError, TokenSecretHasher};
 
 // The session-cookie and CSRF value types. Pure domain: the CSPRNG mint lives in the security adapter, because reading
 // randomness is I/O, exactly as the `pb_` token mint does.
@@ -26,7 +26,7 @@ pub struct MintedSession {
 /// The mint is the only randomness on the session path; the hashing reuses the raw-SHA-256 [`TokenSecretHasher`].
 pub trait SessionTokenMinter: Send + Sync {
     /// Mints a fresh session. The plaintext is not re-derivable from the hash.
-    fn mint(&self) -> MintedSession;
+    fn mint(&self) -> Result<MintedSession, CredentialError>;
 }
 
 /// Kotlin extension `TokenSecretHasher.hashCookie`: the one place a cookie string becomes its `sessions` key.

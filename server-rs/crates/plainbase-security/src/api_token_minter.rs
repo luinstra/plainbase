@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use plainbase_domain::principal::{
-    MintedToken, TOKEN_PREFIX, TokenMinter, TokenSecretHasher, encode_token_id, encode_token_secret,
+    CredentialError, MintedToken, TOKEN_PREFIX, TokenMinter, TokenSecretHasher, encode_token_id,
+    encode_token_secret,
 };
 use zeroize::Zeroizing;
 
@@ -22,10 +23,7 @@ pub struct ApiTokenMinter {
 impl ApiTokenMinter {
     /// Uses the operating system's cryptographic random source with the supplied hasher.
     pub fn with_hasher(hasher: TokenHasher) -> Self {
-        Self::new(
-            hasher,
-            Arc::new(|bytes| secure_random(bytes, "cryptographic random source failed")),
-        )
+        Self::new(hasher, Arc::new(secure_random))
     }
 
     pub fn new(hasher: TokenHasher, random: Arc<RandomBytes>) -> Self {
@@ -46,17 +44,17 @@ impl Default for ApiTokenMinter {
 }
 
 impl TokenMinter for ApiTokenMinter {
-    fn mint(&self) -> MintedToken {
+    fn mint(&self) -> Result<MintedToken, CredentialError> {
         let mut id_bytes = Zeroizing::new([0; 8]);
         let mut secret = Zeroizing::new([0; 32]);
-        (self.random)(&mut id_bytes[..]);
-        (self.random)(&mut secret[..]);
+        (self.random)(&mut id_bytes[..])?;
+        (self.random)(&mut secret[..])?;
         let id = encode_token_id(&id_bytes[..]);
-        MintedToken {
+        Ok(MintedToken {
             plaintext: format!("{TOKEN_PREFIX}{id}_{}", encode_token_secret(&secret[..])),
             id,
             secret_hash: self.hasher.hash(&secret[..]),
-        }
+        })
     }
 }
 
@@ -67,10 +65,11 @@ mod tests {
         SessionTokenMinter as SessionMinterPort, SetupTokenMinter as SetupMinterPort, parse_token,
     };
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn mint_emits_a_pb_16_hex_id_43_char_base64url_secret_token() {
-        let minted = ApiTokenMinter::default().mint();
+        let minted = ApiTokenMinter::default().mint().unwrap();
         assert!(minted.plaintext.starts_with("pb_"));
         let id = &minted.plaintext[3..19];
         assert!(
@@ -89,7 +88,7 @@ mod tests {
 
     #[test]
     fn parse_round_trips_the_id_and_a_secret_whose_sha_256_is_the_stored_hash() {
-        let minted = ApiTokenMinter::default().mint();
+        let minted = ApiTokenMinter::default().mint().unwrap();
         let parsed = parse_token(&minted.plaintext).expect("a minted token parses");
         assert_eq!(parsed.id, minted.id);
         assert!(TokenHasher.verify(&parsed.secret, Some(&minted.secret_hash)));
@@ -98,7 +97,10 @@ mod tests {
     #[test]
     fn two_mints_differ_secure_random() {
         let minter = ApiTokenMinter::default();
-        assert_ne!(minter.mint().plaintext, minter.mint().plaintext);
+        assert_ne!(
+            minter.mint().unwrap().plaintext,
+            minter.mint().unwrap().plaintext
+        );
     }
 
     fn fixed_random(start: u8) -> Arc<RandomBytes> {
@@ -109,7 +111,42 @@ mod tests {
                 *byte = *next;
                 *next = next.wrapping_add(1);
             }
+            Ok(())
         })
+    }
+
+    #[test]
+    fn a_failing_random_source_fails_every_minter() {
+        let failure = CredentialError::Random("injected".to_owned());
+        let failing: Arc<RandomBytes> =
+            Arc::new(|_| Err(CredentialError::Random("injected".to_owned())));
+        let api = ApiTokenMinter::new(TokenHasher, Arc::clone(&failing)).mint();
+        assert_eq!(api.err(), Some(failure.clone()));
+        let session = crate::SessionTokenMinter::new(TokenHasher, Arc::clone(&failing)).mint();
+        assert_eq!(session.err(), Some(failure.clone()));
+        let setup = crate::SetupTokenMinter::new(TokenHasher, failing).mint();
+        assert_eq!(setup.err(), Some(failure));
+    }
+
+    #[test]
+    fn api_and_session_minters_return_a_second_draw_failure() {
+        let failure = CredentialError::Random("second draw failed".to_owned());
+        let source = || -> Arc<RandomBytes> {
+            let drawn = AtomicBool::new(false);
+            let failure = failure.clone();
+            Arc::new(move |bytes| {
+                if drawn.swap(true, Ordering::Relaxed) {
+                    return Err(failure.clone());
+                }
+                bytes.fill(1);
+                Ok(())
+            })
+        };
+
+        let api = ApiTokenMinter::new(TokenHasher, source()).mint();
+        assert_eq!(api.err(), Some(failure.clone()), "API secret draw");
+        let session = crate::SessionTokenMinter::new(TokenHasher, source()).mint();
+        assert_eq!(session.err(), Some(failure), "session CSRF draw");
     }
 
     #[test]
@@ -127,7 +164,7 @@ mod tests {
             let random = fixed_random(start);
             let (id, plaintext, hash, csrf) = match fields[0] {
                 "api" => {
-                    let minted = ApiTokenMinter::new(hasher, random).mint();
+                    let minted = ApiTokenMinter::new(hasher, random).mint().unwrap();
                     (
                         minted.id,
                         minted.plaintext,
@@ -136,7 +173,9 @@ mod tests {
                     )
                 }
                 "session" => {
-                    let minted = crate::SessionTokenMinter::new(hasher, random).mint();
+                    let minted = crate::SessionTokenMinter::new(hasher, random)
+                        .mint()
+                        .unwrap();
                     (
                         String::new(),
                         minted.plaintext,
@@ -145,7 +184,7 @@ mod tests {
                     )
                 }
                 "setup" => {
-                    let minted = crate::SetupTokenMinter::new(hasher, random).mint();
+                    let minted = crate::SetupTokenMinter::new(hasher, random).mint().unwrap();
                     (
                         String::new(),
                         minted.plaintext,

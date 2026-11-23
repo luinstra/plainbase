@@ -1,7 +1,6 @@
 //! Kotlin package `com.plainbase.domain.page`.
 //!
 //! Private modules are re-exported through `crate::page`.
-#![allow(unused_imports, clippy::module_inception)]
 
 mod citation;
 mod frontmatter;

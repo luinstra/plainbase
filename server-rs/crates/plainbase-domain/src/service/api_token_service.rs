@@ -3,8 +3,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use time::OffsetDateTime;
-
 use crate::kt::Clock;
 use crate::principal::{
     Agent, MintedToken, Principal, TokenMinter, TokenSecretHasher, parse_token,
@@ -56,7 +54,7 @@ impl ApiTokenService {
         mode: AgentMode,
         ttl: Option<Duration>,
     ) -> Result<MintedToken, StoreError> {
-        let minted = self.minter.mint();
+        let minted = self.minter.mint().map_err(StoreError::credential)?;
         let now = self.clock.now();
         // Repository failures from mint, revoke and list reach the CLI as "admin: unexpected failure" or the admin
         // HTTP routes through the guarded facade as 500 internal_error.
@@ -130,9 +128,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use sha2::{Digest, Sha256};
+    use time::OffsetDateTime;
 
     use super::*;
-    use crate::principal::{encode_token_id, encode_token_secret};
+    use crate::principal::{CredentialError, encode_token_id, encode_token_secret};
 
     const HOUR: Duration = Duration::from_secs(3600);
     const UNKNOWN_WELL_FORMED: &str =
@@ -149,14 +148,14 @@ mod tests {
     struct FixedMinter;
 
     impl TokenMinter for FixedMinter {
-        fn mint(&self) -> MintedToken {
+        fn mint(&self) -> Result<MintedToken, CredentialError> {
             let secret: Vec<u8> = (0..32).collect();
             let id = encode_token_id(&[0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0xff]);
-            MintedToken {
+            Ok(MintedToken {
                 plaintext: format!("pb_{id}_{}", encode_token_secret(&secret)),
                 id,
                 secret_hash: sha256(&secret),
-            }
+            })
         }
     }
 

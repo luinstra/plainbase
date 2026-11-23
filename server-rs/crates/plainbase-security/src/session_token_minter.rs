@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use plainbase_domain::principal::{
-    HashCookie, MintedSession, SessionTokenMinter as SessionMinterPort, encode_token_secret,
+    CredentialError, HashCookie, MintedSession, SessionTokenMinter as SessionMinterPort,
+    encode_token_secret,
 };
 use zeroize::Zeroizing;
 
@@ -23,10 +24,7 @@ pub struct SessionTokenMinter {
 impl SessionTokenMinter {
     /// Uses the operating system's cryptographic random source with the supplied hasher.
     pub fn with_hasher(hasher: TokenHasher) -> Self {
-        Self::new(
-            hasher,
-            Arc::new(|bytes| secure_random(bytes, "cryptographic random source failed")),
-        )
+        Self::new(hasher, Arc::new(secure_random))
     }
 
     pub fn new(hasher: TokenHasher, random: Arc<RandomBytes>) -> Self {
@@ -47,17 +45,17 @@ impl Default for SessionTokenMinter {
 }
 
 impl SessionMinterPort for SessionTokenMinter {
-    fn mint(&self) -> MintedSession {
+    fn mint(&self) -> Result<MintedSession, CredentialError> {
         let mut token = Zeroizing::new([0; 32]);
         let mut csrf = Zeroizing::new([0; 32]);
-        (self.random)(&mut token[..]);
-        (self.random)(&mut csrf[..]);
+        (self.random)(&mut token[..])?;
+        (self.random)(&mut csrf[..])?;
         let plaintext = encode_token_secret(&token[..]);
-        MintedSession {
+        Ok(MintedSession {
             token_hash: self.hasher.hash_cookie(&plaintext),
             plaintext,
             csrf_token: *csrf,
-        }
+        })
     }
 }
 
@@ -68,8 +66,8 @@ mod tests {
     #[test]
     fn default_mints_distinct_cookies_and_independent_raw_csrf_tokens() {
         let minter = SessionTokenMinter::default();
-        let first = minter.mint();
-        let second = minter.mint();
+        let first = minter.mint().unwrap();
+        let second = minter.mint().unwrap();
         assert_eq!(first.plaintext.len(), 43);
         assert_eq!(first.token_hash, TokenHasher.hash_cookie(&first.plaintext));
         assert_ne!(first.plaintext, second.plaintext);

@@ -11,6 +11,10 @@ publish = false
 [workspace.lints.rust]
 unsafe_code = "deny"
 
+[workspace.lints.clippy]
+# The Rust port names module files after their Kotlin source files.
+module_inception = "allow"
+
 # Request handlers, teardown phases and the watcher catch unwinds so a bug in one step does not end the process.
 # An aborting profile would turn every such bug into a process exit.
 [profile.dev]

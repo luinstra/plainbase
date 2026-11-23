@@ -59,21 +59,27 @@ impl LoginService {
     /// success mints a fresh session ([`SessionService::create_in`]) inside ONE transaction that re-reads the user
     /// first, so a disable racing the verify window cannot leave a surviving session. The `password` buffer is the
     /// caller's to zero.
-    // Repository failures propagate to the HTTP layer's 500 internal_error response. The route still zeroes
-    // the password buffer when login fails.
+    // Repository and hasher failures propagate to the HTTP layer's 500 internal_error response; a hasher
+    // failure is never a rejected password. The route still zeroes the password buffer when login fails.
     pub fn login(&self, username: &str, password: &[u16]) -> Result<LoginOutcome, StoreError> {
         let user = match self.users.find_by_username(username)? {
             Some(user) if !user.disabled => user,
             other => {
                 // Run the same argon2 work the real path does, then return the failure: no early-out, no timing leak.
-                self.password_hasher.verify(password, &self.dummy_hash);
+                self.password_hasher
+                    .verify(password, &self.dummy_hash)
+                    .map_err(StoreError::credential)?;
                 return Ok(match other {
                     None => LoginOutcome::InvalidCredentials,
                     Some(_) => LoginOutcome::Disabled,
                 });
             }
         };
-        if !self.password_hasher.verify(password, &user.password_hash) {
+        if !self
+            .password_hasher
+            .verify(password, &user.password_hash)
+            .map_err(StoreError::credential)?
+        {
             return Ok(LoginOutcome::InvalidCredentials);
         }
         // Only uow repositories join this transaction; held repositories do not. The JVM server instead joins
@@ -133,7 +139,9 @@ mod tests {
 
     use super::*;
     use crate::kt::{Clock, SystemClock};
+    use crate::principal::CredentialError;
     use crate::repository::{UserInsertError, UserRow};
+    use crate::service::ServiceError;
     use crate::service::setup_service::tests::{
         FakeArgon2, FakeStore, FindById, Injecting, created, session_service_over,
         setup_service_fixture, units,
@@ -177,12 +185,12 @@ mod tests {
     }
 
     impl PasswordHasher for ScriptedHasher {
-        fn hash(&self, _plain: &[u16]) -> String {
+        fn hash(&self, _plain: &[u16]) -> Result<String, CredentialError> {
             panic!("login never hashes a password")
         }
-        fn verify(&self, _plain: &[u16], encoded: &str) -> bool {
+        fn verify(&self, _plain: &[u16], encoded: &str) -> Result<bool, CredentialError> {
             self.verified.lock().unwrap().push(encoded.to_owned());
-            self.accepts == Some(encoded)
+            Ok(self.accepts == Some(encoded))
         }
     }
 
@@ -344,6 +352,53 @@ mod tests {
         Ok(())
     }
 
+    /// A hasher whose `verify` cannot run, as when argon2 cannot allocate its work memory.
+    struct FailingVerifyHasher;
+
+    impl PasswordHasher for FailingVerifyHasher {
+        fn hash(&self, _plain: &[u16]) -> Result<String, CredentialError> {
+            panic!("login never hashes a password")
+        }
+        fn verify(&self, _plain: &[u16], _encoded: &str) -> Result<bool, CredentialError> {
+            Err(CredentialError::PasswordHash("out of memory".to_owned()))
+        }
+    }
+
+    #[test]
+    fn a_verify_failure_is_an_internal_error_not_a_rejected_password() -> Result<(), UserInsertError>
+    {
+        // The known user reaches the real verify; the unknown one reaches the dummy verify.
+        for (store, username) in [
+            (store_with(user_row(false))?, "alice"),
+            (FakeStore::new(), "ghost"),
+        ] {
+            let service = LoginService::new(
+                Arc::clone(&store) as Arc<dyn UserRepository + Send + Sync>,
+                Arc::new(FailingVerifyHasher),
+                Arc::new(session_service_over(&store)),
+                Arc::clone(&store) as Arc<dyn TransactionRunner>,
+                DUMMY.to_owned(),
+            );
+            let failure = service
+                .login(username, &units("pw"))
+                .expect_err("a hasher failure is not a login outcome");
+            let cause = std::error::Error::source(&failure)
+                .and_then(|cause| cause.downcast_ref::<CredentialError>());
+            assert_eq!(
+                cause,
+                Some(&CredentialError::PasswordHash("out of memory".to_owned())),
+                "{username}"
+            );
+            assert!(matches!(
+                ServiceError::from(failure),
+                ServiceError::Internal(_)
+            ));
+            assert!(store.session_user_ids().is_empty());
+            assert_eq!(store.begins(), 0);
+        }
+        Ok(())
+    }
+
     // Concurrent login and account changes.
 
     /// Wraps the fake argon2 hasher; the first `verify` call parks on `entered` and `release` (the open verify window).
@@ -366,10 +421,10 @@ mod tests {
     }
 
     impl PasswordHasher for BlockingVerifyHasher {
-        fn hash(&self, plain: &[u16]) -> String {
+        fn hash(&self, plain: &[u16]) -> Result<String, CredentialError> {
             self.delegate.hash(plain)
         }
-        fn verify(&self, plain: &[u16], encoded: &str) -> bool {
+        fn verify(&self, plain: &[u16], encoded: &str) -> Result<bool, CredentialError> {
             if !self.parked.swap(true, Ordering::SeqCst) {
                 self.entered.wait(); // signal the login is inside the verify window
                 self.release.wait(); // park here until the disable and revoke have committed
@@ -385,7 +440,9 @@ mod tests {
         sessions: &Arc<SessionService>,
     ) -> LoginService {
         // Kotlin `dummyPasswordHash(argon2)`.
-        let dummy = FakeArgon2::over(store).hash(&units("plainbase-anti-enumeration-dummy"));
+        let dummy = FakeArgon2::over(store)
+            .hash(&units("plainbase-anti-enumeration-dummy"))
+            .unwrap();
         LoginService::new(
             Arc::clone(store) as Arc<dyn UserRepository + Send + Sync>,
             Arc::clone(blocking) as Arc<dyn PasswordHasher>,

@@ -4,7 +4,6 @@
 //! `ProposedChange` is Rust-only: it groups three inputs Kotlin passes as separate parameters (see its doc).
 
 use std::any::Any;
-use std::error::Error;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 

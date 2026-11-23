@@ -1,7 +1,6 @@
 //! Kotlin package `com.plainbase.domain.repository`.
 //!
 //! Private modules are re-exported flat through `crate::repository`.
-#![allow(unused_imports, clippy::module_inception)]
 
 mod api_token_repository;
 mod audit_repository;

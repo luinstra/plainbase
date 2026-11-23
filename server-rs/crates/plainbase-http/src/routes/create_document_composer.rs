@@ -67,6 +67,7 @@ fn yaml_double_quoted(out: &mut String, value: &[u16]) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            // String's formatter is infallible, and primitive hex formatting cannot return an error.
             c if c < ' ' => write!(out, "\\u{:04x}", u32::from(c)).expect("writing to a String"),
             c => out.push(c),
         }

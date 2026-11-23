@@ -6,6 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit, Mac};
 use plainbase_domain::kt;
+use plainbase_domain::principal::CredentialError;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -46,22 +47,25 @@ impl ProxyCsrf {
         }
         Ok(Self {
             key,
-            random: Arc::new(|bytes| secure_random(bytes, "secure randomness unavailable")),
+            random: Arc::new(secure_random),
         })
     }
 
     /// Supplies the constructor's SecureRandom equivalent; the default uses the OS CSPRNG.
-    pub fn with_random(mut self, random: impl Fn(&mut [u8]) + Send + Sync + 'static) -> Self {
+    pub fn with_random(
+        mut self,
+        random: impl Fn(&mut [u8]) -> Result<(), CredentialError> + Send + Sync + 'static,
+    ) -> Self {
         self.random = Arc::new(random);
         self
     }
 
-    pub fn issue(&self) -> String {
+    pub fn issue(&self) -> Result<String, CredentialError> {
         let mut bytes = [0; NONCE_BYTES + MAC_BYTES];
-        (self.random)(&mut bytes[..NONCE_BYTES]);
+        (self.random)(&mut bytes[..NONCE_BYTES])?;
         let tail = self.hmac(&bytes[..NONCE_BYTES]);
         bytes[NONCE_BYTES..].copy_from_slice(&tail);
-        URL_SAFE_NO_PAD.encode(bytes)
+        Ok(URL_SAFE_NO_PAD.encode(bytes))
     }
 
     /// A missing, blank, malformed or wrong-length token is a 403, never an unhandled decode error.
@@ -125,20 +129,20 @@ mod tests {
     #[test]
     fn an_issued_token_validates_against_itself_cookie_header_hmac_re_derives() {
         let csrf = csrf();
-        let token = csrf.issue();
+        let token = csrf.issue().unwrap();
         assert!(csrf.validate(Some(&token), Some(&token)));
     }
 
     #[test]
     fn cookie_header_false_double_submit_equality() {
         let csrf = csrf();
-        assert!(!csrf.validate(Some(&csrf.issue()), Some(&csrf.issue())));
+        assert!(!csrf.validate(Some(&csrf.issue().unwrap()), Some(&csrf.issue().unwrap())));
     }
 
     #[test]
     fn a_missing_cookie_or_a_missing_header_false() {
         let csrf = csrf();
-        let token = csrf.issue();
+        let token = csrf.issue().unwrap();
         assert!(!csrf.validate(None, Some(&token)));
         assert!(!csrf.validate(Some(&token), None));
         assert!(!csrf.validate(None, None));
@@ -147,7 +151,7 @@ mod tests {
     #[test]
     fn a_blank_cookie_header_false() {
         let csrf = csrf();
-        let token = csrf.issue();
+        let token = csrf.issue().unwrap();
         assert!(!csrf.validate(Some(""), Some(&token)));
         assert!(!csrf.validate(Some(&token), Some("   ")));
     }
@@ -163,7 +167,7 @@ mod tests {
     #[test]
     fn a_tampered_token_flipped_nonce_char_false_hmac_tail_no_longer_re_derives() {
         let csrf = csrf();
-        let token = csrf.issue();
+        let token = csrf.issue().unwrap();
         // Flip a nonce character, with equal cookie/header, so only HMAC rederivation can reject it.
         let flipped = if token.starts_with('A') { "B" } else { "A" };
         let tampered = format!("{flipped}{}", &token[1..]);
@@ -172,7 +176,7 @@ mod tests {
 
     #[test]
     fn a_token_issued_under_key_a_fails_under_key_b_unforgeable_without_the_server_key() {
-        let token = csrf().issue();
+        let token = csrf().issue().unwrap();
         let key_b = (1..=32).collect();
         assert!(
             !ProxyCsrf::new(key_b)
@@ -188,9 +192,10 @@ mod tests {
             for (index, byte) in bytes.iter_mut().enumerate() {
                 *byte = index as u8;
             }
+            Ok(())
         });
         let golden = "AAECAwQFBgcICQoLDA0OD9i5nycJo8p0Fyy-k4JMHymyOgwenCG9hR_y0sOdvvFO";
-        assert_eq!(csrf.issue(), golden);
+        assert_eq!(csrf.issue().unwrap(), golden);
         assert!(csrf.validate(Some(golden), Some(golden)));
         assert!(!csrf.validate(Some(golden), Some(&format!("{golden}="))));
         assert!(!csrf.validate(Some(golden), Some(&golden.replace('-', "+"))));
@@ -199,7 +204,7 @@ mod tests {
     #[test]
     fn validation_rejects_changed_mac_and_every_wrong_decoded_length() {
         let csrf = csrf();
-        let token = csrf.issue();
+        let token = csrf.issue().unwrap();
         let mut bytes = URL_SAFE_NO_PAD.decode(&token).unwrap();
         bytes[NONCE_BYTES] ^= 1;
         let changed = URL_SAFE_NO_PAD.encode(&bytes);
@@ -208,7 +213,7 @@ mod tests {
             let wrong = URL_SAFE_NO_PAD.encode(vec![0; length]);
             assert!(!csrf.validate(Some(&wrong), Some(&wrong)), "{length}");
         }
-        assert_ne!(csrf.issue(), csrf.issue());
+        assert_ne!(csrf.issue().unwrap(), csrf.issue().unwrap());
     }
 
     #[test]
@@ -226,6 +231,15 @@ mod tests {
         ] {
             assert_eq!(decode(Some(raw)).is_some(), accepted, "{raw}");
         }
+    }
+
+    #[test]
+    fn issue_returns_the_random_source_failure() {
+        let csrf = csrf().with_random(|_| Err(CredentialError::Random("injected".to_owned())));
+        assert_eq!(
+            csrf.issue(),
+            Err(CredentialError::Random("injected".to_owned()))
+        );
     }
 
     #[test]

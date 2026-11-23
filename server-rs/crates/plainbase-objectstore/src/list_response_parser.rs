@@ -48,15 +48,16 @@ impl ListResponseParser {
         // resolution), which Kotlin accepted. That fails closed: S3 uses only the default namespace.
         // An empty element prefix, which it accepts, is refused separately below, also failing
         // closed where Kotlin accepted a matched `<:a>x</:a>`.
-        // It accepts some malformed XML that Kotlin refused, with no field value changing: an
-        // unchecked standalone value or `encoding`-prefixed declaration attribute, no space after
-        // a PI target, a reserved xml PI target outside the declaration, a duplicate default xmlns.
+        // It accepts unchecked `standalone` and `encoding` values such as `encoding="1"`, plus
+        // `encoding`-prefixed declaration attributes, which Kotlin refuses. It also accepts a PI with
+        // no space after its target, a reserved xml PI target outside the declaration, and a duplicate
+        // default xmlns. None of these cases changes a field value.
         // DTDs stay disabled: response fields need no entity declarations or external resolution.
         // XML names and hex digits follow XML grammar, without Unicode case folding.
         let document =
             Document::parse(&xml).map_err(|failure| refuse(cap(&failure.to_string())))?;
         require_xml_1_0(&xml)?;
-        require_scalar_references(&xml)?;
+        require_scalar_references(&document)?;
         require_named_prefixes(&document)?;
         let mut contents = Vec::new();
         for block in document
@@ -130,10 +131,11 @@ fn require_xml_1_0(xml: &str) -> Result<(), ObjectStoreException> {
     }
 }
 
-fn require_scalar_references(xml: &str) -> Result<(), ObjectStoreException> {
+fn require_scalar_references(document: &Document<'_>) -> Result<(), ObjectStoreException> {
     // roxmltree replaces surrogate/out-of-range references with U+FFFD. Kotlin refuses those:
     // accepting replacement text would read the wrong key. References in literal XML regions are
     // not decoded, so skip comments, CDATA and processing instructions in the validated document.
+    let xml = document.input_text();
     let mut from = 0;
     while let Some(offset) = xml[from..].find(['<', '&']) {
         let at = from + offset;
@@ -148,19 +150,26 @@ fn require_scalar_references(xml: &str) -> Result<(), ObjectStoreException> {
             None
         };
         if let Some(end) = literal_end {
+            // The parser refuses '<' in declaration values, so every '<' reached here, even after a
+            // quoted `?>` ended the declaration skip early, opens markup the parser accepted, and each
+            // accepted comment, CDATA section or instruction ends at its terminator's first occurrence.
             from = at + rest.find(end).expect("XML parser validated terminator") + end.len();
             continue;
         }
         if let Some(reference) = rest.strip_prefix("&#") {
-            let end = reference.find(';').expect("XML parser validated reference");
+            // The parser validates references in text and attributes. Declaration pseudo-attributes
+            // are read raw, so a quoted `?>` there can expose an unvalidated `&#` to this scan. The JVM
+            // server refuses every declaration holding such a value.
+            let malformed_declaration = || refuse("malformed XML declaration");
+            let end = reference.find(';').ok_or_else(malformed_declaration)?;
             let digits = &reference[..end];
             let (digits, radix) = digits
                 .strip_prefix('x')
                 .map_or((digits, 10), |hex| (hex, 16));
-            // XML grammar validates ASCII digits and lowercase x before conversion;
+            // In a validated reference, XML grammar admits only ASCII digits after an optional lowercase x;
             // signs and Unicode digits accepted by Kotlin's general numeric parser are not XML.
-            let code_point = u32::from_str_radix(digits, radix)
-                .expect("XML parser validated reference digits and u32 range");
+            let code_point =
+                u32::from_str_radix(digits, radix).map_err(|_| malformed_declaration())?;
             if char::from_u32(code_point).is_none() {
                 return Err(refuse("character reference is not a legal XML character"));
             }
@@ -472,6 +481,45 @@ mod tests {
     fn invalid_scalar_references_refuse_but_literal_regions_and_valid_scalars_survive() {
         assert_cases("invalid_scalar_references", 5);
         assert_cases("literal_reference_regions", 3);
+    }
+
+    #[test]
+    fn unterminated_reference_after_a_false_declaration_terminator_is_refused() {
+        let xml =
+            r#"<?xml version="1.0" standalone="?>&#"?><a><IsTruncated>false</IsTruncated></a>"#;
+        let failure = ListResponseParser::parse(xml).unwrap_err();
+        assert_eq!(
+            failure.message(),
+            "ListObjectsV2 response refused: malformed XML declaration"
+        );
+    }
+
+    #[test]
+    fn invalid_reference_digits_after_a_false_declaration_terminator_are_refused() {
+        let xml =
+            r#"<?xml version="1.0" standalone="?>&#z;"?><a><IsTruncated>false</IsTruncated></a>"#;
+        let failure = ListResponseParser::parse(xml).unwrap_err();
+        assert_eq!(
+            failure.message(),
+            "ListObjectsV2 response refused: malformed XML declaration"
+        );
+    }
+
+    #[test]
+    fn markup_openers_after_a_false_declaration_terminator_are_refused_by_the_parser() {
+        // The scalar scan resumes inside the value, where a comment or CDATA opener would have no
+        // terminator ahead. The parser refuses the '<' itself, so the scan never runs.
+        for opener in ["<!--", "<![CDATA[", "<?pi"] {
+            let xml = format!(
+                r#"<?xml version="1.0" standalone="?>{opener}"?><a><IsTruncated>false</IsTruncated></a>"#
+            );
+            let failure = ListResponseParser::parse(&xml).unwrap_err();
+            assert_eq!(
+                failure.message(),
+                r#"ListObjectsV2 response refused: expected '"' not '<' at 1:35"#,
+                "{xml}"
+            );
+        }
     }
 
     #[test]

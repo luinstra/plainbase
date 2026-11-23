@@ -73,6 +73,7 @@ impl RootsConfig {
     }
 
     pub fn primary(&self) -> &Root {
+        // Construction requires docs, and callers cannot mutate the private list through &Self.
         self.list
             .iter()
             .find(|root| root.name == RootName::PRIMARY)
@@ -97,6 +98,7 @@ impl RootsConfig {
                 prefix: storage.prefix.clone(),
             },
         };
+        // The only root is the fixed, nonreserved docs root. Topology validation looks only at names.
         Self::of(
             vec![Root::new(
                 RootName::PRIMARY,

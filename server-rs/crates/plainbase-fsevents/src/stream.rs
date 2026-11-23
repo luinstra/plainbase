@@ -311,6 +311,7 @@ unsafe extern "C-unwind" fn callback(
         return;
     }
     if catch_unwind(AssertUnwindSafe(|| {
+        // Test builds only: a test arms this flag to drive the unwind path below.
         #[cfg(test)]
         if context.panic_next.swap(false, Ordering::AcqRel) {
             panic!("injected event copy failure");

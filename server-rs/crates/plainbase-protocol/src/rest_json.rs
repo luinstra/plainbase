@@ -93,12 +93,16 @@ pub struct DecodedFields {
 impl DecodedFields {
     /// A `Required` or `DefaultEmpty` field, which always decodes to a value.
     pub fn text(&mut self, name: &str) -> JsonText {
+        // `finish` gives every Required and DefaultEmpty field a value, so no request body reaches this panic; only a
+        // `from_fields` that reads a nullable field here or reads a field twice does, and every DTO is decoded in tests.
         self.nullable(name)
             .unwrap_or_else(|| panic!("non-nullable request field {name} has no value"))
     }
 
     /// A `NullableDefaultNull` field.
     pub fn nullable(&mut self, name: &str) -> Option<JsonText> {
+        // `finish` holds one entry per `FIELDS` row, so only a `from_fields` naming a field missing from its own table
+        // reaches this panic, never a request body; every DTO is decoded in tests.
         let (_, value) = self
             .values
             .iter_mut()

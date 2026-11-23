@@ -42,8 +42,8 @@ Rust-only tests:
   `zeroize`, confirmed by `cargo tree -e features -i argon2`. The pinned 0.6.0 source clears H0 and both final-block
   hash buffers under that feature. No Cargo.toml or Cargo.lock change, so no fetch or lockfile diff was needed.
 
-Random-source exhaustion is not induced. The existing domain minter signatures are infallible, so an OS-random
-failure panics rather than issuing a credential. Kotlin SecureRandom provider exceptions and their exact messages
+OS random-source exhaustion is not induced; injected failing sources stand in for it. A failure is returned as a
+`CredentialError` rather than issuing a credential. Kotlin SecureRandom provider exceptions and their exact messages
 are JVM-specific and are not reproduced. No timing claim is based on wall-clock measurements.
 
 Validation mutation: removed `TOKEN_PREFIX` from the API mint's formatting expression. The focused
@@ -143,3 +143,23 @@ at `assert!(hasher.verify(&plain, &padded))` (one failed, 52 filtered out). Rest
 Reverse check: the Rust hasher wrote 28 PHCs to an oracle input (the seven inline golden vectors, each in original,
 fully padded, malformed-version and noncanonical trailing-bit forms). The compiled Kotlin hasher matched all 28
 expected verification results, including non-ASCII, unpaired surrogates and NUL passwords.
+
+## Credential primitive failures
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | | `argon2_password_hasher::tests::hash_returns_the_random_source_failure` | A failing injected random source makes `hash` return its `CredentialError` instead of a PHC. Restoring the old `expect` at the salt draw panicked with `secure randomness unavailable: Random("injected")` (edited back). |
+| none (Rust-only) | | `argon2_password_hasher::tests::argon2_allocation_and_password_length_failures_become_password_hash_errors` | Drives the helper that maps `argon2::Error`, with `OutOfMemory` and `PwdTooLong` constructed directly so no test allocates gigabytes; both become `CredentialError::PasswordHash` carrying argon2's text. `hash` and `verify` route every computation error through it, so a failed verify is an error, never a rejected password. The over-4 GiB password case stays unreachable over HTTP only once the auth routes port Kotlin's 64 KiB auth body cap. Restoring the old `expect` inside the helper panicked with `validated Argon2 inputs: OutOfMemory` (edited back). |
+| none (Rust-only) | | `proxy_csrf::tests::issue_returns_the_random_source_failure` | A failing injected random source makes `issue` return its `CredentialError` instead of a token. Restoring the old `expect` at the nonce draw panicked with `secure randomness unavailable: Random("injected")` (edited back). |
+| none (Rust-only) | | `api_token_minter::tests::a_failing_random_source_fails_every_minter` | One failing injected source makes the API, session and setup minters each return its `CredentialError` instead of a token. Restoring the old `expect` at each minter's first draw, one minter at a time, panicked inside that minter (edited back). |
+
+In Kotlin, a failure issuing the proxy CSRF token in `SessionRoutes.kt:33` reaches the server's
+`exception<Throwable>` handler in `KtorServer.kt:605`, which returns HTTP 500. A failure computing the dummy
+password hash in `RestModule.kt:120` prevents Koin from constructing the login service.
+
+## Credential primitive failures, review additions
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | Random source failing on the second draw | `api_token_minter::tests::api_and_session_minters_return_a_second_draw_failure` | A source that fills the first buffer and fails on the next call makes the API minter and the session minter each return that failure instead of a token, so neither second draw (the API secret, the session CSRF value) can be skipped. |
+| none (Rust-only) | Oversized password copy | `argon2_password_hasher::tests::password_buffer_refuses_lengths_that_exceed_capacity` | A password length whose UTF-8 copy size overflows, or exceeds what a vector can hold, returns the password hash error instead of panicking; neither case allocates. |

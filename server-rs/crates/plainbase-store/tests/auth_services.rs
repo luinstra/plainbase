@@ -12,7 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use plainbase_domain::kt::{Clock, SystemClock};
-use plainbase_domain::principal::{Human, PasswordHasher};
+use plainbase_domain::principal::{CredentialError, Human, PasswordHasher};
 use plainbase_domain::repository::{
     Role, RoleRepository, SessionRepository, SessionRow, SetupTokenRepository, StoreError,
     TransactionBody, TransactionRunner, UnitOfWork, UserInsertError, UserMeta, UserRepository,
@@ -237,12 +237,12 @@ struct CountingPasswordHasher {
 }
 
 impl PasswordHasher for CountingPasswordHasher {
-    fn hash(&self, plain: &[u16]) -> String {
+    fn hash(&self, plain: &[u16]) -> Result<String, CredentialError> {
         self.hashes.fetch_add(1, Ordering::SeqCst);
         self.delegate.hash(plain)
     }
 
-    fn verify(&self, plain: &[u16], encoded: &str) -> bool {
+    fn verify(&self, plain: &[u16], encoded: &str) -> Result<bool, CredentialError> {
         self.delegate.verify(plain, encoded)
     }
 }

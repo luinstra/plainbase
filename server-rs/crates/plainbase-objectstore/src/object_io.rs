@@ -267,6 +267,8 @@ impl ObjectIo {
     /// Drives the future on the caller's OS thread in the private runtime's context.
     /// Even when called from another runtime's blocking thread, DNS uses this runtime's pool.
     pub fn run<F: Future>(&self, future: F) -> F::Output {
+        // Debug builds only. The marker is set only while the mirror apply lock is held, so whether
+        // it is set here depends on the calling code path, never on a request, a reply or stored data.
         #[cfg(debug_assertions)]
         debug_assert!(
             !APPLY_LOCK_HELD.get(),

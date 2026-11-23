@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use plainbase_domain::kt::{Clock, SystemClock};
-use plainbase_domain::principal::PasswordHasher;
+use plainbase_domain::principal::{CredentialError, PasswordHasher};
 use plainbase_domain::repository::{
     RoleRepository, SessionRepository, SessionRow, SetupTokenRepository, StoreError,
     TransactionBody, TransactionRunner, UnitOfWork, UserRepository,
@@ -319,10 +319,10 @@ impl BlockingVerifyHasher {
 }
 
 impl PasswordHasher for BlockingVerifyHasher {
-    fn hash(&self, plain: &[u16]) -> String {
+    fn hash(&self, plain: &[u16]) -> Result<String, CredentialError> {
         self.delegate.hash(plain)
     }
-    fn verify(&self, plain: &[u16], encoded: &str) -> bool {
+    fn verify(&self, plain: &[u16], encoded: &str) -> Result<bool, CredentialError> {
         if !self.parked.swap(true, Ordering::SeqCst) {
             self.entered.wait(); // signal the login is inside the verify window
             self.release.wait(); // park here until the adversary has committed
@@ -342,7 +342,7 @@ fn parked_login(
         Arc::clone(blocking) as Arc<dyn PasswordHasher>,
         Arc::clone(sessions),
         Arc::clone(db) as Arc<dyn TransactionRunner>,
-        dummy_password_hash(&argon2()),
+        dummy_password_hash(&argon2()).expect("the test hasher hashes the dummy passphrase"),
     )
 }
 

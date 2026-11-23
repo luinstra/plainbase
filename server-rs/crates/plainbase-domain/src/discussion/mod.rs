@@ -1,7 +1,6 @@
 //! Kotlin package `com.plainbase.domain.discussion`.
 //!
 //! Private modules are re-exported through `crate::discussion`.
-#![allow(unused_imports, clippy::module_inception)]
 
 mod anchor;
 mod discussion_assembly;

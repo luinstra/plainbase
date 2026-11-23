@@ -5,6 +5,7 @@ use base64::Engine as _;
 // (`-` and `_`) with no `=` padding, and so does this engine (pinned by the encode test below).
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
+use super::CredentialError;
 use crate::kt;
 
 // The `pb_<id>_<secret>` agent-token value types. Pure domain: the wire format and its parse live here, while the
@@ -54,7 +55,7 @@ pub struct MintedToken {
 /// Port for minting a `pb_<id>_<secret>` token from a CSPRNG. Implemented by the security adapter.
 pub trait TokenMinter: Send + Sync {
     /// Mints a fresh token. The plaintext is not re-derivable from the hash.
-    fn mint(&self) -> MintedToken;
+    fn mint(&self) -> Result<MintedToken, CredentialError>;
 }
 
 /// Port for the at-rest token-secret scheme: a raw SHA-256 hash and a constant-time verify.

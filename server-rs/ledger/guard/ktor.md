@@ -314,3 +314,10 @@ The asset route maps the outcomes at `PageWriteRoutes.kt:172-214`. The classifie
 Unreadable inside the facade. Typed failures from authorization, root resolution and the store's write entry
 propagate as in the shared route guard. A successful write stays durable when the follow-up rebuild fails or
 loses its root. Admin rescan and reindex keep the MANAGE gate and leave rebuild failures to the admin route.
+
+## Guarded admin creation
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | Missing user during reset-token lookup after create | `guarded_admin_facade::tests::create_user_returns_internal_when_the_reset_lookup_cannot_see_the_committed_user` | The insert commits before the missing lookup. The facade returns the internal error with the original message and leaves the inserted row present. |
+| none (Rust-only) | Hasher failure while creating a user | `guarded_admin_facade::tests::create_user_returns_internal_after_auditing_manage_when_hash_fails` | The MANAGE check writes its audit row before the hash runs; a failing hasher then makes create_user return the internal error carrying the credential failure, with no user written and exactly one audit row. |

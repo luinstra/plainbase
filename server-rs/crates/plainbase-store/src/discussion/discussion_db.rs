@@ -168,7 +168,7 @@ impl DiscussionDb {
                     db: self,
                     connection: Some(connection),
                 };
-                // Only Drop removes the connection, after this borrow ends.
+                // The loan is built with Some just above, and only Drop removes it, after this borrow ends.
                 return block(
                     loan.connection
                         .as_ref()

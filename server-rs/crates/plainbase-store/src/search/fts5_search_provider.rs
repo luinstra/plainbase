@@ -346,6 +346,8 @@ fn run_query(
         .prepare_cached(&format!("SELECT count(*) {from}\n{where_clause}"))
         .map_err(store_error)?;
     bind_predicates(&mut statement, matched, query)?;
+    // The SQL is built only from literals and placeholders and has no GROUP BY, so SQLite returns exactly one
+    // aggregate row whatever the tables hold; SQL failures return through store_error first.
     let total = statement
         .raw_query()
         .next()

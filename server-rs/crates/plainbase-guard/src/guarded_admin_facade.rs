@@ -79,7 +79,7 @@ impl AdminFacade for GuardedAdminFacade {
         // plaintext exists for it), and an admin-issued reset token is the ONLY way to set a real one, so the create
         // response conveys that token ONCE and the new user logs in by consuming it. The hash runs before the
         // transaction opens: the write lock is taken at BEGIN, and an argon2 hash inside it would hold the lock.
-        let password_hash = self.ports.password_hasher.hash(&self.unusable_password());
+        let password_hash = self.ports.password_hasher.hash(&self.unusable_password())?;
         // Use `uow`'s users and roles to share the transaction, as the JVM server's thread-local connection does;
         // the held repositories would be refused inside the body.
         let inserted = self.ports.transactions.in_transaction(|uow| {
@@ -108,14 +108,14 @@ impl AdminFacade for GuardedAdminFacade {
             Err(UserInsertError::Store(failure)) => return Err(failure.into()),
         };
         // `mint_reset_token` issues a RESET token and revokes sessions (none yet): the new user has no usable password
-        // until they consume it. Present because the user was just inserted.
-        // A store failure here escapes after the create committed, as in the JVM server: the user exists
-        // without a conveyed token and the caller sees the 500.
+        // until they consume it.
+        // A store failure or a missing user here escapes after the create committed, as in the JVM server: the user
+        // exists without a conveyed token and the caller sees the 500.
         let reset_token = self
             .ports
             .setup
             .mint_reset_token(&user_id)?
-            .expect("just-created user must exist");
+            .ok_or_else(|| ServiceError::Internal("just-created user must exist".into()))?;
         Ok(CreateUserOutcome::Created {
             id: user_id,
             username: username.to_owned(),
@@ -234,7 +234,7 @@ mod tests {
     use std::time::Duration;
 
     use plainbase_domain::kt::SystemClock;
-    use plainbase_domain::principal::Human;
+    use plainbase_domain::principal::{CredentialError, Human};
     use plainbase_domain::repository::{
         ApiTokenRepository, ApiTokenRow, SessionRepository, SessionRow, SetupTokenRepository,
         SetupTokenRow, StoreError, TransactionBody, UnitOfWork,
@@ -262,6 +262,7 @@ mod tests {
         begins: AtomicUsize,
         decisions: Mutex<Vec<bool>>,
         duplicate_on_insert: bool,
+        hide_committed_user_from_id_lookup: bool,
         fail_revoke: bool,
     }
 
@@ -302,6 +303,9 @@ mod tests {
         }
         fn find_by_id(&self, id: &str) -> Result<Option<UserRow>, StoreError> {
             self.check()?;
+            if self.bare && self.db.hide_committed_user_from_id_lookup {
+                return Ok(None);
+            }
             Ok(self
                 .db
                 .users
@@ -480,14 +484,14 @@ mod tests {
     }
 
     impl PasswordHasher for RecordingHasher {
-        fn hash(&self, _: &[u16]) -> String {
+        fn hash(&self, _: &[u16]) -> Result<String, CredentialError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             if self.db.inside.load(Ordering::SeqCst) {
                 self.inside_calls.fetch_add(1, Ordering::SeqCst);
             }
-            "$argon2id$x".to_owned()
+            Ok("$argon2id$x".to_owned())
         }
-        fn verify(&self, _: &[u16], _: &str) -> bool {
+        fn verify(&self, _: &[u16], _: &str) -> Result<bool, CredentialError> {
             panic!("the admin facade verifies no password")
         }
     }
@@ -606,6 +610,24 @@ mod tests {
 
         assert_eq!(outcome.unwrap(), CreateUserOutcome::UsernameExists);
         assert_eq!(*db.decisions.lock().unwrap(), [false]);
+    }
+
+    #[test]
+    fn create_user_returns_internal_when_the_reset_lookup_cannot_see_the_committed_user() {
+        let db = Arc::new(Db {
+            hide_committed_user_from_id_lookup: true,
+            ..Db::default()
+        });
+        let facade = facade(&db, hasher(&db));
+
+        let failure = facade
+            .create_user(&admin(), "fresh", None, Role::Editor)
+            .unwrap_err();
+
+        assert!(matches!(failure, ServiceError::Internal(_)));
+        assert_eq!(failure.to_string(), "just-created user must exist");
+        assert_eq!(*db.decisions.lock().unwrap(), [true]);
+        assert_eq!(db.users.lock().unwrap()[0].username, "fresh");
     }
 
     // Pins the hoist, not just the current line order. The write lock is taken at BEGIN, so an Argon2id hash (m=64 MiB,
@@ -873,6 +895,34 @@ mod tests {
             )),
             audit,
         })
+    }
+
+    #[test]
+    fn create_user_returns_internal_after_auditing_manage_when_hash_fails()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = DatabaseDir::new();
+        let db = app_db(&dir);
+        let mut facade = sqlite_facade(&db, Arc::new(sqlite_session_service(&db)), db.clone());
+        let audit = Arc::clone(&facade.ports.audit);
+        let failure = CredentialError::Random("injected salt failure".to_owned());
+        let hash_failure = failure.clone();
+        let hasher = Argon2PasswordHasher::with_params(256, 1, 1, 16, 32)?.with_random(move |_| {
+            assert!(matches!(audit.recent(-1).as_deref(), Ok([entry])
+                if entry.action == "MANAGE" && entry.resource == "admin" && entry.decision == "allowed"));
+            Err(hash_failure.clone())
+        });
+        facade.ports.password_hasher = Arc::new(hasher);
+
+        let result = facade.create_user(&admin(), "fresh", None, Role::Editor);
+
+        assert!(
+            matches!(&result, Err(ServiceError::Internal(cause))
+            if cause.downcast_ref::<CredentialError>() == Some(&failure)),
+            "{result:?}"
+        );
+        assert!(facade.ports.users.all()?.is_empty());
+        assert_eq!(facade.ports.audit.recent(-1)?.len(), 1);
+        Ok(())
     }
 
     /// Creates `alice` through the bootstrap token, as Kotlin's tests do, and returns her id.

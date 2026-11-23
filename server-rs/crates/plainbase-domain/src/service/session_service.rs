@@ -104,7 +104,7 @@ impl SessionService {
         sessions: &dyn SessionRepository,
         user_id: &str,
     ) -> Result<MintedSession, StoreError> {
-        let minted = self.minter.mint();
+        let minted = self.minter.mint().map_err(StoreError::credential)?;
         let now = self.clock.now();
         sessions.insert(SessionRow {
             token_hash: minted.token_hash.to_vec(),

@@ -15,7 +15,8 @@ use crate::discussion::{
 use crate::history::HistoryError;
 use crate::kt::Clock;
 use crate::principal::{
-    ApproveGrant, CreateGrant, DiscussionGrant, EditGrant, ManageGrant, Principal, SubjectKey,
+    ApproveGrant, CreateGrant, CredentialError, DiscussionGrant, EditGrant, ManageGrant, Principal,
+    SubjectKey,
 };
 use crate::repository::{
     AgentMode, ApiTokenRepository, AuditEntry, AuditRepository, Role, RoleRepository, StoreError,
@@ -810,6 +811,12 @@ impl From<StoreError> for ServiceError {
     }
 }
 
+impl From<CredentialError> for ServiceError {
+    fn from(failure: CredentialError) -> Self {
+        Self::Internal(Box::new(failure))
+    }
+}
+
 impl From<HistoryError> for ServiceError {
     fn from(failure: HistoryError) -> Self {
         Self::Internal(Box::new(failure))
@@ -1277,12 +1284,12 @@ mod tests {
     }
 
     impl TokenMinter for FixedMinter {
-        fn mint(&self) -> MintedToken {
-            MintedToken {
+        fn mint(&self) -> Result<MintedToken, CredentialError> {
+            Ok(MintedToken {
                 id: self.id.clone(),
                 plaintext: "pb_x".to_owned(),
                 secret_hash: [self.hash_byte; 32],
-            }
+            })
         }
     }
 

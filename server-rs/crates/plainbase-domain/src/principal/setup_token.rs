@@ -1,5 +1,7 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/principal/SetupToken.kt`.
 
+use super::CredentialError;
+
 // The one-time setup and reset token value types. Pure domain: the CSPRNG mint lives in the security adapter. Like a
 // session token it is one opaque token: the base64url plaintext is conveyed out of band once (CLI stdout for
 // bootstrap, conveyed by an admin for a reset), and only its raw SHA-256 (the `setup_tokens` primary key) persists,
@@ -17,5 +19,5 @@ pub struct MintedSetupToken {
 /// Port for minting a one-time setup or reset token from a CSPRNG. Implemented by the security adapter.
 pub trait SetupTokenMinter: Send + Sync {
     /// Mints a fresh token. The plaintext is not re-derivable from the hash.
-    fn mint(&self) -> MintedSetupToken;
+    fn mint(&self) -> Result<MintedSetupToken, CredentialError>;
 }

@@ -178,6 +178,7 @@ impl JdkUri {
         };
         parser.parse().ok()?;
         let text = |(start, end): (usize, usize)| {
+            // A successful parse records scheme and host ranges only over ASCII grammar.
             String::from_utf16(&input[start..end]).expect("a URI scheme or host is ASCII")
         };
         Some(JdkUri {

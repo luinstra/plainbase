@@ -51,13 +51,16 @@ fn mint_and_authenticate_never_log_the_plaintext_or_the_secret_segment() {
     let service = ApiTokenService::new(
         Arc::new(ApiTokenMinter::new(
             TokenHasher,
-            Arc::new(|bytes| match bytes.len() {
-                8 => bytes.fill(0x11),
-                32 => {
-                    bytes.fill(0xff);
-                    bytes[31] = 0xfb;
+            Arc::new(|bytes| {
+                match bytes.len() {
+                    8 => bytes.fill(0x11),
+                    32 => {
+                        bytes.fill(0xff);
+                        bytes[31] = 0xfb;
+                    }
+                    _ => panic!("unexpected random byte request length"),
                 }
-                _ => panic!("unexpected random byte request length"),
+                Ok(())
             }),
         )),
         Arc::new(TokenHasher),

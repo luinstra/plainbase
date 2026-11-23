@@ -27,6 +27,7 @@ pub fn kotlin_double_text(value: f64) -> String {
     }
 
     let magnitude = value.abs();
+    // std's `{:e}` always writes an `e` and a decimal exponent for a finite value, and NaN and infinities returned above.
     let shortest = format!("{magnitude:e}");
     let (mantissa, _) = shortest.split_once('e').expect("std scientific notation");
     let length = mantissa.bytes().filter(u8::is_ascii_digit).count();
@@ -34,11 +35,14 @@ pub fn kotlin_double_text(value: f64) -> String {
     // std's shortest mode can break decimal ties upward; its explicit precision rounds ties to even.
     let rounded = format!("{:.*e}", length.max(2) - 1, magnitude);
     // At powers of two the rounding interval is asymmetric; the closest decimal may fall outside it.
+    // std parses its own `{:e}` output; a decimal rounded up past f64::MAX parses as infinity rather than failing,
+    // so it fails the comparison and falls back.
     let rounded = if rounded.parse::<f64>().expect("std decimal number") == magnitude {
         &rounded
     } else {
         &shortest
     };
+    // Both candidates are `{:e}` output, and a finite f64's decimal exponent lies within -324..=308.
     let (mantissa, exponent) = rounded.split_once('e').expect("std scientific notation");
     let exponent: i32 = exponent.parse().expect("std decimal exponent");
     let digits = mantissa.replace('.', "");
@@ -121,6 +125,7 @@ fn instant_text(seconds: i64, nanoseconds: u32) -> String {
     // Gregorian dates repeat every 400 years, so time can format the calendar within its year range.
     // Euclidean division keeps pre-epoch dates positive within a cycle, without truncation or overflow.
     const CYCLE_SECONDS: i64 = 146_097 * 86_400;
+    // rem_euclid yields 0..CYCLE_SECONDS for every input, which is 1970 through 2369, inside time's year range.
     let date = OffsetDateTime::from_unix_timestamp(seconds.rem_euclid(CYCLE_SECONDS))
         .expect("a Gregorian cycle from 1970 fits time");
     let year = i64::from(date.year()) + seconds.div_euclid(CYCLE_SECONDS) * 400;
