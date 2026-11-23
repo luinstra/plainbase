@@ -21,7 +21,6 @@ dark = ["rejected"]
 
 [typed]
 "dot.key" = "literal"
-numbered = { "3" = 2024.10, "0" = true, note = "ignored", "-1" = "ignored" }
 blocked = false
 
 [typed.endpoints]

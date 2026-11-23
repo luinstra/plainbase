@@ -21,7 +21,7 @@ ported; its JVM corpus and Rust-only coverage are described in the managed roots
 | PlainbaseConfigTest.kt | a malformed auth.mode fails fast naming the legal values | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | PlainbaseConfigTest.kt | loader preserves contentDir, insecure, storage, roots/history, port, then auth failure order | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | PlainbaseConfigTest.kt | auth mode precedes CIDRs, which precede main direct-commit globs | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
-| PlainbaseConfigTest.kt | an env main-glob override still eagerly reads a wrong-typed file glob spelling | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
+| PlainbaseConfigTest.kt | an env main-glob override still eagerly reads a wrong-typed file glob spelling | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported. Port the plain-TOML type refusal `INTEGER rather than LIST`. |
 | PlainbaseConfigTest.kt | the default bind host is loopback (out-of-the-box serve never silently exposes) | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | PlainbaseConfigTest.kt | a present-but-malformed PLAINBASE_PORT fails fast (never falls through to the file/default) | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | PlainbaseConfigTest.kt | a present-but-malformed PLAINBASE_MAX_WRITE_BODY_BYTES fails fast | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
@@ -38,7 +38,7 @@ ported; its JVM corpus and Rust-only coverage are described in the managed roots
 | PlainbaseConfigTest.kt | a single valid CIDR parses; an empty/absent PLAINBASE_TRUSTED_PROXY loads with emptyList | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | PlainbaseConfigTest.kt | a malformed CIDR in the FILE also fails fast at load | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | PlainbaseConfigTest.kt | a typo'd bool in plainbase.conf fails fast (parity with the env boolStrict) | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
-| PlainbaseConfigTest.kt | a well-formed bool in plainbase.conf still parses (1/0/true/false) | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
+| PlainbaseConfigTest.kt | a well-formed bool in plainbase.conf still parses (1/0/true/false) | not applicable | the Rust server reads plain TOML types (owner ruling 2026-11-23) |
 | PlainbaseConfigTest.kt | storage.backend defaults to local with the Q9 defaults (region auto, no prefix, path-style, 60s poll) | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | PlainbaseConfigTest.kt | an unknown storage.backend fails fast naming the legal values (verbatim) | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | PlainbaseConfigTest.kt | object mode with the full required set loads; credentials come from env | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
@@ -86,7 +86,7 @@ ported; its JVM corpus and Rust-only coverage are described in the managed roots
 | RootsConfigTest.kt | a blank or whitespace path fails naming the entry (Path.of of a blank resolves to the working directory) | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | RootsConfigTest.kt | a non-local backend fails naming the entry, on main and on an extra alike | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | RootsConfigTest.kt | a non-object entry fails telling the operator the block shape | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
-| RootsConfigTest.kt | a bad editable value fails naming the full key | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
+| RootsConfigTest.kt | a bad editable value fails naming the full key | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported. Use a quoted invalid value and the plain-TOML type refusal naming the full key, `roots.docs.editable has type STRING rather than BOOLEAN`. |
 | RootsConfigTest.kt | a bad history value fails naming the full key and the legal values | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | RootsConfigTest.kt | explicit main history and the legacy git switch cannot contradict each other | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | RootsConfigTest.kt | an explicit roots block combined with storage.backend=object is a boot error (D10) | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
@@ -165,7 +165,7 @@ ported; its JVM corpus and Rust-only coverage are described in the managed roots
 | ThemeSelectionConfigTest.kt | an empty theme block is silently bundled | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | ThemeSelectionConfigTest.kt | an unknown theme sibling is silently ignored | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | ThemeSelectionConfigTest.kt | null $mode is rejected without affecting the other mode | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
-| ThemeSelectionConfigTest.kt | $type light is rejected without string coercion | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
+| ThemeSelectionConfigTest.kt | $type light is rejected without string coercion | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported. Reject non-string values with their TOML type names under the plain-TOML ruling. |
 | ThemeSelectionConfigTest.kt | $label light is rejected as blank | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | ThemeSelectionConfigTest.kt | $label light is rejected as an invalid leaf | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | ThemeSelectionConfigTest.kt | invalid dark is rejected without affecting the other mode | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
@@ -436,7 +436,7 @@ because the parser's diagnostic and source excerpt can contain credentials.
 | --- | --- | --- | --- |
 | none (Rust-only) | syntax diagnostics and formatting redaction | `config_loader::tests::malformed_secret_line_is_redacted`; `config_loader::tests::tree_and_nested_values_redact_keys_and_values` | Checks Display, Debug and error sources using a sentinel in malformed and valid input, including a quoted key. |
 | none (Rust-only) | literal values and document order | `config_loader::tests::strings_and_keys_are_literal_and_directives_are_syntax_errors`; `config_loader::tests::tables_keep_first_appearance_order_even_when_declared_explicitly_later`; `config_loader::tests::every_declaration_spelling_keeps_first_appearance_order`; `config_loader::tests::native_toml_types_and_array_order_are_preserved`; `config_loader::tests::empty_document_has_no_entries` | Preserves key and scalar types, array order and empty input. Entries keep their first appearance for a nested table declared explicitly later, a top-level table reopened after another, dotted keys, inline tables and array-of-tables members, and folder labels and dotted values are checked with their keys. Quoted references and an include-named key are ordinary values. Directive syntax is refused. |
-| none (Rust-only) | numeric spellings and redaction | `config_loader::tests::integer_spellings_survive_parsing`; `config_loader::tests::float_spellings_survive_parsing`; `config_loader::tests::numeric_spellings_are_redacted_in_formatting` | Checks the parsed numbers and their exact tokens at the document root, in arrays and in inline tables. Tree and error formatting keep numeric tokens private. |
+| none (Rust-only) | numeric spellings and redaction | not applicable | Numeric token storage and its tests were removed under the plain-TOML ruling. Native numeric values and formatting redaction retain their checks above. |
 | none (Rust-only) | origin, Unicode and invalid UTF-8 positions | `config_loader::tests::preserves_origin_and_positions_across_crlf_and_unicode`; `config_loader::tests::invalid_utf8_keeps_the_original_byte_offset_and_redacts_input` | Checks the file, one-based line and Unicode column, and the zero-based byte offset. Checks both error formats and the error chain for invalid UTF-8, and the invalid UTF-8 error's exact Debug, so input bytes cannot leak as decimal numbers. |
 | none (Rust-only) | dotted key and BOM positions | `config_loader::tests::overlong_dotted_keys_report_the_offending_segment`; `config_loader::tests::leading_bom_does_not_count_toward_the_error_column` | Locates the 81st key segment when the tree parser supplies no span, in a key-value line, an inline table, an array-table header and a standard header, each after a previous key ended by `=`, by a `]` table header and by a `]]` array-table header. Excludes a leading BOM from the column while retaining its bytes in the offset. |
 | none (Rust-only) | path and I/O error rendering | `config_loader::tests::non_unicode_origin_uses_jvm_replacement_boundaries`; `config_loader::tests::spawn_error_leaves_the_os_error_to_the_source_chain` | Uses JVM replacement boundaries for non-UTF-8 paths and renders the OS error only through the source chain. |
@@ -461,10 +461,10 @@ after it, so N headers `[p.kI.x]` followed by `[p.k1]` to `[p.kN]` parse in quad
 noticeable only with tens of thousands of tables. An operator's configuration declares a few roots and settings, so this
 is recorded, not worked around.
 
-Integer and float nodes own the exact token bytes alongside the parsed number. The decoder can read the token through
-`TomlValue::numeric_spelling` when it applies Kotlin-compatible scalar rules. Rendering the parsed numbers in place
-of slicing the input failed both spelling tests. For example, `0x1` became `1`, `-0` became `0`, `2024.10` became
-`2024.1`, and `1e0` became `1`.
+Integer and float nodes store the parsed number and its source position. The parser handles TOML literal forms
+such as radix prefixes and underscores. The decoder uses the parsed value for typed reads, with a range check
+when narrowing to a 32-bit setting. The tree's diagnostic formatting keeps scalar values private because the
+loader cannot yet tell which inputs are sensitive.
 
 A syntax pre-pass over the parser's events runs first. It refuses input with a syntax error, or with arrays and inline
 tables nested past 80, at the first error, which is the error `Document::parse` reports first. After the first error it
@@ -487,9 +487,9 @@ and `leading_bom_does_not_count_toward_the_error_column`.
 ## JVM configuration decoder oracle
 
 The census assigns no Kotlin declaration to this work. The Java oracle compiles the existing Kotlin decoder
-against Typesafe Config 1.4.9 and records 159 synthetic cases with the `plainbase.conf` origin.
-The 103 getter cases include paired `getInt` and `getLong` reads of quoted JVM number spellings and
-unquoted TOML number spellings. The 56 full-decoder cases include file and environment precedence,
+against Typesafe Config 1.4.9 and records 54 synthetic cases with the `plainbase.conf` origin.
+The 15 getter cases cover presence, missing values and explicit HOCON null.
+The 39 full-decoder cases include file and environment precedence,
 the isolated refusal of an invalid `CONTENT_DIR`, theme values and rejections, and folder labels.
 The regeneration recipe is in `tests/fixtures/config-decoder/ConfigDecoderOracle.java`. Its unmodified output
 is `tests/fixtures/config-decoder/jvm.tsv`. The sibling `corrections.tsv` records the TOML differences separately.
@@ -497,15 +497,15 @@ is `tests/fixtures/config-decoder/jvm.tsv`. The sibling `corrections.tsv` record
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | none (Rust-only) | JVM oracle count and coverage | `config_input_catalog::oracle::decoder::tests::oracle_loads_every_case_category` | Loads all cases with unique IDs, all covered categories, and both sources present for precedence cases. |
-| none (Rust-only) | JVM typed getter outcomes | `config_input_catalog::oracle::decoder::tests::each_successful_getter_has_its_declared_result_type`; `config_input_catalog::oracle::decoder::tests::get_int_coerces_quoted_numbers_and_refuses_nonnumeric_strings` | Checks successful getter result types and pins a quoted integer conversion and a nonnumeric refusal with exact exception class and message. |
-| none (Rust-only) | TOML-only date and time values | `config_input_catalog::oracle::decoder::tests::toml_date_and_time_corrections_cover_each_native_type` | Checks that all four TOML date and time forms parse as native types while the JVM witnesses are text. The correction specifies refusal by the decoder. |
+| none (Rust-only) | JVM typed getter outcomes | not applicable | Removed with the JVM getter coercions: the plain-TOML ruling (owner, 2026-11-23) reads native TOML types only, so a quoted integer is a type mismatch, pinned by the plain-type rows at the end of this file. |
+| none (Rust-only) | TOML-only date and time values | not applicable | The removed test checked the four `reject-datetime` corrections and their JVM `toml-types` text witnesses. The `cfg-types-jvm.tsv` table is retained. Plain-TOML date and time mismatches are covered by the wrong-type test below. |
 | none (Rust-only) | HOCON null without a TOML spelling | `config_input_catalog::oracle::decoder::tests::explicit_hocon_null_has_no_toml_literal` | Checks JVM null and missing results, plus TOML syntax refusal for bare null, an absent key, and quoted null as ordinary text. |
 | none (Rust-only) | TOML folder label validation order | `config_input_catalog::oracle::decoder::tests::toml_label_order_correction_preserves_first_invalid_entry` | Checks TOML tree order for two invalid labels and the different first error from HOCON. The correction identifies the required first refusal by the decoder. |
 
-Mutation executed: replacing the JVM `getInt` call with `getString` produced text for both quoted inputs.
-`get_int_coerces_quoted_numbers_and_refuses_nonnumeric_strings` failed with `Ok(Text("8080"))` and
-`Ok(Text("not-an-integer"))` in place of `Ok(Int(8080))` and the wrong-type error. Restored the typed getter
-by editing and regenerated the corpus.
+The getter cases record the JVM distinction between a missing key and an explicit null.
+The TOML checks exercise an absent key, a quoted string containing `null`, and the parser
+refusal for a bare `null` literal. The folder-label correction records the first invalid
+label in TOML declaration order.
 
 ## Retired companion configuration
 
@@ -532,16 +532,16 @@ The full-loader declarations in `ConfigLoadingCompatibilityNativeTest.kt` remain
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
-| none (Rust-only) | JVM lookup types, values and refusal order | `config_decoder::tests::typed_getters_match_every_jvm_getter_row` | Checks 103 getter rows, including source number spelling, quoted conversion, integer bounds and list order. HOCON null has no TOML spelling. Native TOML integer overflow refuses the file at parse time, while the JVM long getter saturates. This outcome awaits the owner's ruling. Equivalent TOML floats also check wide-number saturation. The selected numeric getter refuses a bare leading plus, which HOCON refused at parse time. |
-| none (Rust-only) | TOML-only date and time refusals | `config_decoder::tests::toml_only_date_and_time_types_are_rejected_by_typed_reads` | Applies all four date/time corrections to every typed read. Confirms the null syntax correction. The label-order correction belongs to the root parser. |
-| none (Rust-only) | JVM direct input selection and paired refusals | `config_decoder::tests::input_selection_matches_jvm_shadowing_and_error_precedence` | Exercises 32 decoder rows directly, including file fallback, environment coercion, lazy and eager reads, and invalid path precedence. Checks the environment long passed to the downstream port-width validator separately. |
+| none (Rust-only) | JVM lookup types, values and refusal order | `config_decoder::tests::typed_getters_match_every_jvm_getter_row` | The 15 rows cover presence, missing values, and null. Bare HOCON null is a TOML syntax error. |
+| none (Rust-only) | TOML-only date and time refusals | not applicable | Removed with the date and time corrections: under the plain-TOML ruling (owner, 2026-11-23) every typed read refuses a value of another TOML type, which the plain-type rows at the end of this file pin. |
+| none (Rust-only) | JVM direct input selection and paired refusals | `config_decoder::tests::input_selection_matches_jvm_shadowing_and_error_precedence` | Exercises 15 decoder rows directly for file fallback, lazy and eager reads, invalid path precedence, and environment boolean and list selection. Checks the environment long passed to the downstream port-width validator separately. By the plain-TOML ruling, `early-file-error-beats-later-env` expects `plainbase.toml: 1: auth.insecureHttp has type STRING rather than BOOLEAN` in place of the JVM's `auth.insecureHttp must be one of 1/0/true/false, got 'invalid-file-bool'`. |
 | none (Rust-only) | Effective values, paths, ignored presence and themes | `config_decoder::tests::effective_records_keep_selection_path_bases_ignored_presence_and_theme_rejections` | Checks catalog order, HOME-derived and relative paths, source retention when values equal defaults, ignored-input presence, required environment names, MCP list order, and theme recording. The retired local switch produces no record. |
 | none (Rust-only) | Explicit state, root leaves, origins and policies | `config_decoder::tests::explicit_state_and_registered_roots_keep_rank_source_and_policy_order` | Registers roots out of order, then verifies catalog leaf order, file and candidate origin, declared primary status, relative DATA_DIR, and ordered policies. |
-| none (Rust-only) | Literal keys, missing nested leaf and numbered list order | `config_decoder::tests::literal_table_keys_and_numbered_list_members_follow_their_own_lookup_rules` | Checks a literal dotted key, a non-table ancestor, and the JVM's sparse numbered-list conversion with non-index keys discarded. |
+| none (Rust-only) | Literal keys, missing nested leaf and numbered list order | `config_decoder::tests::literal_table_keys_and_non_table_ancestors_do_not_match_dotted_paths` | Checks the literal dotted key and non-table ancestor. Numbered list order no longer applies: under the plain-TOML ruling a numbered table is not a list, and that refusal has its own TOML test below. |
 | none (Rust-only) | Object and proxy provenance redaction | `config_decoder::tests::object_and_proxy_records_project_only_safe_values`; `config_decoder::tests::endpoint_projection_keeps_only_jvm_service_origins` | Checks object-mode authority and that secrets record presence and only plain HTTP(S) service origins may be retained. |
 
 The eager fallback mutation failed `input_selection_matches_jvm_shadowing_and_error_precedence` on
-`env-port-shadows-invalid-file` with `plainbase.toml: 1: port has type LIST rather than NUMBER`.
+`env-port-shadows-invalid-file` with `plainbase.toml: 1: port has type LIST rather than INTEGER`.
 Restored lazy selection by editing.
 
 The Kotlin typed argument and configuration failures reach `ConfigLoader.loadForCommand` in
@@ -549,10 +549,10 @@ The Kotlin typed argument and configuration failures reach `ConfigLoader.loadFor
 candidate loads. The command prints its name followed by the failure message. Keep the Rust input and path
 failures typed until that boundary.
 
-Typesafe Config 1.4.9 accepts numbered objects as sparse lists. `DefaultTransformer.transform` parses
-keys with `Integer.parseInt(key, 10)`, skips negative and non-numeric keys, and sorts the values by index.
-Aliased keys overwrite in the JVM object's hash iteration order. The Rust lookup reports an aliased-index
-failure pending a decision on which value to keep. [Typesafe Config 1.4.9 source](https://github.com/lightbend/config/blob/v1.4.9/config/src/main/java/com/typesafe/config/impl/DefaultTransformer.java#L81-L120)
+File type refusals name the TOML key, the expected type and the type the parser found.
+Configuration arrays preserve the order of their string members.
+The TOML parser rejects integers outside the signed 64-bit range.
+The decoder checks narrower file integer ranges.
 
 ## Retired halves of split companion eligibility tests
 
@@ -573,3 +573,18 @@ failure pending a decision on which value to keep. [Typesafe Config 1.4.9 source
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | none (Rust-only) | | `roots_config::tests::primary_selects_docs_when_an_extra_precedes_it` | Given an extra declared before `docs`, the primary accessor selects `docs`. |
+
+## Plain TOML value types
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | Quoted port refusal | `config_decoder::tests::quoted_file_integer_is_refused` | A quoted port returns the exact typed refusal. The old decoder accepted it as 8080. |
+| none (Rust-only) | Native TOML values | `config_decoder::tests::file_getters_accept_native_toml_values` | Reads both integer widths, strings, booleans, and ordered string arrays, including an empty array. |
+| none (Rust-only) | Wrong TOML types | `config_decoder::tests::file_getters_report_each_wrong_toml_type` | Checks exact type refusals for each getter and incompatible TOML type, including all four date and time forms. |
+| none (Rust-only) | String array contents | `config_decoder::tests::file_string_lists_refuse_numbered_tables_and_nonstring_members` | Refuses a numbered table and reports the first nonstring array member on its own line. |
+| none (Rust-only) | TOML integer syntax and width | `config_decoder::tests::file_integers_keep_toml_syntax_and_signed_widths` | Checks radix literals, signed boundaries, the decoder's 32-bit range error and the parser's 64-bit overflow refusal. |
+| none (Rust-only) | Quoted JVM number spellings | `config_decoder::tests::jvm_integer_spellings_in_quotes_are_toml_strings` | Checks exact string refusals for JVM-specific number spellings at both integer widths. |
+| none (Rust-only) | Environment integer grammar | `config_decoder::tests::environment_integers_use_rusts_standard_parser` | Checks signed decimal input, the 64-bit bounds and exact refusals for invalid environment values. |
+| none (Rust-only) | Quoted decimal refusal at both widths | `config_decoder::tests::quoted_file_wide_integer_is_refused_as_port`, `config_decoder::tests::quoted_file_integers_are_refused_as_asset_sizes` | A quoted 4294967296 is a string type error for the 32-bit port. Quoted 8080 and 4294967296 are string type errors for the 64-bit asset size. |
+
+By the plain-TOML ruling, file type refusals use TOML names such as `INTEGER` and `FLOAT` where the JVM used `NUMBER`.

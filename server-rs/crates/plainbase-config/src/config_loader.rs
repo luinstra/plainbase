@@ -115,12 +115,7 @@ impl TomlTree {
                     })?;
                     Ok(Self {
                         origin: origin.to_owned(),
-                        root: positions.table(document.into_table()).map_err(|position| {
-                            TomlParseError::Syntax {
-                                path: origin.to_owned(),
-                                position,
-                            }
-                        })?,
+                        root: positions.table(document.into_table()),
                     })
                 })
                 .map_err(|source| TomlParseError::Spawn {
@@ -279,7 +274,7 @@ impl TomlNode {
     }
 }
 
-/// TOML value kinds before any configuration-specific type checks or coercion.
+/// TOML value kinds before configuration-specific type checks.
 pub enum TomlValue {
     /// A string decoded according to TOML quoting and escapes.
     String(String),
@@ -287,15 +282,11 @@ pub enum TomlValue {
     Integer {
         /// The parsed integer.
         value: i64,
-        /// The exact token from the document.
-        spelling: Box<str>,
     },
     /// A TOML floating-point number, including infinities and NaN.
     Float {
         /// The parsed floating-point number.
         value: f64,
-        /// The exact token from the document.
-        spelling: Box<str>,
     },
     /// A TOML boolean.
     Boolean(bool),
@@ -305,16 +296,6 @@ pub enum TomlValue {
     Array(Vec<TomlNode>),
     /// A table, including inline tables and tables formed by dotted keys.
     Table(TomlTable),
-}
-
-impl TomlValue {
-    /// Returns the original spelling of an integer or float, excluding surrounding whitespace.
-    pub fn numeric_spelling(&self) -> Option<&str> {
-        match self {
-            Self::Integer { spelling, .. } | Self::Float { spelling, .. } => Some(spelling),
-            _ => None,
-        }
-    }
 }
 
 impl fmt::Debug for TomlValue {
@@ -406,7 +387,7 @@ impl<'a> SourcePositions<'a> {
         }
     }
 
-    fn table(&self, table: Table) -> Result<TomlTable, TomlPosition> {
+    fn table(&self, table: Table) -> TomlTable {
         // Consume the parser tree on a work stack so deeply nested tables need no recursive walk or drop.
         let mut pending = Vec::new();
         let root_keys = BuildNode::queue_entries(&mut pending, table.into_iter());
@@ -424,14 +405,7 @@ impl<'a> SourcePositions<'a> {
                     (offset, TomlValue::Array(children))
                 }
                 BuildNode::Visit(item) => {
-                    let span = item.span();
-                    let offset = span.as_ref().map_or(0, |span| span.start);
-                    let numeric_spelling = || {
-                        span.filter(|span| !span.is_empty())
-                            .and_then(|span| self.source.get(span))
-                            .map(Box::<str>::from)
-                            .ok_or_else(|| self.at(offset))
-                    };
+                    let offset = item.span().map_or(0, |span| span.start);
                     let value = match item {
                         Item::None => continue,
                         Item::Table(table) => {
@@ -467,11 +441,9 @@ impl<'a> SourcePositions<'a> {
                         Item::Value(Value::String(value)) => TomlValue::String(value.into_value()),
                         Item::Value(Value::Integer(value)) => TomlValue::Integer {
                             value: value.into_value(),
-                            spelling: numeric_spelling()?,
                         },
                         Item::Value(Value::Float(value)) => TomlValue::Float {
                             value: value.into_value(),
-                            spelling: numeric_spelling()?,
                         },
                         Item::Value(Value::Boolean(value)) => {
                             TomlValue::Boolean(value.into_value())
@@ -485,9 +457,7 @@ impl<'a> SourcePositions<'a> {
             };
             nodes.push(self.node(offset, value));
         }
-        Ok(TomlTable::ordered(
-            root_keys.into_iter().zip(nodes.into_iter().rev()).collect(),
-        ))
+        TomlTable::ordered(root_keys.into_iter().zip(nodes.into_iter().rev()).collect())
     }
 
     fn node(&self, mut offset: usize, value: TomlValue) -> TomlNode {
@@ -664,10 +634,13 @@ n = 2
                 let TomlValue::Table(member) = member.value() else {
                     panic!("expected an array member table");
                 };
-                member.get("n").unwrap().value().numeric_spelling().unwrap()
+                let TomlValue::Integer { value } = member.get("n").unwrap().value() else {
+                    panic!("expected an integer");
+                };
+                *value
             })
             .collect();
-        assert_eq!(numbers, ["1", "2"]);
+        assert_eq!(numbers, [1, 2]);
     }
 
     fn keys(table: &TomlTable) -> Vec<&str> {
@@ -730,103 +703,6 @@ name = "second"
             assert!(
                 matches!(item.get("name").unwrap().value(), TomlValue::String(value) if value == name)
             );
-        }
-    }
-
-    #[test]
-    fn integer_spellings_survive_parsing() {
-        let source = "\"é\" = 0x1  # original token\r\n\
-                      values = [1, -0 , 0, 1_000, 8_080, { value = 0x1F90 }]";
-        let tree = TomlTree::parse(Path::new("plainbase.toml"), source.as_bytes()).unwrap();
-        let numbers: Vec<_> = numeric_nodes(&tree)
-            .map(|node| {
-                let value = node.value();
-                let TomlValue::Integer { value: parsed, .. } = value else {
-                    panic!("expected an integer");
-                };
-                (value.numeric_spelling().unwrap(), *parsed)
-            })
-            .collect();
-        assert_eq!(
-            numbers,
-            [
-                ("0x1", 1),
-                ("1", 1),
-                ("-0", 0),
-                ("0", 0),
-                ("1_000", 1000),
-                ("8_080", 8080),
-                ("0x1F90", 8080),
-            ]
-        );
-    }
-
-    #[test]
-    fn float_spellings_survive_parsing() {
-        let source = "\"é\" = 2024.10  # original token\r\n\
-                      values = [1.0 , 1.00, 1e0, 1.10, 1e3, { value = +inf }]";
-        let tree = TomlTree::parse(Path::new("plainbase.toml"), source.as_bytes()).unwrap();
-        let numbers: Vec<_> = numeric_nodes(&tree)
-            .map(|node| {
-                let value = node.value();
-                let TomlValue::Float { value: parsed, .. } = value else {
-                    panic!("expected a float");
-                };
-                (value.numeric_spelling().unwrap(), *parsed)
-            })
-            .collect();
-        assert_eq!(
-            numbers,
-            [
-                ("2024.10", 2024.1),
-                ("1.0", 1.0),
-                ("1.00", 1.0),
-                ("1e0", 1.0),
-                ("1.10", 1.1),
-                ("1e3", 1000.0),
-                ("+inf", f64::INFINITY),
-            ]
-        );
-    }
-
-    fn numeric_nodes(tree: &TomlTree) -> impl Iterator<Item = &TomlNode> {
-        let root = tree.root();
-        let TomlValue::Array(values) = root.get("values").unwrap().value() else {
-            panic!("expected an array");
-        };
-        let (last, elements) = values.split_last().unwrap();
-        let TomlValue::Table(table) = last.value() else {
-            panic!("expected an inline table");
-        };
-        std::iter::once(root.get("é").unwrap())
-            .chain(elements)
-            .chain(table.get("value"))
-    }
-
-    #[test]
-    fn numeric_spellings_are_redacted_in_formatting() {
-        let path = Path::new("plainbase.toml");
-        let source = "\"é\" = 0x13579bdf\nvalues = [4_321, { value = 2468.001200 }]";
-        let tree = TomlTree::parse(path, source.as_bytes()).unwrap();
-        for node in numeric_nodes(&tree) {
-            assert_eq!(format!("{:?}", node.value()), "TomlValue { .. }");
-        }
-        let error = TomlTree::parse(path, b"values = [0x13579bdf, 2468.001200oops]").unwrap_err();
-        assert!(matches!(error, TomlParseError::Syntax { .. }));
-        assert!(error.source().is_none());
-        for formatted in [
-            tree.to_string(),
-            format!("{tree:#?}"),
-            format!("{:?}", tree.root()),
-            error.to_string(),
-            format!("{error:#?}"),
-        ]
-        .into_iter()
-        .chain(numeric_nodes(&tree).map(|node| format!("{node:?}")))
-        {
-            for spelling in ["0x13579bdf", "4_321", "2468.001200"] {
-                assert!(!formatted.contains(spelling), "formatting quoted a number");
-            }
         }
     }
 

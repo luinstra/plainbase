@@ -12,7 +12,6 @@ pub enum Operation {
     GetStringList,
     HasPath,
     GetIsNull,
-    ValueType,
     Decode,
 }
 
@@ -43,7 +42,6 @@ pub enum Value {
     Long(i64),
     Bool(bool),
     StringList(Vec<String>),
-    Type(ValueType),
     Theme {
         light: Option<String>,
         dark: Option<String>,
@@ -156,7 +154,6 @@ fn parse_operation(operation: &str) -> Operation {
         "getStringList" => Operation::GetStringList,
         "hasPath" => Operation::HasPath,
         "getIsNull" => Operation::GetIsNull,
-        "valueType" => Operation::ValueType,
         "decode" => Operation::Decode,
         _ => panic!("unknown JVM oracle operation {operation}"),
     }
@@ -186,7 +183,6 @@ fn parse_result(tag: &str, fields: &[&str]) -> Result<Value, JvmError> {
         ("int", [int]) => Value::Int(int.parse().unwrap()),
         ("long", [long]) => Value::Long(long.parse().unwrap()),
         ("bool", [flag]) => Value::Bool(flag.parse().unwrap()),
-        ("type", [value_type]) => Value::Type(parse_type(value_type)),
         ("list", members) => {
             Value::StringList(members.iter().map(|member| decode_hex(member)).collect())
         }
@@ -245,7 +241,7 @@ mod tests {
     #[test]
     fn oracle_loads_every_case_category() {
         let cases = cases();
-        assert_eq!(cases.len(), 159);
+        assert_eq!(cases.len(), 54);
         assert_eq!(
             cases
                 .iter()
@@ -261,26 +257,16 @@ mod tests {
         assert_eq!(
             categories,
             BTreeSet::from([
-                "boolean",
-                "exponent",
-                "fraction",
                 "labels",
-                "list",
                 "missing",
                 "native",
                 "null",
-                "object",
                 "overflow",
                 "paired-errors",
                 "path",
                 "quoted",
                 "shadowing",
-                "sign",
-                "spelling",
                 "theme",
-                "toml-types",
-                "whitespace",
-                "width",
             ])
         );
         for category in ["shadowing", "paired-errors"] {
@@ -298,104 +284,10 @@ mod tests {
     }
 
     #[test]
-    fn each_successful_getter_has_its_declared_result_type() {
-        for case in cases() {
-            let Ok(value) = case.expected else {
-                continue;
-            };
-            assert!(
-                matches!(
-                    (case.operation, value),
-                    (Operation::GetString, Value::Text(_))
-                        | (Operation::GetInt, Value::Int(_))
-                        | (Operation::GetLong, Value::Long(_))
-                        | (Operation::GetStringList, Value::StringList(_))
-                        | (Operation::HasPath | Operation::GetIsNull, Value::Bool(_))
-                        | (Operation::ValueType, Value::Type(_))
-                        | (Operation::Decode, _)
-                ),
-                "{}",
-                case.id,
-            );
-        }
-    }
-
-    #[test]
-    fn get_int_coerces_quoted_numbers_and_refuses_nonnumeric_strings() {
-        let cases = cases();
-        let quoted = case(&cases, "int-quoted");
-        let nonnumeric = case(&cases, "int-not-an-integer");
-        assert_eq!(quoted.operation, Operation::GetInt);
-        assert_eq!(nonnumeric.operation, Operation::GetInt);
-        assert_eq!(
-            [&quoted.expected, &nonnumeric.expected],
-            [
-                &Ok(Value::Int(8080)),
-                &Err(JvmError {
-                    class: "com.typesafe.config.ConfigException$WrongType".into(),
-                    message: "plainbase.conf: 1: value has type STRING rather than NUMBER".into(),
-                }),
-            ]
-        );
-    }
-
-    #[test]
-    fn toml_date_and_time_corrections_cover_each_native_type() {
-        let cases = cases();
-        let corrections = corrections();
-        let dates = corrections
-            .iter()
-            .filter(|entry| entry.expected == "reject-datetime")
-            .collect::<Vec<_>>();
-        assert_eq!(dates.len(), 4);
-        let kinds = dates
-            .iter()
-            .map(|entry| entry.kind)
-            .collect::<BTreeSet<_>>();
-        assert_eq!(
-            kinds,
-            BTreeSet::from([
-                "local-date",
-                "local-time",
-                "local-datetime",
-                "offset-datetime"
-            ])
-        );
-        for entry in dates {
-            assert_eq!(
-                entry.ruling,
-                "W3-3: refuse TOML-only types where a value is expected"
-            );
-            let jvm = case(&cases, entry.jvm_case);
-            let tree = TomlTree::parse(Path::new("oracle.toml"), entry.toml.as_bytes()).unwrap();
-            let TomlValue::Datetime(datetime) = tree.root().get(jvm.path).unwrap().value() else {
-                panic!("{} should parse as a TOML date or time", entry.kind);
-            };
-            let parts = (
-                datetime.date.is_some(),
-                datetime.time.is_some(),
-                datetime.offset.is_some(),
-            );
-            assert_eq!(
-                parts,
-                match entry.kind {
-                    "local-date" => (true, false, false),
-                    "local-time" => (false, true, false),
-                    "local-datetime" => (true, true, false),
-                    "offset-datetime" => (true, true, true),
-                    _ => unreachable!(),
-                }
-            );
-            let (_, spelling) = entry.toml.split_once(" = ").unwrap();
-            assert_eq!(jvm.expected, Ok(Value::Text(spelling.to_owned())));
-        }
-    }
-
-    #[test]
     fn explicit_hocon_null_has_no_toml_literal() {
         let cases = cases();
         let corrections = corrections();
-        assert_eq!(corrections.len(), 6);
+        assert_eq!(corrections.len(), 2);
         let entry = corrections
             .iter()
             .find(|entry| entry.kind == "explicit-null")

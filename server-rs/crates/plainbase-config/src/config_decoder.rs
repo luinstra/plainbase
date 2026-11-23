@@ -87,7 +87,7 @@ impl<'a> DecoderInputs<'a> {
         ConfigInputCatalog::environment(self.environment, setting)
     }
 
-    /// Reads the selected file key as text, with the JVM scalar coercions.
+    /// Reads the selected TOML string.
     pub fn string(&self, setting: Setting) -> Result<Option<&'a str>, DecoderInputError> {
         self.file.string(file_path(setting)?)
     }
@@ -102,10 +102,9 @@ impl<'a> DecoderInputs<'a> {
         self.file.list(file_path(setting)?)
     }
 
-    /// Reads the file's strict boolean tokens using the catalog path as the diagnostic label.
+    /// Reads the selected TOML boolean.
     pub fn file_bool(&self, setting: Setting) -> Result<Option<bool>, DecoderInputError> {
-        let path = file_path(setting)?;
-        self.file.bool_strict(path, path)
+        self.file.bool_strict(file_path(setting)?)
     }
 
     /// Reads the environment's strict boolean tokens using the environment name as the diagnostic label.
@@ -120,13 +119,11 @@ impl<'a> DecoderInputs<'a> {
         self.env(setting)
             .map(|raw| {
                 let name = env_name(setting)?;
-                // Kotlin's trim and decimal digit handling differ from Rust's.
-                kt::to_long_or_null(kt::trim(raw)).ok_or_else(|| {
-                    DecoderInputError::EnvironmentInteger {
+                raw.parse()
+                    .map_err(|_| DecoderInputError::EnvironmentInteger {
                         name,
                         raw: raw.to_owned(),
-                    }
-                })
+                    })
             })
             .transpose()
     }
@@ -613,7 +610,7 @@ pub enum DecoderInputError {
         found: String,
         expected: &'static str,
     },
-    /// The selected integer does not fit in the JVM int width after truncation.
+    /// The selected integer does not fit in a signed 32-bit value.
     #[error("{origin}: {line}: {path} has type out-of-range value {value} rather than 32-bit integer", origin = path_text(origin))]
     IntegerRange {
         origin: PathBuf,
@@ -621,16 +618,13 @@ pub enum DecoderInputError {
         path: String,
         value: i64,
     },
-    /// Alternative keys for the same numbered-list index require a defined ordering.
-    #[error("{path} has multiple keys for list index {index}")]
-    AliasedListIndex { path: String, index: i32 },
     /// An environment integer must fit in a signed 64-bit decimal value.
     #[error("{name} must be an integer, got '{raw}'")]
     EnvironmentInteger { name: &'static str, raw: String },
     /// A selected environment size must be positive.
     #[error("{name} must be a positive integer, got '{value}'")]
     NonpositiveSize { name: &'static str, value: i64 },
-    /// Boolean inputs use four tokens rather than every boolean spelling the JVM library can coerce.
+    /// An environment boolean must use one of the four supported tokens.
     #[error("{label} must be one of 1/0/true/false, got '{raw}'")]
     InvalidBoolean { label: String, raw: String },
     /// Path selection retains its argument versus invalid-path diagnostics.
@@ -695,21 +689,21 @@ impl<'a> FileInputs<'a> {
         self.node(path).is_some()
     }
 
-    /// Reads text, preserving number spellings and the lower-case boolean literals.
+    /// Reads a TOML string.
     pub fn string(self, path: &str) -> Result<Option<&'a str>, DecoderInputError> {
         self.node(path)
-            .map(|node| {
-                scalar_text(node.value())
-                    .ok_or_else(|| self.wrong_type(node, path, file_type(node.value()), "STRING"))
+            .map(|node| match node.value() {
+                TomlValue::String(value) => Ok(value.as_str()),
+                value => Err(self.wrong_type(node, path, file_type(value), "STRING")),
             })
             .transpose()
     }
 
-    /// Reads a JVM-style integer and refuses values out of range after conversion to a long.
+    /// Reads a TOML integer within the signed 32-bit range.
     pub fn int(self, path: &str) -> Result<Option<i32>, DecoderInputError> {
         self.node(path)
             .map(|node| {
-                let value = self.number(node, path)?;
+                let value = self.integer(node, path)?;
                 i32::try_from(value).map_err(|_| DecoderInputError::IntegerRange {
                     origin: self.origin.to_owned(),
                     line: node.position().line,
@@ -720,74 +714,52 @@ impl<'a> FileInputs<'a> {
             .transpose()
     }
 
-    /// Reads a JVM-style long, including truncation and saturation from floating-point values.
+    /// Reads a signed 64-bit TOML integer.
     pub fn long(self, path: &str) -> Result<Option<i64>, DecoderInputError> {
         self.node(path)
-            .map(|node| self.number(node, path))
+            .map(|node| self.integer(node, path))
             .transpose()
     }
 
-    /// Reads an ordered list and applies the text getter's coercion to every member.
+    /// Reads a TOML array of strings in document order.
     pub fn list(self, path: &str) -> Result<Option<Vec<String>>, DecoderInputError> {
         let Some(node) = self.node(path) else {
             return Ok(None);
         };
-        let convert = |member: &'a TomlNode| {
-            scalar_text(member.value())
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    self.wrong_type(
-                        member,
-                        path,
-                        format!("list of {}", file_type(member.value())),
-                        "list of STRING",
-                    )
-                })
-        };
-        let values: Result<Vec<_>, _> = match node.value() {
-            TomlValue::Array(members) => members.iter().map(convert).collect(),
-            TomlValue::Table(table) => {
-                // The JVM getter also accepts numbered objects, discarding labels and sorting sparse indices.
-                let mut members = std::collections::BTreeMap::new();
-                for (key, member) in table.iter() {
-                    if let Some(index) = kt::to_int_or_null(key).filter(|index| *index >= 0)
-                        && members.insert(index, member).is_some()
-                    {
-                        // Aliases would require reproducing the JVM object's hash iteration order.
-                        return Err(DecoderInputError::AliasedListIndex {
-                            path: path.to_owned(),
-                            index,
-                        });
-                    }
-                }
-                if members.is_empty() {
-                    return Err(self.wrong_type(node, path, "OBJECT", "LIST"));
-                }
-                members.into_values().map(convert).collect()
-            }
+        let members = match node.value() {
+            TomlValue::Array(members) => members,
             value => return Err(self.wrong_type(node, path, file_type(value), "LIST")),
         };
-        values.map(Some)
+        members
+            .iter()
+            .map(|member| match member.value() {
+                TomlValue::String(value) => Ok(value.clone()),
+                value => Err(self.wrong_type(
+                    member,
+                    path,
+                    format!("list of {}", file_type(value)),
+                    "list of STRING",
+                )),
+            })
+            .collect::<Result<_, _>>()
+            .map(Some)
     }
 
-    /// Reads the exact boolean tokens after applying the text getter's coercion.
-    pub fn bool_strict(self, path: &str, label: &str) -> Result<Option<bool>, DecoderInputError> {
-        self.string(path)?
-            .map(|raw| parse_boolean(raw, label))
+    /// Reads a TOML boolean.
+    pub fn bool_strict(self, path: &str) -> Result<Option<bool>, DecoderInputError> {
+        self.node(path)
+            .map(|node| match node.value() {
+                TomlValue::Boolean(value) => Ok(*value),
+                value => Err(self.wrong_type(node, path, file_type(value), "BOOLEAN")),
+            })
             .transpose()
     }
 
-    fn number(self, node: &TomlNode, path: &str) -> Result<i64, DecoderInputError> {
-        let value = node.value();
-        let (spelling, quoted) = match value {
-            TomlValue::String(raw) => (raw.as_str(), true),
-            TomlValue::Integer { spelling, .. } | TomlValue::Float { spelling, .. } => {
-                (spelling.as_ref(), false)
-            }
-            _ => return Err(self.wrong_type(node, path, file_type(value), "NUMBER")),
-        };
-        classify_number_spelling(spelling, quoted)
-            .map_err(|found| self.wrong_type(node, path, found, "NUMBER"))
+    fn integer(self, node: &TomlNode, path: &str) -> Result<i64, DecoderInputError> {
+        match node.value() {
+            TomlValue::Integer { value, .. } => Ok(*value),
+            value => Err(self.wrong_type(node, path, file_type(value), "INTEGER")),
+        }
     }
 
     fn wrong_type(
@@ -807,15 +779,12 @@ impl<'a> FileInputs<'a> {
     }
 }
 
-/// Names the JVM-facing type in diagnostics without exposing the value.
+/// Names the parsed TOML type in diagnostics without exposing the value.
 pub fn file_type(value: &TomlValue) -> &'static str {
     match value {
         TomlValue::String(_) => "STRING",
-        TomlValue::Integer { spelling, .. } | TomlValue::Float { spelling, .. } => {
-            classify_number_spelling(spelling, false)
-                .err()
-                .unwrap_or("NUMBER")
-        }
+        TomlValue::Integer { .. } => "INTEGER",
+        TomlValue::Float { .. } => "FLOAT",
         TomlValue::Boolean(_) => "BOOLEAN",
         TomlValue::Datetime(_) => "DATETIME",
         TomlValue::Array(_) => "LIST",
@@ -823,134 +792,12 @@ pub fn file_type(value: &TomlValue) -> &'static str {
     }
 }
 
-fn scalar_text(value: &TomlValue) -> Option<&str> {
-    match value {
-        TomlValue::String(text) => Some(text),
-        TomlValue::Boolean(true) => Some("true"),
-        TomlValue::Boolean(false) => Some("false"),
-        _ => value.numeric_spelling(),
-    }
-}
-
-fn classify_number_spelling(spelling: &str, quoted: bool) -> Result<i64, &'static str> {
-    // HOCON reads alternate radix, underscore and special float tokens as text.
-    number_from_spelling(spelling, quoted).ok_or("STRING")
-}
-
-fn number_from_spelling(spelling: &str, quoted: bool) -> Option<i64> {
-    // The JVM tries Long.parseLong before Double.parseDouble. The integer branch accepts
-    // BMP decimal digits and does not trim, so large quoted integers can avoid rounding.
-    if !quoted && spelling.starts_with('+') {
-        return None;
-    }
-    if let Some(value) = kt::to_long_or_null(spelling) {
-        return Some(value);
-    }
-    let raw = if quoted {
-        spelling.trim_matches(|ch| ch <= '\u{20}')
-    } else {
-        spelling
-    };
-    let unsigned = raw.strip_prefix(['-', '+']).unwrap_or(raw);
-    let negative = raw.starts_with('-');
-    let negative_sign = if negative { -1.0 } else { 1.0 };
-    let number = match unsigned {
-        "NaN" if quoted => f64::NAN,
-        "Infinity" if quoted => negative_sign * f64::INFINITY,
-        _ => {
-            // The JVM permits floating-point suffixes and hexadecimal floats in quoted values.
-            let raw = if quoted {
-                raw.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(raw)
-            } else {
-                raw
-            };
-            let magnitude = raw.strip_prefix(['-', '+']).unwrap_or(raw);
-            if let Some(hex) = magnitude
-                .strip_prefix("0x")
-                .or_else(|| magnitude.strip_prefix("0X"))
-                .filter(|_| quoted)
-            {
-                negative_sign * hex_float(hex)?
-            } else {
-                // Rust also accepts case-insensitive NaN and inf. Java's decimal grammar does not.
-                if !raw
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E'))
-                {
-                    return None;
-                }
-                raw.parse::<f64>().ok()?
-            }
-        }
-    };
-    // JVM double-to-long truncates toward zero, saturates on overflow and maps NaN to zero.
-    Some(number as i64)
-}
-
-fn hex_float(raw: &str) -> Option<f64> {
-    let (mantissa, exponent) = raw.split_once(['p', 'P'])?;
-    let digits = exponent.strip_prefix(['-', '+']).unwrap_or(exponent);
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    // An exponent too large to fit in i64 dominates any mantissa length we can hold.
-    let exponent = exponent
-        .parse::<i64>()
-        .unwrap_or(if exponent.starts_with('-') {
-            i64::MIN
-        } else {
-            i64::MAX
-        });
-    let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    if integer.is_empty() && fraction.is_empty() {
-        return None;
-    }
-
-    let mut prefix = 0u64;
-    let mut kept = 0;
-    let mut omitted = 0i64;
-    let mut sticky = false;
-    for digit in integer.chars().chain(fraction.chars()) {
-        let digit = u64::from(digit.to_digit(16)?);
-        if kept == 0 && digit == 0 {
-            continue;
-        }
-        if kept < 16 {
-            prefix = (prefix << 4) | digit;
-            kept += 1;
-        } else {
-            omitted += 1;
-            sticky |= digit != 0;
-        }
-    }
-    if prefix == 0 {
-        return Some(0.0);
-    }
-
-    // Round the significand once, ties to even, including bits beyond the retained prefix.
-    // Rounding before truncating matters when it carries a value across an integer boundary.
-    let shift = (u64::BITS - prefix.leading_zeros()).saturating_sub(f64::MANTISSA_DIGITS);
-    if shift != 0 {
-        let half = 1 << (shift - 1);
-        let tail = prefix & ((1 << shift) - 1);
-        prefix >>= shift;
-        if tail > half || (tail == half && (sticky || prefix & 1 != 0)) {
-            prefix += 1;
-        }
-    }
-    let fraction = i64::try_from(fraction.len()).ok()?;
-    let scale = exponent.saturating_add(4 * (omitted - fraction) + i64::from(shift));
-    // Magnitudes this small or large already map to zero or an i64 limit, respectively.
-    let scale = scale.clamp(-64, 64) as i32;
-    Some(prefix as f64 * 2.0_f64.powi(scale))
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::config_input_catalog::oracle::decoder::{self, Case, Operation, Value, ValueType};
+    use crate::config_input_catalog::oracle::decoder::{self, Case, Operation, Value};
     use crate::{
         RootsConfig, RootsOrigin, ThemeKeyRejection, ThemeRejectionReason, TomlParseError,
     };
@@ -970,18 +817,242 @@ mod tests {
         TomlTree::parse(Path::new(ORACLE_ORIGIN), text.as_bytes())
     }
 
-    fn toml_for(case: &Case) -> String {
+    #[test]
+    fn quoted_file_integer_is_refused() -> Result<(), TomlParseError> {
+        let tree = parse(r#"port = "8080""#)?;
+        let env = IndexMap::new();
+        let inputs = DecoderInputs::new(&env, &tree, Path::new("/invocation"));
+        let result = inputs.int(Setting::Port);
+        assert!(
+            matches!(result, Err(DecoderInputError::WrongType { .. })),
+            "{result:?}"
+        );
+        assert_eq!(
+            result.map_err(|error| error.to_string()),
+            Err("plainbase.toml: 1: port has type STRING rather than INTEGER".to_owned())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn quoted_file_wide_integer_is_refused_as_port() -> Result<(), TomlParseError> {
+        let tree = parse(r#"port = "4294967296""#)?;
+        let env = IndexMap::new();
+        let inputs = DecoderInputs::new(&env, &tree, Path::new("/invocation"));
+        assert_eq!(
+            inputs.int(Setting::Port).map_err(|error| error.to_string()),
+            Err("plainbase.toml: 1: port has type STRING rather than INTEGER".to_owned())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn quoted_file_integers_are_refused_as_asset_sizes() {
+        let env = IndexMap::new();
+        let results = ["8080", "4294967296"].map(|value| {
+            let tree = parse(&format!(r#"maxAssetBytes = "{value}""#)).unwrap();
+            let mut inputs = DecoderInputs::new(&env, &tree, Path::new("/invocation"));
+            inputs
+                .positive_size(Setting::MaxAssetBytes, 10_485_760)
+                .map_err(|error| error.to_string())
+        });
+        let refusal = "plainbase.toml: 1: maxAssetBytes has type STRING rather than INTEGER";
+        assert_eq!(results, [Err(refusal.to_owned()), Err(refusal.to_owned())]);
+    }
+
+    #[test]
+    fn file_getters_accept_native_toml_values() -> Result<(), Box<dyn std::error::Error>> {
+        let tree = parse(
+            r#"
+port = +8_080
+maxAssetBytes = 4294967296
+host = " server.example "
+auth.insecureHttp = false
+auth.mcpAllowedHosts = ["a", "", "a", "b"]
+empty = []
+"#,
+        )?;
+        let file = FileInputs::new(&tree);
+        assert_eq!(file.int("port")?, Some(8080));
+        assert_eq!(file.long("maxAssetBytes")?, Some(4_294_967_296));
+        assert_eq!(file.string("host")?, Some(" server.example "));
+        assert_eq!(file.bool_strict("auth.insecureHttp")?, Some(false));
+        assert_eq!(
+            file.list("auth.mcpAllowedHosts")?,
+            Some(vec!["a".into(), "".into(), "a".into(), "b".into()])
+        );
+        assert_eq!(file.list("empty")?, Some(Vec::new()));
+        Ok(())
+    }
+
+    fn assert_wrong_file_type<T>(result: Result<T, DecoderInputError>, expected: &str) {
+        assert!(matches!(result, Err(DecoderInputError::WrongType { .. })));
+        assert_eq!(
+            result.map(|_| ()).map_err(|error| error.to_string()),
+            Err(expected.to_owned())
+        );
+    }
+
+    #[test]
+    fn file_getters_report_each_wrong_toml_type() -> Result<(), TomlParseError> {
+        for (literal, found) in [
+            (r#""true""#, "STRING"),
+            ("1", "INTEGER"),
+            ("1.0", "FLOAT"),
+            ("true", "BOOLEAN"),
+            (r#"["member"]"#, "LIST"),
+            ("{ nested = 1 }", "OBJECT"),
+            ("2024-11-23", "DATETIME"),
+            ("12:34:56", "DATETIME"),
+            ("2024-11-23T12:34:56", "DATETIME"),
+            ("2024-11-23T12:34:56Z", "DATETIME"),
+        ] {
+            let tree = parse(&format!("value = {literal}"))?;
+            let file = FileInputs::new(&tree);
+            for (expected, result) in [
+                ("INTEGER", file.int("value").map(|_| ())),
+                ("INTEGER", file.long("value").map(|_| ())),
+                ("STRING", file.string("value").map(|_| ())),
+                ("BOOLEAN", file.bool_strict("value").map(|_| ())),
+                ("LIST", file.list("value").map(|_| ())),
+            ] {
+                if found != expected {
+                    assert_wrong_file_type(
+                        result,
+                        &format!(
+                            "plainbase.toml: 1: value has type {found} rather than {expected}"
+                        ),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn file_string_lists_refuse_numbered_tables_and_nonstring_members() -> Result<(), TomlParseError>
+    {
+        let tree = parse(r#"value = { "3" = "third", "0" = "first", note = "label" }"#)?;
+        assert_wrong_file_type(
+            FileInputs::new(&tree).list("value"),
+            "plainbase.toml: 1: value has type OBJECT rather than LIST",
+        );
+        for (literal, found) in [
+            ("1", "INTEGER"),
+            ("1.0", "FLOAT"),
+            ("true", "BOOLEAN"),
+            ("[]", "LIST"),
+            ("{}", "OBJECT"),
+            ("2024-11-23", "DATETIME"),
+        ] {
+            let tree = parse(&format!("value = [\"first\",\n  {literal}\n]"))?;
+            assert_wrong_file_type(
+                FileInputs::new(&tree).list("value"),
+                &format!(
+                    "plainbase.toml: 2: value has type list of {found} rather than list of STRING"
+                ),
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn file_integers_keep_toml_syntax_and_signed_widths() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for (literal, expected) in [
+            ("-2147483648", i32::MIN),
+            ("2147483647", i32::MAX),
+            ("0x1f90", 8080),
+            ("0o17", 15),
+            ("0b101", 5),
+        ] {
+            let tree = parse(&format!("value = {literal}"))?;
+            assert_eq!(FileInputs::new(&tree).int("value")?, Some(expected));
+        }
+        for (literal, expected) in [
+            ("-9223372036854775808", i64::MIN),
+            ("9223372036854775807", i64::MAX),
+        ] {
+            let tree = parse(&format!("value = {literal}"))?;
+            assert_eq!(FileInputs::new(&tree).long("value")?, Some(expected));
+        }
+        for literal in ["2147483648", "-2147483649"] {
+            let tree = parse(&format!("value = {literal}"))?;
+            let result = FileInputs::new(&tree).int("value");
+            assert!(matches!(
+                result,
+                Err(DecoderInputError::IntegerRange { .. })
+            ));
+            assert_eq!(
+                result.map_err(|error| error.to_string()),
+                Err(format!(
+                    "plainbase.toml: 1: value has type out-of-range value {literal} rather than 32-bit integer"
+                ))
+            );
+        }
+        for literal in ["9223372036854775808", "-9223372036854775809"] {
+            assert!(matches!(
+                parse(&format!("value = {literal}")),
+                Err(TomlParseError::Syntax { .. })
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn jvm_integer_spellings_in_quotes_are_toml_strings() -> Result<(), TomlParseError> {
+        for literal in [
+            r#""8080d""#,
+            r#""8080f""#,
+            r#""0x1p3""#,
+            r#""NaN""#,
+            r#""Infinity""#,
+            r#""٤٢""#,
+            r#""\u001c42""#,
+        ] {
+            let tree = parse(&format!("value = {literal}"))?;
+            let file = FileInputs::new(&tree);
+            let expected = "plainbase.toml: 1: value has type STRING rather than INTEGER";
+            assert_wrong_file_type(file.int("value"), expected);
+            assert_wrong_file_type(file.long("value"), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn environment_integers_use_rusts_standard_parser() -> Result<(), TomlParseError> {
+        let tree = parse("")?;
+        for (raw, expected) in [
+            ("+42", Some(42)),
+            ("-9223372036854775808", Some(i64::MIN)),
+            ("9223372036854775807", Some(i64::MAX)),
+            ("9223372036854775808", None),
+            (" 42 ", None),
+            ("٤٢", None),
+            ("8_080", None),
+            ("0x1f90", None),
+            ("2.9", None),
+            ("1e2", None),
+        ] {
+            let env = IndexMap::from([("PLAINBASE_MAX_ASSET_BYTES".to_owned(), raw.to_owned())]);
+            let inputs = DecoderInputs::new(&env, &tree, Path::new("/invocation"));
+            let actual = inputs.long(Setting::MaxAssetBytes);
+            let expected = expected.map(Some).ok_or_else(|| {
+                format!("PLAINBASE_MAX_ASSET_BYTES must be an integer, got '{raw}'")
+            });
+            assert_eq!(actual.map_err(|error| error.to_string()), expected);
+        }
+        Ok(())
+    }
+
+    fn toml_for(case: &Case) -> &str {
         let adapt: IndexMap<_, _> = LOOKUP_INPUTS
             .split_terminator('\n')
             .filter(|line| !line.starts_with('#'))
-            .map(|line| line.split_once('\t').unwrap())
+            .filter_map(|line| line.split_once('\t'))
             .collect();
-        assert_eq!(adapt.len(), 9);
-        if let Some(text) = adapt.get(case.id) {
-            return (*text).to_owned();
-        }
-        let (hocon, toml) = adapt.last().unwrap();
-        case.hocon.replace(hocon, toml)
+        assert_eq!(adapt.len(), 3);
+        adapt.get(case.id).copied().unwrap_or(&case.hocon)
     }
 
     fn observe_getter(
@@ -999,136 +1070,45 @@ mod tests {
             Operation::HasPath => Some(Value::Bool(file.has_path(path))),
             // A present TOML node is never null. Missing values are handled by the caller's presence check.
             Operation::GetIsNull => file.node(path).map(|_| Value::Bool(false)),
-            Operation::ValueType => file.node(path).map(|node| {
-                Value::Type(match file_type(node.value()) {
-                    "STRING" => ValueType::String,
-                    "NUMBER" => ValueType::Number,
-                    "LIST" => ValueType::List,
-                    "OBJECT" => ValueType::Object,
-                    "BOOLEAN" => ValueType::Boolean,
-                    other => panic!("no JVM value type for {other}"),
-                })
-            }),
-            Operation::Decode => panic!("not a getter"),
+            Operation::Decode => unreachable!("selection cases are filtered out"),
         })
     }
 
     #[test]
-    fn typed_getters_match_every_jvm_getter_row() {
+    fn typed_getters_match_every_jvm_getter_row() -> Result<(), TomlParseError> {
+        let empty = parse("")?;
         let cases: Vec<_> = decoder::cases()
             .into_iter()
             .filter(|case| case.operation != Operation::Decode)
             .collect();
-        assert_eq!(cases.len(), 103);
+        assert_eq!(cases.len(), 15);
         for case in cases {
-            if case.category == "null" || case.id == "list-null-element" {
+            let tree = if case.category == "null" {
                 assert!(
                     matches!(parse(&case.hocon), Err(TomlParseError::Syntax { .. })),
                     "{}",
                     case.id
                 );
-                if case.id == "list-null-element" {
-                    assert!(
-                        case.expected
-                            .unwrap_err()
-                            .message
-                            .contains("list of NULL rather than list of STRING")
-                    );
-                    continue;
+                &empty
+            } else {
+                &parse(&case.hocon)?
+            };
+            let actual =
+                observe_getter(FileInputs::new(tree), &case).map_err(|error| error.to_string());
+            let expected = match case.expected {
+                Ok(Value::Bool(true)) if case.category == "null" => {
+                    assert_eq!(case.operation, Operation::GetIsNull);
+                    None
                 }
-                let empty = parse("").unwrap();
-                let expected = (case.operation == Operation::HasPath).then_some(Value::Bool(false));
-                assert_eq!(
-                    observe_getter(FileInputs::new(&empty), &case).unwrap(),
-                    expected,
-                    "{}",
-                    case.id
-                );
-                if case.operation == Operation::GetIsNull {
-                    assert_eq!(case.expected, Ok(Value::Bool(true)));
-                } else if case.operation == Operation::HasPath {
-                    assert_eq!(case.expected, Ok(Value::Bool(false)));
-                } else {
-                    assert!(case.expected.unwrap_err().class.ends_with("$Null"));
-                }
-                continue;
-            }
-            if matches!(case.id, "long-native-overflow" | "long-native-underflow") {
-                assert!(
-                    matches!(parse(&case.hocon), Err(TomlParseError::Syntax { .. })),
-                    "{}",
-                    case.id
-                );
-            }
-            let file =
-                parse(&toml_for(&case)).unwrap_or_else(|error| panic!("{}: {error}", case.id));
-            let actual = observe_getter(FileInputs::new(&file), &case);
-            match case.expected {
-                Ok(value) => assert_eq!(actual.unwrap(), Some(value), "{}", case.id),
-                Err(error) if error.class.ends_with("$Missing") => {
-                    assert_eq!(actual.unwrap(), None, "{}", case.id);
-                }
-                Err(error) if error.class.ends_with("$Parse") => {
-                    // TOML accepts the bare leading plus syntactically. The numeric getter still refuses it.
-                    assert_eq!(case.id, "int-native-plus");
-                    assert!(matches!(
-                        actual,
-                        Err(DecoderInputError::WrongType {
-                            expected: "NUMBER",
-                            ..
-                        })
-                    ));
-                }
+                Ok(value) => Some(value),
                 Err(error) => {
-                    let failure = actual.unwrap_err();
-                    assert!(matches!(
-                        failure,
-                        DecoderInputError::WrongType { .. }
-                            | DecoderInputError::IntegerRange { .. }
-                    ));
-                    assert_eq!(
-                        failure.to_string(),
-                        error.message.replacen("plainbase.conf", ORACLE_ORIGIN, 1),
-                        "{}",
-                        case.id
-                    );
+                    assert!(error.class.ends_with("$Missing") || error.class.ends_with("$Null"));
+                    None
                 }
-            }
+            };
+            assert_eq!(actual, Ok(expected), "{}", case.id);
         }
-    }
-
-    #[test]
-    fn toml_only_date_and_time_types_are_rejected_by_typed_reads() {
-        let corrections = decoder::corrections();
-        assert_eq!(corrections.len(), 6);
-        let mut checked = 0;
-        for correction in corrections {
-            match correction.expected {
-                "reject-datetime" => {
-                    checked += 1;
-                    let tree = parse(correction.toml).unwrap();
-                    let file = FileInputs::new(&tree);
-                    for error in [
-                        file.string("value").unwrap_err(),
-                        file.int("value").unwrap_err(),
-                        file.long("value").unwrap_err(),
-                        file.list("value").unwrap_err(),
-                        file.bool_strict("value", "value").unwrap_err(),
-                    ] {
-                        assert!(
-                            matches!(error, DecoderInputError::WrongType { found, .. } if found == "DATETIME")
-                        );
-                    }
-                }
-                "no-null-literal" => assert!(matches!(
-                    parse(correction.toml),
-                    Err(TomlParseError::Syntax { .. })
-                )),
-                // Folder label validation belongs to the root parser.
-                _ => assert_eq!(correction.kind, "label-file-order"),
-            }
-        }
-        assert_eq!(checked, 4);
+        Ok(())
     }
 
     fn oracle_selection(
@@ -1216,7 +1196,7 @@ mod tests {
                 ));
                 parse("")
             } else {
-                parse(&toml_for(&case))
+                parse(toml_for(&case))
             };
             let file = result.unwrap_or_else(|error| panic!("{}: {error}", case.id));
             let mut inputs = DecoderInputs::new(&env, &file, Path::new("/invocation"));
@@ -1240,15 +1220,23 @@ mod tests {
                     "{}",
                     case.id
                 ),
-                Err(error) => assert_eq!(
-                    result.unwrap_err().to_string(),
-                    error.message.replacen("plainbase.conf", ORACLE_ORIGIN, 1),
-                    "{}",
-                    case.id
-                ),
+                Err(error) => {
+                    let expected = if case.id == "early-file-error-beats-later-env" {
+                        "plainbase.toml: 1: auth.insecureHttp has type STRING rather than BOOLEAN"
+                            .to_owned()
+                    } else {
+                        error.message.replacen("plainbase.conf", ORACLE_ORIGIN, 1)
+                    };
+                    assert_eq!(
+                        result.map_err(|error| error.to_string()),
+                        Err(expected),
+                        "{}",
+                        case.id
+                    );
+                }
             }
         }
-        assert_eq!(checked, 32);
+        assert_eq!(checked, 15);
     }
 
     fn record(provenance: &ConfigInputProvenance, setting: Setting) -> &ConfigInputRecord {
@@ -1604,7 +1592,7 @@ mod tests {
     }
 
     #[test]
-    fn literal_table_keys_and_numbered_list_members_follow_their_own_lookup_rules() {
+    fn literal_table_keys_and_non_table_ancestors_do_not_match_dotted_paths() {
         let tree = parse(PROVENANCE_INPUTS).unwrap();
         let file = FileInputs::new(&tree);
         assert!(file.node("typed.dot.key").is_none());
@@ -1614,10 +1602,6 @@ mod tests {
         };
         assert!(
             matches!(table.get("dot.key").unwrap().value(), TomlValue::String(text) if text == "literal")
-        );
-        assert_eq!(
-            file.in_table(table).list("numbered").unwrap().unwrap(),
-            ["true", "2024.10"]
         );
     }
 
