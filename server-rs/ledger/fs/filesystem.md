@@ -692,15 +692,15 @@ of the later concrete app-DB composition.
 | DiscussionWatcherNativeTest.kt | collectionEventsReachTheSinkAndNeverTheContentCallback | `discussion_watcher::tests::collection_events_reach_the_sink_and_never_the_content_callback` | Ported creation of the previously absent collection, id 1, exact event list and content isolation. |
 | DiscussionWatcherNativeTest.kt | folderCreateInTheCollectionRaisesDiscussionChanged | `discussion_watcher::tests::folder_create_in_the_collection_raises_discussion_changed` | Ported id 2 and the exact single-event list. |
 | DiscussionWatcherNativeTest.kt | symlinkedCollectionIsNeverRegistered | `discussion_watcher::tests::symlinked_collection_is_never_registered` | Ported outside collection and id 3; three observed ticks bound the empty event assertion. |
-| DiscussionWatchFreshnessTest.kt | a folder moved into the collection appears and a deleted one disappears within 5 s | deferred | Needs the DiscussionWorld fixture and watcher integration. The local store implements DiscussionStore. |
-| DiscussionWatchFreshnessTest.kt | a folder made with mkdir then written converges within 5 s | deferred | Same DiscussionWorld and watcher integration blockers. |
-| DiscussionWatchFreshnessTest.kt | a folder copied marker first then comments later converges within 5 s | deferred | Same DiscussionWorld and watcher integration blockers. |
-| DiscussionWatchFreshnessTest.kt | a recreated discussions folder is watched again before its scan | deferred | Same DiscussionWorld and watcher integration blockers. |
-| DiscussionWatchFreshnessTest.kt | an in-place edit inside a folder converges within one rescan period | deferred | Same DiscussionWorld and watcher integration blockers. |
-| DiscussionWatchFreshnessTest.kt | a rename out of the collection removes the row | deferred | Same DiscussionWorld and watcher integration blockers. |
-| DiscussionWatchFreshnessTest.kt | twenty rounds of create comment and resolve stay fresh | deferred | Same DiscussionWorld and watcher integration blockers. |
-| DiscussionWatchFreshnessTest.kt | a malformed file becomes unreadable | deferred | Same DiscussionWorld and watcher integration blockers. |
-| DiscussionWatchFreshnessTest.kt | incomplete is listed on the root and never on the page | deferred | Same DiscussionWorld and watcher integration blockers. |
+| DiscussionWatchFreshnessTest.kt | a folder moved into the collection appears and a deleted one disappears within 5 s | deferred | The fixture is available. `disc-watch` still needs watcher integration. The local store implements DiscussionStore. |
+| DiscussionWatchFreshnessTest.kt | a folder made with mkdir then written converges within 5 s | deferred | The fixture is available. `disc-watch` still needs watcher integration. |
+| DiscussionWatchFreshnessTest.kt | a folder copied marker first then comments later converges within 5 s | deferred | The fixture is available. `disc-watch` still needs watcher integration. |
+| DiscussionWatchFreshnessTest.kt | a recreated discussions folder is watched again before its scan | deferred | The fixture is available. `disc-watch` still needs watcher integration. |
+| DiscussionWatchFreshnessTest.kt | an in-place edit inside a folder converges within one rescan period | deferred | The fixture is available. `disc-watch` still needs watcher integration. |
+| DiscussionWatchFreshnessTest.kt | a rename out of the collection removes the row | deferred | The fixture is available. `disc-watch` still needs watcher integration. |
+| DiscussionWatchFreshnessTest.kt | twenty rounds of create comment and resolve stay fresh | deferred | The fixture is available. `disc-watch` still needs watcher integration. |
+| DiscussionWatchFreshnessTest.kt | a malformed file becomes unreadable | deferred | `disc-watch` owns the real-adapter case that calls `settle` directly. |
+| DiscussionWatchFreshnessTest.kt | incomplete is listed on the root and never on the page | deferred | `disc-watch` owns the real-adapter case that calls `settle` directly. |
 
 Rust-only tests cover a dead backend's consumer ending while ticks and retries continue, key-cancel refresh failure,
 initial collection notification before queued event delivery, per-event sink panic containment, collection panic logging,

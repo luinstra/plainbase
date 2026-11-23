@@ -21,8 +21,8 @@
 | DiscussionDbNativeTest.kt | deletedDiscussionRejectsLateMatchWrite | discussion/jdbc_discussion_rows.rs `deleted_discussion_rejects_late_match_write` | Ported with the same inputs and assertions against real file-backed SQLite. |
 | DiscussionDbNativeTest.kt | reversedCachedRangesAreMisses | discussion/jdbc_discussion_rows.rs `reversed_cached_ranges_are_misses` | Ported with the same inputs and assertions against real file-backed SQLite. Exact, Moved and Ambiguous expectations are literal values as in Kotlin; the fixture supplies reversed cache inputs only. |
 | DiscussionBootTest.kt | a database that cannot open refuses to serve | deferred | Full test also requires unported DiscussionBoot and its service fixture. The constructor-only arm is additionally covered in acquisition_failure_closes_every_earlier_connection_in_order, including its IO cause. |
-| DiscussionUnsyncedTest.kt | publishing reads under the writer lock | deferred | Still needs the T2 integration fixture over the real local store. The raw ownership predicate is covered by writer_reentry_and_close_inside_access_return_errors_without_deadlocking. |
-| DiscussionReparseInterleavingTest.kt | a re-parse reads under the row lock | deferred | Still needs the T2 integration fixture over the real local store. Raw writer ownership has independent Rust coverage. |
+| DiscussionUnsyncedTest.kt | publishing reads under the writer lock | deferred | The real-adapter test is assigned to `tests-discussion-reparse`. The raw ownership predicate is covered by writer_reentry_and_close_inside_access_return_errors_without_deadlocking. |
+| DiscussionReparseInterleavingTest.kt | a re-parse reads under the row lock | deferred | The real-adapter test is assigned to `tests-discussion-reparse`. Raw writer ownership has independent Rust coverage. |
 | DiscussionCancellationTest.kt | interrupted JDBC reader acquisition stops indexed queries before file fallback | not applicable | Thread interruption has no Rust counterpart. |
 
 Rust-only tests live in `discussion_db::tests`: creates_the_schema_and_configures_every_connection;
