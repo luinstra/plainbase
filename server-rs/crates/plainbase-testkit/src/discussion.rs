@@ -9,30 +9,271 @@ use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use indexmap::{IndexMap, IndexSet};
-use plainbase_domain::content::{ContentRead, TreePath};
+use plainbase_domain::content::{ContentRead, ContentStore, TreePath};
 use plainbase_domain::discussion::{
-    Actor, Anchor, AnchorMatch, ApplicableUpdate, Author, AuthorKind, CachedMatch, CommentId,
-    CommentIdError, DiscussionId, DiscussionIdError, DiscussionPersistenceFailure, DiscussionRow,
-    DiscussionRowWriter, DiscussionRows, DiscussionStore, EntryName, EntryRow, PageRef,
-    RowReadError, RowUpdate, RowWriterBody, Stamp,
+    Actor, Anchor, AnchorMatch, AnchorSelection, ApplicableUpdate, Author, AuthorKind, CachedMatch,
+    CommentId, CommentIdError, DiscussionCodec, DiscussionId, DiscussionIdError, DiscussionIndex,
+    DiscussionPersistenceFailure, DiscussionRecord, DiscussionRecordFields, DiscussionRow,
+    DiscussionRowWriter, DiscussionRows, DiscussionStatus, DiscussionStore, EntryName, EntryPut,
+    EntryRow, FrontmatterExtras, PageRef, Quote, QuoteCapture, RowReadError, RowUpdate,
+    RowWriterBody, Stamp, StoreWrite,
 };
 use plainbase_domain::history::HistoryProvider;
 use plainbase_domain::kt::Clock;
-use plainbase_domain::page::PageId;
+use plainbase_domain::page::{IndexedPage, PageId, PageIndex};
 use plainbase_domain::principal::{DiscussionGrant, SubjectKey};
 use plainbase_domain::root::{RootAvailability, RootName};
 use plainbase_domain::service::{
-    AddComment, Alarm, AlarmAction, CitationFactory, ClearHook, ContentWriteMonitor,
-    DiscussionCommand, DiscussionFullReads, DiscussionIdProvider, DiscussionReads,
-    DiscussionRefusal, DiscussionReparseExecutor, DiscussionReparseExecutorPorts,
+    AddComment, Alarm, AlarmAction, AnchorPrecompute, AnchorPrecomputePorts, CitationFactory,
+    ClearHook, ContentWriteMonitor, DiscussionCommand, DiscussionFullReads, DiscussionIdProvider,
+    DiscussionReads, DiscussionRefusal, DiscussionReparseExecutor, DiscussionReparseExecutorPorts,
     DiscussionReparser, DiscussionSyncState, DiscussionWriteOutcome, DiscussionWriter,
     DiscussionWriterPorts, ReparseOutcome, ServiceError, Start, SyncedDiscussionIndex,
 };
-use plainbase_fs::LocalDiscussionStore;
+use plainbase_fs::{LocalContentStore, LocalDiscussionStore};
 use plainbase_git::NoOpHistoryProvider;
 use plainbase_store::discussion::{DiscussionDb, JdbcDiscussionRows};
 use tempfile::TempDir;
 use time::{Date, Month, OffsetDateTime};
+
+use crate::index::{IndexHarness, IndexHarnessOptions};
+
+/// A published real index with discussion files and their own derived database.
+pub struct PrecomputeWorld {
+    /// The indexed and discussion-enabled root name.
+    pub root: RootName,
+    /// The indexed content directory.
+    pub root_path: PathBuf,
+    /// The initial full publication, retained for tests that supersede it.
+    pub snapshot: Arc<PageIndex>,
+    /// The same content adapter that the index builder reads.
+    pub content: Arc<dyn ContentStore>,
+    /// The authoritative local discussion files.
+    pub discussions: Arc<LocalDiscussionStore>,
+    /// The real derived rows and anchor-match cache.
+    pub rows: Arc<JdbcDiscussionRows>,
+    /// The shared permit for reads from the local discussion store.
+    pub full_reads: Arc<DiscussionFullReads>,
+    /// The root's derived-data health state.
+    pub sync: Arc<DiscussionSyncState>,
+    /// Publishes the derived rows from authoritative files.
+    pub synced: SyncedDiscussionIndex,
+    db: Arc<DiscussionDb>,
+    harness: Option<IndexHarness>,
+    temp_dir: Option<TempDir>,
+}
+
+impl fmt::Debug for PrecomputeWorld {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PrecomputeWorld")
+            .field("root", &self.root)
+            .field("root_path", &self.root_path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PrecomputeWorld {
+    /// Seeds and publishes a fresh content tree.
+    pub fn new(
+        seed: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<Self, Box<dyn Error + Send + Sync>> {
+        Self::with_content(seed, |store| store)
+    }
+
+    /// Seeds and publishes a fresh tree with a decorator on its real content adapter.
+    pub fn with_content(
+        seed: impl FnOnce(&Path) -> io::Result<()>,
+        wrap: impl FnOnce(Arc<LocalContentStore>) -> Arc<dyn ContentStore>,
+    ) -> Result<Self, Box<dyn Error + Send + Sync>> {
+        let temp_dir = tempfile::Builder::new()
+            .prefix("plainbase-precompute")
+            .tempdir()?;
+        let root_path = temp_dir.path().join("content");
+        let discussion_path = temp_dir.path().join("discussions");
+        fs::create_dir(&root_path)?;
+        fs::create_dir(&discussion_path)?;
+        seed(&root_path)?;
+
+        let root = RootName::require(DiscussionWorld::ROOT)?;
+        let content = wrap(Arc::new(
+            LocalContentStore::new(root_path.clone())?.with_root_name(root.clone()),
+        ));
+        let harness = IndexHarness::with_options(
+            &root_path,
+            IndexHarnessOptions {
+                content_store: Some(content.clone()),
+                ..IndexHarnessOptions::default()
+            },
+        )?;
+        let setup = || -> Result<_, Box<dyn Error + Send + Sync>> {
+            let snapshot = harness.builder.rebuild()?;
+            let discussions = Arc::new(LocalDiscussionStore::new(IndexMap::from([(
+                root.clone(),
+                discussion_path,
+            )]))?);
+            let db = Arc::new(DiscussionDb::new(&temp_dir.path().join("discussions.db"))?);
+            Ok((snapshot, discussions, db))
+        };
+        let (snapshot, discussions, db) = match setup() {
+            Ok(resources) => resources,
+            Err(error) => {
+                let _ = harness.close();
+                return Err(error);
+            }
+        };
+        let rows = Arc::new(JdbcDiscussionRows::new(db.clone()));
+        let full_reads = Arc::new(DiscussionFullReads::new(discussions.clone()));
+        let sync = Arc::new(DiscussionSyncState::new([root.clone()]));
+        let synced = SyncedDiscussionIndex::new(
+            rows.clone(),
+            discussions.clone(),
+            full_reads.clone(),
+            sync.clone(),
+        );
+        Ok(Self {
+            root,
+            root_path,
+            snapshot,
+            content,
+            discussions,
+            rows,
+            full_reads,
+            sync,
+            synced,
+            db,
+            harness: Some(harness),
+            temp_dir: Some(temp_dir),
+        })
+    }
+
+    /// Borrows the index fixture and its current builder.
+    pub fn harness(&self) -> &IndexHarness {
+        // Only teardown takes the harness, after this world has been consumed.
+        self.harness.as_ref().expect("open precompute world")
+    }
+
+    /// Creates a quote marker and derives its row from the file just written.
+    pub fn add_quote(
+        &self,
+        number: u32,
+        page: &IndexedPage,
+        quote: &str,
+        attached_page: Option<PageRef>,
+    ) -> Result<DiscussionId, Box<dyn Error + Send + Sync>> {
+        let id = DiscussionWorld::discussion_id(number)?;
+        let raw = fs::read(self.root_path.join(page.path.value()))?;
+        // The capture is persisted in UTF-8 byte offsets. The fixture's JVM inputs are ASCII.
+        let start = std::str::from_utf8(&raw)?
+            .find(quote)
+            .ok_or_else(|| io::Error::other("fixture quote missing from page"))?;
+        let capture = QuoteCapture::at(
+            &raw,
+            start,
+            start + quote.len(),
+            &[],
+            AnchorSelection::Narrowed,
+        )?;
+        let record = DiscussionRecord::new(DiscussionRecordFields {
+            id: id.clone(),
+            page: attached_page.unwrap_or_else(|| PageRef {
+                page_id: page.id,
+                path: page.path.clone(),
+            }),
+            status: DiscussionStatus::Open,
+            created: Date::from_calendar_date(2026, Month::September, 26)?
+                .with_hms(10, 0, 0)?
+                .assume_utc(),
+            started_by: Author {
+                actor: Actor {
+                    subject: SubjectKey::new("issuer", "precompute-starter")?,
+                    label: "Precompute".to_owned(),
+                },
+                kind: AuthorKind::Human,
+            },
+            status_change: None,
+            anchor: Anchor::Quote(Quote {
+                content_hash: CitationFactory.content_hash(&raw),
+                commit: None,
+                capture,
+            }),
+            reattachment: None,
+            extras: FrontmatterExtras::NONE,
+        })?;
+        let write = self.discussions.create_files(
+            &self.root,
+            &id,
+            vec![EntryPut {
+                name: EntryName::Marker,
+                bytes: DiscussionCodec::encode_discussion(&record)?,
+            }],
+        )?;
+        if !matches!(write, StoreWrite::Written(_)) {
+            return Err(
+                io::Error::other(format!("fixture marker creation failed: {write:?}")).into(),
+            );
+        }
+        self.synced.publish(&self.root, &id, false, &mut || {
+            self.discussions.read(&self.root, &id, None)
+        })?;
+        Ok(id)
+    }
+
+    /// Wires precompute with the real adapters, accepting overrides for fault injection.
+    pub fn precompute(
+        &self,
+        alarm: Arc<dyn Alarm>,
+        store: Option<Arc<dyn DiscussionStore>>,
+        content: Option<Arc<dyn ContentStore>>,
+        rows: Option<Arc<dyn DiscussionRows>>,
+    ) -> Arc<AnchorPrecompute> {
+        let real: Arc<dyn DiscussionStore> = self.discussions.clone();
+        let discussions = store.unwrap_or_else(|| real.clone());
+        // Share a permit with the other readers only when they use the same store instance.
+        let full_reads = if Arc::ptr_eq(&real, &discussions) {
+            self.full_reads.clone()
+        } else {
+            Arc::new(DiscussionFullReads::new(discussions.clone()))
+        };
+        let content = content.unwrap_or_else(|| self.content.clone());
+        let harness = self.harness();
+        let builder = harness.builder.clone();
+        AnchorPrecompute::new(AnchorPrecomputePorts {
+            rows: rows.unwrap_or_else(|| self.rows.clone()),
+            discussions,
+            contents: Box::new(move |_| Ok(content.clone())),
+            full_reads,
+            absence: harness.absence.clone(),
+            sync: self.sync.clone(),
+            availability: harness.availability.clone(),
+            current: Box::new(move || builder.current()),
+            alarm,
+        })
+    }
+
+    /// Closes the databases before removing the test's files.
+    pub fn close(mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
+        self.teardown()
+    }
+
+    fn teardown(&mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
+        let Some(temp_dir) = self.temp_dir.take() else {
+            return Ok(());
+        };
+        let discussions = self.db.close();
+        let index = self.harness.take().map(IndexHarness::close).transpose();
+        let removed = temp_dir.close();
+        discussions?;
+        index?;
+        removed?;
+        Ok(())
+    }
+}
+
+impl Drop for PrecomputeWorld {
+    fn drop(&mut self) {
+        let _ = self.teardown();
+    }
+}
 
 /// Supplies the bounded entry read hook on the real local store.
 pub type DiscussionEntryReader = Box<dyn Fn(&Path, usize) -> io::Result<Vec<u8>> + Send + Sync>;
