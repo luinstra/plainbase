@@ -173,3 +173,21 @@ Read failures in propose, rebase and drift propagate to the REST catch-all in
 `PlainbaseMcpServer.kt:341-355`. In apply recovery, a read failure escapes the recovery call in
 `ProposalService.kt:256-261` before it can rethrow the original apply failure. The same failure
 aborts boot reconciliation at `Application.kt:508` and reaches the startup catch at `Application.kt:527-532`.
+
+## DiscussionReadProjection.kt
+
+The census assigns no Kotlin tests or assertion gaps to this job. `disc-projection` owns `DiscussionPageSupplierCacheTest.kt` and `DiscussionWireGoldenTest.kt`.
+
+| Rust-only test in `discussion_read_projection::tests` | Coverage |
+| --- | --- |
+| `failed_reparse_projects_stable_reason_in_list_and_detail` | Writes a failed reparse row over an existing row. Both root list and detail expose `read_failure` and mask private metadata. Replacing that reason with the stored cause failed the list assertion with the injected path. |
+| `lists_keep_scope_projected_state_case_and_scan_cursor` | Rooted page identity, current path and by-path fallback, projected-state filtering with exact case, list ordering and cursors, default starter fields, incomplete masking, orphaning, and both typed refusals. |
+| `quote_hits_skip_io_and_misses_only_keep_the_last_page` | Moved and exact byte ranges and content hashes over UTF-8 text after frontmatter. A valid persisted match avoids a page read, consecutive misses on one page share a read, and returning to an evicted page rereads it. |
+| `unreadable_outcomes_keep_public_reasons_and_typed_read_failures` | Missing anchor, stored and default unreadable reasons, unresolved live bindings, classified absence, root loss, and a typed store I/O source. |
+| `ambiguous_candidates_and_changed_placements_have_no_matched_range_hash` | Candidate order, 20-item cap, count and truncation flag, heading and line placement, and null matched-range fields. |
+| `detail_uses_current_page_links_and_keeps_original_anchor_and_comment_window` | Current-path HTML and marker-path fallback, original and reattachment anchors, actor keys, explicit null commit, comment cursor, edit time, retraction and raw Markdown. |
+| `epoch_millis_match_the_jvm_utc_formatter` | Nine JVM-generated timestamp cases, including expanded years and the full signed epoch-millisecond extremes, plus flooring a negative fractional millisecond. |
+
+`RouteSupport.kt:401,451,453` maps root loss, read refusals and discussion read failures.
+`PlainbaseMcpServer.kt:219-233` handles discussion read failures and refusals. Other page-store failures
+reach the REST catch-all in `KtorServer.kt:605-614` or the MCP failure funnel.
