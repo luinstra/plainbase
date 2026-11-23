@@ -116,8 +116,8 @@ One row per Kotlin test assigned to or directly exercising this unit. Parameteri
 | LocalDiscussionStoreTest.kt | a later put that exists rolls back and fails | local_discussion_store::tests::a_later_put_that_exists_rolls_back_and_fails | Checks rollback of an earlier put, retention of foreign bytes and the hard-link collision diagnostic. |
 | LocalDiscussionStoreTest.kt | a failed rollback reports a residual | local_discussion_store::tests::a_failed_rollback_reports_a_residual | Checks the residual, retained comment and appended cleanup failure when deletion fails. |
 | LocalDiscussionStoreTest.kt | create rollback leaves an identity-changed entry and reports a residual | local_discussion_store::tests::create_rollback_leaves_an_identity_changed_entry_and_reports_a_residual | Replaces a linked entry with identical bytes and mtime on a distinct inode, then checks retention and the residual. |
-| LocalDiscussionStoreTest.kt | atomic move unavailable fails closed | deferred | LocalDiscussionStore's `replace` is not ported yet. The test checks that an unsupported FileAtomics move preserves the old bytes and skips the copy fallback. |
-| LocalDiscussionStoreTest.kt | a root lost mid replace throws root unavailable | deferred | LocalDiscussionStore's `replace` is not ported yet. The test removes the root during a FileAtomics move and checks for `RootUnavailable`. |
+| LocalDiscussionStoreTest.kt | atomic move unavailable fails closed | local_discussion_store::tests::atomic_move_unavailable_fails_closed | An injected EXDEV preserves the old bytes, skips the copy fallback and leaves no temp. |
+| LocalDiscussionStoreTest.kt | a root lost mid replace throws root unavailable | local_discussion_store::tests::a_root_lost_mid_replace_throws_root_unavailable | Deletes the root during a FileAtomics move and checks the typed `RootUnavailable`. |
 | LocalDiscussionStoreNativeTest.kt | createIsExclusiveAndLinksTheMarkerLast | local_discussion_store::tests::create_is_exclusive_and_links_the_marker_last | Checks exclusive creation and the order of real FileAtomics links with the native fixture bytes. |
 | ManagedRootsFileNativeTest.kt | the promote is atomic and a failed promote leaves the previous file intact | `plainbase-config` `managed_roots_file::tests::the_promote_is_atomic_and_a_failed_promote_leaves_the_previous_file_intact` | Partially ported. A FileAtomics move failure after a successful promotion preserves the previous bytes. Control-character serialization refusal remains with ConfigLoader. See the [config ledger](../config/config.md#managed-roots-publication-and-transport-policy). |
 | ManagedRootsFileNativeTest.kt | a filesystem with no ATOMIC_MOVE degrades to copy-replace rather than throwing | `plainbase-config` `managed_roots_file::tests::a_filesystem_with_no_atomic_move_degrades_to_copy_replace_rather_than_throwing` | Partially ported. The guard falls back to copy-replace and verifies the fixture bytes when atomic move is unsupported. Loader integration remains with ConfigLoader. See the [config ledger](../config/config.md#managed-roots-publication-and-transport-policy). |
@@ -816,7 +816,7 @@ The corresponding Kotlin store is constructed lazily (`DiscussionModule.kt:66-79
 `resources.construct("discussion boot")` (`Application.kt:344`). A constructor error at that
 boundary would fail startup after `ServerResourceOwner.kt:81-86` rolls back and rethrows.
 
-The root resolver, reads and create are ported. Replace, purge and boot residue tests stay with their assigned operations.
+The root resolver, reads, create, replace and purge are ported. Boot residue tests stay with their assigned operations.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
@@ -896,3 +896,24 @@ The overflow test sets a five-minute tick interval so the shared wait for both r
 The rollback identity control keeps the original inode alive while replacing the published entry. With the identity comparison removed, rollback deletes the replacement despite its matching digest, length and mtime.
 
 Create reports caught filesystem failures as `StoreWrite::Failed` and rechecks root liveness through the ordinary rooted boundary. A provider failure obtaining a random suffix escapes as `RootStoreError::Other`, like a JVM provider exception. `DiscussionWriter.start` and `addComment` propagate failures thrown by the store before `persist`. The transport catch sites are listed in the root resolution table above.
+
+## Discussion replacement and purge
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| LocalDiscussionStoreTest.kt | a same size same mtime edit refuses the cas | local_discussion_store::tests::a_same_size_same_mtime_edit_refuses_the_cas | Edits the target in place during temp preparation. Checks the mismatch token and retention of equal-size, equal-mtime edited bytes. |
+| LocalDiscussionStoreTest.kt | create and replace do not write through a planted temp symlink | local_discussion_store::tests::create_and_replace_do_not_write_through_a_planted_temp_symlink | Both operations hit the planted link. Checks both failures, the retained link and sentinel, the unchanged existing comment and the absent new comment. |
+| LocalDiscussionStoreTest.kt | stale replace and stale purge are mismatches | local_discussion_store::tests::stale_replace_and_stale_purge_are_mismatches | Checks both mismatch tokens, unchanged newer bytes and absence of temps and tombstones. |
+| LocalDiscussionStoreTest.kt | a same-content identity change during replace carries the current version | local_discussion_store::tests::a_same_content_identity_change_during_replace_carries_the_current_version | Swaps in an identical file during the first hash and checks the mismatch version, two hash calls, original bytes and temp cleanup. |
+| LocalDiscussionStoreTest.kt | a purge hash failure moves back | local_discussion_store::tests::a_purge_hash_failure_moves_back | An IO failure while hashing the tombstone restores the file and reports a non-residual failure. |
+| LocalDiscussionStoreTest.kt | a purge whose move back is blocked keeps the tombstone | local_discussion_store::tests::a_purge_whose_move_back_is_blocked_keeps_the_tombstone | Recreates the target during the mismatching tombstone hash. Checks the residual, recreated target and retained tombstone bytes. |
+| LocalDiscussionStoreTest.kt | a purge whose hash and move back both fail keeps the tombstone | local_discussion_store::tests::a_purge_whose_hash_and_move_back_both_fail_keeps_the_tombstone | Recreates the target and fails the tombstone hash. Checks both causes in the residual, recreated target and retained tombstone bytes. |
+| LocalDiscussionStoreNativeTest.kt | staleVersionReplaceIsMismatchAndKeepsBytes | local_discussion_store::tests::stale_version_replace_is_mismatch_and_keeps_bytes | Reuses the native fixture bytes, replaces successfully, retries with the stale version and reads back the accepted bytes. |
+
+The metadata-only recheck let `a_same_size_same_mtime_edit_refuses_the_cas` return `Written` and overwrite `external`. Restoring the content hash recheck preserves the edit and returns its version.
+
+Rust-only checks cover the final identity check after hashing, cleanup-error precedence, default temp permissions and no call to `FileAtomics::fsync`, verification of moved bytes, rollback on an unwind, and an over-cap file moved byte-exactly to a canonical tombstone name. Injected `EINVAL`, `ENOTSUP`, `ENOSYS` and `EPERM` cover successful purge, successful rollback and refusal of an existing target. Injected `EACCES` verifies the source-and-target error message and that the source stays in place and the target stays absent. A separate check removes the entry after hashing and verifies the source-only failure message.
+
+Race deviation from the JVM. When the kernel and filesystem support `NOREPLACE`, purge and rollback never overwrite a recreated target. On `EINVAL`, `ENOTSUP`, `ENOSYS` or `EPERM`, they use the JVM's lstat-then-rename sequence, which can overwrite a target recreated between the check and the rename. On that fallback, if two concurrent races leave the source missing and the target present, Rust names the target in the error where the JVM names the source.
+
+Replace and purge map caught filesystem IO to `StoreWrite::Failed`. The rooted boundary still lifts a vanished root, which `DiscussionWriter.undo` rethrows. Other escaping errors propagate from primary writes and become failed undo when raised during undo. The transport catch sites are listed in the root resolution table above.

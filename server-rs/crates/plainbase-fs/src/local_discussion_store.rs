@@ -5,18 +5,21 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
 use std::os::unix::fs::MetadataExt;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 use plainbase_domain::discussion::{
-    COLLECTION_DIR, CollectionVisit, DiscussionId, EntriesRead, EntryListing, EntryName, EntryPut,
-    EntryVersion, Failed, MARKER_NAME, MAX_COMMENT_ENTRIES, Present, RESERVED_COLLECTION_ROOT,
-    RawEntry, Refused, Stamp, StoreWrite, Symlinked, TooMany, Written,
+    COLLECTION_DIR, CollectionVisit, DiscussionId, EntriesRead, EntryListing, EntryName, EntryPath,
+    EntryPut, EntryVersion, Failed, MARKER_NAME, MAX_COMMENT_ENTRIES, Present,
+    RESERVED_COLLECTION_ROOT, RawEntry, Refused, Stamp, StoreWrite, Symlinked, Tombstone, TooMany,
+    Written,
 };
 use plainbase_domain::root::{RootName, UnavailableCause};
 use plainbase_domain::service::{CitationFactory, RootStoreError, RootUnavailable};
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{CWD, Mode, OFlags, RenameFlags, renameat_with};
+use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
@@ -32,6 +35,7 @@ type EntryScanCallback = Box<dyn Fn(&EntryName) -> io::Result<()> + Send + Sync>
 type PathAction = Box<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
 type EntryHasher = Box<dyn Fn(&Path, usize) -> io::Result<EntryVersion> + Send + Sync>;
 type DirectoryAttributes = Box<dyn Fn(&Path) -> io::Result<Metadata> + Send + Sync>;
+type ExclusiveRename = Box<dyn Fn(&Path, &Path) -> Result<(), Errno> + Send + Sync>;
 type TempSuffix = Box<dyn Fn() -> String + Send + Sync>;
 
 const RACY_STAMP_WINDOW_MILLIS: i128 = 2_000;
@@ -44,6 +48,7 @@ pub struct LocalDiscussionStore {
     read_entry_bytes: EntryByteReader,
     on_entry_name_scanned: EntryScanCallback,
     atomics: Arc<dyn FileAtomics>,
+    rename_no_replace: ExclusiveRename,
     delete: PathAction,
     hash_file: EntryHasher,
     read_created_directory_attributes: DirectoryAttributes,
@@ -92,6 +97,9 @@ impl LocalDiscussionStore {
             read_entry_bytes: Box::new(read_bounded),
             on_entry_name_scanned: Box::new(|_| Ok(())),
             atomics: Arc::new(RealFileAtomics),
+            rename_no_replace: Box::new(|source, target| {
+                renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE)
+            }),
             delete: Box::new(delete_path),
             hash_file: Box::new(capped_sha256),
             read_created_directory_attributes: Box::new(|path| {
@@ -315,6 +323,234 @@ impl LocalDiscussionStore {
                 outcome => outcome,
             }
         })
+    }
+
+    /// Atomically replaces an entry if its identity and version still match before publication.
+    /// The caller owns synchronization across the mutation and its publication.
+    pub fn replace(
+        &self,
+        root: &RootName,
+        entry: &EntryPath,
+        version: &EntryVersion,
+        bytes: &[u8],
+    ) -> Result<StoreWrite, RootStoreError> {
+        self.rooted(root, is_root_ambiguous, |base| {
+            if bytes.len() > entry.name.cap() {
+                return Ok(write_failed("replacement exceeds entry cap"));
+            }
+            self.write_existing(root, base, entry, version, |directory, path, before| {
+                self.replace_target(directory, path, &entry.name, version, bytes, before)
+            })
+        })
+    }
+
+    /// Moves a version-matched entry to a tombstone for later restore or discard.
+    /// The caller owns synchronization across the mutation and its publication.
+    pub fn purge(
+        &self,
+        root: &RootName,
+        entry: &EntryPath,
+        version: &EntryVersion,
+    ) -> Result<StoreWrite, RootStoreError> {
+        self.rooted(root, is_root_ambiguous, |base| {
+            self.write_existing(root, base, entry, version, |directory, path, _| {
+                self.purge_target(directory, path, entry, version)
+            })
+        })
+    }
+
+    fn write_existing(
+        &self,
+        root: &RootName,
+        base: &Path,
+        entry: &EntryPath,
+        expected: &EntryVersion,
+        write: impl FnOnce(&Path, &Path, &Metadata) -> Result<StoreWrite, RootStoreError>,
+    ) -> Result<StoreWrite, RootStoreError> {
+        let outcome = (|| {
+            let (directory, path) = match existing_entry(base, entry).map_err(RootStoreError::Io)? {
+                ExistingEntry::Missing => return Ok(StoreWrite::Missing),
+                ExistingEntry::Refused { name, reason } => {
+                    return Ok(refuse_write(root, &name, reason));
+                }
+                ExistingEntry::Ready { directory, path } => (directory, path),
+            };
+            let before = fs::symlink_metadata(&path)
+                .map_err(|error| RootStoreError::Io(path_error(&path, error)))?;
+            if before.is_symlink() {
+                return Ok(refuse_write(root, &entry.name.file_name(), "symlink"));
+            }
+            if !before.is_file() {
+                return Ok(StoreWrite::Missing);
+            }
+            let current = (self.hash_file)(&path, entry.name.cap()).map_err(RootStoreError::Io)?;
+            if current != *expected {
+                return Ok(StoreWrite::Mismatch {
+                    current: Some(current),
+                });
+            }
+            write(&directory, &path, &before)
+        })();
+        match outcome {
+            Err(RootStoreError::Io(error)) => Ok(write_failed(message(&error))),
+            outcome => outcome,
+        }
+    }
+
+    fn replace_target(
+        &self,
+        directory: &Path,
+        path: &Path,
+        name: &EntryName,
+        expected: &EntryVersion,
+        bytes: &[u8],
+        before: &Metadata,
+    ) -> Result<StoreWrite, RootStoreError> {
+        let temp = self.temporary_path(directory)?;
+        // Only a successful exclusive open makes this temp ours to delete.
+        let file = self.open_temporary(&temp).map_err(RootStoreError::Io)?;
+        let mut temp_needs_delete = true;
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            write_bytes(file, bytes)?;
+            let NodeSnapshot::Regular(after) = inspect(path)? else {
+                return Ok(StoreWrite::Mismatch { current: None });
+            };
+            // An in-place edit can preserve the inode, length and mtime. Read the bytes again
+            // and check identity once more because an editor can replace the file during hashing.
+            let rechecked = (self.hash_file)(path, name.cap())?;
+            if !same_identity(before, &after) || rechecked != *expected {
+                return Ok(StoreWrite::Mismatch {
+                    current: Some(rechecked),
+                });
+            }
+            match inspect(path)? {
+                NodeSnapshot::Regular(latest) if same_identity(before, &latest) => {}
+                NodeSnapshot::Regular(_) => {
+                    let latest = (self.hash_file)(path, name.cap())?;
+                    return Ok(StoreWrite::Mismatch {
+                        current: Some(latest),
+                    });
+                }
+                _ => return Ok(StoreWrite::Mismatch { current: None }),
+            }
+            match self.atomics.atomic_move(&temp, path) {
+                Ok(()) => {
+                    temp_needs_delete = false;
+                    Ok(StoreWrite::Written(Written {
+                        versions: IndexMap::from([(
+                            name.clone(),
+                            content_version(bytes, name.cap()),
+                        )]),
+                        tombstone: None,
+                    }))
+                }
+                // Copying would expose partial replacement bytes to readers.
+                Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+                    Ok(write_failed("atomic move is unavailable"))
+                }
+                Err(error) => Err(move_error(&temp, path, error)),
+            }
+        }));
+        // A failed cleanup takes precedence over the write outcome, even a mismatch.
+        if temp_needs_delete {
+            self.delete_if_present(&temp).map_err(RootStoreError::Io)?;
+        }
+        match outcome {
+            Ok(result) => result.map_err(RootStoreError::Io),
+            Err(payload) => resume_unwind(payload),
+        }
+    }
+
+    fn purge_target(
+        &self,
+        directory: &Path,
+        path: &Path,
+        entry: &EntryPath,
+        expected: &EntryVersion,
+    ) -> Result<StoreWrite, RootStoreError> {
+        let cap = entry.name.cap();
+        let tombstone_name = format!(".pbpurge.{}.{}", entry.name.file_name(), random_hex()?);
+        let tombstone = directory.join(&tombstone_name);
+        if !matches!(
+            inspect(&tombstone).map_err(RootStoreError::Io)?,
+            NodeSnapshot::Missing
+        ) {
+            return Ok(write_failed("purge tombstone name already exists"));
+        }
+        self.move_entry_no_replace(path, &tombstone)
+            .map_err(RootStoreError::Io)?;
+
+        // The path can change between the first hash and the move. Verify what was moved,
+        // and attempt rollback on a hash failure or unwind while the entry is parked.
+        let checked = match catch_unwind(AssertUnwindSafe(|| (self.hash_file)(&tombstone, cap))) {
+            Ok(result) => result.map_err(|error| message(&error)),
+            Err(payload) => Err(payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or("a panic without a message")
+                .to_owned()),
+        };
+        if matches!(&checked, Ok(version) if version == expected) {
+            return Ok(StoreWrite::Written(Written {
+                versions: IndexMap::new(),
+                tombstone: Some(Tombstone {
+                    entry: entry.clone(),
+                    file_name: tombstone_name,
+                }),
+            }));
+        }
+
+        let restored = self.move_back(&tombstone, path);
+        Ok(match (checked, restored) {
+            (Ok(current), true) => StoreWrite::Mismatch {
+                current: Some(current),
+            },
+            (Ok(_), false) => StoreWrite::Failed(Failed {
+                cause: "purge version changed and tombstone could not be restored".to_owned(),
+                residual: true,
+            }),
+            (Err(cause), true) => write_failed(cause),
+            (Err(mut cause), false) => {
+                cause.push_str("; tombstone could not be restored");
+                StoreWrite::Failed(Failed {
+                    cause,
+                    residual: true,
+                })
+            }
+        })
+    }
+
+    fn move_entry_no_replace(&self, source: &Path, target: &Path) -> io::Result<()> {
+        let result = match (self.rename_no_replace)(source, target) {
+            Err(Errno::INVAL | Errno::NOTSUP | Errno::NOSYS | Errno::PERM) => {
+                // EINVAL, ENOTSUP and ENOSYS can mean NOREPLACE is unavailable. Older seccomp
+                // profiles can return EPERM for renameat2. If the rename itself is forbidden,
+                // plain rename also returns EPERM with the same error text.
+                // The JVM's lstat-then-rename fallback can overwrite a target recreated between
+                // those operations. With NOREPLACE, the rename never overwrites a recreated target.
+                match inspect(target) {
+                    Ok(NodeSnapshot::Missing) | Err(_) => fs::rename(source, target),
+                    Ok(_) => Err(Errno::EXIST.into()),
+                }
+            }
+            result => result.map_err(io::Error::from),
+        };
+        result.map_err(|error| match error.raw_os_error() {
+            Some(libc::EEXIST) => path_only_error(target, error),
+            Some(libc::ENOENT)
+                if fs::symlink_metadata(source)
+                    .is_err_and(|error| error.raw_os_error() == Some(libc::ENOENT)) =>
+            {
+                path_only_error(source, error)
+            }
+            _ => move_error(source, target, error),
+        })
+    }
+
+    #[must_use]
+    fn move_back(&self, source: &Path, target: &Path) -> bool {
+        self.move_entry_no_replace(source, target).is_ok()
     }
 
     fn create_in_root(
@@ -868,6 +1104,12 @@ enum IdDirectorySetup {
     Finished(StoreWrite),
 }
 
+enum ExistingEntry {
+    Missing,
+    Refused { name: String, reason: &'static str },
+    Ready { directory: PathBuf, path: PathBuf },
+}
+
 struct CreatedFile {
     path: PathBuf,
     name: EntryName,
@@ -946,13 +1188,21 @@ fn delete_path(path: &Path) -> io::Result<()> {
 }
 
 fn link_error(target: &Path, temp: &Path, error: io::Error) -> io::Error {
+    // The Unix provider reports both hard-link paths in destination, source order.
+    path_pair_error(target, temp, error)
+}
+
+fn move_error(source: &Path, target: &Path, error: io::Error) -> io::Error {
+    path_pair_error(source, target, error)
+}
+
+fn path_pair_error(first: &Path, second: &Path, error: io::Error) -> io::Error {
     if error.raw_os_error().is_none() {
         return error;
     }
-    // The Unix provider reports both hard-link paths in destination, source order.
-    let mut paths = target.as_os_str().to_owned();
+    let mut paths = first.as_os_str().to_owned();
     paths.push(" -> ");
-    paths.push(temp);
+    paths.push(second);
     path_error(Path::new(&paths), error)
 }
 
@@ -1038,6 +1288,49 @@ fn discussion_directory(base: &Path, id: &DiscussionId) -> io::Result<DirectoryW
         NodeSnapshot::Directory(_) => DirectoryWalk::Ready(path),
         NodeSnapshot::Symlink => DirectoryWalk::Refused(format!("{id}/")),
         _ => DirectoryWalk::Absent,
+    })
+}
+
+fn existing_entry(base: &Path, entry: &EntryPath) -> io::Result<ExistingEntry> {
+    let collection = match collection_directories(base, false)? {
+        DirectoryWalk::Ready(path) => path,
+        DirectoryWalk::Absent => return Ok(ExistingEntry::Missing),
+        DirectoryWalk::Refused(name) => {
+            return Ok(ExistingEntry::Refused {
+                name,
+                reason: "symlink",
+            });
+        }
+        DirectoryWalk::NotDirectory => {
+            return Ok(ExistingEntry::Refused {
+                name: RESERVED_COLLECTION_ROOT.to_owned(),
+                reason: "not a directory",
+            });
+        }
+    };
+    let id = entry.id.value();
+    let directory = collection.join(&id);
+    match inspect(&directory)? {
+        NodeSnapshot::Directory(_) => {}
+        NodeSnapshot::Missing => return Ok(ExistingEntry::Missing),
+        obstruction => {
+            let reason = if matches!(obstruction, NodeSnapshot::Symlink) {
+                "symlink"
+            } else {
+                "not a directory"
+            };
+            return Ok(ExistingEntry::Refused { name: id, reason });
+        }
+    }
+    let name = entry.name.file_name();
+    let path = directory.join(&name);
+    Ok(match inspect(&path)? {
+        NodeSnapshot::Regular(_) => ExistingEntry::Ready { directory, path },
+        NodeSnapshot::Symlink => ExistingEntry::Refused {
+            name,
+            reason: "symlink",
+        },
+        _ => ExistingEntry::Missing,
     })
 }
 
@@ -1767,6 +2060,42 @@ mod tests {
         Arc::new(LinkHook(hook))
     }
 
+    struct MoveHook<F> {
+        run: F,
+        copies: AtomicUsize,
+    }
+
+    impl<F> MoveHook<F> {
+        fn new(run: F) -> Self {
+            Self {
+                run,
+                copies: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl<F> FileAtomics for MoveHook<F>
+    where
+        F: Fn(&Path, &Path) -> io::Result<()> + Send + Sync,
+    {
+        fn create_link(&self, target: &Path, temp: &Path) -> io::Result<()> {
+            RealFileAtomics.create_link(target, temp)
+        }
+
+        fn atomic_move(&self, source: &Path, target: &Path) -> io::Result<()> {
+            (self.run)(source, target)
+        }
+
+        fn copy_replace(&self, source: &Path, target: &Path) -> io::Result<()> {
+            self.copies.fetch_add(1, Ordering::Relaxed);
+            RealFileAtomics.copy_replace(source, target)
+        }
+
+        fn fsync(&self, _: &Path) -> io::Result<()> {
+            panic!("discussion replacement called FileAtomics::fsync");
+        }
+    }
+
     fn put(name: EntryName, bytes: impl Into<Vec<u8>>) -> EntryPut {
         EntryPut {
             name,
@@ -1802,6 +2131,39 @@ mod tests {
 
     fn write_fixture(path: &Path, bytes: &[u8]) -> io::Result<()> {
         write_bytes(File::create_new(path)?, bytes)
+    }
+
+    fn read_single_entry(store: &LocalDiscussionStore, entry: &EntryPath) -> RawEntry {
+        let only = IndexSet::from([entry.name.clone()]);
+        let (mut entries, _) = present(store.read(&ROOT, &entry.id, Some(&only)).unwrap());
+        assert_eq!(entries.len(), 1);
+        entries.pop().unwrap()
+    }
+
+    fn seed_jvm_comment(f: &Fixture) -> (EntryPath, PathBuf, Vec<u8>) {
+        let put = start_puts().into_iter().next().unwrap();
+        let path = f.directory().join(put.name.file_name());
+        write_fixture(&path, &put.bytes).unwrap();
+        (
+            EntryPath {
+                id: f.id.clone(),
+                name: put.name,
+            },
+            path,
+            put.bytes,
+        )
+    }
+
+    fn mutation_artifacts(directory: &Path) -> Vec<PathBuf> {
+        fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let name = name.as_encoded_bytes();
+                (name.starts_with(b".pbtmp") || name.starts_with(b".pbpurge")).then(|| entry.path())
+            })
+            .collect()
     }
 
     fn assert_missing(path: &Path) {
@@ -2521,6 +2883,555 @@ mod tests {
         assert!(matches!(store.create_files(&ROOT, &f.id, start_puts()),
             Err(RootStoreError::Unavailable(error)) if error.root == ROOT && error.reason == UnavailableCause::Vanished));
         assert_eq!(received.try_recv().unwrap(), ROOT);
+    }
+
+    #[test]
+    fn a_same_size_same_mtime_edit_refuses_the_cas() {
+        let f = Fixture::new();
+        let file = f.directory().join(MARKER_NAME);
+        let original = b"original";
+        let external = b"external";
+        write_fixture(&file, original).unwrap();
+        let fixed_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        set_mtime(&file, fixed_time);
+        let edited = file.clone();
+        let store = f.store.with_on_temp_path(move |_| {
+            let file = OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&edited)?;
+            write_bytes(file, external)?;
+            set_mtime(&edited, fixed_time);
+            Ok(())
+        });
+        let entry = EntryPath {
+            id: f.id,
+            name: EntryName::Marker,
+        };
+        let expected = read_single_entry(&store, &entry).version;
+        let outcome = store
+            .replace(&ROOT, &entry, &expected, b"replacement")
+            .unwrap();
+
+        assert_eq!(
+            outcome,
+            StoreWrite::Mismatch {
+                current: Some(content_version(external, entry.name.cap())),
+            }
+        );
+        let attributes = fs::metadata(&file).unwrap();
+        assert_eq!(attributes.len(), original.len() as u64);
+        assert_eq!(attributes.modified().unwrap(), fixed_time);
+        assert_eq!(fs::read(file).unwrap(), external);
+    }
+
+    #[test]
+    fn create_and_replace_do_not_write_through_a_planted_temp_symlink() {
+        let f = Fixture::new();
+        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let directory = f.directory();
+        write_fixture(&directory.join(MARKER_NAME), &marker_bytes()).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let sentinel = outside.path().join("outside.md");
+        write_fixture(&sentinel, b"outside sentinel").unwrap();
+        let destination = sentinel.clone();
+        let temp = directory.join(".pbtmp.planted.tmp");
+        let store = f
+            .store
+            .with_temp_suffix(|| "planted".to_owned())
+            .with_on_temp_path(move |candidate| {
+                match fs::remove_file(candidate) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+                symlink(&destination, candidate)
+            });
+        let new_comment = comment(4);
+        let created = store
+            .create_files(
+                &ROOT,
+                &entry.id,
+                vec![put(new_comment.clone(), bytes.clone())],
+            )
+            .unwrap();
+        let expected = read_single_entry(&store, &entry).version;
+        let replaced = store
+            .replace(&ROOT, &entry, &expected, b"replacement")
+            .unwrap();
+
+        assert!(matches!(created, StoreWrite::Failed(_)));
+        assert!(matches!(replaced, StoreWrite::Failed(_)));
+        assert_eq!(fs::read(sentinel).unwrap(), b"outside sentinel");
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        assert_missing(&directory.join(new_comment.file_name()));
+        assert!(fs::symlink_metadata(temp).unwrap().is_symlink());
+    }
+
+    #[test]
+    fn stale_replace_and_stale_purge_are_mismatches() {
+        let f = Fixture::new();
+        let (entry, path, _) = seed_jvm_comment(&f);
+        let expected = read_single_entry(&f.store, &entry).version;
+        write_bytes(File::create(&path).unwrap(), b"new bytes").unwrap();
+
+        let mismatch = StoreWrite::Mismatch {
+            current: Some(content_version(b"new bytes", entry.name.cap())),
+        };
+        assert_eq!(
+            f.store
+                .replace(&ROOT, &entry, &expected, b"replacement")
+                .unwrap(),
+            mismatch
+        );
+        assert_eq!(f.store.purge(&ROOT, &entry, &expected).unwrap(), mismatch);
+        assert_eq!(fs::read(path).unwrap(), b"new bytes");
+        assert!(mutation_artifacts(&f.directory()).is_empty());
+    }
+
+    #[test]
+    fn a_same_content_identity_change_during_replace_carries_the_current_version() {
+        let f = Fixture::new();
+        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let replacement = f.directory().join("same-content.tmp");
+        let hashes = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&hashes);
+        let store = f.store.with_hash_file(move |path, cap| {
+            let current = capped_sha256(path, cap)?;
+            if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                write_fixture(&replacement, &fs::read(path)?)?;
+                fs::remove_file(path)?;
+                fs::rename(&replacement, path)?;
+            }
+            Ok(current)
+        });
+        let expected = read_single_entry(&store, &entry).version;
+        let result = store
+            .replace(&ROOT, &entry, &expected, b"replacement")
+            .unwrap();
+
+        assert_eq!(
+            result,
+            StoreWrite::Mismatch {
+                current: Some(expected)
+            }
+        );
+        assert_eq!(hashes.load(Ordering::Relaxed), 2);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(mutation_artifacts(path.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn atomic_move_unavailable_fails_closed() {
+        let f = Fixture::new();
+        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let atomics = Arc::new(MoveHook::new(|_: &Path, _: &Path| {
+            Err(io::Error::from_raw_os_error(libc::EXDEV))
+        }));
+        let store = f.store.with_atomics(atomics.clone());
+        let expected = read_single_entry(&store, &entry).version;
+
+        assert_failed(
+            store
+                .replace(&ROOT, &entry, &expected, b"replacement")
+                .unwrap(),
+            "atomic move is unavailable",
+            false,
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(atomics.copies.load(Ordering::Relaxed), 0);
+        assert!(mutation_artifacts(path.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_purge_hash_failure_moves_back() {
+        let f = Fixture::new();
+        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let store = f.store.with_hash_file(|path, cap| {
+            if is_purge_tombstone(path) {
+                return Err(io::Error::other("hash failed"));
+            }
+            capped_sha256(path, cap)
+        });
+        let expected = content_version(&bytes, entry.name.cap());
+
+        assert_failed(
+            store.purge(&ROOT, &entry, &expected).unwrap(),
+            "hash failed",
+            false,
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(mutation_artifacts(path.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn purge_leaves_a_tombstone_without_no_replace_rename_support() {
+        for unsupported in [Errno::INVAL, Errno::NOTSUP, Errno::NOSYS, Errno::PERM] {
+            let mut f = Fixture::new();
+            let (entry, path, bytes) = seed_jvm_comment(&f);
+            let expected = content_version(&bytes, entry.name.cap());
+            f.store.rename_no_replace = Box::new(move |_, _| Err(unsupported));
+
+            let result = f.store.purge(&ROOT, &entry, &expected).unwrap();
+            let StoreWrite::Written(Written {
+                versions,
+                tombstone: Some(tombstone),
+            }) = result
+            else {
+                panic!("expected a tombstone with {unsupported:?}, got {result:?}");
+            };
+            assert!(versions.is_empty());
+            assert_eq!(tombstone.entry, entry);
+            assert_missing(&path);
+            assert_eq!(
+                fs::read(path.with_file_name(tombstone.file_name)).unwrap(),
+                bytes
+            );
+        }
+    }
+
+    #[test]
+    fn purge_rolls_back_without_no_replace_rename_support() {
+        for unsupported in [Errno::INVAL, Errno::NOTSUP, Errno::NOSYS, Errno::PERM] {
+            let f = Fixture::new();
+            let (entry, path, bytes) = seed_jvm_comment(&f);
+            let expected = content_version(&bytes, entry.name.cap());
+            let mut store = f.store.with_hash_file(|path, cap| {
+                if is_purge_tombstone(path) {
+                    return Err(io::Error::other("hash failed"));
+                }
+                capped_sha256(path, cap)
+            });
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let rename_attempts = attempts.clone();
+            store.rename_no_replace = Box::new(move |_, _| {
+                rename_attempts.fetch_add(1, Ordering::Relaxed);
+                Err(unsupported)
+            });
+
+            assert_failed(
+                store.purge(&ROOT, &entry, &expected).unwrap(),
+                "hash failed",
+                false,
+            );
+            assert_eq!(attempts.load(Ordering::Relaxed), 2);
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert!(mutation_artifacts(path.parent().unwrap()).is_empty());
+        }
+    }
+
+    #[test]
+    fn move_refuses_a_dangling_target_symlink_without_no_replace_rename_support() {
+        for unsupported in [Errno::INVAL, Errno::NOTSUP, Errno::NOSYS, Errno::PERM] {
+            let mut f = Fixture::new();
+            let (_, source, bytes) = seed_jvm_comment(&f);
+            let target = source.with_file_name("occupied");
+            let missing = source.with_file_name("missing");
+            symlink(&missing, &target).unwrap();
+            f.store.rename_no_replace = Box::new(move |_, _| Err(unsupported));
+
+            let error = f.store.move_entry_no_replace(&source, &target).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(error.to_string(), target.display().to_string());
+            assert_eq!(fs::read_link(target).unwrap(), missing);
+            assert_eq!(fs::read(source).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn move_reports_permission_denied_without_falling_back() {
+        let mut f = Fixture::new();
+        let (_, source, bytes) = seed_jvm_comment(&f);
+        let target = source.with_file_name("missing");
+        f.store.rename_no_replace = Box::new(|_, _| Err(Errno::ACCESS));
+
+        let error = f.store.move_entry_no_replace(&source, &target).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            error.to_string(),
+            format!("{} -> {}", source.display(), target.display())
+        );
+        assert_eq!(fs::read(source).unwrap(), bytes);
+        assert_missing(&target);
+    }
+
+    #[test]
+    fn purge_reports_only_the_source_path_when_the_entry_vanishes_after_hashing() {
+        let f = Fixture::new();
+        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let expected = content_version(&bytes, entry.name.cap());
+        let store = f.store.with_hash_file(|path, cap| {
+            let version = capped_sha256(path, cap)?;
+            fs::remove_file(path)?;
+            Ok(version)
+        });
+
+        assert_failed(
+            store.purge(&ROOT, &entry, &expected).unwrap(),
+            &path.display().to_string(),
+            false,
+        );
+        assert!(mutation_artifacts(path.parent().unwrap()).is_empty());
+    }
+
+    fn is_purge_tombstone(path: &Path) -> bool {
+        path.file_name()
+            .unwrap()
+            .as_encoded_bytes()
+            .starts_with(b".pbpurge.")
+    }
+
+    #[test]
+    fn a_purge_whose_move_back_is_blocked_keeps_the_tombstone() {
+        assert_purge_rollback_is_blocked(
+            false,
+            "purge version changed and tombstone could not be restored",
+        );
+    }
+
+    #[test]
+    fn a_purge_whose_hash_and_move_back_both_fail_keeps_the_tombstone() {
+        assert_purge_rollback_is_blocked(true, "hash failed; tombstone could not be restored");
+    }
+
+    fn assert_purge_rollback_is_blocked(hash_fails: bool, cause: &str) {
+        let f = Fixture::new();
+        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let recreated = path.clone();
+        let (sent, received) = mpsc::channel();
+        let store = f.store.with_hash_file(move |path, cap| {
+            if !is_purge_tombstone(path) {
+                return capped_sha256(path, cap);
+            }
+            if !hash_fails {
+                read_bounded(path, cap + 1)?;
+            }
+            sent.send(()).unwrap();
+            write_fixture(&recreated, b"new target")?;
+            if hash_fails {
+                Err(io::Error::other("hash failed"))
+            } else {
+                Ok(EntryVersion {
+                    token: "different".to_owned(),
+                })
+            }
+        });
+        let expected = read_single_entry(&store, &entry).version;
+
+        assert_failed(store.purge(&ROOT, &entry, &expected).unwrap(), cause, true);
+        received.try_recv().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new target");
+        let artifacts = mutation_artifacts(path.parent().unwrap());
+        assert_eq!(artifacts.len(), 1);
+        assert!(is_purge_tombstone(&artifacts[0]));
+        assert_eq!(fs::read(&artifacts[0]).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_root_lost_mid_replace_throws_root_unavailable() {
+        let f = Fixture::new();
+        let bytes = marker_bytes();
+        write_fixture(&f.directory().join(MARKER_NAME), &bytes).unwrap();
+        let root = f.root.path().to_owned();
+        let entry = EntryPath {
+            id: f.id,
+            name: EntryName::Marker,
+        };
+        let store = f.store.with_atomics(Arc::new(MoveHook::new(
+            move |source: &Path, target: &Path| {
+                fs::remove_dir_all(&root)?;
+                RealFileAtomics.atomic_move(source, target)
+            },
+        )));
+        let expected = read_single_entry(&store, &entry).version;
+
+        assert!(matches!(store.replace(&ROOT, &entry, &expected, &bytes),
+            Err(RootStoreError::Unavailable(error)) if error.root == ROOT && error.reason == UnavailableCause::Vanished));
+    }
+
+    #[test]
+    fn stale_version_replace_is_mismatch_and_keeps_bytes() {
+        let f = Fixture::new();
+        f.store.create_files(&ROOT, &f.id, native_puts()).unwrap();
+        let entry = EntryPath {
+            id: f.id,
+            name: comment(2),
+        };
+        let initial = read_single_entry(&f.store, &entry);
+        let replacement = b"replacement\n";
+        assert!(matches!(
+            f.store
+                .replace(&ROOT, &entry, &initial.version, replacement)
+                .unwrap(),
+            StoreWrite::Written(_)
+        ));
+        let stale = f
+            .store
+            .replace(&ROOT, &entry, &initial.version, COMMENT_BYTES)
+            .unwrap();
+        assert!(
+            matches!(stale, StoreWrite::Mismatch { current } if current.as_ref() != Some(&initial.version))
+        );
+        assert_eq!(read_single_entry(&f.store, &entry).take(), replacement);
+    }
+
+    #[test]
+    fn replace_rechecks_identity_after_rehashing_the_target() {
+        let f = Fixture::new();
+        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let replacement = f.directory().join("same-content.tmp");
+        write_fixture(&replacement, &bytes).unwrap();
+        let hashes = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&hashes);
+        let store = f.store.with_hash_file(move |path, cap| {
+            let version = capped_sha256(path, cap)?;
+            if calls.fetch_add(1, Ordering::Relaxed) == 1 {
+                fs::rename(&replacement, path)?;
+            }
+            Ok(version)
+        });
+        let expected = read_single_entry(&store, &entry).version;
+
+        assert_eq!(
+            store
+                .replace(&ROOT, &entry, &expected, b"replacement")
+                .unwrap(),
+            StoreWrite::Mismatch {
+                current: Some(expected)
+            }
+        );
+        assert_eq!(hashes.load(Ordering::Relaxed), 3);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(mutation_artifacts(path.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn replace_cleanup_failure_takes_precedence_over_a_mismatch() {
+        let f = Fixture::new();
+        let (entry, path, _) = seed_jvm_comment(&f);
+        let edited = path.clone();
+        let store = f
+            .store
+            .with_on_temp_path(move |_| write_bytes(File::create(&edited)?, b"external"))
+            .with_delete(|_| Err(io::Error::other("temp cleanup failed")));
+        let expected = read_single_entry(&store, &entry).version;
+
+        assert_failed(
+            store
+                .replace(&ROOT, &entry, &expected, b"replacement")
+                .unwrap(),
+            "temp cleanup failed",
+            false,
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"external");
+        let artifacts = mutation_artifacts(path.parent().unwrap());
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(fs::read(&artifacts[0]).unwrap(), b"replacement");
+    }
+
+    #[test]
+    fn replace_publishes_with_create_new_permissions_without_calling_file_atomics_fsync() {
+        let f = Fixture::new();
+        let (entry, path, _) = seed_jvm_comment(&f);
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let store =
+            f.store
+                .with_atomics(Arc::new(MoveHook::new(|source: &Path, target: &Path| {
+                    RealFileAtomics.atomic_move(source, target)
+                })));
+        let expected = read_single_entry(&store, &entry).version;
+        let replacement = b"replacement";
+
+        assert_eq!(
+            store
+                .replace(&ROOT, &entry, &expected, replacement)
+                .unwrap(),
+            StoreWrite::Written(Written {
+                versions: IndexMap::from([(
+                    entry.name.clone(),
+                    content_version(replacement, entry.name.cap())
+                )]),
+                tombstone: None,
+            })
+        );
+        assert_eq!(fs::metadata(path).unwrap().permissions().mode(), mode);
+    }
+
+    #[test]
+    fn purge_rehashes_and_restores_the_bytes_that_actually_moved() {
+        let f = Fixture::new();
+        let (entry, path, _) = seed_jvm_comment(&f);
+        let store = f.store.with_hash_file(|path, cap| {
+            let version = capped_sha256(path, cap)?;
+            if !is_purge_tombstone(path) {
+                write_bytes(File::create(path)?, b"new bytes")?;
+            }
+            Ok(version)
+        });
+        let expected = read_single_entry(&store, &entry).version;
+
+        assert_eq!(
+            store.purge(&ROOT, &entry, &expected).unwrap(),
+            StoreWrite::Mismatch {
+                current: Some(content_version(b"new bytes", entry.name.cap())),
+            }
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"new bytes");
+        assert!(mutation_artifacts(path.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn purge_hash_unwind_restores_the_entry() {
+        let f = Fixture::new();
+        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let store = f.store.with_hash_file(|path, cap| {
+            assert!(!is_purge_tombstone(path), "hash panicked");
+            capped_sha256(path, cap)
+        });
+        let expected = read_single_entry(&store, &entry).version;
+
+        assert_failed(
+            store.purge(&ROOT, &entry, &expected).unwrap(),
+            "hash panicked",
+            false,
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(mutation_artifacts(path.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn purge_parks_the_original_inode_under_a_canonical_tombstone_name() {
+        let f = Fixture::new();
+        let (entry, path, _) = seed_jvm_comment(&f);
+        let bytes = vec![b'x'; entry.name.cap() + 1];
+        write_bytes(File::create(&path).unwrap(), &bytes).unwrap();
+        let before = fs::symlink_metadata(&path).unwrap();
+        let expected = read_single_entry(&f.store, &entry).version;
+        let result = f.store.purge(&ROOT, &entry, &expected).unwrap();
+
+        let StoreWrite::Written(Written {
+            versions,
+            tombstone: Some(tombstone),
+        }) = result
+        else {
+            panic!("expected a parked entry, got {result:?}");
+        };
+        assert!(versions.is_empty());
+        assert_eq!(tombstone.entry, entry);
+        let prefix = format!(".pbpurge.{}.", entry.name.file_name());
+        let suffix = tombstone.file_name.strip_prefix(&prefix).unwrap();
+        assert_eq!(suffix.len(), 16);
+        assert!(
+            suffix
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        );
+        assert_missing(&path);
+        let parked = path.with_file_name(tombstone.file_name);
+        let after = fs::symlink_metadata(&parked).unwrap();
+        assert!(same_identity(&before, &after));
+        assert_eq!(fs::read(parked).unwrap(), bytes);
     }
 
     fn assert_symlink(read: EntriesRead, name: &str) {
