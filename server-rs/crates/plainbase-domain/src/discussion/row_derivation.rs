@@ -5,8 +5,25 @@ use time::OffsetDateTime;
 use super::{
     Anchor, CommentRecord, DiscussionAssembly, DiscussionFiles, DiscussionId, DiscussionRead,
     DiscussionRowData, EntriesRead, EntryBytesConsumed, EntryName, EntryRowData, EntryVersion,
-    IdentityDigest, RowUpdate, Stored, Upsert,
+    IdentityDigest, IdentityDigestError, RowUpdate, Stored, Upsert,
 };
+use crate::service::RootStoreError;
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RowDerivationError {
+    #[error(transparent)]
+    EntryBytesConsumed(#[from] EntryBytesConsumed),
+    #[error(transparent)]
+    IdentityDigest(#[from] IdentityDigestError),
+    #[error("incomplete discussion comment name count exceeds 2147483647")]
+    CommentCountOverflow,
+}
+
+impl From<RowDerivationError> for RootStoreError {
+    fn from(failure: RowDerivationError) -> Self {
+        Self::Other(Box::new(failure))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DerivedDiscussionRow {
@@ -24,23 +41,26 @@ impl RowDerivation {
     pub fn derive(
         id: &DiscussionId,
         read: &mut EntriesRead,
-    ) -> Result<DerivedDiscussionRow, EntryBytesConsumed> {
+    ) -> Result<DerivedDiscussionRow, RowDerivationError> {
         let comment_count = match read {
             EntriesRead::Present { comment_count, .. } => *comment_count,
             EntriesRead::TooMany(too_many) => too_many.count,
             _ => 0,
         };
         let mut comments = CommentFold::default();
+        // The assembly visitor cannot return an error, so keep the first failed fold.
+        let mut comment_result = Ok(());
         let assembled = DiscussionAssembly::assemble(id, read, &|_| false, &mut |stored| {
-            comments.accept(stored)
-        })?;
-        let update = match assembled {
+            if comment_result.is_ok() {
+                comment_result = comments.accept(stored);
+            }
+        });
+        comment_result?;
+        let update = match assembled? {
             DiscussionRead::Absent => RowUpdate::Delete,
             DiscussionRead::Failed { cause } => RowUpdate::Unknown { cause },
             DiscussionRead::Incomplete { comment_names } => data(DiscussionRowData {
-                // Kotlin's list `size` is an `Int`, so a list this long cannot exist there either.
-                comment_count: i32::try_from(comment_names.len())
-                    .expect("a comment name list is shorter than 2^31"),
+                comment_count: incomplete_comment_count(comment_names.len())?,
                 ..DiscussionRowData::new("incomplete")
             }),
             DiscussionRead::Unreadable(unreadable) => data(DiscussionRowData {
@@ -50,7 +70,7 @@ impl RowDerivation {
                 ..DiscussionRowData::new("unreadable")
             }),
             DiscussionRead::Ok { files } => {
-                RowUpdate::Upsert(Box::new(Self::derive_ok(&files, comments, comment_count)))
+                RowUpdate::Upsert(Box::new(Self::derive_ok(&files, comments, comment_count)?))
             }
         };
         Ok(DerivedDiscussionRow {
@@ -59,7 +79,11 @@ impl RowDerivation {
         })
     }
 
-    fn derive_ok(files: &DiscussionFiles, comments: CommentFold, comment_count: i32) -> Upsert {
+    fn derive_ok(
+        files: &DiscussionFiles,
+        comments: CommentFold,
+        comment_count: i32,
+    ) -> Result<Upsert, IdentityDigestError> {
         let marker = files.marker.value.fields();
         // Compare epoch milliseconds as signed 64-bit values, as the JVM server does.
         let updated = [
@@ -79,7 +103,7 @@ impl RowDerivation {
         // (Kotlin would encode a lone surrogate as one `?` byte; a Rust string cannot hold one.)
         let page_path = Some(marker.page.path.clone())
             .filter(|path| path.value().len() <= Self::MAX_PAGE_PATH_BYTES);
-        let starter_key = IdentityDigest::of(&marker.started_by.actor.subject);
+        let starter_key = IdentityDigest::of(&marker.started_by.actor.subject)?;
         let mut entries = vec![entry(
             &files.marker.name,
             &files.marker.version,
@@ -94,7 +118,7 @@ impl RowDerivation {
             },
         }
         .map(|capture| Self::clip_utf8(&capture.fields().quote));
-        Upsert {
+        Ok(Upsert {
             row: DiscussionRowData {
                 page_id: Some(marker.page.page_id),
                 page_path,
@@ -117,7 +141,7 @@ impl RowDerivation {
                 ..DiscussionRowData::new("ok")
             },
             entries,
-        }
+        })
     }
 
     /// The longest prefix of `value` that fits in 256 UTF-8 bytes, cut between characters.
@@ -136,6 +160,10 @@ impl RowDerivation {
         }
         value[..end].to_owned()
     }
+}
+
+fn incomplete_comment_count(length: usize) -> Result<i32, RowDerivationError> {
+    i32::try_from(length).map_err(|_| RowDerivationError::CommentCountOverflow)
 }
 
 fn data(row: DiscussionRowData) -> RowUpdate {
@@ -173,8 +201,9 @@ struct CommentFold {
 }
 
 impl CommentFold {
-    fn accept(&mut self, stored: &Stored<CommentRecord>) {
+    fn accept(&mut self, stored: &Stored<CommentRecord>) -> Result<(), IdentityDigestError> {
         let comment = &stored.value;
+        let author_key = IdentityDigest::of(&comment.author.actor.subject)?;
         let timestamps = [
             Some(comment.created),
             comment.edited_at,
@@ -187,11 +216,9 @@ impl CommentFold {
                 self.updated = Some(timestamp);
             }
         }
-        self.entries.push(entry(
-            &stored.name,
-            &stored.version,
-            IdentityDigest::of(&comment.author.actor.subject),
-        ));
+        self.entries
+            .push(entry(&stored.name, &stored.version, author_key));
+        Ok(())
     }
 }
 
@@ -214,6 +241,14 @@ mod tests {
     const DISCUSSION_TEXT: &str = "01900000-0000-7000-8000-000000000001";
     const COMMENT_TEXT: &str = "01900000-0000-7000-8000-000000000002";
     const PAGE_TEXT: &str = "0190aaaa-0000-4000-8000-000000000003";
+
+    #[test]
+    fn oversized_incomplete_comment_count_returns_error() {
+        assert_eq!(
+            incomplete_comment_count(i32::MAX as usize + 1),
+            Err(RowDerivationError::CommentCountOverflow)
+        );
+    }
 
     fn discussion_id() -> DiscussionId {
         DiscussionId::require(DISCUSSION_TEXT).unwrap()
@@ -591,7 +626,8 @@ mod tests {
     /// The Kotlin test then applies this update through `JdbcDiscussionRows` and reads the keys back; that half needs
     /// the store crate. The values it reads back are the ones this derivation produces, asserted here.
     #[test]
-    fn identity_is_stored_as_a_digest_and_an_overlong_page_path_as_null() {
+    fn identity_is_stored_as_a_digest_and_an_overlong_page_path_as_null()
+    -> Result<(), IdentityDigestError> {
         let starter = SubjectKey::new("issuer-start", "user-start").unwrap();
         let commenter = SubjectKey::new("issuer-comment", "user-comment").unwrap();
         let marker = record(DiscussionRecordFields {
@@ -638,15 +674,14 @@ mod tests {
                 .find(|entry| entry.name == *name)
                 .map(|entry| entry.author_key.clone())
         };
-        assert_eq!(update.row.starter_key, Some(IdentityDigest::of(&starter)));
-        assert_eq!(
-            author_key(&EntryName::Marker),
-            Some(IdentityDigest::of(&starter))
-        );
+        let starter_key = IdentityDigest::of(&starter)?;
+        assert_eq!(update.row.starter_key.as_ref(), Some(&starter_key));
+        assert_eq!(author_key(&EntryName::Marker), Some(starter_key));
         assert_eq!(
             author_key(&EntryName::Comment(Comment { id: comment_id() })),
-            Some(IdentityDigest::of(&commenter))
+            Some(IdentityDigest::of(&commenter)?)
         );
+        Ok(())
     }
 
     /// Kotlin's native test then writes the update through `JdbcDiscussionRows` and reads it back after reopening the

@@ -1731,7 +1731,8 @@ mod tests {
     }
 
     #[test]
-    fn identity_is_stored_as_a_digest_and_an_overlong_page_path_as_null_on_sqlite() {
+    fn identity_is_stored_as_a_digest_and_an_overlong_page_path_as_null_on_sqlite()
+    -> Result<(), plainbase_domain::discussion::IdentityDigestError> {
         use plainbase_domain::discussion::{
             Actor, Anchor, Author, AuthorKind, CommentRecord, DiscussionCodec, DiscussionRecord,
             DiscussionRecordFields, DiscussionStatus, EntriesRead, EntryVersion, FrontmatterExtras,
@@ -1829,14 +1830,14 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .starter_key,
-            Some(IdentityDigest::of(&starter))
+            Some(IdentityDigest::of(&starter)?)
         );
         assert_eq!(
             rows.entry(&RootName::PRIMARY, &id(1), &EntryName::Marker)
                 .unwrap()
                 .unwrap()
                 .author_key,
-            IdentityDigest::of(&starter)
+            IdentityDigest::of(&starter)?
         );
         assert_eq!(
             rows.entry(
@@ -1847,7 +1848,8 @@ mod tests {
             .unwrap()
             .unwrap()
             .author_key,
-            IdentityDigest::of(&commenter)
+            IdentityDigest::of(&commenter)?
         );
+        Ok(())
     }
 }

@@ -224,7 +224,8 @@ fn detail_reads_the_files_on_a_synced_root_even_when_the_index_says_incomplete()
 }
 
 #[test]
-fn an_unreadable_database_serves_facts_and_lists_from_the_files() {
+fn an_unreadable_database_serves_facts_and_lists_from_the_files()
+-> Result<(), plainbase_domain::discussion::IdentityDigestError> {
     let world = DiscussionWorld::new().unwrap();
     let (id, comment) = write_readable_discussion(&world);
     fail_discussion_reads(&world);
@@ -245,14 +246,15 @@ fn an_unreadable_database_serves_facts_and_lists_from_the_files() {
     assert!(world.sync.is_unsynced(&world.root).unwrap());
     assert_eq!(
         starter_key,
-        Some(IdentityDigest::of(&starter().actor.subject))
+        Some(IdentityDigest::of(&starter().actor.subject)?)
     );
     assert_eq!(
         author_key,
-        Some(IdentityDigest::of(&commenter().actor.subject))
+        Some(IdentityDigest::of(&commenter().actor.subject)?)
     );
     assert_eq!(listed.comment_count, 1);
     assert_eq!(page_listed.id, id);
+    Ok(())
 }
 
 #[test]

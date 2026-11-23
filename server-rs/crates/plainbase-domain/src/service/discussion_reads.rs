@@ -278,18 +278,21 @@ impl DiscussionReads {
             Some(DiscussionRead::Absent) => DiscussionClaim::Absent,
             Some(DiscussionRead::Ok { files }) => {
                 let marker = files.marker.value.fields();
-                let author_key = comment.and_then(|name| {
-                    files
-                        .comments
-                        .iter()
-                        .find(|it| it.name == comment_entry(name))
-                        .map(|it| IdentityDigest::of(&it.value.author.actor.subject))
-                });
+                let author_key = comment
+                    .and_then(|name| {
+                        files
+                            .comments
+                            .iter()
+                            .find(|it| it.name == comment_entry(name))
+                    })
+                    .map(|it| IdentityDigest::of(&it.value.author.actor.subject))
+                    .transpose()?;
+                let starter_key = IdentityDigest::of(&marker.started_by.actor.subject)?;
                 DiscussionClaim::Present(DiscussionFacts::Known {
                     state: "ok".to_owned(),
                     page_id: Some(marker.page.page_id),
                     status: Some(marker.status.wire().to_owned()),
-                    starter_key: Some(IdentityDigest::of(&marker.started_by.actor.subject)),
+                    starter_key: Some(starter_key),
                     author_key,
                 })
             }
@@ -689,6 +692,7 @@ impl DiscussionReads {
             EntriesRead::Absent => Ok(None),
             EntriesRead::TooMany(_) | EntriesRead::Present { .. } => {
                 let derived = RowDerivation::derive(id, &mut marker)
+                    .map_err(RootStoreError::from)
                     .map_err(|failure| rethrow_lifted(root, failure.into()))?;
                 Ok(Some(derived.update))
             }
@@ -1077,7 +1081,10 @@ fn file_summary(
                 status: Some(marker.status.wire().to_owned()),
                 anchor_kind: Some(anchor_kind.to_owned()),
                 anchor_hash: Some(files.marker.version.token.clone()),
-                starter_key: Some(IdentityDigest::of(&marker.started_by.actor.subject)),
+                starter_key: Some(
+                    IdentityDigest::of(&marker.started_by.actor.subject)
+                        .map_err(RootStoreError::from)?,
+                ),
                 created: Some(epoch_millis(marker.created)),
                 updated,
                 comment_count: count,
@@ -1306,8 +1313,8 @@ mod tests {
     use crate::discussion::{
         Actor, Author, AuthorKind, BootTombstone, CachedMatch, DiscussionCodec, DiscussionIdError,
         DiscussionPersistenceFailure, DiscussionRecord, DiscussionRecordFields, DiscussionStatus,
-        EntryPath, EntryPut, EntryRow, EntryVersion, FrontmatterExtras, PageRef, RowWriterBody,
-        Stamp, StoreWrite, Symlinked, Tombstone,
+        EntryPath, EntryPut, EntryRow, EntryVersion, FrontmatterExtras, IdentityDigestError,
+        PageRef, RowWriterBody, Stamp, StoreWrite, Symlinked, Tombstone,
     };
     use crate::kt::SystemClock;
     use crate::page::{Frontmatter, RootSection};
@@ -1690,11 +1697,11 @@ mod tests {
         }
     }
 
-    fn starter_key() -> String {
+    fn starter_key() -> Result<String, IdentityDigestError> {
         IdentityDigest::of(&SubjectKey::new("issuer-a", "starter-a").unwrap())
     }
 
-    fn author_key() -> String {
+    fn author_key() -> Result<String, IdentityDigestError> {
         IdentityDigest::of(&SubjectKey::new("issuer-b", "commenter-b").unwrap())
     }
 
@@ -2001,7 +2008,8 @@ mod tests {
 
     // DiscussionUnsyncedTest: an unreadable database serves facts and lists from the files (the facts half).
     #[test]
-    fn a_rows_failure_in_a_claim_enters_unsynced_with_its_text_and_answers_from_the_files() {
+    fn a_rows_failure_in_a_claim_enters_unsynced_with_its_text_and_answers_from_the_files()
+    -> Result<(), IdentityDigestError> {
         for (failure, text) in rows_failures() {
             let id = discussion(1);
             let world = world(
@@ -2024,13 +2032,14 @@ mod tests {
                     "ok",
                     Some(page_id(1)),
                     Some("open"),
-                    Some(starter_key()),
-                    Some(author_key())
+                    Some(starter_key()?),
+                    Some(author_key()?)
                 )
             );
             assert_eq!(unsynced_cause(&world.sync).as_deref(), Some(text));
             assert_eq!(world.store.full_reads.load(Count::SeqCst), 0);
         }
+        Ok(())
     }
 
     // DiscussionUnsyncedTest: facts keep known degraded states and reserve unknown for failed or symlinked reads.
@@ -2272,7 +2281,8 @@ mod tests {
 
     // DiscussionUnsyncedTest: post then an immediate list and detail are served from the files.
     #[test]
-    fn files_serve_an_immediate_root_list_page_list_and_detail() {
+    fn files_serve_an_immediate_root_list_page_list_and_detail() -> Result<(), IdentityDigestError>
+    {
         let id = discussion(1);
         let files = readable(&id, page_id(1), "guide.md");
         let marker_version = version(&files.1[1].1).token;
@@ -2295,7 +2305,7 @@ mod tests {
             status: Some("open".to_owned()),
             anchor_kind: Some("page".to_owned()),
             anchor_hash: Some(marker_version),
-            starter_key: Some(starter_key()),
+            starter_key: Some(starter_key()?),
             created: Some(millis(0)),
             updated: Some(millis(1)),
             comment_count: 1,
@@ -2311,6 +2321,7 @@ mod tests {
         assert_eq!(files.comments.len(), 1);
         assert_eq!(detail.summary, expected);
         assert_eq!(detail.next_comment, None);
+        Ok(())
     }
 
     // DiscussionUnsyncedTest: a degraded page list is bounded and keeps the keep rule (same inputs).
@@ -2518,7 +2529,8 @@ mod tests {
     // A degraded root listing shows a failed id as failed. Other store errors also produce failed summaries;
     // RootUnavailable propagates unchanged.
     #[test]
-    fn a_failed_full_read_is_a_failed_summary_and_a_lost_root_fails_the_list() {
+    fn a_failed_full_read_is_a_failed_summary_and_a_lost_root_fails_the_list()
+    -> Result<(), IdentityDigestError> {
         type Answer = fn() -> Result<EntriesRead, RootStoreError>;
         let id = discussion(1);
         let files = readable(&id, page_id(1), "guide.md");
@@ -2556,7 +2568,7 @@ mod tests {
                 status: Some("open".to_owned()),
                 anchor_kind: Some("page".to_owned()),
                 anchor_hash: Some(marker_version.clone()),
-                starter_key: Some(starter_key()),
+                starter_key: Some(starter_key()?),
                 ..failed
             };
             assert_eq!(
@@ -2582,6 +2594,7 @@ mod tests {
             None,
             DiscussionReads::PAGE_LIMIT
         )));
+        Ok(())
     }
 
     // A failed or partial visit is never served.

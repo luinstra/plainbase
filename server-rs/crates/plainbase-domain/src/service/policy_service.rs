@@ -9,7 +9,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::discussion::{
-    DiscussionCountError, DiscussionPersistenceFailure, IdentityDigest, RowReadError,
+    DiscussionCountError, DiscussionPersistenceFailure, IdentityDigest, IdentityDigestError,
+    RowReadError,
 };
 use crate::history::HistoryError;
 use crate::kt::Clock;
@@ -302,7 +303,7 @@ impl PolicyService {
         // this reach the HTTP catch-all as 500 `internal_error`, or MCP as `internal`.
         let subject = SubjectKey::of(principal)
             .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
-        let expected = IdentityDigest::of(&subject);
+        let expected = IdentityDigest::of(&subject)?;
         let (key, relied_on) = match ownership {
             DiscussionOwnership::None => return Ok(ReliedOn::default()),
             DiscussionOwnership::Author => (
@@ -815,6 +816,12 @@ impl From<HistoryError> for ServiceError {
     }
 }
 
+impl From<IdentityDigestError> for ServiceError {
+    fn from(failure: IdentityDigestError) -> Self {
+        Self::Internal(Box::new(failure))
+    }
+}
+
 impl From<DiscussionPersistenceFailure> for ServiceError {
     fn from(failure: DiscussionPersistenceFailure) -> Self {
         Self::Internal(Box::new(failure))
@@ -847,6 +854,12 @@ pub enum RootStoreError {
     Io(std::io::Error),
     #[error(transparent)]
     Other(Box<dyn Error + Send + Sync>),
+}
+
+impl From<IdentityDigestError> for RootStoreError {
+    fn from(failure: IdentityDigestError) -> Self {
+        Self::Other(Box::new(failure))
+    }
 }
 
 #[cfg(test)]
@@ -1418,8 +1431,9 @@ mod tests {
         policy.check_create(principal, WriteClass::PageCreate, &unrooted(resource))
     }
 
-    fn digest(issuer: &str, id: &str) -> String {
-        IdentityDigest::of(&SubjectKey::new(issuer, id).unwrap())
+    fn digest(issuer: &str, id: &str) -> Result<String, Box<dyn Error>> {
+        let subject = SubjectKey::new(issuer, id)?;
+        Ok(IdentityDigest::of(&subject)?)
     }
 
     /// Kotlin `DiscussionFacts.Known("ok", null, "open", starter, author)`.
@@ -1434,9 +1448,9 @@ mod tests {
     }
 
     /// DiscussionPolicyTest's suite-level `facts`: an open discussion the human `owner` started and authored.
-    fn owner_facts() -> DiscussionFacts {
-        let owner = digest("builtin", "owner");
-        known(Some(owner.clone()), Some(owner))
+    fn owner_facts() -> Result<DiscussionFacts, Box<dyn Error>> {
+        let owner = digest("builtin", "owner")?;
+        Ok(known(Some(owner.clone()), Some(owner)))
     }
 
     fn discussion(resource: &str) -> RootedResource {
@@ -1641,7 +1655,8 @@ mod tests {
     // `subject_key::tests::subject_conversion_matches_persisted_discussion_digests`.
 
     #[test]
-    fn viewer_ownership_allows_only_matching_mutations_and_records_one_decision() {
+    fn viewer_ownership_allows_only_matching_mutations_and_records_one_decision()
+    -> Result<(), Box<dyn Error>> {
         let world = World::new();
         let policy = world.policy(&serial_ids(), true);
         world.grant("owner", Role::Viewer);
@@ -1652,7 +1667,7 @@ mod tests {
             .check_discussion(
                 &human("owner"),
                 DiscussionAction::Edit,
-                &owner_facts(),
+                &owner_facts()?,
                 &resource,
             )
             .unwrap();
@@ -1663,7 +1678,7 @@ mod tests {
         access_denied(policy.check_discussion(
             &human("other"),
             DiscussionAction::Edit,
-            &owner_facts(),
+            &owner_facts()?,
             &resource,
         ));
         let rows: Vec<(String, String, String)> = (world.recent(10).into_iter())
@@ -1672,10 +1687,12 @@ mod tests {
         let audited = format!("{}:discussion/d/comment/c", RootName::PRIMARY.value());
         let row = |decision: &str| ("DISCUSS".to_owned(), audited.clone(), decision.to_owned());
         assert_eq!(rows, [row("denied"), row("allowed")]);
+        Ok(())
     }
 
     #[test]
-    fn human_discussion_matrix_keeps_edits_author_owned_and_viewer_status_starter_owned() {
+    fn human_discussion_matrix_keeps_edits_author_owned_and_viewer_status_starter_owned()
+    -> Result<(), Box<dyn Error>> {
         let world = World::new();
         let policy = world.policy(&serial_ids(), true);
         for (id, role) in [
@@ -1686,8 +1703,8 @@ mod tests {
             world.grant(id, role);
         }
         let other_facts = known(
-            Some(digest("builtin", "starter")),
-            Some(digest("builtin", "author")),
+            Some(digest("builtin", "starter")?),
+            Some(digest("builtin", "author")?),
         );
         let resource = discussion("discussion/d");
         let check = |id: &str, action: DiscussionAction, facts: &DiscussionFacts| {
@@ -1710,17 +1727,19 @@ mod tests {
         }
         check("admin", DiscussionAction::Purge, &DiscussionFacts::Unknown).unwrap();
         assert_eq!(world.recent(50).len(), 20);
+        Ok(())
     }
 
     #[test]
-    fn agent_mode_remains_live_and_separate_from_the_human_discuss_role() {
+    fn agent_mode_remains_live_and_separate_from_the_human_discuss_role()
+    -> Result<(), Box<dyn Error>> {
         let world = World::new();
         let policy = world.policy(&serial_ids(), true);
         let read_only = world.agent("pb_READ_ONLY", AgentMode::ReadOnly, 0);
         let propose = world.agent("pb_PROPOSE", AgentMode::Propose, 0);
         let commit = world.agent("pb_COMMIT", AgentMode::Commit, 0);
         let resource = discussion("discussion/d");
-        let other_facts = known(Some(digest("builtin", "other")), None);
+        let other_facts = known(Some(digest("builtin", "other")?), None);
         let check = |principal: &Principal, action: DiscussionAction| {
             policy.check_discussion(principal, action, &other_facts, &resource)
         };
@@ -1741,16 +1760,18 @@ mod tests {
         world.revoke(&propose);
         access_denied(policy.check_discussion_read(&propose, &resource, false));
         access_denied(check(&propose, DiscussionAction::Comment));
+        Ok(())
     }
 
     #[test]
-    fn off_mode_anonymous_bypasses_ownership_and_purge_with_no_relied_fact() {
+    fn off_mode_anonymous_bypasses_ownership_and_purge_with_no_relied_fact()
+    -> Result<(), Box<dyn Error>> {
         let world = World::new();
         let policy = world.policy(&serial_ids(), false);
         let resource = discussion("discussion/d");
         let other_facts = known(
-            Some(digest("builtin", "starter")),
-            Some(digest("builtin", "author")),
+            Some(digest("builtin", "starter")?),
+            Some(digest("builtin", "author")?),
         );
         for action in [
             DiscussionAction::Edit,
@@ -1774,10 +1795,12 @@ mod tests {
             .unwrap();
         assert_eq!(purge.relied_on(), &ReliedOn::default());
         assert!(world.recent(10).iter().all(|row| row.decision == "allowed"));
+        Ok(())
     }
 
     #[test]
-    fn off_mode_agents_still_require_live_tokens_and_discussion_mode_capability() {
+    fn off_mode_agents_still_require_live_tokens_and_discussion_mode_capability()
+    -> Result<(), Box<dyn Error>> {
         let world = World::new();
         let policy = world.policy(&serial_ids(), false);
         let read_only = world.agent("pb_off_READ_ONLY", AgentMode::ReadOnly, 0);
@@ -1785,8 +1808,8 @@ mod tests {
         let commit = world.agent("pb_off_COMMIT", AgentMode::Commit, 0);
         let resource = discussion("discussion/d");
         let other_facts = known(
-            Some(digest("builtin", "other")),
-            Some(digest("builtin", "other")),
+            Some(digest("builtin", "other")?),
+            Some(digest("builtin", "other")?),
         );
         let check = |principal: &Principal, action: DiscussionAction| {
             policy.check_discussion(principal, action, &other_facts, &resource)
@@ -1812,10 +1835,12 @@ mod tests {
         let count = |decision: &str| rows.iter().filter(|row| row.decision == decision).count();
         assert_eq!(count("allowed"), 2);
         assert_eq!(count("denied"), 8);
+        Ok(())
     }
 
     #[test]
-    fn configured_disable_precedes_mode_role_and_ownership_for_every_known_root_write() {
+    fn configured_disable_precedes_mode_role_and_ownership_for_every_known_root_write()
+    -> Result<(), Box<dyn Error>> {
         let world = World::new();
         world.grant("admin", Role::Admin);
         world.grant("viewer", Role::Viewer);
@@ -1842,7 +1867,7 @@ mod tests {
         };
         let calls = || predicate_calls.load(Ordering::SeqCst);
         let resource = discussion("discussion/d");
-        let facts = owner_facts();
+        let facts = owner_facts()?;
 
         for principal in &callers {
             let guarded = policy(true, true, false);
@@ -1917,6 +1942,7 @@ mod tests {
         ));
         assert_eq!(revoked.reason, DenyReason::Policy);
         assert_eq!(calls(), before);
+        Ok(())
     }
 
     #[test]
@@ -2097,17 +2123,18 @@ mod tests {
 
     // A blank subject part fails `SubjectKey::of` before the allowed row is written.
     #[test]
-    fn a_blank_subject_key_is_internal_and_writes_no_row() {
+    fn a_blank_subject_key_is_internal_and_writes_no_row() -> Result<(), Box<dyn Error>> {
         let world = World::new();
         let policy = world.policy(&serial_ids(), false);
         let checked = policy.check_discussion(
             &human(" "),
             DiscussionAction::Edit,
-            &owner_facts(),
+            &owner_facts()?,
             &discussion("discussion/d"),
         );
         assert_eq!(internal_text(checked), "id must not be blank");
         assert!(world.recent(10).is_empty());
+        Ok(())
     }
 
     // Gate order is authentication, editable root, then matrix. Each denial is audited once against the
@@ -2213,14 +2240,15 @@ mod tests {
     // before an object-backed or discussions-disabled root is checked. A live agent on those roots gets the
     // topology reason, confirming the roots also deny access.
     #[test]
-    fn off_mode_a_revoked_agent_is_denied_for_policy_before_the_root_topology() {
+    fn off_mode_a_revoked_agent_is_denied_for_policy_before_the_root_topology()
+    -> Result<(), Box<dyn Error>> {
         let world = World::new();
         let ids = serial_ids();
         let revoked = world.agent("pb_revoked", AgentMode::Commit, 0);
         world.revoke(&revoked);
         let live = world.agent("pb_live", AgentMode::Commit, 1);
         let resource = discussion("discussion/d");
-        let facts = owner_facts();
+        let facts = owner_facts()?;
         let roots = [
             (
                 world.policy(&ids, false).with_object_backend_of(|_| true),
@@ -2241,5 +2269,6 @@ mod tests {
                 assert_eq!(control.reason, topology, "{action:?}");
             }
         }
+        Ok(())
     }
 }

@@ -6,7 +6,7 @@ use plainbase_domain::{
     content::{ContentRead, TreePath},
     discussion::{
         Actor, Anchor, AnchorMatch, Author, CommentId, DiscussionId, DiscussionRead, DiscussionRow,
-        IdentityDigest, MatchRange, PageBytes, Placement, Quote,
+        IdentityDigest, IdentityDigestError, MatchRange, PageBytes, Placement, Quote,
     },
     page::{Heading, IndexedPage, PageId, PageIndex},
     render::MarkdownRenderer,
@@ -163,7 +163,7 @@ impl DiscussionReadProjection {
             .or_else(|| record.map(|record| &record.page.path));
         let mut item = project(&content.summary, &location)?;
         if let Some(record) = record {
-            item.starter = Some(author(&record.started_by));
+            item.starter = Some(author(&record.started_by)?);
         }
         let Value::Object(mut discussion) = serde_json::to_value(item)
             .map_err(|failure| ServiceError::Internal(Box::new(failure)))?
@@ -181,7 +181,7 @@ impl DiscussionReadProjection {
             .and_then(|record| record.reattachment.as_ref())
             .map(|reattachment| {
                 Ok::<_, ServiceError>(json!({
-                    "by": actor(&reattachment.by),
+                    "by": actor(&reattachment.by)?,
                     "at": instant_time(reattachment.at)?,
                     "anchor": quote_anchor(&reattachment.anchor),
                 }))
@@ -198,7 +198,7 @@ impl DiscussionReadProjection {
                 let comment = &stored.value;
                 Ok(DiscussionCommentDto {
                     id: comment.id.value(),
-                    author: author(&comment.author),
+                    author: author(&comment.author)?,
                     created: instant_time(comment.created)?,
                     edited_at: comment.edited_at.map(instant_time).transpose()?,
                     retracted: comment.retraction.is_some(),
@@ -538,19 +538,19 @@ fn wire_int(value: usize) -> Result<i32, ServiceError> {
     i32::try_from(value).map_err(|failure| ServiceError::Internal(Box::new(failure)))
 }
 
-fn author(value: &Author) -> DiscussionActorDto {
-    DiscussionActorDto {
-        key: IdentityDigest::of(&value.actor.subject),
+fn author(value: &Author) -> Result<DiscussionActorDto, IdentityDigestError> {
+    Ok(DiscussionActorDto {
+        key: IdentityDigest::of(&value.actor.subject)?,
         kind: value.kind.wire().to_owned(),
         label: value.actor.label.clone(),
-    }
+    })
 }
 
-fn actor(value: &Actor) -> Value {
-    json!({
-        "key": IdentityDigest::of(&value.subject),
+fn actor(value: &Actor) -> Result<Value, IdentityDigestError> {
+    Ok(json!({
+        "key": IdentityDigest::of(&value.subject)?,
         "label": value.label,
-    })
+    }))
 }
 
 fn anchor(value: &Anchor) -> Value {
@@ -1509,7 +1509,8 @@ mod tests {
     }
 
     #[test]
-    fn detail_uses_current_page_links_and_keeps_original_anchor_and_comment_window() {
+    fn detail_uses_current_page_links_and_keeps_original_anchor_and_comment_window()
+    -> Result<(), IdentityDigestError> {
         let fixture = Fixture::new(no_page_read);
         let current = page(MAIN, page_id(1), "current/note.md", "current/note");
         let old = page(MAIN, current.id, "old/note.md", "old/note");
@@ -1564,7 +1565,7 @@ mod tests {
             .unwrap();
         let item = detail.discussion.unwrap();
         let original = &item["anchor"];
-        let key = IdentityDigest::of(&by.subject);
+        let key = IdentityDigest::of(&by.subject)?;
         assert_eq!(item["page"]["path"], current.path.value());
         assert_eq!(item["starter"]["key"], key);
         assert_eq!(item["starter"]["kind"], "agent");
@@ -1622,6 +1623,7 @@ mod tests {
         assert_eq!(orphan.comments[0].id, comment_id(12).value());
         assert!(orphan.comments[0].html.contains("/old/link"));
         assert!(orphan.next.is_none());
+        Ok(())
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Port of the token-service and policy audit tests over real SQLite repositories.
 
+use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -205,8 +206,9 @@ fn edit(
     policy.check_edit(principal, WriteClass::PageEdit, &unrooted(resource))
 }
 
-fn digest(issuer: &str, id: &str) -> String {
-    IdentityDigest::of(&SubjectKey::new(issuer, id).unwrap())
+fn digest(issuer: &str, id: &str) -> Result<String, Box<dyn Error>> {
+    let subject = SubjectKey::new(issuer, id)?;
+    Ok(IdentityDigest::of(&subject)?)
 }
 
 fn known(starter: Option<String>, author: Option<String>) -> DiscussionFacts {
@@ -219,9 +221,9 @@ fn known(starter: Option<String>, author: Option<String>) -> DiscussionFacts {
     }
 }
 
-fn owner_facts() -> DiscussionFacts {
-    let owner = digest("builtin", "owner");
-    known(Some(owner.clone()), Some(owner))
+fn owner_facts() -> Result<DiscussionFacts, Box<dyn Error>> {
+    let owner = digest("builtin", "owner")?;
+    Ok(known(Some(owner.clone()), Some(owner)))
 }
 
 fn discussion(resource: &str) -> RootedResource {
@@ -464,7 +466,8 @@ fn viewer_editor_every_agent_mode_and_anonymous_are_denied_the_deny_row_is_writt
 }
 
 #[test]
-fn viewer_ownership_allows_only_matching_mutations_and_records_one_decision_on_sqlite() {
+fn viewer_ownership_allows_only_matching_mutations_and_records_one_decision_on_sqlite()
+-> Result<(), Box<dyn Error>> {
     let world = World::new();
     let policy = world.policy(&serial_ids(), true);
     world.grant("owner", Role::Viewer);
@@ -475,7 +478,7 @@ fn viewer_ownership_allows_only_matching_mutations_and_records_one_decision_on_s
         .check_discussion(
             &human("owner"),
             DiscussionAction::Edit,
-            &owner_facts(),
+            &owner_facts()?,
             &resource,
         )
         .unwrap();
@@ -486,7 +489,7 @@ fn viewer_ownership_allows_only_matching_mutations_and_records_one_decision_on_s
     access_denied(policy.check_discussion(
         &human("other"),
         DiscussionAction::Edit,
-        &owner_facts(),
+        &owner_facts()?,
         &resource,
     ));
     // Equal timestamps are ordered by descending audit id, so the denied attempt must appear first.
@@ -496,10 +499,12 @@ fn viewer_ownership_allows_only_matching_mutations_and_records_one_decision_on_s
     let audited = format!("{}:discussion/d/comment/c", RootName::PRIMARY.value());
     let row = |decision: &str| ("DISCUSS".to_owned(), audited.clone(), decision.to_owned());
     assert_eq!(rows, [row("denied"), row("allowed")]);
+    Ok(())
 }
 
 #[test]
-fn human_discussion_matrix_keeps_edits_author_owned_and_viewer_status_starter_owned_on_sqlite() {
+fn human_discussion_matrix_keeps_edits_author_owned_and_viewer_status_starter_owned_on_sqlite()
+-> Result<(), Box<dyn Error>> {
     let world = World::new();
     let policy = world.policy(&serial_ids(), true);
     for (id, role) in [
@@ -510,8 +515,8 @@ fn human_discussion_matrix_keeps_edits_author_owned_and_viewer_status_starter_ow
         world.grant(id, role);
     }
     let other_facts = known(
-        Some(digest("builtin", "starter")),
-        Some(digest("builtin", "author")),
+        Some(digest("builtin", "starter")?),
+        Some(digest("builtin", "author")?),
     );
     let resource = discussion("discussion/d");
     let check = |id: &str, action: DiscussionAction, facts: &DiscussionFacts| {
@@ -534,16 +539,18 @@ fn human_discussion_matrix_keeps_edits_author_owned_and_viewer_status_starter_ow
     }
     check("admin", DiscussionAction::Purge, &DiscussionFacts::Unknown).unwrap();
     assert_eq!(world.recent(50).len(), 20);
+    Ok(())
 }
 
 #[test]
-fn off_mode_anonymous_bypasses_ownership_and_purge_with_no_relied_fact_on_sqlite() {
+fn off_mode_anonymous_bypasses_ownership_and_purge_with_no_relied_fact_on_sqlite()
+-> Result<(), Box<dyn Error>> {
     let world = World::new();
     let policy = world.policy(&serial_ids(), false);
     let resource = discussion("discussion/d");
     let other_facts = known(
-        Some(digest("builtin", "starter")),
-        Some(digest("builtin", "author")),
+        Some(digest("builtin", "starter")?),
+        Some(digest("builtin", "author")?),
     );
     for action in [
         DiscussionAction::Edit,
@@ -567,10 +574,12 @@ fn off_mode_anonymous_bypasses_ownership_and_purge_with_no_relied_fact_on_sqlite
         .unwrap();
     assert_eq!(purge.relied_on(), &ReliedOn::default());
     assert!(world.recent(10).iter().all(|row| row.decision == "allowed"));
+    Ok(())
 }
 
 #[test]
-fn off_mode_agents_still_require_live_tokens_and_discussion_mode_capability_on_sqlite() {
+fn off_mode_agents_still_require_live_tokens_and_discussion_mode_capability_on_sqlite()
+-> Result<(), Box<dyn Error>> {
     let world = World::new();
     let policy = world.policy(&serial_ids(), false);
     let read_only = world.agent(AgentMode::ReadOnly);
@@ -578,8 +587,8 @@ fn off_mode_agents_still_require_live_tokens_and_discussion_mode_capability_on_s
     let commit = world.agent(AgentMode::Commit);
     let resource = discussion("discussion/d");
     let other_facts = known(
-        Some(digest("builtin", "other")),
-        Some(digest("builtin", "other")),
+        Some(digest("builtin", "other")?),
+        Some(digest("builtin", "other")?),
     );
     let check = |principal: &Principal, action: DiscussionAction| {
         policy.check_discussion(principal, action, &other_facts, &resource)
@@ -605,10 +614,12 @@ fn off_mode_agents_still_require_live_tokens_and_discussion_mode_capability_on_s
     let count = |decision: &str| rows.iter().filter(|row| row.decision == decision).count();
     assert_eq!(count("allowed"), 2);
     assert_eq!(count("denied"), 8);
+    Ok(())
 }
 
 #[test]
-fn configured_disable_precedes_mode_role_and_ownership_for_every_known_root_write_on_sqlite() {
+fn configured_disable_precedes_mode_role_and_ownership_for_every_known_root_write_on_sqlite()
+-> Result<(), Box<dyn Error>> {
     let world = World::new();
     world.grant("admin", Role::Admin);
     world.grant("viewer", Role::Viewer);
@@ -634,7 +645,7 @@ fn configured_disable_precedes_mode_role_and_ownership_for_every_known_root_writ
     };
     let calls = || predicate_calls.load(Ordering::SeqCst);
     let resource = discussion("discussion/d");
-    let facts = owner_facts();
+    let facts = owner_facts()?;
 
     for principal in &callers {
         let guarded = policy(true, true, false);
@@ -705,6 +716,7 @@ fn configured_disable_precedes_mode_role_and_ownership_for_every_known_root_writ
     ));
     assert_eq!(revoked.reason, DenyReason::Policy);
     assert_eq!(calls(), before);
+    Ok(())
 }
 
 #[test]

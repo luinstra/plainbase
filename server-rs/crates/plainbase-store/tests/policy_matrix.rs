@@ -4,6 +4,7 @@
 mod policy_db;
 
 use std::collections::HashMap;
+use std::error::Error;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -89,7 +90,7 @@ impl TokenMinter for FixedMinter {
     }
 }
 
-fn run_case(index: usize, name: &str, check_count: usize) {
+fn run_case(index: usize, name: &str, check_count: usize) -> Result<(), Box<dyn Error>> {
     let corpus: Corpus = serde_json::from_str(include_str!("fixtures/policy-matrix.json")).unwrap();
     assert_eq!(corpus.cases.len(), 6);
     let case = &corpus.cases[index];
@@ -156,13 +157,13 @@ fn run_case(index: usize, name: &str, check_count: usize) {
             }),
         );
     }
+    let subject = SubjectKey::new(&corpus.issuer, &corpus.other)?;
+    let starter_key = IdentityDigest::of(&subject)?;
     let facts = DiscussionFacts::Known {
         state: corpus.state,
         page_id: None,
         status: Some(corpus.status),
-        starter_key: Some(IdentityDigest::of(
-            &SubjectKey::new(&corpus.issuer, &corpus.other).unwrap(),
-        )),
+        starter_key: Some(starter_key),
         author_key: None,
     };
     for check in &case.checks {
@@ -228,54 +229,60 @@ fn run_case(index: usize, name: &str, check_count: usize) {
             );
         }
     }
+    Ok(())
 }
 
 #[test]
-fn the_full_role_x_action_matrix_for_a_human_subject() {
-    run_case(0, "the full role x action matrix for a Human subject", 12);
+fn the_full_role_x_action_matrix_for_a_human_subject() -> Result<(), Box<dyn Error>> {
+    run_case(0, "the full role x action matrix for a Human subject", 12)
 }
 
 #[test]
-fn anonymous_and_an_unknown_identity_no_subject_role_row_deny_everything() {
+fn anonymous_and_an_unknown_identity_no_subject_role_row_deny_everything()
+-> Result<(), Box<dyn Error>> {
     run_case(
         1,
         "anonymous and an unknown identity (no subject_role row) deny everything",
         4,
-    );
+    )
 }
 
 #[test]
-fn an_agents_mode_maps_onto_the_role_axis_read_only_viewer_propose_commit_editor() {
+fn an_agents_mode_maps_onto_the_role_axis_read_only_viewer_propose_commit_editor()
+-> Result<(), Box<dyn Error>> {
     run_case(
         2,
         "an Agent's mode maps onto the role axis: READ_ONLY -> VIEWER, PROPOSE/COMMIT -> EDITOR",
         7,
-    );
+    )
 }
 
 #[test]
-fn non_escalation_a_role_admin_claim_has_zero_effect_privilege_is_only_the_subject_role_row() {
+fn non_escalation_a_role_admin_claim_has_zero_effect_privilege_is_only_the_subject_role_row()
+-> Result<(), Box<dyn Error>> {
     run_case(
         3,
         "non-escalation: a 'role: admin' claim has ZERO effect \u{2014} privilege is only the subject_role row",
         2,
-    );
+    )
 }
 
 #[test]
-fn off_mode_enforced_false_authorizes_every_principal_incl_anonymous_the_e1_short_circuit() {
+fn off_mode_enforced_false_authorizes_every_principal_incl_anonymous_the_e1_short_circuit()
+-> Result<(), Box<dyn Error>> {
     run_case(
         4,
         "OFF mode (enforced=false) authorizes EVERY principal incl. Anonymous (the E1 short-circuit)",
         2,
-    );
+    )
 }
 
 #[test]
-fn agent_mode_remains_live_and_separate_from_the_human_discuss_role() {
+fn agent_mode_remains_live_and_separate_from_the_human_discuss_role() -> Result<(), Box<dyn Error>>
+{
     run_case(
         5,
         "agent mode remains live and separate from the human DISCUSS role",
         12,
-    );
+    )
 }

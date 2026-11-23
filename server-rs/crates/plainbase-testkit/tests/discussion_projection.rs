@@ -161,7 +161,8 @@ fn should_propagate_a_replacement_read_failure() {
 }
 
 #[test]
-fn page_level_list_and_detail_preserve_null_wire_fields_and_raw_markdown_safety() {
+fn page_level_list_and_detail_preserve_null_wire_fields_and_raw_markdown_safety()
+-> Result<(), plainbase_domain::discussion::IdentityDigestError> {
     let world = DiscussionWorld::new().unwrap();
     let markdown = "<script>alert(1)</script>\n\n[guide](../other.md)\n";
     let id = world
@@ -177,7 +178,7 @@ fn page_level_list_and_detail_preserve_null_wire_fields_and_raw_markdown_safety(
         .page_list(&world.root, &snapshot.pages()[0], &snapshot, None, 7)
         .unwrap();
 
-    let key = IdentityDigest::of(&world.actor.actor.subject);
+    let key = IdentityDigest::of(&world.actor.actor.subject)?;
     let mut expected: Value = serde_json::from_str(LIST_GOLDEN).unwrap();
     assert_eq!(expected["discussions"].as_array().unwrap().len(), 1);
     // The shared wire fixture uses a different page, author and clock.
@@ -207,6 +208,7 @@ fn page_level_list_and_detail_preserve_null_wire_fields_and_raw_markdown_safety(
     anchor["content_hash"] = json!(world.page_anchor.content_hash());
     assert_eq!(detail.discussion.unwrap().get("anchor"), Some(&*anchor));
     world.close().unwrap();
+    Ok(())
 }
 
 #[test]
