@@ -353,34 +353,67 @@ mod tests {
         fn heading_path_is_consistent_with_heading_levels_independent_oracle_and_ends_in_the_own_text(
             rows in vec((1i32..=6, az_string(1..=8)), 0..=20),
         ) {
-            let headings: Vec<Heading> = rows
-                .into_iter()
-                .enumerate()
-                .map(|(i, (level, text))| heading(&format!("h{i}"), level, &text))
-                .collect();
-            let sections: Vec<RenderedSection> = headings
-                .iter()
-                .map(|h| section(Some(&h.id), &format!("body of {}", h.id)))
-                .collect();
-            let documents = SectionSplitter
-                .split(&page(headings.clone(), sections, Frontmatter::empty(), "Title"))
-                .expect("every section names a heading the page has")
-                .sections;
-
-            // the page-level document always leads
-            prop_assert_eq!(documents[0].heading_id.clone(), None);
-            prop_assert!(documents[0].heading_path.is_empty());
-            let section_docs = &documents[1..];
-            let ids: Vec<Option<String>> = section_docs.iter().map(|d| d.heading_id.clone()).collect();
-            let expected_ids: Vec<Option<String>> = headings.iter().map(|h| Some(h.id.clone())).collect();
-            prop_assert_eq!(ids, expected_ids);
-            for (i, doc) in section_docs.iter().enumerate() {
-                prop_assert_eq!(doc.heading_path.clone(), breadcrumb_oracle(&headings, i));
-                // own text, never the joined breadcrumb
-                prop_assert_eq!(doc.heading.clone(), Some(headings[i].text.clone()));
-                prop_assert_eq!(doc.body.clone(), format!("body of {}", headings[i].id));
-            }
+            assert_heading_outline(rows)?;
         }
+    }
+
+    #[test]
+    fn heading_path_handles_siblings_endpoint_jumps_and_a_leading_level_six_heading() {
+        // Force equal-level siblings, both endpoint jumps, and a level-six start with no parent.
+        // Repeated text must keep distinct heading IDs and bodies.
+        let boundaries = [
+            (6, "a"),
+            (6, "a"),
+            (1, "b"),
+            (1, "b"),
+            (6, "a"),
+            (6, "a"),
+            (1, "b"),
+            (1, "b"),
+        ];
+        assert_heading_outline(boundaries.map(|(level, text)| (level, text.to_owned())))
+            .unwrap_or_else(|error| panic!("heading outline {boundaries:?}: {error}"));
+    }
+
+    fn assert_heading_outline(
+        rows: impl IntoIterator<Item = (i32, String)>,
+    ) -> proptest::test_runner::TestCaseResult {
+        let headings: Vec<Heading> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, (level, text))| heading(&format!("h{i}"), level, &text))
+            .collect();
+        let sections = headings
+            .iter()
+            .map(|h| section(Some(&h.id), &format!("body of {}", h.id)))
+            .collect();
+        let documents = SectionSplitter
+            .split(&page(
+                headings.clone(),
+                sections,
+                Frontmatter::empty(),
+                "Title",
+            ))
+            .expect("every section names a heading the page has")
+            .sections;
+
+        // The page-level document always leads.
+        prop_assert_eq!(&documents[0].heading_id, &None);
+        prop_assert!(documents[0].heading_path.is_empty());
+        let section_docs = &documents[1..];
+        let ids: Vec<_> = section_docs
+            .iter()
+            .map(|d| d.heading_id.as_deref())
+            .collect();
+        let expected_ids: Vec<_> = headings.iter().map(|h| Some(h.id.as_str())).collect();
+        prop_assert_eq!(ids, expected_ids);
+        for (i, (doc, heading)) in section_docs.iter().zip(&headings).enumerate() {
+            prop_assert_eq!(&doc.heading_path, &breadcrumb_oracle(&headings, i));
+            // The searchable heading is the heading's own text, never the joined breadcrumb.
+            prop_assert_eq!(doc.heading.as_deref(), Some(heading.text.as_str()));
+            prop_assert_eq!(&doc.body, &format!("body of {}", heading.id));
+        }
+        Ok(())
     }
 
     /// The breadcrumb rule, written independently: the nearest preceding heading of a STRICTLY lower level, recursively.
