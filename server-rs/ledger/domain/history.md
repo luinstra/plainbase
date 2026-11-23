@@ -37,7 +37,7 @@ the discussion writer and boot, the index builder, the routes). Their tests belo
 ## HistoryProviders
 
 `HistoryProviders` is ported as `history/history_providers.rs`. Its per-root lookup panics where Kotlin's `requireNotNull`
-throws, with the same message (hazard 11 comment in the file). The Koin rows are not applicable: Koin is replaced by a single
+throws, with the same message (hazard 11 comment in the file), and its fallible `try_get` returns that message as a typed `MissingHistoryProvider` error, which discussion boot records as the root's unsynced cause. The Koin rows are not applicable: Koin is replaced by a single
 composition root, which has no counterpart in this unit, and the Rust `primary()` is pinned below.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
@@ -58,4 +58,4 @@ as a fixture.
 Rust-only tests in this section (no Kotlin counterpart; the panic message is what the compiled Kotlin `HistoryProviders.get`
 throws for an unregistered `notes` root):
 `history_providers::tests::primary_is_the_provider_registered_under_the_primary_root`,
-`history_providers::tests::a_lookup_on_an_unregistered_root_panics_with_the_kotlin_message`.
+`history_providers::tests::a_lookup_on_an_unregistered_root_panics_with_the_kotlin_message`, `history_providers::tests::a_fallible_lookup_on_an_unregistered_root_returns_the_kotlin_message`.
