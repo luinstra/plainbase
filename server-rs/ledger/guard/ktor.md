@@ -67,3 +67,67 @@ Existing deferred rows and their cache coverage
 - `MultiRootRuntimeTest.kt:228` (`domain/service.md:1051`). `an_availability_only_publication_invalidates_the_carried_tree` checks that a carried root remains listed with `available: false` and an empty subtree.
 - `RestGoldenTest.kt:127` (`domain/service.md:1045`, `protocol/protocol.md:349`). `the_initial_index_lists_empty_roots_in_registry_rank` pins compact root and folder JSON, including flags and URLs, for empty startup folders. The populated fixture remains part of the REST golden.
 - `RestApiNativeTest.kt:39` (`domain/service.md:1052`). `the_initial_index_lists_empty_roots_in_registry_rank` checks the `docs` entry and the `folder` tag. The native REST test checks the populated `guides` child and its URL through the route.
+
+## GuardedReadFacade page reads
+
+The census and witness decisions assign no Kotlin test declarations or assertion gaps to this slice.
+The Rust-only tests in `guarded_read_facade.rs` check denial before registry, index and durable lookups, and no audit row for denied reads.
+They check one snapshot load on a successful call to each method, no durable lookup on pinned page and permalink hits, root outages, unverified absence,
+cross-root aliases, ranked claims and tombstones, browse fallbacks, and link filtering by root and path in document order. Selecting the first root for an ambiguous
+bare ID makes `ambiguous_bare_page_id_does_not_select_the_first_root` return that root's payload
+where the test expects `ServiceError::AmbiguousPageId`.
+
+`RouteSupport.kt:372-456` catches denials, unavailable roots, unverified absence and ID ambiguity by
+type. The facade returns `Ambiguous` as an outcome, which the route answers with 300. `PermalinkRoute.kt:135-137` also preserves
+the 300 mapping if the collision-loser Markdown follow-up raises ambiguity. The root-content alias
+redirect hides `AccessDenied` inside the facade. `RootContentRoute.kt:66-70` catches the route root's
+`RootUnavailable` and serves the public shell. Other errors reach `KtorServer.kt:605-614`, which logs
+the failure and sends `internal_error`. `PlainbaseMcpServer.kt:346-356` maps the same typed outcomes
+for tools and logs other failures before answering `internal`.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/ktor/ReadAuthzRouteTest.kt | enforced Markdown reads deny anonymous present and absent pages before validators on every document surface | deferred | `ReadAuthzRouteTest.kt:92`. Needs the document read routes and REST harness for the unauthorized response with conditional Markdown requests. |
+| frameworks/ktor/ReadAuthzRouteTest.kt | an enforced READ_ONLY agent receives the same Markdown source through ID, by-path, and canonical URLs | deferred | `ReadAuthzRouteTest.kt:114`. Needs the document read routes and REST harness for the READ_ONLY agent and matching source bodies. |
+| frameworks/ktor/ReadAuthzRouteTest.kt | enforced permalink auth defers registered and unregistered root lookup until after checkRead | deferred | `ReadAuthzRouteTest.kt:129`. Needs the permalink route and REST harness for anonymous requests with registered, unregistered and bare addresses. |
+| frameworks/ktor/ReadAuthzRouteTest.kt | enforced: an unauthorized $suffix read DENIES present and absent ALIKE (no existence leak) | deferred | `ReadAuthzRouteTest.kt:145`. Needs the validate-links and metadata routes and REST harness for the anonymous present and absent requests. |
+| frameworks/ktor/ReadAuthzRouteTest.kt | enforced: a READ_ONLY agent is ALLOWED the $suffix read (200) | deferred | `ReadAuthzRouteTest.kt:160`. Needs the validate-links and metadata routes and REST harness for the agent's successful responses. |
+| frameworks/ktor/ReadAuthzRouteTest.kt | enforced: an ALLOWED $suffix read of a shape-valid UNKNOWN id is 404 page_not_found | deferred | `ReadAuthzRouteTest.kt:170`. Needs the validate-links and metadata routes and REST harness for the authorized not-found response. |
+| frameworks/ktor/ReadAuthzRouteTest.kt | read_file: GET /{id} markdown is the verbatim file &mdash; frontmatter fence AND raw body markup | deferred | `ReadAuthzRouteTest.kt:191`. Needs the page route and REST harness for the original Markdown in the JSON response. |
+| frameworks/ktor/RootedPermalinkMatrixTest.kt | the permalink READ matrix: present/retired/detached/absent/malformed on rooted and bare /p | deferred | `RootedPermalinkMatrixTest.kt:52`. Needs the permalink route and REST harness for the rooted and bare status matrix. |
+| frameworks/ktor/RootedPermalinkMatrixTest.kt | the DOWN-root rooted column: live-bound -> 503 root_unavailable; tombstone-only -> 410; absent -> 404; limbo under UP main -> 503 | deferred | `RootedPermalinkMatrixTest.kt:125`. Needs the permalink route and multi-root REST harness for the down-root and limbo wire outcomes. |
+| frameworks/ktor/MultiRootRuntimeTest.kt | a read of a vanished root answers 503 root_unavailable with Retry-After - NEVER a 404 | deferred | `MultiRootRuntimeTest.kt:154`. Needs the page read routes and multi-root REST harness for the vanished root's status and retry header. |
+| frameworks/ktor/MultiRootRuntimeTest.kt | a DANGLING alias (target id unbound) whose stored root is DOWN: by-path 404 and /docs serves the shell - never a 503/redirect | deferred | `MultiRootRuntimeTest.kt:520`. Needs the by-path and root-content routes and multi-root REST harness for the dangling alias's miss and shell. |
+| frameworks/ktor/MultiRootRuntimeTest.kt | a DETACHED root (rows in the DB, name gone from roots{}) serves 404 on its permalink and boots cleanly | deferred | `MultiRootRuntimeTest.kt:606`. Needs the permalink route and multi-root REST harness for the detached root's boot and 404 response. |
+| frameworks/ktor/AbsenceUnverifiedWireTest.kt | an id the index does NOT bind is still an honest 404 - the classifier narrows the 404, it does not abolish it | deferred | `AbsenceUnverifiedWireTest.kt:112`. Needs the page route and REST harness for an unknown ID in the limbo fixture. |
+| frameworks/ktor/AbsenceUnverifiedWireTest.kt | a retired permalink is an uncached 410 and same-root reappearance reclaims it as a 302 | deferred | `AbsenceUnverifiedWireTest.kt:128`. Needs the permalink route and REST harness for the uncached tombstone and redirect after reappearance. |
+| frameworks/ktor/RestRoutingTest.kt | the shared permalink dispatcher classifies bare, rooted, decorative trailing, and malformed paths | deferred | `RestRoutingTest.kt:47`. Needs the permalink route and REST harness for route dispatch and wire responses. |
+| frameworks/ktor/RestRoutingTest.kt | the shared permalink dispatcher pins invalid, mount, deleted, and raw-canonical cases | deferred | `RestRoutingTest.kt:89`. Needs the permalink route and REST harness for the invalid, mount, removed and raw-canonical wire cases. |
+| frameworks/ktor/MarkdownRouteTest.kt | a found permalink keeps its redirect, while a followed Markdown URL serves the source | deferred | `MarkdownRouteTest.kt:151`. Needs the permalink route and REST harness for the redirect. |
+| frameworks/mcp/McpRootPinTest.kt | a policy-hidden page uses ordinary not-found vocabulary over MCP and REST | deferred | `McpRootPinTest.kt:22`. Needs the MCP tools, REST routes and `McpHarness` for the hidden page's wire responses over both transports. |
+| frameworks/mcp/McpRootPinTest.kt | read_page root=docs (registered, holds it) succeeds; root=ghost&#124;a/b -> invalid_root | deferred | `McpRootPinTest.kt:55`. Needs the MCP `read_page` tool and `McpHarness` for the successful registered pin and invalid-root errors. |
+| frameworks/mcp/McpRootPinTest.kt | REST contrast: ?root=ghost READ is 404 page_not_found (deferred), while MCP root=ghost is invalid_root | deferred | `McpRootPinTest.kt:170`. Needs the MCP tool, REST read route and `McpHarness` for the two unknown-root responses. |
+
+Existing deferred rows in other ledgers
+
+- `RootPinRestTest.kt:78` (`domain/service.md:1806`). fixture 1 (a): BARE read is 503 - resolve id_map-first sees notes, the page is under main -> limbo
+- `RootPinRestTest.kt:95` (`domain/service.md:1807`). fixture 1 (b): PINNED read ?root=docs is 200 coherent-stale - snapshot HIT, no durable check
+- `RootPinRestTest.kt:255` (`domain/service.md:1813`). fixture 4 (f): a ROOTED GET /p/docs/X that LOSES the unbind race is 410 Retired, never 404
+- `RootPinRestTest.kt:277` (`domain/service.md:1814`). read ?root pins: main->200, notes(non-owner)->404, ghost->404, a/b(malformed)->400
+- `BareArmFailClosedTest.kt:55` (`domain/service.md:462`, `domain/service.md:1816`). R31: a SINGLE registered tombstone (no live) -> bare /p 410, bare REST read 404, bare propose StaleBase
+- `BareArmFailClosedTest.kt:80` (`domain/service.md:463`, `domain/service.md:1817`). R31: TWO registered tombstones (no live) -> bare /p 300 disambiguating WHICH tombstone, D7 rank order
+- `BareArmFailClosedTest.kt:99` (`domain/service.md:464`, `domain/service.md:1818`). R20/R21/R22/R22b: live in notes + a registered tombstone in main -> the fail-closed MIXED arms
+- `AmbiguousPageIdWireTest.kt:115` (`domain/service.md:457`, `domain/service.md:1798`). ${surface.label}: an ambiguous id -> 409 ambiguous_page_id naming THIS endpoint's retry urls
+- `AmbiguousPageIdWireTest.kt:192` (`domain/service.md:460`, `domain/service.md:1801`). bare permalink /p/{id} of an ambiguous LIVE id -> 300 + one Link per candidate (rank order)
+- `AmbiguousPageIdWireTest.kt:221` (`domain/service.md:461`, `domain/service.md:1802`). bare permalink /p/{id} of an ambiguous RETIRED id -> 300 (the tombstone disambiguation)
+- `MultiRootRuntimeTest.kt:463` (`domain/root.md:69`). a root unavailable SINCE BOOT: no watcher, health names it, and its persisted binding answers 503 - not 404
+- `MultiRootRuntimeTest.kt:547` (`domain/service.md:517`). a LIVE cross-root alias whose target root is DOWN keeps the promise: by-path 503, /docs redirects then the permalink 503s
+- `MultiRootRuntimeTest.kt:580` (`domain/service.md:518`). a LIVE cross-root alias whose target root is UP but whose page is unwitnessed: by-path 503 absence_unverified
+- `RestRedirectTest.kt:38` (`domain/service.md:519`). moving a page 301s its old /docs URL to the new one (one hop), recorded at rescan
+- `RestRedirectTest.kt:67` (`domain/service.md:520`, `domain/service.md:736`). redirect_from: a root-qualified alias URL is ONE 301 hop to the canonical URL; the rootless form is a miss
+- `RestRedirectTest.kt:80` (`domain/service.md:521`, `domain/service.md:737`). an alias to a collision loser 301s to its /p/{root}/{id} permalink &mdash; its one durable URL
+- `RestRedirectTest.kt:190` (`domain/service.md:738`). /browse/{file-path} 302s the exact content-relative file path to the canonical URL
+- `ProposalContentPolicyTest.kt:59` (`domain/service.md:3294`). hidden live and retired content stays an ordinary REST miss, including assets
+- `ProposalContentPolicyTest.kt:126` (`domain/service.md:3295`). hidden proposals disclose nothing and remain pending until the target is re-included
+- `GuardedApplicationFactoryTest.kt:53` (`domain/service.md:3296`). the returned graph keeps the supplied holders
+- `GuardedApplicationFactoryTest.kt:71` (`domain/service.md:3297`). a known page refuses after the supplied root becomes unavailable
