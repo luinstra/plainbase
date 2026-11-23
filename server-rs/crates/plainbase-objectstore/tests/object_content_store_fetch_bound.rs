@@ -1,7 +1,10 @@
 pub mod support;
 
+use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use plainbase_domain::content::TreePath;
 use plainbase_objectstore::{ChunkFetchError, ChunkFetchOutcome, MirrorListedEntry};
 
 use support::hybrid_fixture::{HybridFixture, HybridFixtureOptions};
@@ -108,6 +111,91 @@ fn f3_no_entry_is_lost_or_duplicated_across_the_fetch_defer_split() {
         })
         .collect();
     assert_eq!(keys, "abcdefgh");
+}
+
+#[test]
+fn f6_poll_once_under_the_same_misdeclaring_provider_converges_within_one_cycle() {
+    let hybrid = HybridFixture::with_options(HybridFixtureOptions {
+        fetch_byte_budget: 150,
+        ..HybridFixtureOptions::default()
+    });
+    let paths = ["a.md", "b.md", "c.md"].map(|key| TreePath::require(key).unwrap());
+    for path in &paths {
+        hybrid
+            .fake
+            .seed(&hybrid.mirror.resolve_repo_relative_path(path), &[0; 100]);
+    }
+    hybrid.fake.set_declared_size_of(|_, _| Some(0));
+    let first_file = hybrid.mirror_root.join("a.md");
+    let saw_prior_apply = Arc::new(AtomicBool::new(false));
+    hybrid.fake.set_on_get_key({
+        let saw_prior_apply = Arc::clone(&saw_prior_apply);
+        move |key| {
+            if key == "c.md" {
+                saw_prior_apply.store(first_file.exists(), Ordering::SeqCst);
+            }
+        }
+    });
+    let mut events = Vec::new();
+
+    hybrid
+        .poll_once(|path| {
+            events.push(path.clone());
+            Ok(())
+        })
+        .unwrap();
+
+    assert!(saw_prior_apply.load(Ordering::SeqCst));
+    for path in &paths {
+        assert!(
+            hybrid
+                .mirror_root
+                .join(hybrid.mirror.resolve_repo_relative_path(path))
+                .is_file()
+        );
+        assert!(hybrid.state.etag_of(path).is_some());
+    }
+    assert_eq!(events, paths);
+}
+
+#[test]
+fn f6b_the_polls_404_silent_drop_survives_the_shared_helper_and_the_next_cycle_reconciles_it() {
+    let hybrid = HybridFixture::default();
+    let path = TreePath::require("moves.md").unwrap();
+    let key = hybrid.mirror.resolve_repo_relative_path(&path);
+    let file = hybrid.mirror_root.join(&key);
+    hybrid.seed_existing(&path, b"v1").unwrap();
+    let v1_etag = hybrid.state.etag_of(&path);
+    hybrid.fake.seed(&key, b"v2");
+    hybrid.fake.set_on_get_key({
+        let fake = Arc::downgrade(&hybrid.fake);
+        move |candidate| {
+            if candidate == key {
+                fake.upgrade().unwrap().remove(&key);
+            }
+        }
+    });
+    let mut events = Vec::new();
+    hybrid
+        .poll_once(|path| {
+            events.push(path.clone());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(hybrid.state.etag_of(&path), v1_etag);
+    assert_eq!(fs::read(&file).unwrap(), b"v1");
+    assert!(events.is_empty());
+
+    hybrid.fake.set_on_get_key(|_| {});
+    hybrid
+        .poll_once(|path| {
+            events.push(path.clone());
+            Ok(())
+        })
+        .unwrap();
+    assert!(!file.try_exists().unwrap());
+    assert_eq!(hybrid.state.etag_of(&path), None);
+    assert_eq!(events, [path]);
 }
 
 #[test]

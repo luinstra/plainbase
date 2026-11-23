@@ -6,16 +6,18 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use indexmap::IndexSet;
-use plainbase_domain::content::TreePath;
+use plainbase_domain::content::{TreePath, WatchCallbackResult, WatchCallbacks};
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::root::RootBinding;
 use plainbase_domain::service::RootStoreError;
 use plainbase_fs::{FileAtomics, LocalContentStore, RealFileAtomics};
 use plainbase_objectstore::{
     FETCH_BYTE_BUDGET, FETCH_PARALLELISM, MirrorState, ObjectContentStore,
-    ObjectContentStoreOptions, ObjectHydrateError, ObjectIo, RowsAtStartProvider,
+    ObjectContentStoreOptions, ObjectDirtyCheck, ObjectHydrateError, ObjectIo, ObjectPollError,
+    ObjectWatchHandle, RowsAtStartProvider,
 };
 
 use super::fake_object_store::FakeObjectStore;
@@ -33,6 +35,9 @@ pub struct HybridFixtureOptions {
     pub fetch_byte_budget: i64,
     /// A single fetch permit makes budget deferral independent of scheduling.
     pub fetch_parallelism: usize,
+    pub poll_interval: Duration,
+    /// Override membership to count or fail individual path lookups.
+    pub is_dirty: Option<Arc<ObjectDirtyCheck>>,
 }
 
 impl Default for HybridFixtureOptions {
@@ -46,6 +51,8 @@ impl Default for HybridFixtureOptions {
             rows_at_start: None,
             fetch_byte_budget: FETCH_BYTE_BUDGET,
             fetch_parallelism: FETCH_PARALLELISM,
+            poll_interval: Duration::from_secs(3600),
+            is_dirty: None,
         }
     }
 }
@@ -60,7 +67,7 @@ impl fmt::Debug for HybridFixtureOptions {
 /// A private mirror and a fresh in-memory bucket for one test. The temp tree owns cleanup.
 #[derive(Debug)]
 pub struct HybridFixture {
-    pub store: ObjectContentStore<FakeObjectStore>,
+    pub store: Arc<ObjectContentStore<FakeObjectStore>>,
     pub mirror_root: PathBuf,
     pub state_file: PathBuf,
     pub fake: Arc<FakeObjectStore>,
@@ -68,7 +75,7 @@ pub struct HybridFixture {
     pub state: Arc<MirrorState>,
     pub mirror_atomics: Arc<FailableFileAtomics>,
     pub state_atomics: Arc<FailableFileAtomics>,
-    pub dirty_paths: Mutex<IndexSet<TreePath>>,
+    pub dirty_paths: Arc<Mutex<IndexSet<TreePath>>>,
     pub temp: tempfile::TempDir,
 }
 
@@ -100,10 +107,22 @@ impl HybridFixture {
             state_file.clone(),
             state_atomics.clone(),
         ));
+        let dirty_paths = Arc::new(Mutex::new(IndexSet::new()));
+        let poll_journal = Arc::clone(&dirty_paths);
+        let is_dirty = options.is_dirty.unwrap_or_else(|| {
+            Arc::new(move |path| {
+                poll_journal
+                    .lock()
+                    .map(|paths| paths.contains(path))
+                    .map_err(|_| StoreError::new("fixture dirty journal lock poisoned"))
+            })
+        });
         let mut store_options = ObjectContentStoreOptions::new(
             mirror_root.clone(),
             options.binding,
             options.key_prefix,
+            options.poll_interval,
+            is_dirty,
         );
         store_options.atomics = mirror_atomics.clone();
         store_options.fetch_byte_budget = options.fetch_byte_budget;
@@ -121,7 +140,7 @@ impl HybridFixture {
         )
         .unwrap();
         Self {
-            store,
+            store: Arc::new(store),
             mirror_root,
             state_file,
             fake,
@@ -129,9 +148,22 @@ impl HybridFixture {
             state,
             mirror_atomics,
             state_atomics,
-            dirty_paths: Mutex::default(),
+            dirty_paths,
             temp,
         }
+    }
+
+    /// Runs a deterministic poll against the live dirty journal.
+    pub fn poll_once(
+        &self,
+        on_change: impl FnMut(&TreePath) -> WatchCallbackResult,
+    ) -> Result<(), ObjectPollError> {
+        self.store.poll_once(on_change)
+    }
+
+    /// Starts an interval-driven poll against the live dirty journal.
+    pub fn watch(&self, callbacks: WatchCallbacks) -> Result<ObjectWatchHandle, RootStoreError> {
+        self.store.watch(callbacks)
     }
 
     /// Runs boot hydration with the fixture's current dirty journal.

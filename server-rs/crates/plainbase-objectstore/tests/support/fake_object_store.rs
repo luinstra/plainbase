@@ -15,9 +15,12 @@ use plainbase_objectstore::{
     ClientError, Entry, FetchedObject, Listing, ObjectFuture, ObjectStat, ObjectStoreClient,
     ObjectStoreException, PutCondition, PutOutcome, Stored,
 };
+use tokio_util::sync::CancellationToken;
 
 type NetworkHook = dyn Fn() + Send + Sync;
 type GetHook = dyn Fn(&str) + Send + Sync;
+type BeforeGet = dyn Fn(&str) -> ObjectFuture<'static, ()> + Send + Sync;
+type BeforeList = dyn Fn(Option<&str>) -> ObjectFuture<'static, ()> + Send + Sync;
 type DeclaredSize = dyn Fn(&str, i64) -> Option<i64> + Send + Sync;
 
 #[derive(Debug)]
@@ -40,6 +43,8 @@ struct State {
     put_options: Vec<(Option<String>, Option<u64>)>,
     on_network_op: Option<Arc<NetworkHook>>,
     on_get_key: Option<Arc<GetHook>>,
+    before_get: Option<Arc<BeforeGet>>,
+    before_list: Option<Arc<BeforeList>>,
     declared_size_of: Option<Arc<DeclaredSize>>,
 }
 
@@ -52,7 +57,10 @@ pub struct Latch {
 
 impl Latch {
     pub fn release(&self) {
-        *self.released.lock().unwrap() = true;
+        *self
+            .released
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = true;
         self.signal.notify_all();
     }
 
@@ -79,6 +87,7 @@ pub struct FakeObjectStore {
     heads: AtomicI32,
     lists: AtomicI32,
     closes: AtomicI32,
+    closed: CancellationToken,
     /// Definitive failure before sending any request.
     pub connect_refusal: AtomicBool,
     /// TLS handshake rejection, distinct from connection refusal.
@@ -116,6 +125,7 @@ impl FakeObjectStore {
             heads: AtomicI32::default(),
             lists: AtomicI32::default(),
             closes: AtomicI32::default(),
+            closed: CancellationToken::new(),
             connect_refusal: AtomicBool::default(),
             tls_rejection: AtomicBool::default(),
             fail_next_head: AtomicBool::default(),
@@ -171,6 +181,22 @@ impl FakeObjectStore {
     /// Runs before lookup so tests can remove the object in the LIST-to-GET window.
     pub fn set_on_get_key(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
         self.lock().on_get_key = Some(Arc::new(hook));
+    }
+
+    /// Suspends a selected GET before lookup so closing a watcher can dispose of its future.
+    pub fn set_before_get(
+        &self,
+        hook: impl Fn(&str) -> ObjectFuture<'static, ()> + Send + Sync + 'static,
+    ) {
+        self.lock().before_get = Some(Arc::new(hook));
+    }
+
+    /// Suspends a selected LIST page before lookup so closing a watcher can dispose of its future.
+    pub fn set_before_list(
+        &self,
+        hook: impl Fn(Option<&str>) -> ObjectFuture<'static, ()> + Send + Sync + 'static,
+    ) {
+        self.lock().before_list = Some(Arc::new(hook));
     }
 
     pub fn head_calls(&self, key: &str) -> i32 {
@@ -310,6 +336,13 @@ impl ObjectStoreClient for FakeObjectStore {
         Box::pin(async move {
             self.on_network_op();
             self.gets.fetch_add(1, Ordering::SeqCst);
+            let before = self.lock().before_get.clone();
+            if let Some(before) = before {
+                self.closed
+                    .run_until_cancelled(before(key))
+                    .await
+                    .ok_or(ClientError::Cancelled)??;
+            }
             let hook = self.lock().on_get_key.clone();
             if let Some(hook) = hook {
                 hook(key);
@@ -434,6 +467,10 @@ impl ObjectStoreClient for FakeObjectStore {
         Box::pin(async move {
             self.on_network_op();
             let call = self.lists.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+            let before = self.lock().before_list.clone();
+            if let Some(before) = before {
+                before(token).await?;
+            }
             let (mut keys, per_page) = {
                 let mut state = self.lock();
                 if state.fail_list_call == Some(call) {
@@ -498,5 +535,6 @@ impl ObjectStoreClient for FakeObjectStore {
 
     fn close(&self) {
         self.closes.fetch_add(1, Ordering::SeqCst);
+        self.closed.cancel();
     }
 }

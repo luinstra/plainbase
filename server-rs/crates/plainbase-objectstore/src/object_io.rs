@@ -26,6 +26,30 @@ use tokio::time::{Instant, Sleep, sleep, timeout};
 use tokio_rustls::TlsConnector;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(debug_assertions)]
+thread_local! {
+    static APPLY_LOCK_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Restores the calling thread's apply-lock marker when the guard releases.
+#[cfg(debug_assertions)]
+#[derive(Debug)]
+pub(crate) struct ApplyLockMarker(bool);
+
+#[cfg(debug_assertions)]
+impl ApplyLockMarker {
+    pub(crate) fn enter() -> Self {
+        Self(APPLY_LOCK_HELD.replace(true))
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for ApplyLockMarker {
+    fn drop(&mut self) {
+        APPLY_LOCK_HELD.set(self.0);
+    }
+}
+
 /// The active phase distinguishes a definitive pre-send timeout from an ambiguous exchange.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -238,6 +262,11 @@ impl ObjectIo {
     /// Drives the future on the caller's OS thread in the private runtime's context.
     /// Even when called from another runtime's blocking thread, DNS uses this runtime's pool.
     pub fn run<F: Future>(&self, future: F) -> F::Output {
+        #[cfg(debug_assertions)]
+        debug_assert!(
+            !APPLY_LOCK_HELD.get(),
+            "object network work must run outside the mirror apply lock"
+        );
         // The runtime is removed only by Drop, which cannot coexist with this shared borrow.
         self.runtime
             .as_ref()

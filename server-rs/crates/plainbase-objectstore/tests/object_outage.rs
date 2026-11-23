@@ -81,3 +81,25 @@ fn outage_write_retries_once_then_throws_the_port_contract_never_silently_swallo
     ));
     assert_eq!(hybrid.fake.put_count(), 2);
 }
+
+#[test]
+fn outage_the_poll_logs_and_mutates_nothing_retrying_next_cycle() {
+    let hybrid = HybridFixture::default();
+    let path = TreePath::require("poll-outage.md").unwrap();
+    hybrid.seed_existing(&path, b"v1").unwrap();
+    hybrid.fake.connect_refusal.store(true, Ordering::SeqCst);
+
+    let mut events = Vec::new();
+    hybrid
+        .poll_once(|path| {
+            events.push(path.clone());
+            Ok(())
+        })
+        .unwrap();
+
+    assert!(events.is_empty());
+    assert_eq!(
+        hybrid.store.read(&path).unwrap().as_deref(),
+        Some(&b"v1"[..])
+    );
+}
