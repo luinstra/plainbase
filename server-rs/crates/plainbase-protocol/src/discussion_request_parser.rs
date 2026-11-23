@@ -1342,6 +1342,51 @@ mod tests {
     }
 
     #[test]
+    fn lone_surrogate_selection_is_refused() {
+        let anchors = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/discussion-request-parser/lone-surrogate-quotes.jsonl"
+        ));
+        let expected =
+            DiscussionRequestInvalid::new(400, "invalid_utf8", "Request contains invalid Unicode");
+        type Parser = DiscussionRequestParser;
+        assert_eq!(anchors.lines().count(), 2);
+        for anchor in anchors.lines() {
+            let start = json(&format!(r#"{{"anchor":{anchor},"body":"comment"}}"#));
+            let preview = json(anchor);
+            let reattach = json(&format!(r#"{{"anchor":{anchor}}}"#));
+            let mcp_start = json(&format!(
+                r#"{{"page_id":"{ID}","anchor":{anchor},"body":"comment"}}"#
+            ));
+
+            for (route, request) in [
+                ("start", &start),
+                ("anchor-preview", &preview),
+                ("reattach", &reattach),
+            ] {
+                assert_eq!(
+                    Parser::valid_unicode(request),
+                    Err(expected.clone()),
+                    "REST {route}: {anchor}"
+                );
+            }
+            for (route, outcome) in [
+                ("start", Parser::start(&start).map(drop)),
+                ("anchor-preview", Parser::preview(&preview).map(drop)),
+                ("reattach", Parser::reattach(&reattach).map(drop)),
+                ("MCP start", Parser::mcp_start(&mcp_start).map(drop)),
+            ] {
+                assert_eq!(outcome, Err(expected.clone()), "{route}: {anchor}");
+            }
+            assert_eq!(
+                preflight_refusal(mcp_start, DISCUSSION_JSON_ENVELOPE_CAP),
+                expected,
+                "MCP start preflight: {anchor}"
+            );
+        }
+    }
+
+    #[test]
     fn mcp_preflight_validates_decoded_unicode_and_depth_before_byte_cap() {
         assert_eq!(
             preflight_refusal(json(r#"{"body":"\uD800"}"#), 1).code,

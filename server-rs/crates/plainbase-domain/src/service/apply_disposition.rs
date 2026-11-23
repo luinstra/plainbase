@@ -104,6 +104,50 @@ mod tests {
     }
 
     #[test]
+    fn the_p1b_apply_decision_core_apply_rebase_dtos_are_native_proven_disposition_of_reflection_free_round_trip()
+     {
+        let proposed = format!("sha256:{}", "a".repeat(64));
+        let current_hash = format!("sha256:{}", "b".repeat(64));
+
+        assert_eq!(
+            disposition_of(
+                &WriteOutcome::Written {
+                    new_hash: proposed.clone(),
+                    commit: Some("c".to_owned()),
+                },
+                &proposed,
+            ),
+            ApplyDisposition::Applied {
+                new_hash: proposed.clone(),
+                commit: Some("c".to_owned()),
+                reindex_deferred: false,
+            }
+        );
+        assert_eq!(
+            disposition_of(
+                &conflict("content_changed", Some("x"), Some(&current_hash), None),
+                &proposed,
+            ),
+            ApplyDisposition::Conflicted {
+                reason: "content_changed".to_owned(),
+                current_hash: Some(current_hash),
+                current_path: None,
+            }
+        );
+        assert_eq!(
+            disposition_of(
+                &WriteOutcome::AlreadyExists {
+                    path: TreePath::require("guides/x.md").unwrap(),
+                },
+                &proposed,
+            ),
+            ApplyDisposition::Failed {
+                reason: "create_path_taken".to_owned(),
+            }
+        );
+    }
+
+    #[test]
     fn written_applied_reindex_deferred_false_carrying_the_commit() {
         let proposed = format!("sha256:{}", "a".repeat(64));
         let disposition = disposition_of(

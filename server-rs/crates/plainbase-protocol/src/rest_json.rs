@@ -1131,6 +1131,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_shared_json_reader_preserves_a_lone_surrogate_for_quote_validation() {
+        let anchors = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/discussion-request-parser/lone-surrogate-quotes.jsonl"
+        ));
+        assert_eq!(anchors.lines().count(), 2);
+        for anchor in anchors.lines() {
+            let JsonTree::Object(ref fields) = JsonTree::parse(anchor).unwrap() else {
+                panic!("expected a quote anchor object: {anchor}");
+            };
+            assert_eq!(
+                fields.get(&JsonText::from("selected_text")),
+                Some(&JsonTree::String(JsonText(vec![0xd800])))
+            );
+        }
+    }
+
+    #[test]
     fn a_duplicate_key_is_type_checked_at_every_occurrence_over_rest_but_not_over_a_tree() {
         let text = r#"{"comment":5,"comment":"x"}"#;
         assert_eq!(
