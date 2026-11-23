@@ -1046,6 +1046,7 @@ name = "plainbase-git"
 version = "0.0.0"
 dependencies = [
  "indexmap",
+ "nix",
  "plainbase-domain",
  "plainbase-fs",
  "plainbase-lifecycle",

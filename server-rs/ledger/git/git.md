@@ -78,10 +78,10 @@ ProcessHandle retention, observer/listener interfaces, and helper-thread factori
 process-group design. Linux stat parsing remains necessary: kill(-pgid, 0) also succeeds for unreaped zombies under
 a non-reaping parent outside our ancestry. The Linux scan excludes single-thread state Z (a Z leader with live threads
 still retains the group), tolerates disappearing stat files, and returns
-typed IO or InvalidData errors for unreadable or malformed entries, with an exception for released records.
+typed IO or InvalidData errors for other read failures or malformed entries, subject to the released-record rule and [permission handling](#process-group-scan-permissions).
 A Linux stat record with process group `-1` and zero threads is reread once immediately. Gone or empty records are
 skipped, valid records use the normal group and liveness checks, and a second released record keeps the scan pending.
-Either marker alone is invalid. Malformed records and read failures other than process disappearance remain errors on
+Either marker alone is invalid. Malformed records and read failures outside the disappearance and [permission](#process-group-scan-permissions) cases remain errors on
 both reads. Kotlin's `parseLinuxProcessStat` returns null for zero threads, and `decideLinuxProcessObservation` keeps a
 retained live handle pending when its stat is null. Rust-only tests cover this handling in
 `git_executor::tests::proc_scan_keeps_released_x_pending`,
@@ -197,3 +197,16 @@ later refusals for a submodule or a shared common directory.
 | frameworks/cli/RootCommandNativeHistoryTest.kt | (c) a SUBMODULE is refused | deferred | requires `root add --history native` to refuse a real submodule and leave no managed roots file or temporary sibling; the Rust root command is a stub |
 | frameworks/cli/RootCommandNativeHistoryTest.kt | (d) a directory NESTED inside a surrounding checkout is refused - the case that would commit into the operator's real repo | deferred | requires `root add --history native` to refuse a nested directory and leave no managed roots file or temporary sibling; the Rust root command is a stub |
 | frameworks/cli/RootCommandNativeHistoryTest.kt | the CONTROL - a real standalone repo is ACCEPTED | deferred | requires `root add --history native` to accept a standalone repository and persist native history mode; the Rust root command is a stub |
+
+## Process-group scan permissions
+
+The executor's stat read-error rule above has a permission exception on both reads. If procfs denies access to a
+stat record, the Linux scan uses `getpgid` because `hidepid` can obscure process state while leaving group membership
+visible. The scan skips other groups, including group 0, which Linux can report for kernel threads or when the group leader is outside the caller's PID namespace. It also skips PIDs whose lookup returns `ESRCH`.
+A PID in the owned group keeps the scan pending because its state is unknown. Other lookup failures propagate. The six cases are
+`git_executor::tests::proc_scan_permission_denied_for_other_group_completes`,
+`git_executor::tests::proc_scan_permission_denied_for_own_group_stays_pending`,
+`git_executor::tests::proc_scan_permission_denied_for_exited_pid_completes`,
+`git_executor::tests::proc_scan_permission_denied_propagates_group_lookup_error`,
+`git_executor::tests::proc_scan_permission_denied_for_group_zero_completes`, and
+`git_executor::tests::proc_scan_permission_denied_for_later_other_group_preserves_pending`.

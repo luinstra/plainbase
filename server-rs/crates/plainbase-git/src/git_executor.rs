@@ -11,6 +11,10 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+#[cfg(any(target_os = "linux", test))]
+use nix::errno::Errno as NixErrno;
+#[cfg(any(target_os = "linux", test))]
+use nix::unistd::{Pid as NixPid, getpgid};
 use plainbase_domain::kt;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Access, OFlags, access, fcntl_getfl, fcntl_setfl};
@@ -692,7 +696,14 @@ fn group_has_live_members(group: Pid) -> io::Result<bool> {
 
 #[cfg(any(target_os = "linux", test))]
 fn proc_group_has_live_members(proc_root: &std::path::Path, group: Pid) -> io::Result<bool> {
-    proc_group_has_live_members_with_reader(proc_root, group, |path| std::fs::read(path))
+    proc_group_has_live_members_with_reader(
+        proc_root,
+        group,
+        |path| std::fs::read(path),
+        // Linux can report group 0 for kernel threads or when the group leader is outside our PID namespace.
+        // Use nix for the lookup because rustix's Pid cannot hold 0.
+        |pid| getpgid(Some(NixPid::from_raw(pid.as_raw_pid()))).map(NixPid::as_raw),
+    )
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -700,6 +711,7 @@ fn proc_group_has_live_members_with_reader(
     proc_root: &std::path::Path,
     group: Pid,
     mut read_stat: impl FnMut(&std::path::Path) -> io::Result<Vec<u8>>,
+    mut get_process_group: impl FnMut(Pid) -> nix::Result<i32>,
 ) -> io::Result<bool> {
     let mut pending = false;
     for entry in std::fs::read_dir(proc_root)? {
@@ -709,6 +721,7 @@ fn proc_group_has_live_members_with_reader(
             .to_str()
             .and_then(|name| name.parse::<i32>().ok())
             .filter(|pid| *pid > 0)
+            .and_then(Pid::from_raw)
         else {
             continue;
         };
@@ -716,12 +729,22 @@ fn proc_group_has_live_members_with_reader(
         let mut read_record = || match read_stat(&stat_path) {
             // An exiting process can leave an empty record after its entry was listed.
             Ok(stat) if stat.is_empty() => Ok(None),
-            Ok(stat) => proc_stat_group(&stat, pid).map(Some),
+            Ok(stat) => proc_stat_group(&stat, pid.as_raw_pid()).map(Some),
             // Processes can exit between enumeration and opening (NotFound) or reading (ESRCH) their stat record.
             Err(failure)
                 if failure.kind() == io::ErrorKind::NotFound
                     || failure.raw_os_error() == Some(Errno::SRCH.raw_os_error()) =>
             {
+                Ok(None)
+            }
+            Err(failure) if failure.kind() == io::ErrorKind::PermissionDenied => {
+                // Procfs can hide the stat record while getpgid still sees membership.
+                // An unreadable member of our group keeps the scan pending since its state is unknown.
+                match get_process_group(pid) {
+                    Ok(actual_group) => pending |= actual_group == group.as_raw_pid(),
+                    Err(NixErrno::ESRCH) => {}
+                    Err(failure) => return Err(failure.into()),
+                }
                 Ok(None)
             }
             Err(failure) => Err(failure),
@@ -965,7 +988,7 @@ fi"#,
             !proc_group_has_live_members(&proc_root, group).unwrap(),
             "a zombie-only group is complete"
         );
-        // A disappearing process is normal; unreadable or malformed records are errors.
+        // Disappearing processes are normal; invalid data and other I/O failures still surface.
         fs::create_dir(proc_root.join("200")).unwrap();
         assert!(!proc_group_has_live_members(&proc_root, group).unwrap());
         fs::write(proc_root.join("200/stat"), b"").unwrap();
@@ -2336,13 +2359,17 @@ fi"#,
             second_read,
         ]
         .into_iter();
-        let observation =
-            proc_group_has_live_members_with_reader(proc_root.path(), group, |path| {
+        let observation = proc_group_has_live_members_with_reader(
+            proc_root.path(),
+            group,
+            |path| {
                 assert_eq!(path, stat_path);
                 reads
                     .next()
                     .expect("at most two reads of the released record")
-            });
+            },
+            |_| Err(NixErrno::ENOSYS),
+        );
         assert_eq!(observation.map_err(|failure| failure.kind()), expected);
         assert!(
             reads.next().is_none(),
@@ -2397,21 +2424,124 @@ fi"#,
 
         // Use scan order because read_dir does not guarantee which PID comes first.
         let mut reads = [(-1, 0), (-1, 0), (-1, 0), (43, 1)].into_iter();
-        let observation = proc_group_has_live_members_with_reader(root, group, |path| {
-            let pid = path
-                .parent()
-                .unwrap()
-                .file_name()
-                .unwrap()
-                .to_str()
-                .unwrap();
-            let (pgid, threads) = reads.next().expect("two reads per process");
-            Ok(
-                format!("{pid} (git) R 0 {pgid} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 {threads}\n")
-                    .into_bytes(),
-            )
-        });
+        let observation = proc_group_has_live_members_with_reader(
+            root,
+            group,
+            |path| {
+                let pid = path
+                    .parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                let (pgid, threads) = reads.next().expect("two reads per process");
+                Ok(
+                    format!("{pid} (git) R 0 {pgid} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 {threads}\n")
+                        .into_bytes(),
+                )
+            },
+            |_| Err(NixErrno::ENOSYS),
+        );
         assert!(reads.next().is_none(), "both processes should be reread");
         assert_eq!(observation.map_err(|failure| failure.kind()), Ok(true));
+    }
+
+    fn assert_denied_stat_scan(scenario: &str, expected: Result<bool, NixErrno>) {
+        let cases: Vec<_> = fixture!("proc-stat-permissions.tsv").lines().collect();
+        assert_eq!(cases.len(), 5);
+        let mut matching = cases
+            .iter()
+            .filter_map(|case| case.strip_prefix(scenario)?.strip_prefix('\t'));
+        let fields: Vec<_> = matching.next().unwrap().split('\t').collect();
+        assert!(matching.next().is_none(), "duplicate case: {scenario}");
+        let [pid, group, read_error, lookup] = fields.as_slice() else {
+            panic!("expected PID, group, read error and lookup result: {scenario}");
+        };
+        let group = Pid::from_raw(group.parse().unwrap()).unwrap();
+        let read_error = match *read_error {
+            "EACCES" => Errno::ACCESS,
+            "EPERM" => Errno::PERM,
+            _ => panic!("unexpected read error: {read_error}"),
+        };
+        let lookup = match *lookup {
+            "ESRCH" => Err(NixErrno::ESRCH),
+            "EIO" => Err(NixErrno::EIO),
+            group => Ok(group.parse().unwrap()),
+        };
+        let proc_root = tempfile::tempdir().unwrap();
+        let pid_dir = proc_root.path().join(pid);
+        fs::create_dir(&pid_dir).unwrap();
+        let stat_path = pid_dir.join("stat");
+        let pid = Pid::from_raw(pid.parse().unwrap()).unwrap();
+        let mut lookups = 0;
+        let observation = proc_group_has_live_members_with_reader(
+            proc_root.path(),
+            group,
+            |path| {
+                assert_eq!(path, stat_path);
+                Err(read_error.into())
+            },
+            |candidate| {
+                assert_eq!(candidate, pid);
+                lookups += 1;
+                lookup
+            },
+        );
+        assert_eq!(
+            observation.map_err(|failure| failure.raw_os_error()),
+            expected.map_err(|errno| Some(errno as i32)),
+        );
+        assert_eq!(lookups, 1);
+    }
+
+    #[test]
+    fn proc_scan_permission_denied_for_other_group_completes() {
+        assert_denied_stat_scan("other-group", Ok(false));
+    }
+
+    #[test]
+    fn proc_scan_permission_denied_for_group_zero_completes() {
+        assert_denied_stat_scan("zero-group", Ok(false));
+    }
+
+    #[test]
+    fn proc_scan_permission_denied_for_own_group_stays_pending() {
+        assert_denied_stat_scan("own-group", Ok(true));
+    }
+
+    #[test]
+    fn proc_scan_permission_denied_for_later_other_group_preserves_pending() {
+        let proc_root = tempfile::tempdir().unwrap();
+        let root = proc_root.path();
+        fs::create_dir(root.join("122")).unwrap();
+        fs::create_dir(root.join("123")).unwrap();
+
+        // Use scan order because read_dir does not guarantee which PID comes first.
+        let group = Pid::from_raw(42).unwrap();
+        let groups = [group.as_raw_pid(), 43];
+        let mut lookups = 0;
+        let observation = proc_group_has_live_members_with_reader(
+            root,
+            group,
+            |_| Err(Errno::PERM.into()),
+            |_| {
+                let actual_group = groups[lookups];
+                lookups += 1;
+                Ok(actual_group)
+            },
+        );
+        assert_eq!(lookups, 2);
+        assert_eq!(observation.map_err(|failure| failure.kind()), Ok(true));
+    }
+
+    #[test]
+    fn proc_scan_permission_denied_for_exited_pid_completes() {
+        assert_denied_stat_scan("exited", Ok(false));
+    }
+
+    #[test]
+    fn proc_scan_permission_denied_propagates_group_lookup_error() {
+        assert_denied_stat_scan("lookup-failure", Err(NixErrno::EIO));
     }
 }
