@@ -3,7 +3,7 @@
 use std::{fs, path::Path, time::Duration};
 
 use plainbase_domain::repository::StoreError;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 use super::{
     AppDb, AppDbCleanupFailure,
@@ -88,6 +88,47 @@ impl DatabaseFactory {
         AppDb::in_memory(Self::BUSY_TIMEOUT)?
             .initialize(|db| db.autocommit(create_schema))
             .map_err(store_error)
+    }
+
+    /// Opens app state for `adopt --dry-run` without creating a database or running migrations.
+    ///
+    /// Missing or older files have no usable state for the current schema, so they get a
+    /// private, empty stand-in. Current and newer files stay file-backed and SQLite rejects
+    /// writes through their handles. The newer-schema guard protects the writable opener.
+    ///
+    /// Callers use bare statements. This driver still starts transactions with
+    /// `BEGIN IMMEDIATE`. SQLite can allow pure reads and reject the first write in such
+    /// a transaction, so a future transactional reader needs its own dry-run test.
+    pub fn create_read_only_driver(path: &Path) -> Result<AppDb, StoreError> {
+        // Only a confirmed absence selects memory here. If metadata fails for another reason,
+        // let SQLite attempt the open and report any database access error.
+        if matches!(path.try_exists(), Ok(false)) {
+            return Self::create_in_memory_driver();
+        }
+
+        let open_path = path.to_owned();
+        let mut current = 0;
+        let db = AppDb::new(
+            move || {
+                Connection::open_with_flags(
+                    &open_path,
+                    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                )
+            },
+            Self::BUSY_TIMEOUT,
+        )
+        .initialize(|db| {
+            current = db.autocommit(user_version)?;
+            Ok::<_, StoreError>(())
+        })
+        .map_err(store_error)?;
+
+        if current >= Self::SCHEMA_VERSION {
+            return Ok(db);
+        }
+        // Release the inspected file before allocating its in-memory replacement.
+        db.close()?;
+        Self::create_in_memory_driver()
     }
 
     fn migrate(db: &AppDb) -> Result<(), StoreError> {
@@ -1038,6 +1079,149 @@ mod tests {
         ));
         assert_eq!(user_version(&file.raw()).unwrap(), -1);
         assert_eq!(fs::read(&file.path).unwrap(), before);
+        file.assert_only_database_file();
+
+        let stand_in = DatabaseFactory::create_read_only_driver(&file.path).unwrap();
+        assert_eq!(stand_in.autocommit(user_version).unwrap(), 0);
+        assert_eq!(read::<i64>(&stand_in, "SELECT count(*) FROM id_map"), 0);
+        assert_eq!(fs::read(&file.path).unwrap(), before);
+        file.assert_only_database_file();
+        stand_in.close().unwrap();
+    }
+
+    #[test]
+    fn create_read_only_driver_over_a_newer_schema_file_serves_it_file_backed_in_image() {
+        let file = TestFile::new();
+        file.migrated().close().unwrap();
+        file.stamp(999);
+        let before = fs::read(&file.path).unwrap();
+
+        let db = DatabaseFactory::create_read_only_driver(&file.path).unwrap();
+        assert_eq!(db.autocommit(user_version).unwrap(), 999);
+        assert_read_only(&db);
+        file.assert_only_database_file();
+        db.close().unwrap();
+        assert_eq!(fs::read(&file.path).unwrap(), before);
+        file.assert_only_database_file();
+    }
+
+    #[test]
+    fn create_read_only_driver_over_a_current_schema_file_serves_a_trivial_select_in_image() {
+        let file = TestFile::new();
+        file.migrated().close().unwrap();
+        let before = fs::read(&file.path).unwrap();
+
+        let db = DatabaseFactory::create_read_only_driver(&file.path).unwrap();
+        assert_eq!(read::<i64>(&db, "SELECT 1"), 1);
+        assert_eq!(
+            db.autocommit(user_version).unwrap(),
+            DatabaseFactory::SCHEMA_VERSION
+        );
+        assert_read_only(&db);
+        file.assert_only_database_file();
+        db.close().unwrap();
+        assert_eq!(fs::read(&file.path).unwrap(), before);
+        file.assert_only_database_file();
+    }
+
+    fn assert_read_only(db: &AppDb) {
+        db.autocommit::<_, StoreError>(|connection| {
+            assert!(
+                connection
+                    .is_readonly(rusqlite::MAIN_DB)
+                    .map_err(store_error)?
+            );
+            let failure = connection
+                .execute(
+                    "INSERT INTO app_meta(key, value) VALUES ('dry-run', 'test')",
+                    [],
+                )
+                .unwrap_err();
+            assert_eq!(
+                failure.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::ReadOnly)
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn an_old_schema_uses_an_empty_current_schema() {
+        let file = TestFile::baseline(17);
+        file.raw()
+            .execute(
+                "INSERT INTO app_meta(key, value) VALUES ('legacy', 'data')",
+                [],
+            )
+            .unwrap();
+
+        let stand_in = DatabaseFactory::create_read_only_driver(&file.path).unwrap();
+        assert_eq!(read::<i64>(&stand_in, "SELECT count(*) FROM app_meta"), 0);
+        assert_eq!(stand_in.autocommit(user_version).unwrap(), 0);
+        let current = TestFile::baseline(18);
+        stand_in
+            .autocommit::<_, StoreError>(|connection| {
+                assert_same_schema(connection, &current.raw(), DatabaseFactory::SCHEMA_VERSION);
+                Ok(())
+            })
+            .unwrap();
+        stand_in.close().unwrap();
+    }
+
+    #[test]
+    fn an_old_schema_leaves_the_file_and_directory_unchanged() {
+        let file = TestFile::baseline(17);
+        let before = fs::read(&file.path).unwrap();
+
+        let stand_in = DatabaseFactory::create_read_only_driver(&file.path).unwrap();
+        assert!(
+            fs::read(&file.path).unwrap() == before,
+            "old file bytes changed"
+        );
+        file.assert_only_database_file();
+        stand_in.close().unwrap();
+        assert_eq!(fs::read(&file.path).unwrap(), before);
+        file.assert_only_database_file();
+    }
+
+    #[test]
+    fn a_missing_database_uses_memory_without_creating_its_parent() {
+        let file = TestFile::new();
+        let absent_parent = file.dir.path().join("missing");
+        let path = absent_parent.join("plainbase.db");
+
+        let stand_in = DatabaseFactory::create_read_only_driver(&path).unwrap();
+        assert_eq!(read::<i64>(&stand_in, "SELECT count(*) FROM id_map"), 0);
+        assert!(!absent_parent.exists());
+        stand_in.close().unwrap();
+        assert_eq!(fs::read_dir(file.dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_failed_read_only_version_query_preserves_the_sqlite_error_and_file() {
+        let file = TestFile::new();
+        let bytes = b"this is not a SQLite database";
+        fs::write(&file.path, bytes).unwrap();
+
+        let failure = DatabaseFactory::create_read_only_driver(&file.path).unwrap_err();
+        let setup = failure
+            .source()
+            .unwrap()
+            .downcast_ref::<AppDbCleanupFailure<StoreError>>()
+            .unwrap();
+        assert_eq!(
+            setup
+                .primary
+                .source()
+                .unwrap()
+                .downcast_ref::<rusqlite::Error>()
+                .unwrap()
+                .sqlite_error_code(),
+            Some(rusqlite::ErrorCode::NotADatabase)
+        );
+        assert!(setup.suppressed.is_empty());
+        assert_eq!(fs::read(&file.path).unwrap(), bytes);
         file.assert_only_database_file();
     }
 

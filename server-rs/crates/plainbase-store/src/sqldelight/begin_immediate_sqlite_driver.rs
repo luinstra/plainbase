@@ -714,31 +714,14 @@ pub(crate) mod tests {
 
     const RECOVERY_SCHEMA: &str = "CREATE TABLE id_map(root TEXT, path TEXT, id BLOB, materialized INTEGER, PRIMARY KEY(root,path))";
 
-    fn recovery_scenario(memory: bool) {
-        let file = DatabaseFile::copy_of_schema();
-        let path = file.path.clone();
-        let opens = Arc::new(AtomicUsize::new(0));
-        let opened = Arc::clone(&opens);
-        let db = AppDb::new(
-            move || {
-                opened.fetch_add(1, Ordering::Relaxed);
-                if memory {
-                    let connection = Connection::open_in_memory()?;
-                    connection.execute_batch(RECOVERY_SCHEMA)?;
-                    Ok(connection)
-                } else {
-                    Connection::open(&path)
-                }
-            },
-            Duration::from_millis(3000),
-        );
-        assert_failed_begin_recovery(&db);
-        assert_eq!(opens.load(Ordering::Relaxed), 1);
-    }
-
     fn assert_failed_begin_recovery(db: &AppDb) {
-        // The BODY must not run: inject a write immediately after BEGIN and fail finalization, as the JDBC proxy does.
+        // Write after BEGIN so a lost rollback is observable even though the body never runs.
         let first = db.writing::<(), StoreError>(|_| panic!("the first transaction body must not run"), |c, statement| {
+            {
+                let pool = db.pool.lock().unwrap();
+                assert!(pool.borrowers[&thread::current().id()].writing);
+                assert!(pool.idle.is_empty());
+            }
             c.execute_batch("INSERT INTO id_map(root, path, id, materialized) VALUES ('main', 'begin-close.md', X'01010101010101010101010101010101', 1)")?;
             statement.finalize()?;
             Err(rusqlite::Error::SqliteFailure(
@@ -747,6 +730,15 @@ pub(crate) mod tests {
             ))
         }).unwrap_err();
         assert_eq!(first.to_string(), "synthetic BEGIN statement close failure");
+        {
+            let pool = db.pool.lock().unwrap();
+            assert!(pool.borrowers.is_empty(), "failed BEGIN retained its lease");
+            let [connection] = pool.idle.as_slice() else {
+                panic!("expected the recovered handle in the pool");
+            };
+            assert!(connection.is_autocommit(), "returned a live transaction");
+            assert_eq!(count_id(connection, &[1; 16]).unwrap(), 0);
+        }
         let second = db
             .write::<(), StoreError>(|c| {
                 assert!(!c.is_autocommit());
@@ -762,12 +754,68 @@ pub(crate) mod tests {
 
     #[test]
     fn should_clean_up_when_the_opened_begin_statement_throws_from_close_on_threaded_manager() {
-        recovery_scenario(false);
+        let file = DatabaseFile::copy_of_schema();
+        let path = file.path.clone();
+        let opens = Arc::new(AtomicUsize::new(0));
+        let opened = Arc::clone(&opens);
+        let db = AppDb::new(
+            move || {
+                let connection = Connection::open(&path)?;
+                opened.fetch_add(1, Ordering::Relaxed);
+                Ok(connection)
+            },
+            Duration::from_millis(3000),
+        );
+        assert_eq!(opens.load(Ordering::Relaxed), 0);
+        assert_failed_begin_recovery(&db);
+        assert_eq!(opens.load(Ordering::Relaxed), 1);
+        assert_recovery_closes_file(db, file);
     }
 
     #[test]
     fn should_clean_up_when_the_opened_begin_statement_throws_from_close_on_static_manager() {
-        recovery_scenario(true);
+        let timeout = Duration::from_millis(3000);
+        let opens = Arc::new(AtomicUsize::new(0));
+        let opened = Arc::clone(&opens);
+        let memory = AppDb::new(
+            move || {
+                let connection = Connection::open_in_memory()?;
+                opened.fetch_add(1, Ordering::Relaxed);
+                connection.execute_batch(RECOVERY_SCHEMA)?;
+                Ok(connection)
+            },
+            timeout,
+        );
+        assert_failed_begin_recovery(&memory);
+        assert_eq!(opens.load(Ordering::Relaxed), 1);
+        memory.close().unwrap();
+
+        // The static manager holds one connection for its lifetime even when the backing store is a file.
+        let file = DatabaseFile::copy_of_schema();
+        let connection = configure(Connection::open(&file.path).unwrap(), timeout).unwrap();
+        let db = AppDb::with_pool(None, timeout, vec![connection]);
+        assert_failed_begin_recovery(&db);
+        assert_recovery_closes_file(db, file);
+    }
+
+    fn assert_recovery_closes_file(db: AppDb, file: DatabaseFile) {
+        let mut closed = 0;
+        db.close_with(|connection| {
+            close_connection(connection)?;
+            closed += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(closed, 1);
+        assert_eq!(
+            db.autocommit::<_, StoreError>(|_| Ok(()))
+                .unwrap_err()
+                .to_string(),
+            "Connection is closed"
+        );
+        let directory = file.path.parent().unwrap().to_owned();
+        drop(file);
+        assert!(!directory.exists());
     }
 
     #[test]
