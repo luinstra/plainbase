@@ -110,6 +110,8 @@ impl DiscussionPageResolver {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
     use indexmap::{IndexMap, IndexSet};
 
     use super::*;
@@ -119,6 +121,7 @@ mod tests {
     use crate::repository::{IdMapRepository, Supersession};
     use crate::root::UnavailableCause;
     use crate::service::absence_classifier::tests::MemIdMap;
+    use crate::service::support::panic_text;
 
     // The Kotlin resolver tests run on AbsenceWorld, which needs the SQLDelight stores. Five of the six need only an
     // id map and the availability holder, so they run over `MemIdMap`. The sixth stays deferred (see the ledger).
@@ -282,12 +285,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "not a discussion root: archive")]
     fn a_non_scope_root_is_refused() {
         let archive = RootName::require("archive").expect("valid root");
         let resolver = resolver(available(), Arc::new(MemIdMap::default()), test_policies());
+        let snapshot = snapshot(Vec::new());
 
-        let _ = resolver.resolve(&archive, page_id(9), None, &snapshot(Vec::new()));
+        let failure = catch_unwind(AssertUnwindSafe(|| {
+            resolver.resolve(&archive, page_id(9), None, &snapshot)
+        }))
+        .expect_err("an out-of-scope root must panic");
+        assert_eq!(
+            panic_text(failure.as_ref(), "non-text payload"),
+            "not a discussion root: archive"
+        );
     }
 
     #[test]
