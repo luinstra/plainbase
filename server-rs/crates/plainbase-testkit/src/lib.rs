@@ -11,7 +11,6 @@ mod object_world;
 pub use absence::*;
 #[allow(unused_imports)]
 pub use discussion::*;
-#[allow(unused_imports)]
 pub use index::*;
 #[allow(unused_imports)]
 pub use object_world::*;
