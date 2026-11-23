@@ -32,5 +32,8 @@ worktree root with OpenSSL:
 openssl req -x509 -newkey rsa:2048 -nodes -keyout server-rs/crates/plainbase-objectstore/tests/fixtures/object-io/localhost-key.pem -out server-rs/crates/plainbase-objectstore/tests/fixtures/object-io/localhost-cert.pem -days 36500 -subj /CN=localhost -addext subjectAltName=DNS:localhost -addext basicConstraints=critical,CA:FALSE
 ```
 
-Tests explicitly trust this certificate only when testing a valid HTTPS redirect. The
-production constructor always uses platform roots and normal certificate validation.
+The valid HTTPS redirect tests explicitly trust this certificate. The untrusted-TLS tests
+`cache_hit_cas_attempts_readback_after_an_untrusted_tls_handshake` and
+`hydrate_reports_the_tls_refusal_for_an_untrusted_certificate` serve it through the Tokio
+TLS acceptor and configure empty client trust roots so the rejection is independent of the
+host. The production constructor always uses platform roots and normal certificate validation.

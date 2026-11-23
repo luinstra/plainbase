@@ -246,9 +246,14 @@ impl ObjectIo {
     /// Replaces TCP connect inside the normal deadlines so tests can count or stall attempts.
     #[cfg(test)]
     pub(crate) fn with_test_connector(connector: Box<TestConnector>) -> Result<Self, ClientError> {
-        let mut io = Self::with_roots(rustls::RootCertStore::empty())?;
+        let mut io = Self::without_trust_roots_for_test()?;
         io.connector = Some(connector);
         Ok(io)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn without_trust_roots_for_test() -> Result<Self, ClientError> {
+        Self::with_roots(rustls::RootCertStore::empty())
     }
 
     async fn connect(&self, host: &str, port: u16) -> io::Result<TcpStream> {
@@ -879,11 +884,15 @@ where
 #[cfg(test)]
 pub(crate) mod test_server {
     use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread::{self, JoinHandle};
     use std::time::Duration;
+
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+    use tokio::runtime::Builder;
+    use tokio_rustls::TlsAcceptor;
 
     #[derive(Debug, Clone)]
     pub(crate) struct WireRequest {
@@ -906,67 +915,97 @@ pub(crate) mod test_server {
     pub(crate) struct WireServer {
         pub port: u16,
         pub requests: Arc<Mutex<Vec<WireRequest>>>,
+        connections: Arc<AtomicUsize>,
         stop: Arc<AtomicBool>,
         worker: Option<JoinHandle<()>>,
     }
 
     impl WireServer {
         pub fn start(handler: impl Fn(&WireRequest) -> Vec<u8> + Send + 'static) -> Self {
-            Self::start_inner(None, handler)
+            Self::start_with_timeout(Duration::from_secs(2), handler)
+        }
+
+        pub fn start_with_timeout(
+            socket_timeout: Duration,
+            handler: impl Fn(&WireRequest) -> Vec<u8> + Send + 'static,
+        ) -> Self {
+            Self::start_inner(None, socket_timeout, move |request| Some(handler(request)))
         }
 
         pub fn start_tls(
             config: Arc<rustls::ServerConfig>,
             handler: impl Fn(&WireRequest) -> Vec<u8> + Send + 'static,
         ) -> Self {
-            Self::start_inner(Some(config), handler)
+            Self::start_inner(Some(config), Duration::from_secs(2), move |request| {
+                Some(handler(request))
+            })
+        }
+
+        pub fn start_silent(socket_timeout: Duration) -> Self {
+            Self::start_inner(None, socket_timeout, |_| None)
+        }
+
+        pub fn start_untrusted_tls(handshake_timeout: Duration) -> Self {
+            let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+            let acceptor = TlsAcceptor::from(localhost_tls_config());
+            Self::listen(move |stream, _| {
+                stream.set_nonblocking(true).unwrap();
+                runtime.block_on(async {
+                    let stream = tokio::net::TcpStream::from_std(stream).unwrap();
+                    let _ = tokio::time::timeout(handshake_timeout, acceptor.accept(stream)).await;
+                });
+            })
+        }
+
+        pub fn connection_count(&self) -> usize {
+            self.connections.load(Ordering::SeqCst)
         }
 
         fn start_inner(
             config: Option<Arc<rustls::ServerConfig>>,
-            handler: impl Fn(&WireRequest) -> Vec<u8> + Send + 'static,
+            socket_timeout: Duration,
+            handler: impl Fn(&WireRequest) -> Option<Vec<u8>> + Send + 'static,
         ) -> Self {
-            let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+            Self::listen(move |mut stream, recorded| {
+                stream.set_read_timeout(Some(socket_timeout)).unwrap();
+                stream.set_write_timeout(Some(socket_timeout)).unwrap();
+                if let Some(config) = &config {
+                    let session = rustls::ServerConnection::new(config.clone()).unwrap();
+                    let mut stream = rustls::StreamOwned::new(session, stream);
+                    let _ = serve(&mut stream, recorded, &handler);
+                    stream.conn.send_close_notify();
+                    let _ = stream.flush();
+                } else {
+                    let _ = serve(&mut stream, recorded, &handler);
+                }
+            })
+        }
+
+        fn listen(
+            serve_connection: impl Fn(TcpStream, &Mutex<Vec<WireRequest>>) + Send + 'static,
+        ) -> Self {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             let port = listener.local_addr().unwrap().port();
-            listener.set_nonblocking(true).unwrap();
             let requests = Arc::new(Mutex::new(Vec::new()));
             let recorded = requests.clone();
+            let connections = Arc::new(AtomicUsize::new(0));
+            let accepted = connections.clone();
             let stop = Arc::new(AtomicBool::new(false));
             let stopping = stop.clone();
             let worker = thread::spawn(move || {
-                while !stopping.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((stream, _)) => {
-                            // Accepted sockets inherit nonblocking mode on some platforms.
-                            stream.set_nonblocking(false).unwrap();
-                            stream
-                                .set_read_timeout(Some(Duration::from_secs(2)))
-                                .unwrap();
-                            stream
-                                .set_write_timeout(Some(Duration::from_secs(2)))
-                                .unwrap();
-                            if let Some(config) = &config {
-                                let session =
-                                    rustls::ServerConnection::new(config.clone()).unwrap();
-                                let mut stream = rustls::StreamOwned::new(session, stream);
-                                let _ = serve(&mut stream, &recorded, &handler);
-                                stream.conn.send_close_notify();
-                                let _ = stream.flush();
-                            } else {
-                                let mut stream: TcpStream = stream;
-                                let _ = serve(&mut stream, &recorded, &handler);
-                            }
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(2))
-                        }
-                        Err(error) => panic!("test listener: {error}"),
+                loop {
+                    let (stream, _) = listener.accept().unwrap();
+                    if stopping.load(Ordering::Acquire) {
+                        break;
                     }
+                    accepted.fetch_add(1, Ordering::SeqCst);
+                    serve_connection(stream, &recorded);
                 }
             });
             Self {
                 port,
                 requests,
+                connections,
                 stop,
                 worker: Some(worker),
             }
@@ -980,7 +1019,7 @@ pub(crate) mod test_server {
     fn serve<S: Read + Write>(
         stream: &mut S,
         requests: &Mutex<Vec<WireRequest>>,
-        handler: &impl Fn(&WireRequest) -> Vec<u8>,
+        handler: &impl Fn(&WireRequest) -> Option<Vec<u8>>,
     ) -> std::io::Result<()> {
         let mut bytes = Vec::new();
         let mut byte = [0];
@@ -1015,29 +1054,67 @@ pub(crate) mod test_server {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(request.clone());
-        stream.write_all(&handler(&request))?;
-        stream.flush()
+        if let Some(response) = handler(&request) {
+            stream.write_all(&response)?;
+            stream.flush()
+        } else {
+            // Hold the socket open without sending response headers until the client leaves.
+            stream.read_exact(&mut byte)
+        }
     }
 
     impl Drop for WireServer {
         fn drop(&mut self) {
-            self.stop.store(true, Ordering::Relaxed);
+            self.stop.store(true, Ordering::Release);
+            let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
             if let Some(worker) = self.worker.take() {
                 let _ = worker.join();
             }
         }
     }
+
+    pub(crate) fn certificate() -> CertificateDer<'static> {
+        CertificateDer::from_pem_slice(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/object-io/localhost-cert.pem"
+            ))
+            .as_bytes(),
+        )
+        .unwrap()
+    }
+
+    pub(crate) fn localhost_tls_config() -> Arc<rustls::ServerConfig> {
+        let key = PrivateKeyDer::from_pem_slice(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/object-io/localhost-key.pem"
+            ))
+            .as_bytes(),
+        )
+        .unwrap();
+        Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate()], key)
+            .unwrap(),
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::test_server::WireServer;
+    use super::test_server::{WireServer, certificate, localhost_tls_config};
     use super::*;
     use http_body_util::{BodyExt, Full};
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+    use rustls::pki_types::CertificateDer;
 
     fn io() -> ObjectIo {
-        ObjectIo::with_roots(rustls::RootCertStore::empty()).unwrap()
+        ObjectIo::without_trust_roots_for_test().unwrap()
     }
 
     fn request(method: Method, url: &str) -> Request<Full<Bytes>> {
@@ -1474,37 +1551,10 @@ mod tests {
         }
     }
 
-    fn certificate() -> CertificateDer<'static> {
-        CertificateDer::from_pem_slice(
-            include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/fixtures/object-io/localhost-cert.pem"
-            ))
-            .as_bytes(),
-        )
-        .unwrap()
-    }
-
     fn tls_server(
         handler: impl Fn(&test_server::WireRequest) -> Vec<u8> + Send + 'static,
     ) -> WireServer {
-        let key = PrivateKeyDer::from_pem_slice(
-            include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/fixtures/object-io/localhost-key.pem"
-            ))
-            .as_bytes(),
-        )
-        .unwrap();
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate()], key)
-        .unwrap();
-        WireServer::start_tls(Arc::new(config), handler)
+        WireServer::start_tls(localhost_tls_config(), handler)
     }
 
     #[test]

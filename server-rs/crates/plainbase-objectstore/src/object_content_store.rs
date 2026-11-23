@@ -1937,7 +1937,15 @@ impl<C: ObjectStoreClient + ?Sized> ObjectManifestProvider for ObjectContentStor
 }
 
 #[cfg(test)]
-mod tests {
+impl ObjectContentStore<crate::S3ObjectClient> {
+    #[must_use]
+    pub(crate) fn transport_idle_for_test(&self) -> bool {
+        !self.shared.client.transport_active_for_test()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
     use std::fs;
     use std::future::pending;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -2180,7 +2188,7 @@ mod tests {
         store.shared.io.run(std::future::ready(()));
     }
 
-    fn s3_mirror_store(
+    pub(crate) fn s3_mirror_store(
         io: Arc<ObjectIo>,
         config: S3ClientConfig,
     ) -> (tempfile::TempDir, ObjectContentStore<S3ObjectClient>) {
@@ -2205,6 +2213,20 @@ mod tests {
         });
         let store = ObjectContentStore::new(Arc::new(client), io, mirror, state, options).unwrap();
         (temp, store)
+    }
+
+    pub(crate) fn seed_cas_cache(
+        store: &ObjectContentStore<S3ObjectClient>,
+        path: &TreePath,
+        bytes: &[u8],
+        etag: &str,
+    ) {
+        store.mirror().write_mirror(path, bytes).unwrap();
+        store.mirror().scan().unwrap();
+        store
+            .shared
+            .state
+            .record_confirmed(path.clone(), etag.into());
     }
 
     #[test]
@@ -2238,16 +2260,7 @@ mod tests {
             config.request_timeout_millis = 5_000;
             let (_temp, store) = s3_mirror_store(Arc::new(io), config);
             let path = TreePath::require("page.md").unwrap();
-            store
-                .shared
-                .mirror
-                .write_mirror(&path, b"original")
-                .unwrap();
-            store.shared.mirror.scan().unwrap();
-            store
-                .shared
-                .state
-                .record_confirmed(path.clone(), "\"old\"".into());
+            seed_cas_cache(&store, &path, b"original", "\"old\"");
             let hasher = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
 
             let result = store.compare_and_swap_write(&path, "original", b"replacement", &hasher);
