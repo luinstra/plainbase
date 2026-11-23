@@ -8,8 +8,9 @@ use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 use indexmap::{IndexMap, IndexSet};
 use plainbase_config::{PlainbaseConfig, RootsConfig, RootsOrigin};
@@ -21,7 +22,7 @@ use plainbase_domain::history::{CommitIdentity, HistoryError};
 use plainbase_domain::kt::SystemClock;
 use plainbase_domain::page::{PageId, PageIndex, PageIndexView};
 use plainbase_domain::principal::EditGrant;
-use plainbase_domain::render::MarkdownRenderer;
+use plainbase_domain::render::{MarkdownRenderer, RenderedPage};
 use plainbase_domain::repository::{
     DirtyPage, DirtyPageRepository, IdBinding, IdMapRepository, NoTopology,
     PageCheckpointRepository, RetirementRepository, StoreError,
@@ -30,6 +31,10 @@ use plainbase_domain::root::{
     BindingEpoch, BindingLatch, BreakCause, ObservationEpoch, ObservationId, RetiredBinding, Root,
     RootAvailability, RootConvergence, RootLimbo, RootName, RootRegistry, RootedPageId,
     UnavailableCause,
+};
+use plainbase_domain::search::{
+    PageDocuments, PageSearchState, PageStreamError, RebuildError, SearchProvider, SearchQuery,
+    SearchResults,
 };
 use plainbase_domain::service::{
     CitationFactory, FrontmatterPatcher, IdProvider, IndexBuilder, IndexBuilderError,
@@ -389,8 +394,12 @@ pub struct SearchRetirementWorld {
     selected_root_names: IndexSet<RootName>,
     scanned_roots: Arc<Mutex<Vec<RootName>>>,
     publications: Arc<Mutex<Vec<SearchRetirementPublication>>>,
+    search_publication_fault: Arc<Mutex<SearchPublicationFault>>,
+    renderer_fault: Arc<Mutex<RendererFault>>,
+    provider_observations: Arc<Mutex<SearchProviderObservations>>,
     whole_retirement_reads: Arc<AtomicI32>,
     point_retirement_reads: Arc<AtomicI32>,
+    point_query_failure: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for SearchRetirementWorld {
@@ -410,6 +419,8 @@ pub enum SearchRetirementWorldError {
     StoresClosed,
     ConfigMissingDocs,
     ReopenMissingDocs,
+    /// A fault count must be nonnegative.
+    NegativeFaultCount(i32),
 }
 
 impl fmt::Display for SearchRetirementWorldError {
@@ -419,6 +430,9 @@ impl fmt::Display for SearchRetirementWorldError {
             Self::StoresClosed => "world stores are already closed",
             Self::ConfigMissingDocs => "the explicit fixture config must retain the docs root",
             Self::ReopenMissingDocs => "the selected fixture graph must retain the docs root",
+            Self::NegativeFaultCount(count) => {
+                return write!(f, "fault count must be nonnegative (got {count})");
+            }
         })
     }
 }
@@ -476,8 +490,12 @@ impl SearchRetirementWorld {
             handbook_control_id: PageId::require("01900000-0000-7000-8000-000000000105")?,
             scanned_roots: Arc::default(),
             publications: Arc::default(),
+            search_publication_fault: Arc::default(),
+            renderer_fault: Arc::default(),
+            provider_observations: Arc::default(),
             whole_retirement_reads: Arc::default(),
             point_retirement_reads: Arc::default(),
+            point_query_failure: Arc::default(),
         };
         world.seed_corpus()?;
         world.state = Some(world.open_state()?);
@@ -549,14 +567,108 @@ impl SearchRetirementWorld {
         Ok(&self.state()?.id_map)
     }
 
-    /// The current graph's real FTS5 provider.
-    pub fn provider(&self) -> Result<&Arc<Fts5SearchProvider>, SearchRetirementWorldError> {
+    /// The current graph's FTS5 provider with its fault injection controls.
+    pub fn provider(&self) -> Result<&Arc<FaultingSearchProvider>, SearchRetirementWorldError> {
         Ok(&self.state()?.provider)
     }
 
     /// Completed checkpoint, search and retirement deliveries in order.
     pub fn publication_events(&self) -> Vec<SearchRetirementPublication> {
         lock(&self.publications).clone()
+    }
+
+    /// Arms failures before the search publication listener reaches the search indexer.
+    pub fn fail_next_search_publications(
+        &self,
+        count: i32,
+    ) -> Result<(), SearchRetirementWorldError> {
+        if count < 0 {
+            return Err(SearchRetirementWorldError::NegativeFaultCount(count));
+        }
+        lock(&self.search_publication_fault).remaining = count;
+        Ok(())
+    }
+
+    /// The number of deliveries attempted by the search publication listener.
+    pub fn search_publication_invocation_count(&self) -> i32 {
+        lock(&self.search_publication_fault).calls
+    }
+
+    /// The number of failures injected before the search indexer ran.
+    pub fn search_publication_failure_count(&self) -> i32 {
+        lock(&self.search_publication_fault).failures
+    }
+
+    /// The number of search publication failures still armed.
+    pub fn search_publication_failures_remaining(&self) -> i32 {
+        lock(&self.search_publication_fault).remaining
+    }
+
+    /// Arms a failure before the next delete through the current provider.
+    pub fn fail_next_delete(&self) -> Result<(), SearchRetirementWorldError> {
+        self.provider()?.fail_next_delete();
+        Ok(())
+    }
+
+    /// The number of delete failures injected before FTS5 ran.
+    pub fn delete_failure_count(&self) -> i32 {
+        lock(&self.provider_observations).delete_failures
+    }
+
+    /// The SQLite failures that escaped delegated FTS5 deletes, in delivery order.
+    pub fn delegated_delete_exceptions(&self) -> Vec<DelegatedDeleteFailure> {
+        lock(&self.provider_observations)
+            .delegated_delete_failures
+            .clone()
+    }
+
+    /// Arms one renderer panic for a docs file path. `None` selects the docs render trigger.
+    /// Refuses paths outside the docs root. A refused call leaves any earlier arming in place.
+    pub fn fail_next_render(&self, path: Option<&Path>) -> FixtureResult<()> {
+        let trigger = self.docs_render_trigger_path();
+        let relative = path.unwrap_or(&trigger).strip_prefix(&self.main_dir)?;
+        let relative = relative.to_str().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "renderer fault path must be UTF-8",
+            )
+        })?;
+        let path = TreePath::require(&relative.replace(std::path::MAIN_SEPARATOR, "/"))?;
+        lock(&self.renderer_fault).path = Some(path);
+        Ok(())
+    }
+
+    /// The number of panics injected by the renderer.
+    pub fn renderer_failure_count(&self) -> i32 {
+        lock(&self.renderer_fault).failures
+    }
+
+    /// Arms a failure before the next point retirement lookup reaches the identity repository.
+    pub fn fail_next_point_query(&self) {
+        self.point_query_failure.store(true, Ordering::Relaxed);
+    }
+
+    /// A snapshot of provider events in the order they were recorded.
+    pub fn provider_events_snapshot(&self) -> Vec<&'static str> {
+        lock(&self.provider_observations).events.clone()
+    }
+
+    /// Enables or disables recording of monitor events on the current provider.
+    pub fn set_record_monitor_events(
+        &self,
+        enabled: bool,
+    ) -> Result<(), SearchRetirementWorldError> {
+        lock(&self.provider()?.fault).record_monitor_events = enabled;
+        Ok(())
+    }
+
+    /// Pauses the next provider rebuild at entry and starts recording provider ordering events.
+    pub fn arm_next_rebuild_gate(&self) -> Result<Arc<RebuildGate>, SearchRetirementWorldError> {
+        let gate = Arc::new(RebuildGate::default());
+        let mut fault = lock(&self.provider()?.fault);
+        fault.next_rebuild_gate = Some(gate.clone());
+        fault.record_monitor_events = true;
+        Ok(gate)
     }
 
     /// A snapshot of retirements reported by each publication, including empty sets.
@@ -893,11 +1005,16 @@ impl SearchRetirementWorld {
         let source_roots: IndexSet<_> = stores.keys().cloned().collect();
         let policies = allow_all_policies(source_roots.iter().cloned());
 
-        let provider = Arc::new(Fts5SearchProvider::new(search_db.clone()));
+        let provider = Arc::new(FaultingSearchProvider {
+            delegate: Fts5SearchProvider::new(search_db.clone()),
+            fault: Mutex::default(),
+            observations: self.provider_observations.clone(),
+        });
         let whole_id_map = id_map.clone();
         let point_id_map = id_map.clone();
         let whole_reads = self.whole_retirement_reads.clone();
         let point_reads = self.point_retirement_reads.clone();
+        let point_failure = self.point_query_failure.clone();
         let indexer = Arc::new(SearchIndexer::new(
             provider.clone(),
             SectionSplitter,
@@ -908,6 +1025,11 @@ impl SearchRetirementWorld {
             },
             move |rooted| {
                 point_reads.fetch_add(1, Ordering::Relaxed);
+                if point_failure.swap(false, Ordering::Relaxed) {
+                    return Err(StoreError::new(
+                        "point retirement query unavailable for targeted RED oracle",
+                    ));
+                }
                 point_id_map.is_retired_unbound(rooted)
             },
             policies.clone(),
@@ -921,18 +1043,27 @@ impl SearchRetirementWorld {
                 events: self.publications.clone(),
             }),
             Arc::new(ObservedPublication {
-                delegate: SearchPublication(indexer.clone()),
+                delegate: FaultingSearchPublication {
+                    delegate: SearchPublication(indexer.clone()),
+                    fault: self.search_publication_fault.clone(),
+                },
                 event: SearchRetirementPublication::Search,
                 events: self.publications.clone(),
             }),
             Arc::new(RetirementPublication(self.publications.clone())),
         ];
+        let renderer_fault = self.renderer_fault.clone();
         let builder = Arc::new(IndexBuilder::new(
             sources,
             &|root| root_rank(&registry, root),
             IndexBuilderPorts {
                 frontmatter_parser: frontmatter_parser.clone(),
-                renderer_factory: Arc::new(render),
+                renderer_factory: Arc::new(move |view| {
+                    Box::new(FaultingRenderer {
+                        delegate: PulldownRenderer::new(view),
+                        fault: renderer_fault.clone(),
+                    })
+                }),
                 identity: Arc::new(PageIdentityService::new(Arc::new(SearchRetirementIds(
                     AtomicU32::new(1),
                 )))),
@@ -983,6 +1114,37 @@ impl Drop for SearchRetirementWorld {
     }
 }
 
+#[derive(Default)]
+struct RendererFault {
+    path: Option<TreePath>,
+    failures: i32,
+}
+
+// Rendering cannot return an error, so this fixture simulates an unexpected renderer failure with a panic.
+struct FaultingRenderer<'view> {
+    delegate: PulldownRenderer<'view>,
+    fault: Arc<Mutex<RendererFault>>,
+}
+
+impl MarkdownRenderer for FaultingRenderer<'_> {
+    fn render(&self, source_path: &TreePath, source: &[u8]) -> RenderedPage {
+        let mut fault = lock(&self.fault);
+        if fault.path.as_ref() == Some(source_path) {
+            fault.path = None;
+            fault.failures += 1;
+            // Release the fault lock before unwinding to the rebuild's callers, which contain the panic.
+            drop(fault);
+            panic!("renderer unavailable for RED oracle at {source_path}");
+        }
+        drop(fault);
+        self.delegate.render(source_path, source)
+    }
+
+    fn render_fragment(&self, source_path: &TreePath, markdown: &str) -> String {
+        self.delegate.render_fragment(source_path, markdown)
+    }
+}
+
 struct SearchRetirementState {
     app_db: Arc<AppDb>,
     search_db: Arc<SearchDb>,
@@ -997,8 +1159,219 @@ struct SearchRetirementState {
     stores: IndexMap<RootName, Arc<dyn ContentStore>>,
     source_roots: IndexSet<RootName>,
     policies: IndexMap<RootName, Arc<ContentPathPolicy>>,
-    provider: Arc<Fts5SearchProvider>,
+    provider: Arc<FaultingSearchProvider>,
     builder: Arc<IndexBuilder>,
+}
+
+/// A one-shot gate at provider entry for observing the builder's serialized ordering.
+#[derive(Debug, Default)]
+pub struct RebuildGate {
+    entered: GateSignal,
+    release: GateSignal,
+    completed: GateSignal,
+}
+
+impl RebuildGate {
+    /// Waits for the builder to reach the provider before starting its FTS5 swap.
+    #[must_use]
+    pub fn wait_until_entered(&self, timeout: Duration) -> bool {
+        self.entered.wait(timeout)
+    }
+
+    /// Lets the provider start the FTS5 swap.
+    pub fn release(&self) {
+        self.release.signal();
+    }
+
+    /// Waits for a successful FTS5 swap and its completion event.
+    #[must_use]
+    pub fn wait_until_completed(&self, timeout: Duration) -> bool {
+        self.completed.wait(timeout)
+    }
+
+    /// Waits up to ten seconds for the controller to release the provider.
+    pub fn await_release(&self) -> Result<(), StoreError> {
+        if !self.release.wait(Duration::from_secs(10)) {
+            return Err(StoreError::new(
+                "timed out waiting for rebuild gate release",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+struct GateSignal {
+    open: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl GateSignal {
+    fn signal(&self) {
+        *lock(&self.open) = true;
+        self.changed.notify_all();
+    }
+
+    fn wait(&self, timeout: Duration) -> bool {
+        // Wait on the predicate through spurious wakes. Nothing in the Rust server interrupts threads.
+        let (open, _) = self
+            .changed
+            .wait_timeout_while(lock(&self.open), timeout, |open| !*open)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *open
+    }
+}
+
+/// A recorded SQLite delete failure. The original error and its sources still go back to the caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegatedDeleteFailure {
+    /// The delegated error's message.
+    pub message: String,
+    /// SQLite's extended result code, when the driver returned one.
+    pub extended_code: Option<i32>,
+}
+
+#[derive(Default)]
+struct SearchProviderObservations {
+    delete_failures: i32,
+    delegated_delete_failures: Vec<DelegatedDeleteFailure>,
+    events: Vec<&'static str>,
+}
+
+#[derive(Default)]
+struct SearchProviderFaults {
+    fail_next_delete: bool,
+    index_failures_remaining: i32,
+    index_calls: i32,
+    next_rebuild_gate: Option<Arc<RebuildGate>>,
+    record_monitor_events: bool,
+}
+
+/// Decorates the real FTS5 provider so recovery tests can observe delivery failures and builder ordering.
+pub struct FaultingSearchProvider {
+    delegate: Fts5SearchProvider,
+    fault: Mutex<SearchProviderFaults>,
+    observations: Arc<Mutex<SearchProviderObservations>>,
+}
+
+impl fmt::Debug for FaultingSearchProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FaultingSearchProvider")
+            .finish_non_exhaustive()
+    }
+}
+
+impl FaultingSearchProvider {
+    /// Arms the next delete to fail before the engine runs.
+    pub fn fail_next_delete(&self) {
+        lock(&self.fault).fail_next_delete = true;
+    }
+
+    /// Arms the requested number of index failures before the engine runs.
+    pub fn fail_next_indexes(&self, count: i32) -> Result<(), SearchRetirementWorldError> {
+        if count < 0 {
+            return Err(SearchRetirementWorldError::NegativeFaultCount(count));
+        }
+        lock(&self.fault).index_failures_remaining = count;
+        Ok(())
+    }
+
+    /// The number of index calls, including injected failures.
+    pub fn index_calls(&self) -> i32 {
+        lock(&self.fault).index_calls
+    }
+
+    /// The number of index failures still armed.
+    pub fn index_failures_remaining(&self) -> i32 {
+        lock(&self.fault).index_failures_remaining
+    }
+
+    /// Resets index counts and pending index failures for another ordering observation.
+    pub fn reset_observability(&self) {
+        let mut fault = lock(&self.fault);
+        fault.index_calls = 0;
+        fault.index_failures_remaining = 0;
+    }
+
+    fn record_event(&self, event: &'static str) {
+        if lock(&self.fault).record_monitor_events {
+            lock(&self.observations).events.push(event);
+        }
+    }
+}
+
+impl SearchProvider for FaultingSearchProvider {
+    fn index(&self, pages: &[PageDocuments]) -> Result<(), StoreError> {
+        {
+            let mut fault = lock(&self.fault);
+            fault.index_calls += 1;
+            let mut observations = lock(&self.observations);
+            if fault.record_monitor_events {
+                observations.events.push("index-attempt");
+            }
+            if fault.index_failures_remaining > 0 {
+                fault.index_failures_remaining -= 1;
+                if fault.record_monitor_events {
+                    observations.events.push("index-failure");
+                }
+                return Err(StoreError::new(
+                    "search index unavailable for race recovery oracle",
+                ));
+            }
+        }
+        self.delegate.index(pages)?;
+        self.record_event("creator-index");
+        Ok(())
+    }
+
+    fn delete(&self, ids: &[RootedPageId]) -> Result<(), StoreError> {
+        if std::mem::take(&mut lock(&self.fault).fail_next_delete) {
+            let mut observations = lock(&self.observations);
+            observations.delete_failures += 1;
+            return Err(StoreError::new("search delete unavailable for RED oracle"));
+        }
+        self.delegate.delete(ids).inspect_err(|failure| {
+            // Only database-driver errors count as delegated delete failures, as with the JVM's SQL catch.
+            let sqlite = std::iter::successors(failure.source(), |&source| source.source())
+                .find_map(|source| source.downcast_ref::<rusqlite::Error>());
+            if let Some(sqlite) = sqlite {
+                lock(&self.observations)
+                    .delegated_delete_failures
+                    .push(DelegatedDeleteFailure {
+                        message: failure.to_string(),
+                        extended_code: sqlite.sqlite_error().map(|error| error.extended_code),
+                    });
+            }
+        })
+    }
+
+    fn search(&self, query: &SearchQuery) -> Result<SearchResults, StoreError> {
+        self.delegate.search(query)
+    }
+
+    fn rebuild(
+        &self,
+        pages: &mut dyn Iterator<Item = Result<PageDocuments, PageStreamError>>,
+        retired: Option<IndexSet<RootedPageId>>,
+    ) -> Result<(), RebuildError> {
+        // Release the fault lock before waiting so concurrent provider index and delete calls,
+        // fault arming, and reads of the index fault counters can proceed.
+        let gate = lock(&self.fault).next_rebuild_gate.take();
+        if let Some(gate) = &gate {
+            gate.entered.signal();
+            gate.await_release()?;
+        }
+        self.delegate.rebuild(pages, retired)?;
+        self.record_event("old-swap-complete");
+        if let Some(gate) = gate {
+            gate.completed.signal();
+        }
+        Ok(())
+    }
+
+    fn indexed_state(&self) -> Result<IndexMap<RootedPageId, PageSearchState>, StoreError> {
+        self.delegate.indexed_state()
+    }
 }
 
 struct SearchRetirementIds(AtomicU32);
@@ -1031,6 +1404,37 @@ struct ObservedPublication<P> {
     delegate: P,
     event: SearchRetirementPublication,
     events: Arc<Mutex<Vec<SearchRetirementPublication>>>,
+}
+
+#[derive(Default)]
+struct SearchPublicationFault {
+    calls: i32,
+    failures: i32,
+    remaining: i32,
+}
+
+struct FaultingSearchPublication {
+    delegate: SearchPublication,
+    fault: Arc<Mutex<SearchPublicationFault>>,
+}
+
+impl PublicationListener for FaultingSearchPublication {
+    fn published(
+        &self,
+        snapshot: &Arc<PageIndex>,
+        retired: &IndexSet<RootedPageId>,
+    ) -> FixtureResult<()> {
+        {
+            let mut fault = lock(&self.fault);
+            fault.calls += 1;
+            if fault.remaining > 0 {
+                fault.remaining -= 1;
+                fault.failures += 1;
+                return Err("search publication unavailable for RED oracle".into());
+            }
+        }
+        self.delegate.published(snapshot, retired)
+    }
 }
 
 impl<P: PublicationListener> PublicationListener for ObservedPublication<P> {
