@@ -40,7 +40,11 @@ use plainbase_store::discussion::{
 };
 use plainbase_testkit::DiscussionWorld;
 use rusqlite::Connection;
+use support::LogCapture;
 use time::OffsetDateTime;
+use tracing::Level;
+
+pub mod support;
 
 type Histories = IndexMap<RootName, Arc<dyn HistoryProvider>>;
 
@@ -648,52 +652,6 @@ fn assert_unsynced(boot: &BootWorld<'_>, root: &RootName, expected: &str) {
     ));
 }
 
-#[derive(Clone, Default)]
-struct Warnings(Arc<Mutex<Vec<Warning>>>);
-
-#[derive(Default)]
-struct Warning {
-    message: String,
-    error: String,
-}
-
-impl tracing::field::Visit for Warning {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        match field.name() {
-            "message" => self.message = format!("{value:?}"),
-            "error" => self.error = format!("{value:?}"),
-            _ => {}
-        }
-    }
-}
-
-impl tracing::Subscriber for Warnings {
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        *metadata.level() == tracing::Level::WARN
-    }
-
-    // A parallel test can reach the same callsite without a subscriber.
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut warning = Warning::default();
-        event.record(&mut warning);
-        self.0.lock().unwrap().push(warning);
-    }
-}
-
 #[test]
 fn a_failing_commit_at_boot_skips_only_that_discussion() {
     let world = DiscussionWorld::new().unwrap();
@@ -744,7 +702,7 @@ fn a_failing_commit_at_boot_skips_only_that_discussion() {
         }),
         ..RecordingHistory::empty_head()
     });
-    let warnings = Warnings::default();
+    let warnings = LogCapture::new(Level::WARN, None);
     tracing::subscriber::with_default(warnings.clone(), || boot.run_with_history(history.clone()));
     let attempts = history.attempts.lock().unwrap();
     assert_eq!(attempts.len(), 3);
@@ -767,7 +725,7 @@ fn a_failing_commit_at_boot_skips_only_that_discussion() {
         paths_with_outcome(|outcome| matches!(outcome, RecordedOutcome::Unknown)),
         [&unknown_path]
     );
-    let warnings = warnings.0.lock().unwrap();
+    let warnings = warnings.events();
     let failed_id = failed.value();
     let unknown_id = unknown.value();
     assert!(
@@ -1332,7 +1290,7 @@ fn check_visitor_stop(io_failure: bool) {
         }
     });
     let store = Arc::new(StoreProbe::new(boot.store.clone(), Box::new(|_| Ok(()))));
-    let warnings = Warnings::default();
+    let warnings = LogCapture::new(Level::WARN, None);
     tracing::subscriber::with_default(warnings.clone(), || {
         boot.run_with(store.clone(), &histories).unwrap();
     });
@@ -1371,7 +1329,7 @@ fn check_visitor_stop(io_failure: bool) {
                 .unwrap()
                 .is_empty()
         );
-        assert!(warnings.0.lock().unwrap().iter().any(|warning| {
+        assert!(warnings.events().iter().any(|warning| {
             warning.message
                 == format!(
                     "discussion boot reconciliation failed for root {}",
