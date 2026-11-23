@@ -2,20 +2,29 @@
 
 use std::error::Error;
 use std::fmt;
+use std::ops::ControlFlow;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::time::Duration;
 
 use plainbase_domain::content::{TreePath, TreePathError};
 use plainbase_domain::discussion::{
-    BootTombstone, COLLECTION_DIR, DiscussionId, DiscussionStore, EntriesRead,
-    RESERVED_COLLECTION_ROOT, StoreWrite,
+    BootTombstone, COLLECTION_DIR, CollectionVisit, DiscussionId, DiscussionPersistenceFailure,
+    DiscussionRows, DiscussionStore, EntriesRead, RESERVED_COLLECTION_ROOT, StoreWrite,
 };
 use plainbase_domain::history::{
-    CommitIdentity, CommitOutcome, HistoryChange, HistoryError, HistoryProvider,
+    CommitIdentity, CommitOutcome, HistoryChange, HistoryError, HistoryProvider, HistoryProviders,
+    MissingHistoryProvider,
 };
-use plainbase_domain::root::RootName;
+use plainbase_domain::kt::Clock;
+use plainbase_domain::root::{RootAvailability, RootName, RootRegistry};
 use plainbase_domain::service::{
-    ContentWriteMonitor, DiscussionFullReads, RootStoreError, RootUnavailable,
+    ContentWriteMonitor, DiscussionFullReads, DiscussionReparser, DiscussionSyncState,
+    DiscussionSyncStateError, ReparseRootResult, RootStoreError, RootUnavailable, ServiceError,
 };
+
+const HEAD_BATCH_SIZE: usize = 64;
+const BOOT_FAILURE: &str = "discussion boot reconciliation failed";
 
 /// Restores committed discussion files and reconciles working-tree puts before a boot reparse.
 pub struct DiscussionBoot {
@@ -31,9 +40,13 @@ impl fmt::Debug for DiscussionBoot {
     }
 }
 
-/// Failures that abort reconciliation for the current root and retain the original error and cause.
+/// Failures during boot that retain the original error and cause.
 #[derive(Debug, thiserror::Error)]
 pub enum DiscussionBootError {
+    #[error(transparent)]
+    Persistence(#[from] DiscussionPersistenceFailure),
+    #[error(transparent)]
+    Sync(#[from] DiscussionSyncStateError),
     #[error(transparent)]
     Unavailable(#[from] RootUnavailable),
     #[error(transparent)]
@@ -42,6 +55,35 @@ pub enum DiscussionBootError {
     History(#[from] HistoryError),
     #[error(transparent)]
     Path(#[from] TreePathError),
+    #[error(transparent)]
+    Reparse(ServiceError),
+    #[error(transparent)]
+    MissingHistory(#[from] MissingHistoryProvider),
+}
+
+/// The configured roots and their shared services for rebuilding the discussion index at boot.
+pub struct DiscussionBootInputs<'a> {
+    /// Derived rows to truncate before reparsing.
+    pub rows: &'a dyn DiscussionRows,
+    /// Strict reparser over the same rows and store.
+    pub reparser: &'a DiscussionReparser,
+    /// Per-root state consulted by discussion readers.
+    pub sync: &'a DiscussionSyncState,
+    /// Reports whether each configured root is still available.
+    pub availability: &'a RootAvailability,
+    /// Supplies the boot order and discussion eligibility.
+    pub registry: &'a RootRegistry,
+    /// Supplies the cutoff time for temporary files.
+    pub clock: &'a dyn Clock,
+    /// Providers keyed by root, looked up fallibly so a wiring failure can be recorded for that root.
+    pub histories: &'a HistoryProviders,
+}
+
+impl fmt::Debug for DiscussionBootInputs<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiscussionBootInputs")
+            .finish_non_exhaustive()
+    }
 }
 
 impl From<RootStoreError> for DiscussionBootError {
@@ -91,8 +133,87 @@ impl DiscussionBoot {
         &self.full_reads
     }
 
+    /// Discards derived rows, then reconciles files and strictly reparses each enabled root in registry order.
+    /// A failed truncate aborts startup. Failures in a root are contained by marking that root unsynced.
+    pub fn run(&self, inputs: &DiscussionBootInputs<'_>) -> Result<(), DiscussionBootError> {
+        // Removed and disabled roots can still have stale rows, even when there is no enabled root to visit.
+        inputs.rows.writing(|writer| writer.truncate())?;
+        for root in inputs
+            .registry
+            .roots()
+            .iter()
+            .filter(|root| root.supports_discussions())
+        {
+            let root = &root.name;
+            // Keep a bug in one root from withholding other roots' indexes. The server never interrupts threads;
+            // startup shutdown is handled by the server lifecycle.
+            let (cause, detail) =
+                match catch_unwind(AssertUnwindSafe(|| self.run_root(root, inputs))) {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(failure)) => (failure.to_string(), error_chain(&failure)),
+                    Err(payload) => {
+                        let message = payload
+                            .downcast_ref::<&str>()
+                            .copied()
+                            .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+                        let cause = message.unwrap_or(BOOT_FAILURE).to_owned();
+                        (
+                            cause,
+                            format!(
+                                "panicked: {}",
+                                message.unwrap_or("a panic without a message")
+                            ),
+                        )
+                    }
+                };
+            tracing::warn!(error = %detail, "{BOOT_FAILURE} for root {root}");
+            // The sweep's symlink path is diagnostic detail; readers use the stable cause.
+            let cause = if cause.starts_with("symlink:") {
+                "symlink"
+            } else {
+                &cause
+            };
+            inputs.sync.enter(root, cause)?;
+        }
+        Ok(())
+    }
+
+    fn run_root(
+        &self,
+        root: &RootName,
+        inputs: &DiscussionBootInputs<'_>,
+    ) -> Result<(), DiscussionBootError> {
+        if !inputs.availability.current().is_available(root) {
+            inputs.sync.enter(root, "not available at boot")?;
+            return Ok(());
+        }
+        let tombstones = self.store.sweep_boot_residue(
+            root,
+            inputs.clock.now(),
+            Duration::from_secs(24 * 60 * 60),
+        )?;
+        let history = inputs.histories.try_get(root)?;
+        if history.enabled() {
+            self.restore_tombstones(root, history.as_ref(), &tombstones)?;
+            self.reconcile_puts(root, history.as_ref(), inputs.sync)?;
+        }
+        let result = inputs
+            .reparser
+            .reparse_root(root, true)
+            .map_err(|error| match error {
+                ServiceError::RootUnavailable(unavailable) => {
+                    DiscussionBootError::Unavailable(unavailable)
+                }
+                error => DiscussionBootError::Reparse(error),
+            })?;
+        if let ReparseRootResult::Failed { cause } = result {
+            inputs.sync.enter(root, &cause)?;
+        }
+        Ok(())
+    }
+
     /// Restores each absent entry whose tombstone bytes still match the committed blob at that path.
-    pub fn restore_tombstones(
+    fn restore_tombstones(
         &self,
         root: &RootName,
         history: &dyn HistoryProvider,
@@ -127,8 +248,58 @@ impl DiscussionBoot {
         Ok(())
     }
 
+    fn reconcile_puts(
+        &self,
+        root: &RootName,
+        history: &dyn HistoryProvider,
+        sync: &DiscussionSyncState,
+    ) -> Result<(), DiscussionBootError> {
+        let mut batch = Vec::with_capacity(HEAD_BATCH_SIZE);
+        let mut retained = None;
+        let visit = self.store.visit(root, &mut |id, _| {
+            batch.push(id.clone());
+            if batch.len() == HEAD_BATCH_SIZE {
+                match self.reconcile_batch(root, history, &batch) {
+                    Ok(()) => batch.clear(),
+                    // The walk turns visitor I/O into a failed outcome. Leave the batch pending so
+                    // boot retries it before acting on the walk's outcome.
+                    Err(
+                        DiscussionBootError::Store(RootStoreError::Io(error))
+                        | DiscussionBootError::History(HistoryError::Io(error)),
+                    ) => return Err(error),
+                    Err(failure) => {
+                        retained = Some(failure);
+                        return Ok(ControlFlow::Break(()));
+                    }
+                }
+            }
+            Ok(ControlFlow::Continue(()))
+        });
+        // A non-I/O visitor failure leaves the walk directly, skipping the trailing batch.
+        if let Some(failure) = retained {
+            return Err(failure);
+        }
+        let visit = visit?;
+        if !batch.is_empty() {
+            self.reconcile_batch(root, history, &batch)?;
+        }
+        match visit {
+            CollectionVisit::Visited { .. } | CollectionVisit::Absent => {}
+            CollectionVisit::Symlinked => {
+                tracing::warn!("discussion collection is symlinked at boot for root {root}");
+            }
+            CollectionVisit::Failed { cause } => {
+                tracing::warn!(
+                    "discussion collection visit failed at boot for root {root}: {cause}"
+                );
+                sync.enter(root, &cause)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Checks one HEAD snapshot for a batch and commits changed, complete entries once per discussion.
-    pub fn reconcile_batch(
+    fn reconcile_batch(
         &self,
         root: &RootName,
         history: &dyn HistoryProvider,

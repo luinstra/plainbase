@@ -20,7 +20,7 @@
 | DiscussionDbNativeTest.kt | injectedTriggerFailureSurfacesAsPersistenceFailure | discussion/jdbc_discussion_rows.rs `injected_trigger_failure_surfaces_as_persistence_failure` | Ported with the same inputs and assertions against real file-backed SQLite. |
 | DiscussionDbNativeTest.kt | deletedDiscussionRejectsLateMatchWrite | discussion/jdbc_discussion_rows.rs `deleted_discussion_rejects_late_match_write` | Ported with the same inputs and assertions against real file-backed SQLite. |
 | DiscussionDbNativeTest.kt | reversedCachedRangesAreMisses | discussion/jdbc_discussion_rows.rs `reversed_cached_ranges_are_misses` | Ported with the same inputs and assertions against real file-backed SQLite. Exact, Moved and Ambiguous expectations are literal values as in Kotlin; the fixture supplies reversed cache inputs only. |
-| DiscussionBootTest.kt | a database that cannot open refuses to serve | deferred | Full test also requires unported DiscussionBoot and its service fixture. The constructor-only arm is additionally covered in acquisition_failure_closes_every_earlier_connection_in_order, including its IO cause. |
+| DiscussionBootTest.kt | a database that cannot open refuses to serve | plainbase-testkit/tests/discussion_boot.rs `a_database_that_cannot_open_refuses_to_serve` | Checks the typed IO cause from an injected opener. Real SQLite write-denial triggers then make boot fail while preserving the existing discussion row. |
 | DiscussionUnsyncedTest.kt | publishing reads under the writer lock | deferred | The real-adapter test is assigned to `tests-discussion-reparse`. The raw ownership predicate is covered by writer_reentry_and_close_inside_access_return_errors_without_deadlocking. |
 | DiscussionReparseInterleavingTest.kt | a re-parse reads under the row lock | deferred | The real-adapter test is assigned to `tests-discussion-reparse`. Raw writer ownership has independent Rust coverage. |
 | DiscussionCancellationTest.kt | interrupted JDBC reader acquisition stops indexed queries before file fallback | not applicable | Thread interruption has no Rust counterpart. |
@@ -139,8 +139,8 @@ assertion (0 passed, 1 failed). Restored by editing the constructor argument bac
 
 ## Boot restore and reconcile helpers
 
-No Kotlin test declarations or assertion gaps are assigned to these helpers. Existing Kotlin test
-rows retain their dispositions. The Rust-only tests in `discussion_boot.rs` drive the public
+No Kotlin test declarations or assertion gaps are assigned to these helpers. The boot integration
+tests have their own section. The in-module Rust tests in `discussion_boot.rs` drive the private
 helpers through fake history and store ports, the shared full-read permit and the write monitor.
 They cover tombstone proof and restore order, exact change bytes, entry and commit order, commit
 identity and message, outcome log levels and cause chains, and typed error propagation.
@@ -163,5 +163,31 @@ A descheduled contender or worker can let a missing lock pass unnoticed.
 Fixed directory segments, typed discussion IDs and typed entry names make directory and child-path
 validation errors unreachable. The `Path` variant exists only to return a typed error instead of panicking.
 
-`restore_tombstones` and `reconcile_batch` are temporarily public to avoid dead-code warnings.
-Make both private when the boot runner calls them.
+`restore_tombstones` and `reconcile_batch` are private and are called by the boot runner.
+The helper tests exercise them in place, independently of the integration tests.
+
+## Boot run integration
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| DiscussionBootTest.kt | deleting discussions db loses nothing | plainbase-testkit/tests/discussion_boot.rs `deleting_discussions_db_loses_nothing` | Builds two real writer discussions and an incomplete markerless discussion, then compares rows, entries, and cached matches across deleting and reopening the SQLite database. |
+| DiscussionBootTest.kt | a removed root's rows are dropped by the boot truncate | plainbase-testkit/tests/discussion_boot.rs `a_removed_roots_rows_are_dropped_by_the_boot_truncate` | Seeds a removed root in SQLite, runs with no editable root, and observes the row is gone. |
+| DiscussionBootTest.kt | a complete entry converges when its sibling is incomplete | plainbase-testkit/tests/discussion_boot.rs `a_complete_entry_converges_when_its_sibling_is_incomplete` | Records the exact marker put, commit message, and outcome with a real oversized sibling file. |
+| DiscussionBootTest.kt | a boot step failure unsyncs only that root | plainbase-testkit/tests/discussion_boot.rs `a_boot_step_failure_unsyncs_only_that_root` | Injects a residue sweep IO failure and checks its cause, the second root's original sync generation, and that the second root's rows were rebuilt. |
+| DiscussionBootTest.kt | a symlinked collection is unsynced across delete and restart | plainbase-testkit/tests/discussion_boot.rs `a_symlinked_collection_is_unsynced_across_delete_and_restart` | Uses a disk symlink and reopened SQLite database. Asserts the symlink cause, failed root listing, and unknown facts on both runs. |
+| DiscussionBootTest.kt | an unreadable discussion at boot is failed and the root is synced | plainbase-testkit/tests/discussion_boot.rs `an_unreadable_discussion_at_boot_is_failed_and_the_root_is_synced` | Injects a marker read IO failure in the real store. Checks the failed row, synced state, and unknown facts from the healthy read adapter. |
+| DiscussionBootTest.kt | a failing commit at boot skips only that discussion | plainbase-testkit/tests/discussion_boot.rs `a_failing_commit_at_boot_skips_only_that_discussion` | Records failed, uncertain, and successful commits against real files. Asserts all paths, two warnings naming their discussions, and the synced root. |
+| DiscussionBootTest.kt | boot removes only empty discussion directories | plainbase-testkit/tests/discussion_boot.rs `boot_removes_only_empty_discussion_directories` | Asserts the empty directory is gone, operator bytes survive, and the markerless directory has an incomplete row. |
+| DiscussionBootTest.kt | boot sweeps only aged temps | plainbase-testkit/tests/discussion_boot.rs `boot_sweeps_only_aged_temps` | Sets 48-hour-old and current modification times against a fixed clock and checks both paths after boot. |
+| DiscussionBootTest.kt | an unavailable root at boot is unsynced and never an empty listing | plainbase-testkit/tests/discussion_boot.rs `an_unavailable_root_at_boot_is_unsynced_and_never_an_empty_listing` | Marks an existing root unavailable before boot, then checks its unsynced cause, unavailable list and detail, and unknown facts. |
+| DiscussionBootTest.kt | a root found corpus missing after boot never serves an empty listing | plainbase-testkit/tests/discussion_boot.rs `a_root_found_corpus_missing_after_boot_never_serves_an_empty_listing` | Boot indexes an existing root first. Marking the corpus missing then makes list and detail unavailable and facts unknown. |
+| DiscussionBootTest.kt | a noop history root is not swept | plainbase-testkit/tests/discussion_boot.rs `a_noop_history_root_is_not_swept` | A real marker and disabled recording history yield no HEAD lookup or attempted commit. |
+| DiscussionBootTest.kt | an unknown git answer keeps the tombstone | plainbase-testkit/tests/discussion_boot.rs `an_unknown_git_answer_keeps_the_tombstone` | Purges the real marker and verifies two inconclusive HEAD lookups, the absent marker, and the retained tombstone. |
+| DiscussionBootTest.kt | an unverifiable head skips the sweep | plainbase-testkit/tests/discussion_boot.rs `an_unverifiable_head_skips_the_sweep` | Exercises a real offline marker, one inconclusive HEAD lookup, zero commits, and a synced root. |
+| DiscussionBootTest.kt | a tombstone is kept when HEAD has a different blob for its path | plainbase-testkit/tests/discussion_boot.rs `a_tombstone_is_kept_when_head_has_a_different_blob_for_its_path` | Purges the real file and supplies a mismatched HEAD blob. The marker stays absent, the tombstone remains, and no commit is attempted. |
+| DiscussionBootTest.kt | disabled and all-disabled boot skip per-root stores and history while global rows truncate | plainbase-testkit/tests/discussion_boot.rs `disabled_and_all_disabled_boot_skip_per_root_stores_and_history_while_global_rows_truncate` | Checks unchanged authoritative bytes and zero disabled-root store and history calls. Reseeds both tables before a separate all-disabled boot and proves both truncate. |
+
+`a_boot_panic_unsyncs_the_root_and_continues_with_the_next` covers a contained sweep panic.
+`a_retained_visitor_break_skips_the_trailing_batch` checks that a retained visitor break skips the pending batch.
+`visitor_io_returns_failed_runs_the_trailing_batch_then_marks_unsynced` checks that a failed visit retries the pending batch before marking the root unsynced.
+`a_root_lost_during_boot_is_unavailable_before_it_is_unsynced` observes unavailability before the unsynced callback runs.
