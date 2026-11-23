@@ -2380,7 +2380,7 @@ mod tests {
 
     // Undoing a refused commit restores exact prior bytes, including CRLF and unknown keys, matching
     // the JVM filesystem-store test. `load_replacement` rebuilds the entry so assembly can take its
-    // bytes again without panicking.
+    // bytes again instead of failing because they were already consumed.
     #[test]
     fn a_refused_commit_writes_back_the_exact_prior_comment_bytes() {
         let fixture = Fixture::committing(CommitScript::NotCommitted);
