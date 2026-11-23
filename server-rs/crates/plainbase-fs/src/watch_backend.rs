@@ -639,6 +639,23 @@ mod linux {
             paths
         }
 
+        fn native_watch_descriptors(backend: &LinuxWatchBackend) -> HashSet<u32> {
+            use std::os::fd::AsRawFd;
+
+            // fdinfo lists the effective kernel watches for this instance, independent of the path map.
+            let state = lock(&backend.state);
+            let fd = state.native.as_ref().unwrap().as_raw_fd();
+            std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}"))
+                .unwrap()
+                .lines()
+                .filter_map(|line| line.strip_prefix("inotify wd:"))
+                .map(|fields| {
+                    u32::from_str_radix(fields.split_ascii_whitespace().next().unwrap(), 16)
+                        .unwrap()
+                })
+                .collect()
+        }
+
         fn await_path(rx: &mpsc::Receiver<String>, expected: &str) {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
@@ -763,6 +780,7 @@ mod linux {
         fn bounded_wildcard_registers_new_depth_one_directories_but_not_depth_two_directories() {
             let root = tempfile::tempdir().unwrap();
             let staged = tempfile::tempdir().unwrap();
+            // Seed a/sub before startup so the initial registration assertion proves the depth bound.
             tree("bounded", "seed", root.path());
             tree("bounded", "staged", staged.path());
             let (mut opts, rx) = options(root.path());
@@ -773,8 +791,12 @@ mod linux {
                 registrations(&backend),
                 vec![root.path().to_owned(), root.path().join("a")]
             );
+            let initial = native_watch_descriptors(&backend);
+            assert_eq!(initial.len(), 2);
             tree("bounded", "edit", root.path());
             await_path(&rx, "a/README.md");
+            assert_eq!(native_watch_descriptors(&backend), initial);
+            // deliver() registers b's admitted subtree before publishing the b callback.
             std::fs::rename(staged.path().join("b"), root.path().join("b")).unwrap();
             await_path(&rx, "b");
             assert_eq!(
@@ -785,6 +807,9 @@ mod linux {
                     root.path().join("b")
                 ]
             );
+            let final_watches = native_watch_descriptors(&backend);
+            assert!(initial.is_subset(&final_watches));
+            assert_eq!(final_watches.difference(&initial).count(), 1);
             watcher.close().unwrap();
         }
 

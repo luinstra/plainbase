@@ -1946,13 +1946,14 @@ pub(crate) mod tests {
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        let locked = root.path().join("locked");
+        let locked = root.path().canonicalize().unwrap().join("locked");
         std::fs::create_dir(&locked).unwrap();
         std::fs::write(locked.join("page.md"), "# Locked\n").unwrap();
         let (tx, rx) = mpsc::channel();
         let changes = tx.clone();
         let coverage = Arc::new(Mutex::new(Vec::new()));
         let reported = Arc::clone(&coverage);
+        // While coverage is partial, the overflow pass is the unwatched subtree's only path to convergence.
         let mut callbacks = WatchCallbacks::new(move |path| {
             if path == &<dyn ContentStore>::overflow() {
                 changes.send(path.value()).unwrap();
@@ -1966,35 +1967,56 @@ pub(crate) mod tests {
         });
         let mut opts = FileWatcherOptions::new(root.path(), callbacks).unwrap();
         opts.coverage_retry_interval = Duration::from_millis(20);
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let result = FileWatcher::new(root.path(), &root.path().join("unused-sentinel"), opts);
-        let initial = rx.recv_timeout(Duration::from_secs(5));
-        let partial_pass = rx.recv_timeout(Duration::from_secs(5));
-        // Restore permissions even when the required pass never arrives, so cleanup can remove the tree.
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let watcher = result.unwrap();
-        assert_eq!(initial.unwrap(), "Partial");
-        assert_eq!(partial_pass.unwrap(), "(overflow)");
-        let recovered_by = Instant::now() + Duration::from_secs(5);
-        loop {
-            let event = rx
-                .recv_timeout(recovered_by.saturating_duration_since(Instant::now()))
-                .unwrap();
-            if event == "Whole" {
-                break;
+        let logs = capture(|| {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let unreadable = std::fs::read_dir(&locked);
+            let result = FileWatcher::new(root.path(), &root.path().join("unused-sentinel"), opts);
+            let initial = rx.recv_timeout(Duration::from_secs(5));
+            let partial_pass = rx.recv_timeout(Duration::from_secs(5));
+            // The operator fixes permissions while the watcher is still running.
+            // Restore permissions even when the required pass never arrives, so cleanup can remove the tree.
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let watcher = result.unwrap();
+            assert_eq!(
+                unreadable.unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            assert_eq!(initial.unwrap(), "Partial");
+            assert_eq!(partial_pass.unwrap(), "(overflow)");
+            let recovered_by = Instant::now() + Duration::from_secs(5);
+            loop {
+                let event = rx
+                    .recv_timeout(recovered_by.saturating_duration_since(Instant::now()))
+                    .unwrap();
+                if event == "Whole" {
+                    break;
+                }
+                assert_eq!(event, "(overflow)");
             }
-            assert_eq!(event, "(overflow)");
-        }
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
-            "(overflow)"
-        );
-        watcher.close().unwrap();
-        assert!(!watcher.shared.partial.load(Ordering::Acquire));
-        assert_eq!(
-            *lock(&coverage),
-            vec![WatchCoverage::Partial, WatchCoverage::Whole]
-        );
+            assert_eq!(
+                rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                "(overflow)"
+            );
+            watcher.close().unwrap();
+            assert!(!watcher.shared.partial.load(Ordering::Acquire));
+            // Each coverage transition is reported once. Repeating it each retry would tell consumers what they already know.
+            assert_eq!(
+                *lock(&coverage),
+                [WatchCoverage::Partial, WatchCoverage::Whole]
+            );
+        });
+        let prune = format!("could not watch {}:", locked.display());
+        let pruned = logs.iter().position(|(level, message)| {
+            *level == tracing::Level::WARN && message.starts_with(&prune)
+        });
+        let recovered = logs.iter().position(|(level, message)| {
+            *level == tracing::Level::INFO && message.contains("is WHOLE again")
+        });
+        let (Some(pruned), Some(recovered)) = (pruned, recovered) else {
+            panic!("missing prune or recovery evidence: {logs:?}");
+        };
+        assert!(pruned < recovered, "{logs:?}");
+        eprintln!("{}\n{}", logs[pruned].1, logs[recovered].1);
     }
 
     #[test]

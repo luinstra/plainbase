@@ -2327,6 +2327,20 @@ mod watch_tests {
         marks: &Arc<Mutex<Vec<RootName>>>,
         converged: &Arc<Mutex<Vec<TreePath>>>,
     ) -> Closing {
+        let changes = Arc::clone(converged);
+        let callbacks = WatchCallbacks::new(move |path| {
+            changes.lock().unwrap().push(path.clone());
+            Ok(())
+        });
+        loss_watch_with_callbacks(root, data, marks, callbacks).0
+    }
+
+    fn loss_watch_with_callbacks(
+        root: &Path,
+        data: &Path,
+        marks: &Arc<Mutex<Vec<RootName>>>,
+        callbacks: WatchCallbacks,
+    ) -> (Closing, LocalContentStore) {
         let mark = Arc::clone(marks);
         let store = store(root, data).with_on_root_unavailable(move || {
             mark.lock()
@@ -2334,17 +2348,12 @@ mod watch_tests {
                 .push(RootName::require("extra").unwrap());
             Ok(())
         });
-        let changes = Arc::clone(converged);
-        let callbacks = WatchCallbacks::new(move |path| {
-            changes.lock().unwrap().push(path.clone());
-            Ok(())
-        });
         // Keep the production store closures, shortening only the heartbeat for bounded observation.
         let mut options = store.watch_options(callbacks).unwrap();
         options.liveness_interval = Duration::from_millis(200);
-        Closing(Box::new(
-            FileWatcher::new(root, &data.join("runtime/watch-sentinel/extra"), options).unwrap(),
-        ))
+        let watcher =
+            FileWatcher::new(root, &data.join("runtime/watch-sentinel/extra"), options).unwrap();
+        (Closing(Box::new(watcher)), store)
     }
 
     #[test]
@@ -2391,20 +2400,115 @@ mod watch_tests {
 
     #[test]
     fn an_unmounted_root_is_marked_not_treated_as_a_root_that_was_replaced_and_re_registered() {
+        // The mount point stays present, empty, and readable, so the path checks say it is alive.
+        // The remount branch would re-register the tree and schedule an overflow pass that scans
+        // the root to zero files and purges it. The identity check makes this a root loss.
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("root");
         fs::create_dir(&root).unwrap();
         fs::write(root.join("page.md"), bytes("page")).unwrap();
         let marks = Arc::new(Mutex::new(Vec::new()));
-        let converged = Arc::new(Mutex::new(Vec::new()));
-        let watcher = loss_watch(&root, &base.path().join("data"), &marks, &converged);
+        let breaks = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&breaks);
+        let mut callbacks = WatchCallbacks::new(|_| Ok(()));
+        callbacks.on_break = Box::new(move |cause| {
+            observed.lock().unwrap().push(cause);
+            Ok(())
+        });
+        let (watcher, store) =
+            loss_watch_with_callbacks(&root, &base.path().join("data"), &marks, callbacks);
         fs::rename(&root, base.path().join("root-volume")).unwrap();
         fs::create_dir(&root).unwrap();
+        assert!(
+            !store.available().unwrap(),
+            "the root identity probe must miss"
+        );
         await_until(|| !marks.lock().unwrap().is_empty());
         watcher.close();
         assert_eq!(
             *marks.lock().unwrap(),
             [RootName::require("extra").unwrap()]
+        );
+        let breaks = breaks.lock().unwrap();
+        assert!(breaks.contains(&BreakCause::RootLost), "{breaks:?}");
+        assert!(
+            !breaks.contains(&BreakCause::WatchKeyCancelled),
+            "{breaks:?}"
+        );
+    }
+
+    #[test]
+    fn an_injected_unmount_flag_marks_root_loss_without_re_registration() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("page.md"), bytes("page")).unwrap();
+        let name = RootName::require("extra").unwrap();
+        let (mark, marks) = mpsc::channel();
+        let marked_root = name.clone();
+        let store = store(&root, &base.path().join("data")).with_on_root_unavailable(move || {
+            mark.send(marked_root.clone()).unwrap();
+            Ok(())
+        });
+        let (on_break, breaks) = mpsc::channel();
+        let mut callbacks = WatchCallbacks::new(|_| Ok(()));
+        callbacks.on_break = Box::new(move |cause| {
+            on_break.send(cause).unwrap();
+            Ok(())
+        });
+        let mut options = store.watch_options(callbacks).unwrap();
+        // The unmount signal, rather than the periodic probe, must drive the loss.
+        options.liveness_interval = Duration::from_secs(60);
+        let (sender, receiver) = mpsc::channel();
+        let backend = Arc::new(QueuedBackend {
+            sender,
+            receiver: Mutex::new(receiver),
+            refreshes: AtomicUsize::new(0),
+        });
+        let watcher = Closing(Box::new(
+            FileWatcher::with_backend(&root, options, backend.clone()).unwrap(),
+        ));
+        assert!(store.available().unwrap());
+
+        // An unmount leaves a readable, empty mount point. Keeping the old tree alive prevents inode reuse.
+        fs::rename(&root, base.path().join("root-volume")).unwrap();
+        fs::create_dir(&root).unwrap();
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        assert!(
+            !store.available().unwrap(),
+            "the root identity probe must miss"
+        );
+        assert!(matches!(marks.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        let canonical = root.canonicalize().unwrap();
+        // Inject the platform's unmount flag through its real event translator without mounting a volume.
+        #[cfg(target_os = "macos")]
+        let events = crate::fsevents_events(&canonical, canonical.clone(), 0x80);
+        #[cfg(target_os = "linux")]
+        let events = crate::inotify_events(
+            &canonical,
+            Some(canonical.clone()),
+            inotify::EventMask::UNMOUNT,
+            None,
+        );
+        for event in events {
+            backend.sender.send(event).unwrap();
+        }
+        assert_eq!(marks.recv_timeout(Duration::from_secs(20)).unwrap(), name);
+        watcher.close();
+        assert_eq!(
+            marks.try_iter().count(),
+            0,
+            "the watcher marks the loss once"
+        );
+        assert_eq!(
+            breaks.try_iter().collect::<Vec<_>>(),
+            [BreakCause::RootLost]
+        );
+        assert_eq!(
+            backend.refreshes.load(Ordering::SeqCst),
+            1,
+            "only initial registration should run"
         );
     }
 
@@ -2634,6 +2738,7 @@ mod watch_tests {
     struct QueuedBackend {
         sender: mpsc::Sender<crate::WatchEvent>,
         receiver: Mutex<mpsc::Receiver<crate::WatchEvent>>,
+        refreshes: AtomicUsize,
     }
 
     impl crate::WatchBackend for QueuedBackend {
@@ -2658,6 +2763,7 @@ mod watch_tests {
             1
         }
         fn refresh(&self) -> Result<crate::WatchRegistration, RootStoreError> {
+            self.refreshes.fetch_add(1, Ordering::SeqCst);
             Ok(crate::WatchRegistration {
                 uncovered: Vec::new(),
                 complete: true,
@@ -2681,6 +2787,7 @@ mod watch_tests {
         let backend = Arc::new(QueuedBackend {
             sender,
             receiver: Mutex::new(receiver),
+            refreshes: AtomicUsize::new(0),
         });
         let held = Hold::default();
         let callback_hold = held.clone();
@@ -3070,6 +3177,19 @@ mod watch_tests {
 
     #[test]
     fn native_watcher_close_joins_a_held_real_callback_worker() {
+        struct SignalWorkerExit(Arc<AtomicBool>);
+
+        impl Drop for SignalWorkerExit {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        thread_local! {
+            // The callback can finish before the worker exits. This guard belongs to the worker itself.
+            static WORKER_EXIT: std::cell::RefCell<Option<SignalWorkerExit>> = const { std::cell::RefCell::new(None) };
+        }
+
         let root = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let store = shared_store(root.path(), data.path());
@@ -3077,10 +3197,16 @@ mod watch_tests {
         let callback_hold = held.clone();
         let done = Arc::new(AtomicBool::new(false));
         let callback_done = Arc::clone(&done);
+        let exited = Arc::new(AtomicBool::new(false));
+        let worker_exited = Arc::clone(&exited);
         let (entered, callback_entered) = mpsc::channel();
         let callbacks = WatchCallbacks::new(move |path| -> WatchCallbackResult {
             if path.value() == "held.md" {
+                WORKER_EXIT.with_borrow_mut(|guard| {
+                    guard.get_or_insert_with(|| SignalWorkerExit(Arc::clone(&worker_exited)));
+                });
                 let _ = entered.send(());
+                // Rust does not interrupt the callback thread. It stays held until explicitly released.
                 callback_hold.wait();
                 callback_done.store(true, Ordering::SeqCst);
             }
@@ -3095,18 +3221,27 @@ mod watch_tests {
         thread::scope(|scope| {
             let (sent, received) = mpsc::channel();
             let handle = &watcher.0;
+            let exited = &exited;
             scope.spawn(move || {
-                let _ = sent.send(handle.close());
+                let result = handle.close();
+                let _ = sent.send((result, exited.load(Ordering::SeqCst)));
             });
             let early = received.recv_timeout(Duration::from_millis(500));
             let was_done = done.load(Ordering::SeqCst);
+            let was_live = !exited.load(Ordering::SeqCst);
             release.0.release();
             assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
             assert!(!was_done);
-            received
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap()
-                .unwrap();
+            assert!(
+                was_live,
+                "the native callback worker exited during the hold"
+            );
+            let (result, exited_at_close) = received.recv_timeout(Duration::from_secs(10)).unwrap();
+            result.unwrap();
+            assert!(
+                exited_at_close,
+                "close returned before the native callback worker exited"
+            );
         });
         assert!(done.load(Ordering::SeqCst));
     }
