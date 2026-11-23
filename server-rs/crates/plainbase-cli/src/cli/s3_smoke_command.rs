@@ -3,12 +3,15 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
+use std::fs::File;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use plainbase_config::ConfigValuePolicy;
 use plainbase_domain::kt;
+use plainbase_fs::close_file;
 use plainbase_objectstore::{
     ClientError, ListResponseParser, ObjectIo, ObjectStoreClient, PutCondition, PutOutcome,
     S3Addressing, S3ClientConfig, S3ObjectClient, S3WireKey, Stored, for_each_listed_object,
@@ -208,6 +211,23 @@ fn create_capture_directories(dir: &Path) -> Result<(), S3SmokeError> {
         create_and_check(&child)?;
     }
     Ok(())
+}
+
+fn write_capture_page(
+    path: PathBuf,
+    raw: &str,
+    write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<(), S3SmokeError> {
+    let mut file = File::create(&path).map_err(|error| S3SmokeError::CaptureIo {
+        path: path.clone(),
+        error,
+    })?;
+    let written = write(&mut file, raw.as_bytes());
+    let closed = close(file);
+    written
+        .and(closed)
+        .map_err(|error| S3SmokeError::CaptureWriteIo { path, error })
 }
 
 async fn run_probes(
@@ -424,7 +444,7 @@ async fn probes(
         // Save before parsing so a refusal cannot discard the evidence needed to diagnose it.
         if let Some(dir) = capture_dir {
             let path = dir.join(format!("list-page-{}.xml", pages.len()));
-            std::fs::write(&path, raw).map_err(|error| S3SmokeError::CaptureIo { path, error })?;
+            write_capture_page(path, raw, File::write_all, close_file)?;
         }
         let page = ListResponseParser::parse(raw).map_err(ClientError::from)?;
         if !page.is_truncated {
@@ -785,6 +805,10 @@ pub enum S3SmokeError {
         path: PathBuf,
         error: std::io::Error,
     },
+    CaptureWriteIo {
+        path: PathBuf,
+        error: std::io::Error,
+    },
     Output(CommandOutputError),
 }
 
@@ -799,7 +823,7 @@ impl S3SmokeError {
             }
             Self::Client(ClientError::UrlParser { .. }) => "URLParserException",
             Self::Client(_) => "ClientError",
-            Self::Io(_) | Self::CaptureIo { .. } => "IOException",
+            Self::Io(_) | Self::CaptureIo { .. } | Self::CaptureWriteIo { .. } => "IOException",
             Self::Output(_) => "CommandOutputError",
         };
         let mut previous = self.to_string();
@@ -807,7 +831,9 @@ impl S3SmokeError {
         let mut source = match self {
             Self::Client(ClientError::ObjectStore(error)) => error.source(),
             Self::Client(error) => error.source(),
-            Self::Io(error) | Self::CaptureIo { error, .. } => error.source(),
+            Self::Io(error)
+            | Self::CaptureIo { error, .. }
+            | Self::CaptureWriteIo { error, .. } => error.source(),
             Self::Output(error) => error.source(),
             Self::Check(_) => None,
         };
@@ -834,21 +860,24 @@ impl fmt::Display for S3SmokeError {
             Self::Client(error) => error.fmt(f),
             Self::Check(message) => f.write_str(message),
             Self::Io(error) => error.fmt(f),
-            Self::CaptureIo { path, error } => {
-                path.display().fmt(f)?;
-                // UnixException maps ENOENT, EACCES and EEXIST to subclasses with bare-path messages.
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::AlreadyExists
-                ) || error.raw_os_error() == Some(13)
-                {
-                    return Ok(());
-                }
-                if error.raw_os_error() == Some(libc::ELOOP) {
-                    // UnixException gives ELOOP its own reason instead of strerror.
-                    return f.write_str(
-                        ": Too many levels of symbolic links or unable to access attributes of symbolic link",
-                    );
+            Self::CaptureIo { error, .. } | Self::CaptureWriteIo { error, .. } => {
+                if let Self::CaptureIo { path, .. } = self {
+                    path.display().fmt(f)?;
+                    // UnixException maps ENOENT, EACCES and EEXIST to subclasses with bare-path messages.
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::AlreadyExists
+                    ) || error.raw_os_error() == Some(13)
+                    {
+                        return Ok(());
+                    }
+                    if error.raw_os_error() == Some(libc::ELOOP) {
+                        // UnixException gives ELOOP its own reason instead of strerror.
+                        return f.write_str(
+                            ": Too many levels of symbolic links or unable to access attributes of symbolic link",
+                        );
+                    }
+                    f.write_str(": ")?;
                 }
                 let reason = error.to_string();
                 let suffix = error
@@ -858,7 +887,7 @@ impl fmt::Display for S3SmokeError {
                     .as_deref()
                     .and_then(|suffix| reason.strip_suffix(suffix))
                     .unwrap_or(&reason);
-                write!(f, ": {reason}")
+                f.write_str(reason)
             }
             Self::Output(error) => error.fmt(f),
         }
@@ -868,7 +897,9 @@ impl Error for S3SmokeError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Client(error) => Some(error),
-            Self::Io(error) | Self::CaptureIo { error, .. } => Some(error),
+            Self::Io(error)
+            | Self::CaptureIo { error, .. }
+            | Self::CaptureWriteIo { error, .. } => Some(error),
             Self::Output(error) => Some(error),
             Self::Check(_) => None,
         }
@@ -1742,5 +1773,46 @@ mod tests {
             describe_refusal(PutOutcome::PreconditionFailed { status: 409 }, "create").unwrap(),
             "refused with HTTP 409 (record this code)"
         );
+    }
+
+    #[test]
+    fn capture_close_failure_reports_the_page_and_leaves_its_bytes_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let earlier = dir.path().join("list-page-1.xml");
+        let path = dir.path().join("list-page-2.xml");
+        std::fs::write(&earlier, "<earlier/>").unwrap();
+        std::fs::write(&path, "<stale-longer-page/>").unwrap();
+        let raw = "<page>ü</page>";
+
+        let error = write_capture_page(path.clone(), raw, File::write_all, |file| {
+            close_file(file)?;
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        })
+        .unwrap_err();
+
+        assert!(matches!(
+            &error,
+            S3SmokeError::CaptureWriteIo { path: failed_path, error }
+                if failed_path == &path && error.raw_os_error() == Some(libc::EIO)
+        ));
+        assert_eq!(error.chain(), "IOException: Input/output error");
+        assert_eq!(std::fs::read(&path).unwrap(), raw.as_bytes());
+        assert_eq!(std::fs::read(&earlier).unwrap(), b"<earlier/>");
+    }
+
+    #[test]
+    fn capture_write_failure_reports_only_the_os_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("list-page-1.xml");
+
+        let error = write_capture_page(
+            path,
+            "<page/>",
+            |_, _| Err(io::Error::from_raw_os_error(libc::EIO)),
+            close_file,
+        )
+        .unwrap_err();
+
+        assert_eq!(error.chain(), "IOException: Input/output error");
     }
 }

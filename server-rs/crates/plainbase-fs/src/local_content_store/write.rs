@@ -2,8 +2,8 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/LocalContentStore.kt`.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, Metadata, OpenOptions};
-use std::io;
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -13,7 +13,7 @@ use plainbase_domain::root::UnavailableCause;
 use plainbase_domain::service::{RootStoreError, RootUnavailable};
 
 use super::{LocalContentStore, path_io_error};
-use crate::is_within_root;
+use crate::{close_file, is_within_root};
 
 #[derive(Debug, thiserror::Error)]
 #[error(
@@ -298,9 +298,20 @@ impl LocalContentStore {
         bytes: &[u8],
         hasher: &dyn Fn(&[u8]) -> String,
     ) -> Result<CreateResult, RootStoreError> {
+        self.reserve_then_move_with_close(path, target, bytes, hasher, close_file)
+    }
+
+    fn reserve_then_move_with_close(
+        &self,
+        path: &TreePath,
+        target: &Path,
+        bytes: &[u8],
+        hasher: &dyn Fn(&[u8]) -> String,
+        close: impl FnOnce(File) -> io::Result<()>,
+    ) -> Result<CreateResult, RootStoreError> {
         // rename alone replaces a destination. Exclusive reservation is what prevents clobber here.
-        match OpenOptions::new().write(true).create_new(true).open(target) {
-            Ok(_) => {}
+        let reservation = match OpenOptions::new().write(true).create_new(true).open(target) {
+            Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 return Ok(CreateResult::Exists { path: path.clone() });
             }
@@ -309,6 +320,12 @@ impl LocalContentStore {
                     path_io_error(target, error).to_string(),
                 ));
             }
+        };
+        if let Err(error) = close(reservation) {
+            // A failed reservation close can leave the empty file on disk.
+            return Ok(CreateResult::unreadable(
+                path_io_error(target, error).to_string(),
+            ));
         }
         temporary_write(
             target,
@@ -409,22 +426,40 @@ fn temporary_write<T>(
     on_io: impl FnOnce(RootStoreError) -> Result<T, RootStoreError>,
     body: impl FnOnce(&Path) -> Result<T, RootStoreError>,
 ) -> Result<T, RootStoreError> {
+    temporary_write_with_close(
+        target,
+        prefix,
+        |file| file.write_all(bytes),
+        on_io,
+        body,
+        close_file,
+    )
+}
+
+fn temporary_write_with_close<T>(
+    target: &Path,
+    prefix: &OsStr,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+    on_io: impl FnOnce(RootStoreError) -> Result<T, RootStoreError>,
+    body: impl FnOnce(&Path) -> Result<T, RootStoreError>,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<T, RootStoreError> {
     let mut temp = None;
     let result = (|| {
         let parent = parent_of(target)?;
         // tempfile uses mode 0600, as the JVM's createTempFile does. Keep raw filename bytes intact.
-        temp = Some(
-            tempfile::Builder::new()
-                .prefix(prefix)
-                .suffix(".tmp")
-                .tempfile_in(parent)
-                .map_err(|error| path_io_error(parent, error))?
-                .into_temp_path(),
-        );
-        let tmp = temp
-            .as_ref()
-            .ok_or_else(|| RootStoreError::Other("temporary path missing".into()))?;
-        fs::write(tmp, bytes).map_err(|error| path_io_error(tmp, error))?;
+        let (mut file, tmp) = tempfile::Builder::new()
+            .prefix(prefix)
+            .suffix(".tmp")
+            .tempfile_in(parent)
+            .map_err(|error| path_io_error(parent, error))?
+            .into_parts();
+        let tmp = temp.insert(tmp);
+        let written = write(&mut file);
+        let closed = close(file);
+        written
+            .and(closed)
+            .map_err(|error| path_io_error(tmp, error))?;
         body(tmp)
     })();
     let result = match result {
@@ -2032,5 +2067,97 @@ mod tests {
             matches!(asset, CreateResult::Unreadable { cause, target_mutated: false } if cause.contains("link transport failed"))
         );
         assert!(names(root.path()).is_empty());
+    }
+
+    #[test]
+    fn temporary_close_failure_preserves_the_target_and_removes_the_temp() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("page.md");
+        fs::write(&target, b"original").unwrap();
+
+        let result = temporary_write_with_close(
+            &target,
+            OsStr::new(".page.md."),
+            |file| file.write_all(b"replacement"),
+            Err,
+            |tmp| fs::rename(tmp, &target).map_err(|error| path_io_error(&target, error)),
+            |file| {
+                close_file(file)?;
+                Err(io::Error::from_raw_os_error(libc::EIO))
+            },
+        );
+
+        let reason = io::Error::from_raw_os_error(libc::EIO).to_string();
+        assert!(
+            matches!(&result, Err(RootStoreError::Io(error)) if error.to_string().contains(&reason)),
+            "expected the close error, got {result:?}"
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+        assert_eq!(
+            names(root.path()),
+            BTreeSet::from([OsString::from("page.md")])
+        );
+    }
+
+    #[test]
+    fn reservation_close_failure_leaves_only_the_empty_reservation() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("reserved.md");
+        let store = scanned(root.path());
+
+        let result = store
+            .reserve_then_move_with_close(
+                &path("reserved.md"),
+                &target,
+                b"content",
+                &hash,
+                |file| {
+                    close_file(file)?;
+                    Err(io::Error::from_raw_os_error(libc::EIO))
+                },
+            )
+            .unwrap();
+
+        let cause = format!(
+            "{}: {}",
+            target.display(),
+            io::Error::from_raw_os_error(libc::EIO)
+        );
+        assert_eq!(result, CreateResult::unreadable(cause));
+        assert!(fs::read(&target).unwrap().is_empty());
+        assert_eq!(
+            names(root.path()),
+            BTreeSet::from([OsString::from("reserved.md")])
+        );
+    }
+
+    #[test]
+    fn temporary_write_error_wins_over_close_error() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("page.md");
+        fs::write(&target, b"original").unwrap();
+
+        let result = temporary_write_with_close(
+            &target,
+            OsStr::new(".page.md."),
+            |_| Err(io::Error::from_raw_os_error(libc::ENOSPC)),
+            Err,
+            |tmp| fs::rename(tmp, &target).map_err(|error| path_io_error(&target, error)),
+            |file| {
+                close_file(file)?;
+                Err(io::Error::from_raw_os_error(libc::EIO))
+            },
+        );
+
+        let reason = io::Error::from_raw_os_error(libc::ENOSPC).to_string();
+        assert!(
+            matches!(&result, Err(RootStoreError::Io(error)) if error.to_string().contains(&reason)),
+            "expected the write error {reason}, got {result:?}"
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+        assert_eq!(
+            names(root.path()),
+            BTreeSet::from([OsString::from("page.md")])
+        );
     }
 }

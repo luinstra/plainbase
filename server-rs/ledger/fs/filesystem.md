@@ -119,11 +119,11 @@ One row per Kotlin test assigned to or directly exercising this unit. Parameteri
 | LocalDiscussionStoreTest.kt | atomic move unavailable fails closed | deferred | LocalDiscussionStore's `replace` is not ported yet. The test checks that an unsupported FileAtomics move preserves the old bytes and skips the copy fallback. |
 | LocalDiscussionStoreTest.kt | a root lost mid replace throws root unavailable | deferred | LocalDiscussionStore's `replace` is not ported yet. The test removes the root during a FileAtomics move and checks for `RootUnavailable`. |
 | LocalDiscussionStoreNativeTest.kt | createIsExclusiveAndLinksTheMarkerLast | deferred | LocalDiscussionStore's `createFiles` is not ported yet. The test checks FileAtomics link order and exclusive creation in the native image. |
-| ManagedRootsFileNativeTest.kt | the promote is atomic and a failed promote leaves the previous file intact | deferred | ManagedRootsFile is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
-| ManagedRootsFileNativeTest.kt | a filesystem with no ATOMIC_MOVE degrades to copy-replace rather than throwing | deferred | ManagedRootsFile is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
-| ManagedRootsFileNativeTest.kt | a copy-fallback that fails mid-write restores the previous roots dot conf byte-identically | deferred | ManagedRootsFile is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
-| ManagedRootsFileNativeTest.kt | a copy-fallback that fails on the FIRST promote leaves no partial roots dot conf behind | deferred | ManagedRootsFile is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
-| ManagedRootsFileNativeTest.kt | a copy fallback that lands the WRONG BYTES while reporting success is caught, and the previous file restored | deferred | ManagedRootsFile is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
+| ManagedRootsFileNativeTest.kt | the promote is atomic and a failed promote leaves the previous file intact | `plainbase-config` `managed_roots_file::tests::the_promote_is_atomic_and_a_failed_promote_leaves_the_previous_file_intact` | Partially ported. A FileAtomics move failure after a successful promotion preserves the previous bytes. Control-character serialization refusal remains with ConfigLoader. See the [config ledger](../config/config.md#managed-roots-publication-and-transport-policy). |
+| ManagedRootsFileNativeTest.kt | a filesystem with no ATOMIC_MOVE degrades to copy-replace rather than throwing | `plainbase-config` `managed_roots_file::tests::a_filesystem_with_no_atomic_move_degrades_to_copy_replace_rather_than_throwing` | Partially ported. The guard falls back to copy-replace and verifies the fixture bytes when atomic move is unsupported. Loader integration remains with ConfigLoader. See the [config ledger](../config/config.md#managed-roots-publication-and-transport-policy). |
+| ManagedRootsFileNativeTest.kt | a copy-fallback that fails mid-write restores the previous roots dot conf byte-identically | `plainbase-config` `managed_roots_file::tests::a_copy_fallback_that_fails_mid_write_restores_the_previous_roots_dot_conf_byte_identically` | Partially ported. The guard restores the previous `roots.conf` bytes after a partial copy fails. Loader integration remains with ConfigLoader. See the [config ledger](../config/config.md#managed-roots-publication-and-transport-policy). |
+| ManagedRootsFileNativeTest.kt | a copy-fallback that fails on the FIRST promote leaves no partial roots dot conf behind | `plainbase-config` `managed_roots_file::tests::a_copy_fallback_that_fails_on_the_first_promote_leaves_no_partial_roots_dot_conf_behind` | Ported. The guard removes the partial `roots.conf` after the first promotion fails, using Kotlin-generated fixture bytes and the original partial-copy bytes. See the [config ledger](../config/config.md#managed-roots-publication-and-transport-policy). |
+| ManagedRootsFileNativeTest.kt | a copy fallback that lands the WRONG BYTES while reporting success is caught, and the previous file restored | `plainbase-config` `managed_roots_file::tests::a_copy_fallback_that_lands_the_wrong_bytes_while_reporting_success_is_caught_and_the_previous_file_restored` | Partially ported. The guard detects wrong bytes after a copy reports success and restores the previous bytes. Loader integration remains with ConfigLoader. See the [config ledger](../config/config.md#managed-roots-publication-and-transport-policy). |
 | ObjectMirrorApplyFailureTest.kt | GET-heal apply failure - map-absent CAS whose read-back heal write throws still resolves correctly, no NPE | deferred | ObjectContentStore and its mirror/apply harness is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
 | ObjectMirrorApplyFailureTest.kt | precondition read-back heal failure - Mismatch still serves the authoritative bucket bytes, entry stays absent | deferred | ObjectContentStore and its mirror/apply harness is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
 | ObjectMirrorApplyFailureTest.kt | hydrate-apply failure - boot does NOT fail on a single-key mirror-write error, the key stays absent | deferred | ObjectContentStore and its mirror/apply harness is outside this job and not ported; this test exercises its FileAtomics-dependent fallback or publication behavior. |
@@ -187,8 +187,8 @@ spaces failed on `[!-` TAB `p-h]`.
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | DataDirLockTest.kt | close is idempotent, and the lock is genuinely released - a re-acquire still succeeds | `data_dir_lock::tests::close_is_idempotent_and_the_lock_is_genuinely_released_a_re_acquire_still_succeeds` | Same acquire, second-acquire refusal and successful reacquire after release. Consuming `release(self)` makes repeated explicit release unrepresentable; its following Drop is a no-op. |
-| DataDirLockTest.kt | should close the real channel when tryLock fails with an Error | not applicable | JVM Error injection seam is excluded. Rust propagates `io::Error` and File ownership closes on acquisition failure. |
-| DataDirLockTest.kt | should preserve an Error when closing the real failed-acquisition channel also throws | not applicable | JVM Error identity and suppressed cleanup exception seam is excluded. File Drop cannot throw or report close errors. |
+| DataDirLockTest.kt | should close the real channel when tryLock fails with an Error | not applicable | The JVM test injects an `Error`. `data_dir_lock::tests::data_dir_lock_acquisition_error_wins_over_close_failure` checks explicit close of the opened file and propagation of the lock `io::Error`. |
+| DataDirLockTest.kt | should preserve an Error when closing the real failed-acquisition channel also throws | not applicable | The JVM test inspects throwable identity and its suppressed exception. `data_dir_lock::tests::data_dir_lock_acquisition_error_wins_over_close_failure` injects both errors and checks that the lock error takes precedence. |
 | DataDirLockNativeTest.kt | real failed acquisition closes its channel while preserving Error identity | not applicable | Same JVM Error cleanup seam; no JVM/native-image runtime in this crate. |
 | frameworks/git/HistoryGateCheckTest.kt | DataDirLock is reacquirable after its holder closes | `data_dir_lock::tests::close_is_idempotent_and_the_lock_is_genuinely_released_a_re_acquire_still_succeeds` | Same inputs and expected values: a fresh DATA_DIR, `plainbase.lock` acquired, released, then reacquired successfully. The Rust test also checks the in-process refusal between them. |
 
@@ -212,14 +212,14 @@ exit 1), ReindexCommand.run's catch-all (logs `reindex failed`, exit 1), RootCom
 catch around the acquisition; like runServer's rethrow, the failure leaves `main` uncaught, so the JVM prints the
 exception (its message names the path it failed on) on stderr and exits 1.
 Those caller adapters retain their existing policies when ported. Every acquisition and explicit-release IO error
-now carries its own path: the directory for parent creation, the marker for open, metadata, lock and unlock.
+now carries its own path: the directory for parent creation, the marker for open, metadata, lock, unlock and close.
 PermissionDenied, NotFound and AlreadyExists use the JDK path-only message; other errors use `path: reason`,
 retaining the host's errno description. ErrorKind and the original IO cause remain available.
 `data_dir_lock_io_failures_are_errors_rather_than_contention` pins two real faults for both markers, and
 `data_dir_lock_wrapped_syscall_errors_keep_marker_path_kind_and_cause` pins six wrapped faults for both markers.
-The path assertion first failed with the bare `Not a directory (os error 20)` message. Metadata and lock/unlock
-faults are synthetic wrapper inputs; no invalid descriptor or failing network filesystem was induced.
-Safe File destruction cannot report close errors. Drop ignores cleanup errors and never panics.
+The path assertion first failed with the bare `Not a directory (os error 20)` message. The wrapper cases inject metadata, lock and unlock errors.
+The close tests use real descriptors with injected errors. No invalid descriptor or failing network filesystem was induced.
+Checked close reports errors on cross-process contention and explicit release. Release closes the owner and all parked descriptors under the registry mutex. The first parked descriptor close error surfaces in the owner's release result if the owner's close and unlock succeed. Drop discards parked close errors along with other cleanup errors and never panics.
 
 Observed on macOS: removing the registry made the close/reacquire port and same-process/duplicate-open checks fail at
 the second-acquire refusal assertion. Closing rather than parking on a registry hit made
@@ -438,7 +438,7 @@ the tests above: six LocalContentStoreRootLossNativeTest rows and the two Citati
 Only LocalContentStore.kt is assigned production source: write, write_mirror, compare_and_swap_write,
 create_exclusive and write_asset_exclusive return Result with RootStoreError. with_atomics injects FileAtomics;
 with_root_name selects the root carried by Unavailable. Temp writes use tempfile with mode 0600 and explicit
-cleanup; hardlinks publish full bytes exclusively. Only page creates have the exclusive-reservation fallback;
+cleanup and a checked close before publication; hardlinks publish full bytes exclusively. Only page creates have the exclusive-reservation fallback;
 asset writes fail closed. The fallback's empty-file window is intentional and tested. CAS rechecks device/inode
 and nanosecond mtime, and marks copy failure as target_mutated. The shared gates and retained raw names preserve
 symlink, exclusion, NFC parent and leaf rules. The exit classifier wraps body and cleanup IO, publishes loss
@@ -455,7 +455,7 @@ ObjectContentStore.mirrorWriteFailure, whose Exception arm retries twice and rec
 The unconditional local write refusal is Other, preserving the
 programming-error path. No conversion to a generic service Internal occurs in this adapter.
 
-Six Rust-only tests pin existing-target byte preservation, a raced fallback reservation, fresh decomposed
+Six other Rust-only tests pin existing-target byte preservation, a raced fallback reservation, fresh decomposed
 parents and unseen equivalent leaves, private file mode with a 255-byte asset name, and publication failure /
 success probe counts, and the generic-link-IO distinction from filesystem/unsupported-operation fallback.
 Frozen fixture payloads (51 TSV rows, newline and one-byte escapes), reserved segments
@@ -821,3 +821,18 @@ The root resolver is ported, the store operations are still pending, and tests t
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | LocalDiscussionStoreTest.kt | an unknown root name is a programming error | deferred | Needs LocalDiscussionStore's `visit` operation. |
+
+## Close-error handling
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| (Rust-only) | Successful close of an owned file | `file_atomics::tests::close_file_succeeds_for_an_owned_file` | Closes a real output file and reads back the written bytes. |
+| (Rust-only) | Invalid descriptor reports the OS error | `file_atomics::tests::close_file_preserves_the_os_error_for_an_invalid_descriptor` | A real close of descriptor `-1` returns `EBADF`. Replacing the helper with a drop returned `Ok(())` and failed the test. |
+| (Rust-only) | File and directory fsync report close errors | `file_atomics::tests::fsync_file_close_failure_is_reported_and_keeps_the_file_bytes`, `file_atomics::tests::fsync_directory_close_failure_is_reported_and_keeps_its_entries` | Injected `EIO` reaches the caller after fsync. File bytes and directory entries remain intact. Dropping either descriptor returned success. |
+| (Rust-only) | Close failure while another process holds the lock | `data_dir_lock::tests::data_dir_lock_contention_close_failure_is_reported` | The new descriptor's injected `EIO` reaches the caller. The other process retains its lock and the marker keeps its bytes and inode. Dropping the descriptor returned `None`. |
+| (Rust-only) | Acquisition failure takes precedence over close failure | `data_dir_lock::tests::data_dir_lock_acquisition_error_wins_over_close_failure` | The failed lock attempt returns `ENOLCK` after a checked close with injected `EIO`. The empty marker remains and a new process can lock it. Dropping the descriptor skipped the checked close. |
+| (Rust-only) | Release reports close failure and drains parked descriptors | `data_dir_lock::tests::data_dir_lock_release_reports_close_failure_and_closes_all_parked_descriptors` | The owner and both parked descriptors close in order under the registry mutex even when one or more closes fail. The marker keeps its bytes and inode and can be locked again. Dropping the descriptors returned success. |
+| (Rust-only) | Temp write close failure prevents publication | `local_content_store::write::tests::temporary_close_failure_preserves_the_target_and_removes_the_temp` | An injected `EIO` reaches the write error mapping. Original target bytes survive and the temp is removed. Dropping the descriptor reported success. When close fails inside `createTempFile`, the JVM leaves a hidden temp file and Rust removes it under the owner's clean-output ruling. |
+| (Rust-only) | Reservation close failure leaves the empty reservation | `local_content_store::write::tests::reservation_close_failure_leaves_only_the_empty_reservation` | An injected `EIO` returns `Unreadable` from the reservation step. The reservation remains empty and no temp is left. Dropping the descriptor returned `Created`. |
+| (Rust-only) | Temp write failure takes precedence over close failure | `local_content_store::write::tests::temporary_write_error_wins_over_close_error` | An injected `ENOSPC` from writing takes precedence over `EIO` from close. The original target bytes survive and the temp is removed. |
+| (Rust-only) | Owner close failure takes precedence over unlock failure | `data_dir_lock::tests::data_dir_lock_owner_close_error_wins_over_unlock_error` | Release reports the marker path and the owner's injected `EIO` when unlock also reports `ENOLCK`. |

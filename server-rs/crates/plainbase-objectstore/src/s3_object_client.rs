@@ -18,6 +18,7 @@ use hyper::body::{Body, Frame, Incoming, SizeHint};
 use indexmap::IndexMap;
 use plainbase_domain::content::PercentCoding;
 use plainbase_domain::kt;
+use plainbase_fs::close_file;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
@@ -642,31 +643,8 @@ impl ObjectStoreClient for S3ObjectClient {
                     return Err(unexpected("GET", key, response).await?);
                 }
                 let declared = declared_length(&response);
-                let mut body = response.into_body();
-                // Files stay on the calling OS thread inside ObjectIo::run, never the HTTP runtime pool.
-                // Stream uncapped: a recovery bundle can exceed the replacement host's available heap.
-                let mut out = File::create(target).map_err(ClientError::Transport)?;
-                let mut written = 0u64;
-                while let Some(frame) = body.frame().await {
-                    if let Ok(data) = frame?.into_data() {
-                        for chunk in data.chunks(READ_CHUNK) {
-                            out.write_all(chunk).map_err(ClientError::Transport)?;
-                        }
-                        written = written.saturating_add(data.len() as u64);
-                    }
-                }
-                out.flush().map_err(ClientError::Transport)?;
-                // Refuse a corrupt recovery download here rather than reporting unrelated Git corruption later.
-                if let Some(declared) = declared
-                    && i128::from(written) != i128::from(declared)
-                {
-                    return Err(ClientError::ObjectStore(ObjectStoreException::new(
-                        format!(
-                            "GET '{key}' truncated: wrote {written} bytes of a declared {declared}"
-                        ),
-                    )));
-                }
-                Ok(true)
+                let body = response.into_body().map_err(ClientError::from);
+                stream_download(body, key, target, declared, close_file).await
             })
             .await
         })
@@ -846,6 +824,42 @@ fn declared_length<B>(response: &Response<B>) -> Option<i64> {
         .headers()
         .get(http::header::CONTENT_LENGTH)
         .and_then(|h| kt::to_long_or_null(&kt::decode_to_string(h.as_bytes())))
+}
+
+async fn stream_download(
+    mut body: impl Body<Data = Bytes, Error = ClientError> + Unpin,
+    key: &str,
+    target: &Path,
+    declared: Option<i64>,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<bool, ClientError> {
+    // Files stay on the calling OS thread inside ObjectIo::run, never the HTTP runtime pool.
+    // Stream uncapped: a recovery bundle can exceed the replacement host's available heap.
+    let mut out = File::create(target).map_err(ClientError::Transport)?;
+    let mut written = 0u64;
+    let transfer = async {
+        while let Some(frame) = body.frame().await {
+            if let Ok(data) = frame?.into_data() {
+                for chunk in data.chunks(READ_CHUNK) {
+                    out.write_all(chunk).map_err(ClientError::Transport)?;
+                }
+                written = written.saturating_add(data.len() as u64);
+            }
+        }
+        out.flush().map_err(ClientError::Transport)
+    }
+    .await;
+    let closed = close(out).map_err(ClientError::Transport);
+    transfer.and(closed)?;
+    // Refuse a corrupt recovery download here rather than reporting unrelated Git corruption later.
+    if let Some(declared) = declared
+        && i128::from(written) != i128::from(declared)
+    {
+        return Err(ClientError::ObjectStore(ObjectStoreException::new(
+            format!("GET '{key}' truncated: wrote {written} bytes of a declared {declared}"),
+        )));
+    }
+    Ok(true)
 }
 
 /// Content correctness matters for GET and LIST, so a body over `cap` refuses rather than truncates.
@@ -2976,5 +2990,66 @@ mod tests {
             Err(ClientError::Cancelled)
         ));
         assert!(peer.requests.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn streamed_download_reports_close_failure_before_checking_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("bundle");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+
+        for declared in [10, 5] {
+            let error = runtime
+                .block_on(stream_download(
+                    full(b"hello".to_vec()),
+                    "bundle",
+                    &target,
+                    Some(declared),
+                    |out| {
+                        close_file(out)?;
+                        Err(io::Error::other("injected download close failure"))
+                    },
+                ))
+                .unwrap_err();
+            assert!(
+                matches!(error, ClientError::Transport(ref source)
+                if source.to_string() == "injected download close failure"),
+                "{error:?}"
+            );
+            assert_eq!(std::fs::read(&target).unwrap(), b"hello");
+        }
+    }
+
+    #[test]
+    fn streamed_download_closes_after_body_failure_and_returns_the_body_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("bundle");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let body = full(b"partial".to_vec()).with_trailers(std::future::ready(Some(Err(
+            ClientError::Transport(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "injected body failure",
+            )),
+        ))));
+        let mut closed = false;
+
+        let error = runtime
+            .block_on(stream_download(body, "bundle", &target, Some(10), |out| {
+                close_file(out)?;
+                closed = true;
+                Err(io::Error::other("injected download close failure"))
+            }))
+            .unwrap_err();
+        assert!(
+            matches!(error, ClientError::Transport(ref source)
+            if source.kind() == io::ErrorKind::UnexpectedEof && source.to_string() == "injected body failure"),
+            "{error:?}"
+        );
+        assert!(closed);
+        assert_eq!(std::fs::read(&target).unwrap(), b"partial");
     }
 }

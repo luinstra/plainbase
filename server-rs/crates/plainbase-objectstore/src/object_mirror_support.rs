@@ -1,8 +1,8 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/objectstore/ObjectMirrorSupport.kt`.
 
 use std::fmt;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -10,7 +10,9 @@ use indexmap::IndexSet;
 use plainbase_domain::content::{Nfc, ScanResult, TreePath};
 use plainbase_domain::kt;
 use plainbase_domain::service::RootStoreError;
-use plainbase_fs::{FOLDER_META_NAME, FileAtomics, GlobPathError, IgnoreRules, LocalContentStore};
+use plainbase_fs::{
+    FOLDER_META_NAME, FileAtomics, GlobPathError, IgnoreRules, LocalContentStore, close_file,
+};
 
 use crate::{MirrorKeyFunnel, ObjectStoreException};
 
@@ -110,6 +112,16 @@ impl<'a> ObjectMirrorFiles<'a> {
         bytes: &[u8],
         sweep: impl FnOnce(&Path) -> io::Result<()>,
     ) -> Result<(), MirrorWriteError> {
+        self.write_raw_with_sweep_and_close(raw_relative, bytes, sweep, close_file)
+    }
+
+    fn write_raw_with_sweep_and_close(
+        &self,
+        raw_relative: &str,
+        bytes: &[u8],
+        sweep: impl FnOnce(&Path) -> io::Result<()>,
+        mut close: impl FnMut(File) -> io::Result<()>,
+    ) -> Result<(), MirrorWriteError> {
         if MirrorKeyFunnel::escapes_root(raw_relative, self.root)? {
             tracing::warn!(
                 "refusing mirror write of a key that escapes the mirror root: '{raw_relative}'"
@@ -128,13 +140,19 @@ impl<'a> ObjectMirrorFiles<'a> {
         })?;
         fs::create_dir_all(parent).map_err(|error| path_io(parent, None, error))?;
         // Owner-only, dot-prefixed sibling: a crash leftover must stay invisible to scans.
-        let mut tmp = tempfile::Builder::new()
+        let (created, mut tmp) = tempfile::Builder::new()
             .prefix(".pbtmp")
             .suffix(".tmp")
             .tempfile_in(parent)?
-            .into_temp_path();
+            .into_parts();
         let result = (|| {
-            fs::write(&tmp, bytes).map_err(|error| path_io(&tmp, None, error))?;
+            close(created)?;
+            let mut file = File::create(&tmp).map_err(|error| path_io(&tmp, None, error))?;
+            let written = file
+                .write_all(bytes)
+                .map_err(|error| path_io(&tmp, None, error));
+            let closed = close(file);
+            written.and(closed)?;
             match self.atomics.atomic_move(&tmp, &target) {
                 Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
                     tracing::warn!("ATOMIC_MOVE unsupported for '{raw_relative}'; falling back to copy+delete (non-atomic)");
@@ -769,5 +787,36 @@ mod tests {
             );
             assert!(referent.is_dir());
         });
+    }
+
+    #[test]
+    fn temp_close_failure_preserves_the_target_and_cleans_up() {
+        for failing_close in [2, 1] {
+            with_mirror(&RealFileAtomics, |files| {
+                let target = files.root.join("page.md");
+                fs::write(&target, b"previous").unwrap();
+                let mut closes = 0;
+                let result = files.write_raw_with_sweep_and_close(
+                    "page.md",
+                    b"new",
+                    remove_stale_nfc_siblings_targeted,
+                    |file| {
+                        close_file(file)?;
+                        closes += 1;
+                        if closes == failing_close {
+                            return Err(io::Error::other("injected temp close failure"));
+                        }
+                        Ok(())
+                    },
+                );
+                let Err(MirrorWriteError::Io(error)) = result else {
+                    panic!("expected IO failure at close {failing_close}, got {result:?}");
+                };
+                assert_eq!(error.to_string(), "injected temp close failure");
+                assert_eq!(closes, failing_close);
+                assert_eq!(fs::read(target).unwrap(), b"previous");
+                assert!(mirror_temps(files.root).is_empty());
+            });
+        }
     }
 }

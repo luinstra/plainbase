@@ -375,7 +375,7 @@ Temp creation diagnostics differ when the mirror parent is unwritable. The JVM a
 temporary path alone. Rust preserves the tempfile error, which includes the OS reason and the randomly named
 `.pbtmp*.tmp` path. This reaches apply and hydrate warnings and strict hydrate refusal.
 
-Open defect. Rust does not yet report a failed close of the written temp. The JVM reports that failure.
+A failed creation or write close returns typed IO before publication, preserves prior target bytes, and cleans the temp.
 
 Unix IO diagnostics differ at these Kotlin call sites, as traced through the JDK NIO implementation.
 
@@ -407,3 +407,11 @@ its own scan so its liveness and generation-completeness checks apply to the loc
 | ObjectBootOrderTest.kt | hydrate's delete-absent step DOES remove a mirror file absent from LIST and not dirty-journaled | deferred | requires unported ObjectContentStore hydrate and HybridFixture |
 | ObjectBootOrderTest.kt | finding 2: applying a new raw key removes the stale NFC-equivalent mirror sibling, so exactly one raw file backs each TreePath (no B3 collision serving a stale generation) | deferred | requires unported ObjectContentStore hydrate and HybridFixture |
 | ObjectBootOrderTest.kt | BLOCKING 2: hydrate's delete-absent phase sweeps an orphaned _folder.yaml sidecar even with EMPTY mirror-state (mirrorFilePaths enumerates sidecars, which scan().files excludes) | deferred | requires unported ObjectContentStore hydrate and HybridFixture |
+
+## Close-error handling
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | mirror-state temp close failure | `mirror_state::tests::persist_warns_on_close_failure_and_keeps_disk_and_memory_generations` | failed close logs the persist warning, preserves prior disk bytes and the new in-memory etag, and removes the temp. When close fails inside `createTempFile`, the JVM leaves a hidden temp file and Rust removes it under the owner's clean-output ruling. |
+| none (Rust-only) | streamed download close failure and body error precedence | `s3_object_client::tests::streamed_download_reports_close_failure_before_checking_length`; `s3_object_client::tests::streamed_download_closes_after_body_failure_and_returns_the_body_error` | a failed close returns Transport before the length check and leaves downloaded bytes on disk. A failed body still closes, retains its own error, and leaves partial bytes for caller cleanup |
+| none (Rust-only) | raw mirror temp close failure | `object_mirror_support::tests::temp_close_failure_preserves_the_target_and_cleans_up` | injected creation and write close failures return typed IO before publication and leave the previous target with no stray temp. When close fails inside `createTempFile`, the JVM leaves a hidden temp file and Rust removes it under the owner's clean-output ruling. |

@@ -1,13 +1,13 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/objectstore/MirrorState.kt`.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use indexmap::IndexMap;
 use plainbase_domain::content::TreePath;
-use plainbase_fs::{FileAtomics, RealFileAtomics};
+use plainbase_fs::{FileAtomics, RealFileAtomics, close_file};
 use serde::de::{self, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -235,6 +235,14 @@ impl MirrorState {
     /// a later flush or boot hydration repairs the stale, absent or corrupt disk cache.
     pub fn persist(&self) {
         let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        self.persist_with_close(&entries, close_file);
+    }
+
+    fn persist_with_close(
+        &self,
+        entries: &IndexMap<TreePath, String>,
+        close: impl FnOnce(File) -> io::Result<()>,
+    ) {
         let result = (|| -> io::Result<()> {
             let parent = self
                 .file
@@ -244,33 +252,34 @@ impl MirrorState {
             fs::create_dir_all(parent)?;
             let document = Document {
                 version: Self::VERSION,
-                entries: PersistedEntries(&entries),
+                entries: PersistedEntries(entries),
             };
             // tempfile uses the same owner-only mode as the JVM's temporary sibling.
             let mut tmp = tempfile::Builder::new()
                 .prefix(".mirror-state.")
                 .suffix(".tmp")
                 .tempfile_in(parent)?;
-            let written = (|| -> io::Result<()> {
-                serde_json::to_writer(&mut tmp, &document)?;
-                tmp.flush()?;
-                match self.atomics.atomic_move(tmp.path(), &self.file) {
-                    Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-                        tracing::warn!(
-                            "ATOMIC_MOVE unsupported for {}; falling back to copy+delete (non-atomic)",
-                            self.file.display()
-                        );
-                        self.atomics.copy_replace(tmp.path(), &self.file)
-                    }
-                    result => result,
+            let written = serde_json::to_writer(&mut tmp, &document)
+                .map_err(io::Error::from)
+                .and_then(|()| tmp.flush());
+            let (out, tmp) = tmp.into_parts();
+            let closed = close(out);
+            let published = written.and(closed).and_then(|()| match self.atomics.atomic_move(&tmp, &self.file) {
+                Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+                    tracing::warn!(
+                        "ATOMIC_MOVE unsupported for {}; falling back to copy+delete (non-atomic)",
+                        self.file.display()
+                    );
+                    self.atomics.copy_replace(&tmp, &self.file)
                 }
-            })();
+                result => result,
+            });
             // Like Files.deleteIfExists, a consumed temp is harmless; other cleanup errors win.
             match tmp.close() {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
             }
-            written
+            published
         })();
         if let Err(error) = result {
             tracing::warn!(
@@ -1269,5 +1278,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn persist_warns_on_close_failure_and_keeps_disk_and_memory_generations() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mirror-state");
+        fs::write(&file, ORDERED).unwrap();
+        let state = MirrorState::new(file.clone());
+        let path = TreePath::require("z.md").unwrap();
+        state.record_confirmed(path.clone(), "new".to_owned());
+
+        let warnings = Warnings::default();
+        warnings.capture(|| {
+            state.persist_with_close(&state.snapshot(), |out| {
+                close_file(out)?;
+                Err(io::Error::other("injected state close failure"))
+            });
+        });
+
+        assert_eq!(
+            *warnings.0.lock().unwrap(),
+            vec![format!(
+                "mirror-state persist to {} failed (injected state close failure); keeping the authoritative in-memory map, retrying next flush",
+                file.display()
+            )]
+        );
+        assert_eq!(fs::read(&file).unwrap(), ORDERED.as_bytes());
+        assert_eq!(state.etag_of(&path).as_deref(), Some("new"));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

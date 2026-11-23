@@ -85,7 +85,7 @@ and cleanup. `capture_paths_match_the_jvm_path_of_oracle` pins Path.of separator
 dot segments and the root slash; the full transcript also exercises repeated/trailing separators and a dot segment.
 `an_out_of_range_endpoint_port_fails_construction_after_the_headers` pins the constructor error and both header
 lines. `transport_chains_skip_duplicate_messages_and_keep_distinct_causes` pins adjacent cause deduplication.
-`capture_directory_and_file_failures_keep_the_path_and_still_cleanup` covers both capture I/O sites and cleanup.
+`capture_directory_and_file_failures_keep_the_path_and_still_cleanup` covers capture directory and page-open errors and cleanup.
 The capture Path.of value is shared by printing, creation and page writes. Directory creation follows the JDK's
 initial mkdir/check, absolute ancestor search and normalized relativize fallback, while writes retain dot segments.
 `capture_missing_and_existing_dot_paths_match_jdk_creation_and_writes` covers missing repeated-separator/trailing-dot
@@ -112,9 +112,9 @@ failures (missing ETag/Content-Length, explicit truncation and body caps) retain
 Rust transport/TLS/OS/output errors cannot reproduce JVM concrete class names or platform-dependent messages;
 native causes retain distinct messages, skipping adjacent duplicates. Capture I/O retains IOException rather than
 JVM subclasses such as AccessDeniedException or FileAlreadyExistsException, while preserving their message rule.
-AccessDenied, NoSuchFile and FileAlreadyExists use a bare path; other filesystem errors include the OS reason
-without Rust's os-error suffix, for example `<path>: Is a directory` or `<path>: Not a directory`.
-`capture_io_messages_follow_jdk_bare_path_and_reason_rules` pins that mapping, including EPERM's reason, and the
+Directory and page-open errors use a bare path for AccessDenied, NoSuchFile and FileAlreadyExists. Other directory or page-open errors use `<path>: <reason>` (for example `<path>: Is a directory` or `<path>: Not a directory`).
+Page write and close failures use only the OS reason. Capture errors omit Rust's os-error suffix.
+`capture_io_messages_follow_jdk_bare_path_and_reason_rules` pins only the open-error mapping, including EPERM's reason. `capture_write_failure_reports_only_the_os_reason` exercises the shared write and close mapping with an injected write failure. The
 capture failure peer test checks existing files, page directories and non-directory parents using system tempdirs.
 Invalid redirect ports retain URLParserException and the IllegalArgumentException range cause rather than the
 generic native ClientError class; they fail without retrying.
@@ -122,3 +122,7 @@ LIST parse-refusal texts inherit the
 already recorded XML-library deviation in plainbase-objectstore. Elapsed wall-clock measurements are inherently
 variable; their spelling is checked against the JVM duration oracle. Real-provider TLS, credentials and AWS/R2
 space-encoding qualification remain operator-run gates.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | captured page close failure | `cli::s3_smoke_command::tests::capture_close_failure_reports_the_page_and_leaves_its_bytes_on_disk` | injected EIO reaches the probe's capture error mapping and renders only the OS reason. The capture retains its written bytes and the earlier page survives. Dropping the descriptor returned success |

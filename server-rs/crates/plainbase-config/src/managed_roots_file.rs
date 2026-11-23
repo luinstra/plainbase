@@ -1,11 +1,11 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/ManagedRootsFile.kt`.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use plainbase_domain::kt;
-use plainbase_fs::{FileAtomics, RealFileAtomics};
+use plainbase_fs::{FileAtomics, RealFileAtomics, close_file};
 
 #[derive(Debug, thiserror::Error)]
 #[error("cannot delete {} while backup entry {} exists; resolve the backup deliberately, then retry", path.display(), backup.display())]
@@ -59,6 +59,15 @@ impl ManagedRootsFile {
         bytes: &[u8],
         atomics: &dyn FileAtomics,
     ) -> io::Result<()> {
+        Self::write_atomically_with_close(path, bytes, atomics, close_file)
+    }
+
+    fn write_atomically_with_close(
+        path: &Path,
+        bytes: &[u8],
+        atomics: &dyn FileAtomics,
+        close: impl FnOnce(File) -> io::Result<()>,
+    ) -> io::Result<()> {
         let parent = path.parent().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -77,17 +86,21 @@ impl ManagedRootsFile {
         prefix.push(".");
         fs::create_dir_all(parent)?;
         // Unique sibling with private permissions, matching the JVM's createTempFile default.
-        let mut temp = tempfile::Builder::new()
+        let (mut file, temp) = tempfile::Builder::new()
             .prefix(&prefix)
             .suffix(".tmp")
-            .tempfile_in(parent)?;
+            .tempfile_in(parent)?
+            .into_parts();
+        let temp_path = temp.as_ref();
         let result = (|| {
-            temp.write_all(bytes)?;
-            atomics.fsync(temp.path())?;
+            let written = file.write_all(bytes);
+            let closed = close(file);
+            written.and(closed)?;
+            atomics.fsync(temp_path)?;
             // Check before touching the target: a short write must leave the old file whole.
-            Self::verify_landed(temp.path(), bytes)?;
+            Self::verify_landed(temp_path, bytes)?;
             let promote = (|| {
-                atomics.atomic_move(temp.path(), path)?;
+                atomics.atomic_move(temp_path, path)?;
                 Self::verify_landed(path, bytes)
             })();
             match promote {
@@ -96,7 +109,7 @@ impl ManagedRootsFile {
                         "ATOMIC_MOVE unsupported for {}; falling back to a backed-up copy+delete (non-atomic)",
                         path.display()
                     );
-                    Self::copy_preserving_previous(temp.path(), path, bytes, atomics)?;
+                    Self::copy_preserving_previous(temp_path, path, bytes, atomics)?;
                 }
                 outcome => outcome?,
             }
@@ -108,7 +121,7 @@ impl ManagedRootsFile {
             Ok(())
         })();
         // Cleanup failure replaces the outcome, like a finally block. Drop remains best-effort.
-        Self::delete_if_exists(temp.path())?;
+        Self::delete_if_exists(temp_path)?;
         result
     }
 
@@ -784,5 +797,29 @@ mod tests {
         ManagedRootsFile::delete(&target).unwrap();
         assert!(!target.exists());
         ManagedRootsFile::delete(&target).unwrap();
+    }
+
+    #[test]
+    fn temp_close_failure_keeps_the_previous_roots_file_and_removes_the_temp() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("roots.conf");
+        fs::write(&target, ALPHA).unwrap();
+        let atomics = TestAtomics::default();
+        let error = ManagedRootsFile::write_atomically_with_close(
+            &target,
+            BETA.as_bytes(),
+            &atomics,
+            |file| {
+                close_file(file)?;
+                Err(io::Error::other("injected temp close failure"))
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert_eq!(error.to_string(), "injected temp close failure");
+        assert_eq!(fs::read(&target).unwrap(), ALPHA.as_bytes());
+        assert!(atomics.calls.lock().unwrap().is_empty());
+        no_litter(dir.path());
     }
 }

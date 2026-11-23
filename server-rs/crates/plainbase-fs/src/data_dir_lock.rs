@@ -1,5 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/DataDirLock.kt`.
 
+use crate::file_atomics::close_file;
 use rustix::fs::{FlockOperation, fcntl_lock};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -87,6 +88,10 @@ fn lock_io_error(path: &Path, source: io::Error) -> io::Error {
     )
 }
 
+fn unlock_file(file: &File) -> io::Result<()> {
+    fcntl_lock(file, FlockOperation::Unlock).map_err(io::Error::from)
+}
+
 impl DataDirLock {
     /// Creates the directory and opens the marker for writing, following symlinks without
     /// truncating, replacing or unlinking it. OpenOptions sets close-on-exec implicitly.
@@ -95,6 +100,20 @@ impl DataDirLock {
     ///
     /// Filesystem and locking failures remain I/O errors for the caller's error handler.
     pub fn try_acquire(data_dir: &Path, marker: Marker) -> io::Result<Option<Self>> {
+        Self::try_acquire_with(
+            data_dir,
+            marker,
+            |file| fcntl_lock(file, FlockOperation::NonBlockingLockExclusive),
+            close_file,
+        )
+    }
+
+    fn try_acquire_with(
+        data_dir: &Path,
+        marker: Marker,
+        try_lock: impl FnOnce(&File) -> rustix::io::Result<()>,
+        close: impl FnOnce(File) -> io::Result<()>,
+    ) -> io::Result<Option<Self>> {
         fs::create_dir_all(data_dir).map_err(|error| lock_io_error(data_dir, error))?;
         let path = data_dir.join(marker.file_name());
         let file = OpenOptions::new()
@@ -119,7 +138,7 @@ impl DataDirLock {
             );
             return Ok(None);
         }
-        match fcntl_lock(&file, FlockOperation::NonBlockingLockExclusive) {
+        match try_lock(&file) {
             Ok(()) => {
                 held.insert(key, Vec::new());
                 Ok(Some(Self {
@@ -133,7 +152,7 @@ impl DataDirLock {
                     || error == rustix::io::Errno::ACCESS
                     || error == rustix::io::Errno::WOULDBLOCK =>
             {
-                drop(file);
+                close(file).map_err(|error| lock_io_error(&path, error))?;
                 tracing::debug!(
                     "DATA_DIR lock {} is held by another process",
                     path.display()
@@ -141,31 +160,40 @@ impl DataDirLock {
                 Ok(None)
             }
             Err(error) => {
-                drop(file);
+                let _ = close(file);
                 Err(lock_io_error(&path, error.into()))
             }
         }
     }
 
-    /// Releases authority and closes all retained descriptors, returning an unlock error.
+    /// Releases authority and closes all retained descriptors, returning an unlock or close error.
     /// Consuming ownership replaces the JVM's idempotent close guard: shutdown and final
     /// cleanup cannot release the same owner twice, and Drop after release does nothing.
-    /// File's safe destructor cannot report close errors.
     pub fn release(mut self) -> io::Result<()> {
-        self.release_inner()
+        self.release_inner(unlock_file, close_file)
     }
 
-    fn release_inner(&mut self) -> io::Result<()> {
+    fn release_inner(
+        &mut self,
+        unlock: impl FnOnce(&File) -> io::Result<()>,
+        mut close: impl FnMut(File) -> io::Result<()>,
+    ) -> io::Result<()> {
         if let Some(file) = self.file.take() {
             let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let parked = held.remove(&self.key);
-            let result = fcntl_lock(&file, FlockOperation::Unlock)
-                .map_err(|error| lock_io_error(&self.path, error.into()));
+            let unlocked = unlock(&file);
             // Keep the mutex through every close. Otherwise a contender could acquire
             // after unlock and lose its new lock when an old parked descriptor closes.
-            drop(file);
-            drop(parked);
-            return result;
+            let closed = close(file);
+            let mut parked_result = Ok(());
+            for file in parked.into_iter().flatten() {
+                parked_result = parked_result.and(close(file));
+            }
+            // As in the JVM's finally block, the owner's close error takes precedence over unlock.
+            return closed
+                .and(unlocked)
+                .and(parked_result)
+                .map_err(|error| lock_io_error(&self.path, error));
         }
         Ok(())
     }
@@ -173,7 +201,7 @@ impl DataDirLock {
 
 impl Drop for DataDirLock {
     fn drop(&mut self) {
-        let _ = self.release_inner();
+        let _ = self.release_inner(unlock_file, close_file);
     }
 }
 
@@ -640,5 +668,169 @@ mod tests {
             found,
             vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src/data_dir_lock.rs")]
         );
+    }
+
+    fn assert_lock_errno(error: io::Error, path: &Path, errno: rustix::io::Errno) {
+        let expected = io::Error::from(errno);
+        assert_eq!(error.kind(), expected.kind());
+        assert_eq!(error.to_string(), format!("{}: {expected}", path.display()));
+        let cause = error
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<LockIoError>()
+            .unwrap();
+        assert_eq!(cause.source.raw_os_error(), expected.raw_os_error());
+    }
+
+    #[test]
+    fn data_dir_lock_contention_close_failure_is_reported() {
+        for marker in MARKERS {
+            let data = tempfile::tempdir().unwrap();
+            let path = data.path().join(marker.file_name());
+            fs::write(&path, b"marker").unwrap();
+            let inode = fs::metadata(&path).unwrap().ino();
+            let child = rust_child(data.path(), marker, "fcntl-hold");
+            assert_eq!(child.outcome(), "HELD");
+
+            let error = DataDirLock::try_acquire_with(
+                data.path(),
+                marker,
+                |file| fcntl_lock(file, FlockOperation::NonBlockingLockExclusive),
+                |file| {
+                    close_file(file)?;
+                    Err(rustix::io::Errno::IO.into())
+                },
+            )
+            .unwrap_err();
+
+            assert_lock_errno(error, &path, rustix::io::Errno::IO);
+            probe(data.path(), marker, "fcntl-probe", "REFUSED");
+            child.finish();
+            assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+            assert_eq!(fs::read(&path).unwrap(), b"marker");
+        }
+    }
+
+    #[test]
+    fn data_dir_lock_acquisition_error_wins_over_close_failure() {
+        for marker in MARKERS {
+            let data = tempfile::tempdir().unwrap();
+            let path = data.path().join(marker.file_name());
+            let mut close_attempted = false;
+
+            let error = DataDirLock::try_acquire_with(
+                data.path(),
+                marker,
+                |_| Err(rustix::io::Errno::NOLCK),
+                |file| {
+                    close_attempted = true;
+                    close_file(file)?;
+                    Err(rustix::io::Errno::IO.into())
+                },
+            )
+            .unwrap_err();
+
+            assert_lock_errno(error, &path, rustix::io::Errno::NOLCK);
+            assert!(close_attempted, "failed acquisition skipped checked close");
+            assert_eq!(fs::read(&path).unwrap(), b"");
+            probe(data.path(), marker, "fcntl-probe", "HELD");
+        }
+    }
+
+    #[test]
+    fn data_dir_lock_release_reports_close_failure_and_closes_all_parked_descriptors() {
+        use std::os::fd::AsRawFd;
+        use std::sync::TryLockError;
+
+        for marker in MARKERS {
+            for fail_owner in [true, false] {
+                let data = tempfile::tempdir().unwrap();
+                let path = data.path().join(marker.file_name());
+                fs::write(&path, b"marker").unwrap();
+                let inode = fs::metadata(&path).unwrap().ino();
+                let mut lock = DataDirLock::try_acquire(data.path(), marker)
+                    .unwrap()
+                    .unwrap();
+                for _ in 0..2 {
+                    assert!(
+                        DataDirLock::try_acquire_with(
+                            data.path(),
+                            marker,
+                            |_| panic!("same-process contention tried to take the OS lock"),
+                            |_| panic!("same-process contention closed a parked descriptor"),
+                        )
+                        .unwrap()
+                        .is_none()
+                    );
+                }
+                probe(data.path(), marker, "fcntl-probe", "REFUSED");
+
+                let owner_fd = lock.file.as_ref().unwrap().as_raw_fd();
+                let parked_fds: Vec<_> = HELD.lock().unwrap()[&lock.key]
+                    .iter()
+                    .map(AsRawFd::as_raw_fd)
+                    .collect();
+                assert_eq!(parked_fds.len(), 2);
+                let mut closed = Vec::new();
+                let error = lock
+                    .release_inner(unlock_file, |file| {
+                        assert!(matches!(HELD.try_lock(), Err(TryLockError::WouldBlock)));
+                        let fd = file.as_raw_fd();
+                        close_file(file)?;
+                        closed.push(fd);
+                        if fd == owner_fd && fail_owner {
+                            Err(rustix::io::Errno::IO.into())
+                        } else if fd == parked_fds[0] {
+                            Err(rustix::io::Errno::NOSPC.into())
+                        } else {
+                            Ok(())
+                        }
+                    })
+                    .unwrap_err();
+
+                let expected = if fail_owner {
+                    rustix::io::Errno::IO
+                } else {
+                    rustix::io::Errno::NOSPC
+                };
+                assert_lock_errno(error, &path, expected);
+                assert_eq!(closed, [owner_fd, parked_fds[0], parked_fds[1]]);
+                drop(lock);
+                assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+                assert_eq!(fs::read(&path).unwrap(), b"marker");
+                probe(data.path(), marker, "fcntl-probe", "HELD");
+                DataDirLock::try_acquire(data.path(), marker)
+                    .unwrap()
+                    .unwrap()
+                    .release()
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn data_dir_lock_owner_close_error_wins_over_unlock_error() {
+        for marker in MARKERS {
+            let data = tempfile::tempdir().unwrap();
+            let path = data.path().join(marker.file_name());
+            let mut lock = DataDirLock::try_acquire(data.path(), marker)
+                .unwrap()
+                .unwrap();
+
+            let error = lock
+                .release_inner(
+                    |file| {
+                        unlock_file(file)?;
+                        Err(rustix::io::Errno::NOLCK.into())
+                    },
+                    |file| {
+                        close_file(file)?;
+                        Err(rustix::io::Errno::IO.into())
+                    },
+                )
+                .unwrap_err();
+
+            assert_lock_errno(error, &path, rustix::io::Errno::IO);
+        }
     }
 }

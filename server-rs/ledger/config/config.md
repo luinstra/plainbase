@@ -268,7 +268,7 @@ predicates replay a JVM differential corpus of 1,023 cases there.
 
 ## Managed roots publication and transport policy
 
-`write_atomically` preserves I/O errors for RootCommand.runControlled's catch-all (logs `root failed`, exit 1). `delete` preserves a typed backup refusal for RootCommand.remove's expected `root remove: <message>` error and exit 1; other I/O failures reach the same catch-all. No early Internal conversion.
+`write_atomically` preserves I/O errors for RootCommand.runControlled's catch-all (logs `root failed`, exit 1), including a temp write close error before fsync and verification. `delete` preserves a typed backup refusal for RootCommand.remove's expected `root remove: <message>` error and exit 1; other I/O failures reach the same catch-all. No early Internal conversion.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
@@ -418,3 +418,9 @@ Rust-only checks pin independent refusal collection and declaration order, expli
 Mutation executed: truncating topology refusals to the first value made `all_independent_refusals_preserve_primary_pair_data_and_bind_order` fail (exit 101): only primary and bind remained instead of primary, pair, two per-root DATA_DIR faults and bind. Restored by editing; the same test passed. A focused run also caught and corrected Rust's trailing slash when joining an empty suffix during best-effort canonicalization.
 
 Limits: the canonicalization-after-successful-access race is not forced, matching the filesystem test suite's existing limitation. Error-message formatting is separately checked against actual JVM filesystem errors. Non-UTF-8 path prose uses the shared JVM decoder while paths themselves keep native bytes. Declared-path prefix checks retain dot components in directly constructed paths, as Java does, so unnormalized hand-built paths cannot hide app state; a Rust-only test pins the refusal. No thread-interruption arm exists in the source being translated.
+
+## Close-error handling
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | temp write close failure | `managed_roots_file::tests::temp_close_failure_keeps_the_previous_roots_file_and_removes_the_temp` | the close error returns as I/O before fsync or promotion, preserving the previous roots.conf bytes and removing the temp. Dropping the descriptor returned success. When close fails inside `createTempFile`, the JVM leaves a `roots.conf.*.tmp` file and Rust removes it under the owner's clean-output ruling. |

@@ -2,8 +2,21 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::os::fd::IntoRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
+
+/// Closes an owned file or file descriptor once, matching the JVM's Unix close behavior.
+///
+/// # Errors
+///
+/// Returns the OS error from `close(2)`. An interrupted close (`EINTR`) counts as success.
+pub fn close_file(file: impl IntoRawFd) -> io::Result<()> {
+    match nix::unistd::close(file) {
+        Ok(()) | Err(nix::errno::Errno::EINTR) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
 
 /// Filesystem-dependent primitives, injectable so the content adapter's exotic-filesystem
 /// fallbacks can be tested deterministically. This is an adapter seam, not a domain port;
@@ -98,22 +111,31 @@ impl FileAtomics for RealFileAtomics {
     }
 
     fn fsync(&self, path: &Path) -> io::Result<()> {
-        // Files must be writable; directories reject a writable open with EISDIR.
-        let file = match OpenOptions::new().write(true).open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::IsADirectory => {
-                let directory = File::open(path)?;
-                if !directory.metadata()?.is_dir() {
-                    return Err(error);
-                }
-                directory
-            }
-            Err(error) => return Err(error),
-        };
+        fsync_with_close(path, close_file)
+    }
+}
+
+fn fsync_with_close(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<()> {
+    // Files must be writable; directories reject a writable open with EISDIR.
+    let (file, write_open_error) = match OpenOptions::new().write(true).open(path) {
+        Ok(file) => (file, None),
+        Err(error) if error.kind() == io::ErrorKind::IsADirectory => {
+            (File::open(path)?, Some(error))
+        }
+        Err(error) => return Err(error),
+    };
+    let synced = (|| {
+        if let Some(error) = write_open_error
+            && !file.metadata()?.is_dir()
+        {
+            return Err(error);
+        }
         // Plain fsync(2), as Kotlin's FileChannel.force: on Apple platforms File::sync_all is
         // fcntl(F_FULLFSYNC) with no fallback, which some filesystems refuse.
         Ok(rustix::fs::fsync(&file)?)
-    }
+    })();
+    let closed = close(file);
+    synced.and(closed)
 }
 
 #[cfg(test)]
@@ -244,5 +266,66 @@ mod tests {
                 .kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn close_file_succeeds_for_an_owned_file() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("written");
+        let mut file = File::create(&path).unwrap();
+        file.write_all(b"written").unwrap();
+        close_file(file).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"written");
+    }
+
+    #[test]
+    fn close_file_preserves_the_os_error_for_an_invalid_descriptor() {
+        struct InvalidFd;
+
+        impl IntoRawFd for InvalidFd {
+            fn into_raw_fd(self) -> std::os::fd::RawFd {
+                -1
+            }
+        }
+
+        let error = close_file(InvalidFd).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EBADF));
+    }
+
+    #[test]
+    fn fsync_file_close_failure_is_reported_and_keeps_the_file_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("content");
+        fs::write(&path, b"durable").unwrap();
+
+        let error = fsync_with_close(&path, |file| {
+            assert!(file.metadata()?.is_file());
+            close_file(file)?;
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        })
+        .unwrap_err();
+
+        assert_eq!(error.raw_os_error(), Some(libc::EIO));
+        assert_eq!(fs::read(&path).unwrap(), b"durable");
+    }
+
+    #[test]
+    fn fsync_directory_close_failure_is_reported_and_keeps_its_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("published");
+        fs::write(&path, b"durable").unwrap();
+
+        let error = fsync_with_close(dir.path(), |directory| {
+            assert!(directory.metadata()?.is_dir());
+            close_file(directory)?;
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        })
+        .unwrap_err();
+
+        assert_eq!(error.raw_os_error(), Some(libc::EIO));
+        assert_eq!(fs::read(&path).unwrap(), b"durable");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }
