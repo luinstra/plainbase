@@ -141,7 +141,7 @@ pub struct IndexHarness {
     pub identity_provider: Arc<UuidV7IdProvider>,
     /// The shared page identity service used when indexing the content tree.
     pub identity: Arc<PageIdentityService>,
-    /// The fixture's binding latch. It persists topology only when opted in.
+    /// The fixture's binding latch with no persisted topology.
     pub bindings: Arc<BindingLatch>,
     /// The real index builder used for both full passes and write-triggered updates.
     pub builder: Arc<IndexBuilder>,
