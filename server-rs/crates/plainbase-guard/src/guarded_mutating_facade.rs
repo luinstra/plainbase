@@ -1,22 +1,31 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/GuardedMutatingFacade.kt`.
 
-use std::{fmt, sync::Arc};
+use std::error::Error;
+use std::fmt::{self, Write as _};
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use indexmap::IndexMap;
-use plainbase_domain::content::{ContentPathPolicy, DiagramAsset, TreePath, allows_root_file};
+use plainbase_domain::content::{
+    ContentPathPolicy, ContentRead, ContentStore, CreateResult, DiagramAsset, TreePath,
+    allows_root_file,
+};
 use plainbase_domain::history::CommitIdentity;
 use plainbase_domain::model::{Conflict, WriteOutcome};
 use plainbase_domain::page::{IndexedPage, PageId, PageIndex};
 use plainbase_domain::principal::{EditGrant, Principal};
 use plainbase_domain::repository::AgentMode;
-use plainbase_domain::root::{RootAvailability, RootName, RootedPageId, UnavailableCause};
+use plainbase_domain::root::{
+    RootAvailability, RootName, RootStores, RootedPageId, RootedPath, UnavailableCause,
+};
 use plainbase_domain::service::{
-    AbsenceClassifier, AgentWriteDecision, AmbiguousPageId, CommitGlob, Create, CreateIntent,
-    CreateOutcome, Edit, FrontmatterPatcher, IdResolution, IndexBuilder, PageRootResolver,
-    PolicyService, ProposalAuthorLabeler, ProposalFacade, ProposeCommand, ProposeOutcome,
-    ResolvedClaimants, RootStatus, RootUnavailable, RootedResource, SaveRequest, SaveResult,
-    ServiceError, WriteClass, WriteIntent, WriteOrigin, WritePipeline, agent_write_decision,
-    synthetic_email,
+    AbsenceClassifier, AbsenceUnverified, AgentWriteDecision, AmbiguousPageId, AssetWriteOutcome,
+    CommitGlob, Create, CreateIntent, CreateOutcome, Edit, FrontmatterPatcher, IdResolution,
+    IndexBuilder, MutatingFacade, PageRootResolver, PolicyService, ProposalAuthorLabeler,
+    ProposalFacade, ProposeCommand, ProposeOutcome, ReindexResult, ResolvedClaimants, RootStatus,
+    RootUnavailable, RootedResource, SaveRequest, SaveResult, ServiceError, WriteClass,
+    WriteIntent, WriteOrigin, WritePipeline, agent_write_decision, synthetic_email,
 };
 use plainbase_protocol::WriteConflictReason;
 
@@ -31,6 +40,8 @@ pub struct GuardedMutatingFacadePorts {
     pub policy: Arc<PolicyService>,
     pub write_pipeline: Arc<WritePipeline>,
     pub index_builder: Arc<IndexBuilder>,
+    /// Looks up the authorized page's backing store for asset writes.
+    pub stores: Arc<RootStores>,
     pub availability: Arc<RootAvailability>,
     /// Owns durable claimant and root status decisions for reads and writes.
     pub resolver: Arc<PageRootResolver>,
@@ -57,6 +68,7 @@ impl fmt::Debug for GuardedMutatingFacadePorts {
 /// page existence or root health, and before any write can reach the pipeline.
 pub struct GuardedMutatingFacade {
     ports: GuardedMutatingFacadePorts,
+    reindex_in_flight: AtomicBool,
 }
 
 impl fmt::Debug for GuardedMutatingFacade {
@@ -69,7 +81,10 @@ impl fmt::Debug for GuardedMutatingFacade {
 impl GuardedMutatingFacade {
     /// Wires the write pipeline, root authority, and guarded proposal lookup.
     pub fn new(ports: GuardedMutatingFacadePorts) -> Self {
-        Self { ports }
+        Self {
+            ports,
+            reindex_in_flight: AtomicBool::new(false),
+        }
     }
 
     /// Saves to the durable owner or validated pin, or files a guarded proposal for an agent PUT.
@@ -434,6 +449,263 @@ impl GuardedMutatingFacade {
             )),
         }
     }
+
+    fn resolve_asset_page<'snapshot>(
+        &self,
+        resolution: IdResolution,
+        page_id: PageId,
+        snapshot: &'snapshot PageIndex,
+    ) -> Result<Option<&'snapshot IndexedPage>, ServiceError> {
+        match resolution {
+            IdResolution::Ambiguous {
+                candidates,
+                has_retired_candidate,
+            } => Err(AmbiguousPageId {
+                id: page_id,
+                candidates,
+                has_retired_candidate,
+            }
+            .into()),
+            // Assets have no page-content conflict payload, so even a retired id is a page miss.
+            IdResolution::None => Ok(None),
+            IdResolution::One { root } => {
+                self.require_available(&root)?;
+                // A live binding without witnessed bytes is a temporary failure, not a 404.
+                self.ports
+                    .absence
+                    .require_verified_absence(&root, page_id, snapshot)?;
+                Ok(snapshot
+                    .page_at(&RootedPageId { root, id: page_id })
+                    .map(Arc::as_ref))
+            }
+        }
+    }
+
+    fn verify_asset_page_on_disk(
+        &self,
+        store: &dyn ContentStore,
+        target: &RootedPath,
+    ) -> Result<Option<AssetWriteOutcome>, ServiceError> {
+        // The indexed page can disappear before its folder does. This read runs before the
+        // store's write guard, so use a classified read to distinguish a stale page from a lost
+        // mount. Keep classification outside the read error arm to preserve its typed refusals.
+        match self.ports.absence.read(store, target) {
+            Ok(ContentRead::Bytes(_)) => Ok(None),
+            Ok(ContentRead::ConfirmedAbsent) => Ok(Some(AssetWriteOutcome::PageMissing)),
+            Ok(ContentRead::AbsenceUnknown) => Err(AbsenceUnverified::at(target).into()),
+            Ok(ContentRead::RootDown) => Err(RootUnavailable {
+                root: target.root.clone(),
+                reason: UnavailableCause::Vanished,
+            }
+            .into()),
+            Err(failure) => {
+                tracing::warn!(
+                    error = %error_chain(&failure),
+                    "stale-page re-check failed reading '{}'; treating as unreadable",
+                    target.path
+                );
+                Ok(Some(AssetWriteOutcome::Unreadable))
+            }
+        }
+    }
+
+    fn finish_asset_write(
+        &self,
+        root: &RootName,
+        asset_path: TreePath,
+        result: CreateResult,
+    ) -> Result<AssetWriteOutcome, ServiceError> {
+        match result {
+            CreateResult::Created { new_hash } => {
+                let failure = match self.rebuild_assets() {
+                    Ok(Ok(_)) => None,
+                    Ok(Err(failure)) => Some(error_chain(&failure)),
+                    Err(payload) => {
+                        let message = payload
+                            .downcast_ref::<String>()
+                            .map(String::as_str)
+                            .or_else(|| payload.downcast_ref::<&str>().copied())
+                            .unwrap_or("a panic without a message");
+                        Some(message.to_owned())
+                    }
+                };
+                if let Some(failure) = failure {
+                    tracing::error!(
+                        error = %failure,
+                        "asset written but rebuild failed for '{asset_path}'; bytes are durable"
+                    );
+                    return Ok(AssetWriteOutcome::WrittenButUnindexed(asset_path));
+                }
+                // A rebuild can mark a root lost, carry its old section, and return successfully.
+                // Read the mark again so a durable write never claims a reachable URL or suggests
+                // that nothing was written.
+                if !self.ports.availability.current().is_available(root) {
+                    return Ok(AssetWriteOutcome::WrittenButUnindexed(asset_path));
+                }
+                let url = self
+                    .ports
+                    .index_builder
+                    .current()
+                    .view(root)
+                    .asset_url(&asset_path);
+                Ok(AssetWriteOutcome::Created {
+                    path: asset_path,
+                    url,
+                    content_hash: new_hash,
+                })
+            }
+            CreateResult::Exists { path } => {
+                // Repair a prior write whose bytes landed but whose asset entry was never
+                // published. A failed repair should still report the duplicate if the root serves.
+                if !self
+                    .ports
+                    .index_builder
+                    .current()
+                    .section(root)
+                    .assets
+                    .contains(&path)
+                {
+                    let _ = self.rebuild_assets();
+                }
+                // Nothing landed on this request. A lost root takes precedence over a duplicate.
+                self.require_available(root)?;
+                Ok(AssetWriteOutcome::Exists(path))
+            }
+            CreateResult::ParentMissing => Ok(AssetWriteOutcome::PageMissing),
+            CreateResult::Rejected { reason } => Ok(AssetWriteOutcome::Rejected(reason)),
+            CreateResult::Unreadable {
+                target_mutated: true,
+                ..
+            } => {
+                // The authority may already hold the bytes even though the mirror failed.
+                // Try to publish a recovered mirror, and keep the durable outcome so the caller
+                // can distinguish this from an atomic failure that wrote nothing.
+                let _ = self.rebuild_assets();
+                Ok(AssetWriteOutcome::WrittenButUnindexed(asset_path))
+            }
+            CreateResult::Unreadable {
+                target_mutated: false,
+                ..
+            } => Ok(AssetWriteOutcome::Unreadable),
+        }
+    }
+
+    fn rebuild_assets(&self) -> std::thread::Result<Result<Arc<PageIndex>, ServiceError>> {
+        // Publishing the asset is part of the EDIT operation. Contain a failed or panicking
+        // rebuild here so it cannot erase the outcome of the write that already ran.
+        panic::catch_unwind(AssertUnwindSafe(|| self.ports.index_builder.rebuild()))
+    }
+}
+
+impl MutatingFacade for GuardedMutatingFacade {
+    fn save(
+        &self,
+        principal: &Principal,
+        request: SaveRequest,
+    ) -> Result<SaveResult, ServiceError> {
+        GuardedMutatingFacade::save(self, principal, request)
+    }
+
+    fn create(
+        &self,
+        principal: &Principal,
+        intent: CreateIntent,
+        origin: WriteOrigin,
+    ) -> Result<CreateOutcome, ServiceError> {
+        GuardedMutatingFacade::create(self, principal, intent, origin)
+    }
+
+    fn write_asset(
+        &self,
+        principal: &Principal,
+        page_id: PageId,
+        filename: &str,
+        bytes: &[u8],
+        hasher: &dyn Fn(&[u8]) -> String,
+        expected_root: Option<&RootName>,
+    ) -> Result<AssetWriteOutcome, ServiceError> {
+        // Select the owner or validate the pin against durable bindings. Keep one page snapshot
+        // across the gate, and disclose neither the resolution nor availability before the audit.
+        let snapshot = self.ports.index_builder.current();
+        let resolution = match expected_root {
+            Some(root) => self.ports.resolver.resolve_pinned(root, page_id)?,
+            None => self.ports.resolver.resolve(page_id)?,
+        };
+        let root = match &resolution {
+            IdResolution::One { root } => Some(root.clone()),
+            _ => None,
+        };
+        let grant = self.ports.policy.check_edit(
+            principal,
+            WriteClass::AssetWrite,
+            &RootedResource {
+                root,
+                resource: page_id.value(),
+            },
+        )?;
+        let Some(page) = self.resolve_asset_page(resolution, page_id, &snapshot)? else {
+            return Ok(AssetWriteOutcome::PageMissing);
+        };
+        let store = self.ports.stores.find(&page.root).ok_or_else(|| {
+            ServiceError::Internal(
+                format!("no store for root '{}': a per-root lookup ran on an unregistered root - resolve PageRootResolver.statusOf first", page.root).into(),
+            )
+        })?;
+        let target = RootedPath {
+            root: page.root.clone(),
+            path: page.path.clone(),
+        };
+        if let Some(outcome) = self.verify_asset_page_on_disk(store.as_ref(), &target)? {
+            return Ok(outcome);
+        }
+        // The route validates the filename segment. A failed composition from a direct caller
+        // carries the path error to the outer handler, just like the JVM argument error.
+        let asset_path = TreePath::child_of(page.path.parent().as_ref(), filename)
+            .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
+        let result = store.write_asset_exclusive(&grant, &asset_path, bytes, hasher)?;
+        self.finish_asset_write(&page.root, asset_path, result)
+    }
+
+    fn rescan(&self, principal: &Principal) -> Result<Arc<PageIndex>, ServiceError> {
+        let grant = self.ports.policy.check_manage(principal)?;
+        self.ports.index_builder.rebuild_managed(&grant)
+    }
+
+    fn reindex(&self, principal: &Principal) -> Result<ReindexResult, ServiceError> {
+        // Even while reindex is busy, authorize and audit before revealing that it is in flight.
+        let grant = self.ports.policy.check_manage(principal)?;
+        let flag = &self.reindex_in_flight;
+        if flag
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Ok(ReindexResult::InFlight);
+        }
+        let _release = ReindexFlight(flag);
+        self.ports
+            .index_builder
+            .rebuild_search_index_managed(&grant)
+            .map(ReindexResult::Done)
+    }
+}
+
+struct ReindexFlight<'a>(&'a AtomicBool);
+
+impl Drop for ReindexFlight<'_> {
+    fn drop(&mut self) {
+        // Reindex can fail or unwind. Either way, the next authorized call must be able to run.
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn error_chain(failure: &dyn Error) -> String {
+    let mut message = failure.to_string();
+    let mut source = failure.source();
+    while let Some(cause) = source {
+        let _ = write!(message, ": {cause}");
+        source = cause.source();
+    }
+    message
 }
 
 fn gone_or_not_found(claims: Option<&ResolvedClaimants>) -> SaveResult {
@@ -465,13 +737,14 @@ fn same_identity(submitted: Option<&str>, honored: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
 
     use indexmap::{IndexSet, map::Entry};
     use plainbase_domain::content::{
-        CasResult, ContentEntry, ContentFile, ContentStat, ContentStore, CreateResult, ScanResult,
-        StoreRead, WatchCallbacks, WatchHandle,
+        CasResult, ContentEntry, ContentFile, ContentStat, ScanResult, StoreRead, WatchCallbacks,
+        WatchHandle,
     };
     use plainbase_domain::history::{
         Commit, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
@@ -483,19 +756,20 @@ mod tests {
     use plainbase_domain::repository::{
         ApiTokenRepository, ApiTokenRow, AuditEntry, AuditRepository, BindOutcome,
         DirtyPageRepository, IdMapRepository, NoRetirements, NoTopology, Role, RoleRepository,
-        Supersession,
+        StoreError, Supersession,
     };
     use plainbase_domain::root::{
         BindingLatch, HistoryMode, ObservationEpoch, Root, RootBackend, RootConvergence, RootLimbo,
-        RootRegistry, RootedPath,
+        RootRegistry, RootStoreEntry,
     };
     use plainbase_domain::service::{
         ApplyOutcome, CitationFactory, ContentWriteMonitor, DenyReason, IndexBuilderPorts,
         IndexBuilderSource, PageIdentityService, ProposalCommandResource, ProposalSummaryView,
-        ProposalView, RebaseOutcome, RejectOutcome, RootStoreError, UrlAliasRegistry,
-        UuidV7IdProvider, WriteHistoryHook, WritePipelinePorts,
+        ProposalView, RebaseOutcome, RejectOutcome, RootStoreError, SearchIndexer, SectionSplitter,
+        UrlAliasRegistry, UuidV7IdProvider, WriteHistoryHook, WritePipelinePorts,
     };
     use plainbase_markdown::{FrontmatterReader, PulldownRenderer};
+    use plainbase_store::search::{Fts5SearchProvider, SearchDb};
     use plainbase_store::sqldelight::{
         DatabaseFactory, SqlDelightApiTokenRepository, SqlDelightAuditRepository,
         SqlDelightDirtyPageRepository, SqlDelightIdMapRepository,
@@ -520,8 +794,19 @@ mod tests {
         format!("---\nid: {id}\n---\n# {heading}\n").into_bytes()
     }
 
+    type ScanFault = Box<dyn FnOnce() -> Result<ScanResult, RootStoreError> + Send>;
+
     #[derive(Default)]
-    struct Content(Mutex<IndexMap<TreePath, Vec<u8>>>);
+    struct Content(Mutex<IndexMap<TreePath, Vec<u8>>>, ContentControls);
+
+    #[derive(Default)]
+    struct ContentControls {
+        reads: AtomicUsize,
+        scans: AtomicUsize,
+        read_override: Mutex<Option<Result<StoreRead, RootStoreError>>>,
+        scan_fault: Mutex<Option<ScanFault>>,
+        asset_override: Mutex<Option<Result<CreateResult, RootStoreError>>>,
+    }
 
     impl ContentStore for Content {
         fn available(&self) -> Result<bool, RootStoreError> {
@@ -529,6 +814,11 @@ mod tests {
         }
 
         fn scan(&self) -> Result<ScanResult, RootStoreError> {
+            self.1.scans.fetch_add(1, Ordering::SeqCst);
+            let fault = self.1.scan_fault.lock().unwrap().take();
+            if let Some(fault) = fault {
+                return fault();
+            }
             let files = self.0.lock().unwrap();
             Ok(ScanResult {
                 files: files
@@ -549,6 +839,10 @@ mod tests {
         }
 
         fn read_classified(&self, path: &TreePath) -> Result<StoreRead, RootStoreError> {
+            self.1.reads.fetch_add(1, Ordering::SeqCst);
+            if let Some(read) = self.1.read_override.lock().unwrap().take() {
+                return read;
+            }
             Ok(self
                 .read(path)?
                 .map_or(StoreRead::NoBytes, StoreRead::Bytes))
@@ -610,11 +904,14 @@ mod tests {
         fn write_asset_exclusive(
             &self,
             _: &EditGrant,
-            _: &TreePath,
-            _: &[u8],
-            _: &dyn Fn(&[u8]) -> String,
+            path: &TreePath,
+            bytes: &[u8],
+            hasher: &dyn Fn(&[u8]) -> String,
         ) -> Result<CreateResult, RootStoreError> {
-            panic!("a write unexpectedly wrote an asset")
+            if let Some(result) = self.1.asset_override.lock().unwrap().take() {
+                return result;
+            }
+            self.create_exclusive(path, bytes, hasher)
         }
 
         fn watch(&self, _: WatchCallbacks) -> Result<Box<dyn WatchHandle>, RootStoreError> {
@@ -805,10 +1102,19 @@ mod tests {
             enforced: bool,
             editable: impl Fn(&RootName, &dyn IdMapRepository) -> bool + Send + Sync + 'static,
         ) -> Self {
+            Self::with_policy_and_search(enforced, Role::Editor, editable, None)
+        }
+
+        fn with_policy_and_search(
+            enforced: bool,
+            role: Role,
+            editable: impl Fn(&RootName, &dyn IdMapRepository) -> bool + Send + Sync + 'static,
+            search_indexer: Option<Arc<SearchIndexer>>,
+        ) -> Self {
             let db = Arc::new(DatabaseFactory::create_in_memory_driver().unwrap());
             let roles = Arc::new(SqlDelightRoleRepository::new(db.clone()));
             roles
-                .upsert("proxy", AGENT_ID, Role::Editor, SystemClock.now())
+                .upsert("proxy", AGENT_ID, role, SystemClock.now())
                 .unwrap();
             let tokens: Arc<dyn ApiTokenRepository> =
                 Arc::new(SqlDelightApiTokenRepository::new(db.clone()));
@@ -883,7 +1189,7 @@ mod tests {
                         registered_roots: policies.keys().cloned().collect(),
                         listeners: vec![],
                         page_listeners: vec![],
-                        search_indexer: None,
+                        search_indexer,
                         availability: availability.clone(),
                         retirements: Arc::new(NoRetirements),
                         limbo: Arc::new(RootLimbo::default()),
@@ -901,6 +1207,20 @@ mod tests {
                 (RootName::PRIMARY, main.clone() as Arc<dyn ContentStore>),
                 (notes_root.clone(), notes.clone() as Arc<dyn ContentStore>),
             ]);
+            let root_stores = Arc::new(RootStores::new(
+                stores
+                    .iter()
+                    .map(|(root, store)| {
+                        (
+                            root.clone(),
+                            RootStoreEntry {
+                                store: Arc::clone(store),
+                                manifests: None,
+                            },
+                        )
+                    })
+                    .collect(),
+            ));
             let pipeline = Arc::new(WritePipeline::new(WritePipelinePorts {
                 stores: Box::new(move |root| stores.get(root).cloned()),
                 index_builder: builder.clone(),
@@ -919,6 +1239,7 @@ mod tests {
                 policy,
                 write_pipeline: pipeline,
                 index_builder: builder,
+                stores: root_stores,
                 availability,
                 resolver: Arc::new(PageRootResolver::new(
                     id_map.clone(),
@@ -987,6 +1308,22 @@ mod tests {
             SaveRequest::new(self.id, CitationFactory.content_hash(original), bytes, root)
         }
 
+        fn upload(
+            &self,
+            principal: &Principal,
+            root: Option<&RootName>,
+            bytes: &[u8],
+        ) -> Result<AssetWriteOutcome, ServiceError> {
+            self.facade.write_asset(
+                principal,
+                self.id,
+                "image test.png",
+                bytes,
+                &|bytes| CitationFactory.content_hash(bytes),
+                root,
+            )
+        }
+
         fn bind(&self, root: RootName, id: PageId) {
             assert_eq!(
                 self.id_map
@@ -1033,6 +1370,431 @@ mod tests {
             assert_eq!(name, resource);
             assert_eq!(verdict, decision);
         }
+    }
+
+    #[test]
+    fn asset_authorization_precedes_ambiguity_availability_and_absence() {
+        let world = World::new(true);
+        world.bind(RootName::PRIMARY, world.id);
+        world.bind(world.notes_root.clone(), world.id);
+        for root in [None, Some(&world.notes_root)] {
+            assert!(matches!(
+                world.upload(&Principal::Anonymous, root, b"image"),
+                Err(ServiceError::Denied(denied)) if denied.reason == DenyReason::Policy
+            ));
+        }
+        assert!(matches!(
+            world.upload(&human(), None, b"image"),
+            Err(ServiceError::AmbiguousPageId(ambiguous))
+                if ambiguous.id == world.id
+                    && ambiguous.candidates == [RootName::PRIMARY, world.notes_root.clone()]
+        ));
+        assert!(matches!(
+            world.upload(&human(), Some(&world.notes_root), b"image"),
+            Err(ServiceError::AbsenceUnverified(absence))
+                if absence.root == world.notes_root && absence.subject == world.id.value()
+        ));
+        world
+            .facade
+            .ports
+            .availability
+            .mark_unavailable(&world.notes_root, UnavailableCause::Vanished);
+        assert!(matches!(
+            world.upload(&human(), Some(&world.notes_root), b"image"),
+            Err(ServiceError::RootUnavailable(unavailable))
+                if unavailable.root == world.notes_root && unavailable.reason == UnavailableCause::Vanished
+        ));
+        assert!(matches!(
+            world.upload(&Principal::Anonymous, Some(&world.notes_root), b"image"),
+            Err(ServiceError::Denied(denied)) if denied.reason == DenyReason::Policy
+        ));
+        assert_eq!(world.notes.1.reads.load(Ordering::SeqCst), 0);
+        let rows = world.audit.recent(10).unwrap();
+        assert_eq!(rows.len(), 6);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.action == "EDIT" && row.decision == "denied")
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn asset_revalidates_pins_and_preserves_the_agent_edit_gate() {
+        let world = World::new(true);
+        world.index_page(&world.notes, "Attachment owner");
+        let agent = world.agent(AgentMode::ReadOnly);
+        let reads = world.notes.1.reads.load(Ordering::SeqCst);
+        assert!(matches!(
+            world.upload(&agent, Some(&world.notes_root), b"image"),
+            Err(ServiceError::Denied(denied)) if denied.principal == agent
+        ));
+        world.assert_one_audit("agent", &format!("notes:{PAGE_ID}"), "denied");
+        assert_eq!(
+            world
+                .upload(&human(), Some(&RootName::PRIMARY), b"image")
+                .unwrap(),
+            AssetWriteOutcome::PageMissing,
+        );
+        world.bind(world.notes_root.clone(), PageId::require(OTHER_ID).unwrap());
+        assert_eq!(
+            world.upload(&human(), None, b"image").unwrap(),
+            AssetWriteOutcome::PageMissing,
+        );
+        assert_eq!(world.notes.1.reads.load(Ordering::SeqCst), reads);
+    }
+
+    #[test]
+    fn asset_recheck_distinguishes_a_bound_miss_a_lost_root_and_a_read_failure() {
+        let world = World::new(true);
+        world.index_page(&world.main, "Attachment owner");
+        world.main.0.lock().unwrap().shift_remove(&world.file);
+        assert!(matches!(
+            world.upload(&human(), None, b"image"),
+            Err(ServiceError::AbsenceUnverified(absence))
+                if absence.root == RootName::PRIMARY && absence.subject == world.file.value()
+        ));
+        *world.main.1.read_override.lock().unwrap() = Some(Ok(StoreRead::RootDown));
+        assert!(matches!(
+            world.upload(&human(), None, b"image"),
+            Err(ServiceError::RootUnavailable(unavailable))
+                if unavailable.root == RootName::PRIMARY && unavailable.reason == UnavailableCause::Vanished
+        ));
+        *world.main.1.read_override.lock().unwrap() = Some(Err(RootStoreError::Io(
+            std::io::Error::other("read failed"),
+        )));
+        assert_eq!(
+            world.upload(&human(), None, b"image").unwrap(),
+            AssetWriteOutcome::Unreadable,
+        );
+        assert!(world.main.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn asset_publishes_exact_bytes_with_one_edit_audit_and_skips_rebuild_for_a_duplicate() {
+        let mut world = World::new(true);
+        world.file = TreePath::require("guides/page.md").unwrap();
+        world.index_page(&world.notes, "Attachment owner");
+        world.bind(RootName::PRIMARY, world.id);
+        let asset = TreePath::require("guides/image test.png").unwrap();
+        let bytes = b"image";
+        assert_eq!(
+            world
+                .upload(&human(), Some(&world.notes_root), bytes)
+                .unwrap(),
+            AssetWriteOutcome::Created {
+                path: asset.clone(),
+                url: "/assets/notes/guides/image%20test.png".into(),
+                content_hash: CitationFactory.content_hash(bytes),
+            },
+        );
+        world.assert_one_audit("human", &format!("notes:{PAGE_ID}"), "allowed");
+        assert_eq!(
+            world.notes.read(&asset).unwrap().as_deref(),
+            Some(bytes.as_slice())
+        );
+        assert_eq!(world.main.read(&asset).unwrap(), None);
+        assert!(world.history.calls.lock().unwrap().is_empty());
+        let scans = world.notes.1.scans.load(Ordering::SeqCst);
+        assert_eq!(
+            world
+                .upload(&human(), Some(&world.notes_root), b"replacement")
+                .unwrap(),
+            AssetWriteOutcome::Exists(asset.clone()),
+        );
+        assert_eq!(world.notes.1.scans.load(Ordering::SeqCst), scans);
+        assert_eq!(
+            world.notes.read(&asset).unwrap().as_deref(),
+            Some(bytes.as_slice())
+        );
+    }
+
+    #[test]
+    fn asset_keeps_durable_bytes_on_rebuild_error_or_panic_and_repairs_an_orphan() {
+        let world = World::new(true);
+        world.index_page(&world.main, "Attachment owner");
+        let asset = TreePath::require("image test.png").unwrap();
+        let bytes = b"original";
+        *world.main.1.scan_fault.lock().unwrap() = Some(Box::new(|| {
+            Err(RootStoreError::Other("asset rebuild failed".into()))
+        }));
+        assert_eq!(
+            world.upload(&human(), None, bytes).unwrap(),
+            AssetWriteOutcome::WrittenButUnindexed(asset.clone()),
+        );
+        assert!(
+            !world
+                .facade
+                .ports
+                .index_builder
+                .current()
+                .section(&RootName::PRIMARY)
+                .assets
+                .contains(&asset)
+        );
+        *world.main.1.scan_fault.lock().unwrap() =
+            Some(Box::new(|| panic!("orphan rebuild panicked")));
+        assert_eq!(
+            world.upload(&human(), None, b"replacement").unwrap(),
+            AssetWriteOutcome::Exists(asset.clone()),
+        );
+        assert!(
+            !world
+                .facade
+                .ports
+                .index_builder
+                .current()
+                .section(&RootName::PRIMARY)
+                .assets
+                .contains(&asset)
+        );
+        assert_eq!(
+            world.upload(&human(), None, b"replacement").unwrap(),
+            AssetWriteOutcome::Exists(asset.clone()),
+        );
+        assert!(
+            world
+                .facade
+                .ports
+                .index_builder
+                .current()
+                .section(&RootName::PRIMARY)
+                .assets
+                .contains(&asset)
+        );
+        assert_eq!(
+            world.main.read(&asset).unwrap().as_deref(),
+            Some(bytes.as_slice())
+        );
+
+        world.main.0.lock().unwrap().shift_remove(&asset);
+        *world.main.1.scan_fault.lock().unwrap() =
+            Some(Box::new(|| panic!("post-write rebuild panicked")));
+        assert_eq!(
+            world.upload(&human(), None, bytes).unwrap(),
+            AssetWriteOutcome::WrittenButUnindexed(asset.clone()),
+        );
+        assert_eq!(
+            world.main.read(&asset).unwrap().as_deref(),
+            Some(bytes.as_slice())
+        );
+    }
+
+    #[test]
+    fn root_loss_after_asset_write_preserves_whether_this_request_wrote_bytes() {
+        let asset = TreePath::require("image test.png").unwrap();
+        for duplicate in [false, true] {
+            let world = World::new(true);
+            world.index_page(&world.main, "Attachment owner");
+            if duplicate {
+                world
+                    .main
+                    .0
+                    .lock()
+                    .unwrap()
+                    .insert(asset.clone(), b"original".to_vec());
+            }
+            *world.main.1.scan_fault.lock().unwrap() = Some(Box::new(|| {
+                Err(RootUnavailable {
+                    root: RootName::PRIMARY,
+                    reason: UnavailableCause::Vanished,
+                }
+                .into())
+            }));
+            let result = world.upload(&human(), None, b"new bytes");
+            if duplicate {
+                assert!(
+                    matches!(result, Err(ServiceError::RootUnavailable(unavailable))
+                    if unavailable.reason == UnavailableCause::Vanished)
+                );
+                assert_eq!(world.main.read(&asset).unwrap().unwrap(), b"original");
+            } else {
+                assert_eq!(
+                    result.unwrap(),
+                    AssetWriteOutcome::WrittenButUnindexed(asset.clone())
+                );
+                assert_eq!(world.main.read(&asset).unwrap().unwrap(), b"new bytes");
+            }
+        }
+    }
+
+    #[test]
+    fn asset_preserves_store_refusals_and_rebuilds_only_when_the_authority_may_have_written() {
+        let world = World::new(true);
+        world.index_page(&world.main, "Attachment owner");
+        let scans = world.main.1.scans.load(Ordering::SeqCst);
+        for (stored, expected) in [
+            (CreateResult::ParentMissing, AssetWriteOutcome::PageMissing),
+            (
+                CreateResult::Rejected {
+                    reason: "path excluded".into(),
+                },
+                AssetWriteOutcome::Rejected("path excluded".into()),
+            ),
+            (
+                CreateResult::unreadable("atomic write failed"),
+                AssetWriteOutcome::Unreadable,
+            ),
+        ] {
+            *world.main.1.asset_override.lock().unwrap() = Some(Ok(stored));
+            assert_eq!(world.upload(&human(), None, b"image").unwrap(), expected);
+        }
+        *world.main.1.asset_override.lock().unwrap() = Some(Err(RootUnavailable {
+            root: RootName::PRIMARY,
+            reason: UnavailableCause::Vanished,
+        }
+        .into()));
+        assert!(matches!(world.upload(&human(), None, b"image"),
+            Err(ServiceError::RootUnavailable(unavailable))
+                if unavailable.root == RootName::PRIMARY && unavailable.reason == UnavailableCause::Vanished));
+        assert_eq!(world.main.1.scans.load(Ordering::SeqCst), scans);
+        assert_eq!(world.main.0.lock().unwrap().len(), 1);
+        *world.main.1.asset_override.lock().unwrap() = Some(Ok(CreateResult::Unreadable {
+            cause: "mirror failed after PUT".into(),
+            target_mutated: true,
+        }));
+        let asset = TreePath::require("image test.png").unwrap();
+        assert_eq!(
+            world.upload(&human(), None, b"image").unwrap(),
+            AssetWriteOutcome::WrittenButUnindexed(asset),
+        );
+        assert_eq!(world.main.1.scans.load(Ordering::SeqCst), scans + 1);
+    }
+
+    #[test]
+    fn rescan_audits_manage_before_rebuild_and_publishes_the_snapshot_for_an_admin() {
+        let viewer = World::with_policy_and_search(true, Role::Viewer, |_, _| true, None);
+        assert!(matches!(
+            viewer.facade.rescan(&human()),
+            Err(ServiceError::Denied(_))
+        ));
+        viewer.assert_audit_action("human", "MANAGE", "admin", "denied");
+        assert_eq!(viewer.main.1.scans.load(Ordering::SeqCst), 0);
+
+        let admin = World::with_policy_and_search(true, Role::Admin, |_, _| true, None);
+        admin
+            .main
+            .0
+            .lock()
+            .unwrap()
+            .insert(admin.file.clone(), document(PAGE_ID, "Rescanned"));
+        let snapshot = admin.facade.rescan(&human()).unwrap();
+        assert!(Arc::ptr_eq(
+            &snapshot,
+            &admin.facade.ports.index_builder.current()
+        ));
+        assert!(
+            snapshot
+                .page_at(&RootedPageId {
+                    root: RootName::PRIMARY,
+                    id: admin.id
+                })
+                .is_some()
+        );
+        admin.assert_audit_action("human", "MANAGE", "admin", "allowed");
+    }
+
+    fn reindex_world(
+        retired_unbound_ids: impl Fn() -> Result<IndexSet<RootedPageId>, StoreError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> (tempfile::TempDir, World) {
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let db = Arc::new(SearchDb::new(&directory.path().join("search.db")).unwrap());
+        let indexer = Arc::new(SearchIndexer::new(
+            Arc::new(Fts5SearchProvider::new(db)),
+            SectionSplitter,
+            retired_unbound_ids,
+            |_| Ok(false),
+            IndexMap::from([(RootName::PRIMARY, ContentPathPolicy::all())]),
+        ));
+        let world = World::with_policy_and_search(true, Role::Admin, |_, _| true, Some(indexer));
+        world.index_page(&world.main, "Published page");
+        (directory, world)
+    }
+
+    #[test]
+    fn reindex_releases_latch_after_an_error() {
+        let fault = AtomicBool::new(true);
+        let (_directory, world) = reindex_world(move || {
+            if fault.swap(false, Ordering::SeqCst) {
+                return Err(StoreError::new("retirement authority failed"));
+            }
+            Ok(IndexSet::new())
+        });
+        let err = world.facade.reindex(&human()).unwrap_err();
+        assert_eq!(err.to_string(), "retirement authority failed");
+        assert_eq!(
+            world.facade.reindex(&human()).unwrap(),
+            ReindexResult::Done(1)
+        );
+    }
+
+    #[test]
+    fn reindex_releases_latch_after_a_panic() {
+        let fault = AtomicBool::new(true);
+        let (_directory, world) = reindex_world(move || {
+            assert!(
+                !fault.swap(false, Ordering::SeqCst),
+                "retirement authority panicked"
+            );
+            Ok(IndexSet::new())
+        });
+        let unwind = panic::catch_unwind(AssertUnwindSafe(|| world.facade.reindex(&human())));
+        assert_eq!(
+            unwind.unwrap_err().downcast_ref::<&str>(),
+            Some(&"retirement authority panicked"),
+        );
+        assert_eq!(
+            world.facade.reindex(&human()).unwrap(),
+            ReindexResult::Done(1)
+        );
+    }
+
+    #[test]
+    fn reindex_audits_before_reporting_overlap_and_releases_on_success() {
+        let timeout = Duration::from_secs(5);
+        let (entered, wait_for_entry) = mpsc::channel();
+        let (release, wait_for_release) = mpsc::channel();
+        let wait_for_release = Mutex::new(Some(wait_for_release));
+        let (_directory, world) = reindex_world(move || {
+            let wait_for_release = wait_for_release.lock().unwrap().take();
+            if let Some(wait_for_release) = wait_for_release {
+                entered.send(()).unwrap();
+                wait_for_release.recv_timeout(timeout).unwrap();
+            }
+            Ok(IndexSet::new())
+        });
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| world.facade.reindex(&human()));
+            wait_for_entry.recv_timeout(timeout).unwrap();
+            let denied = world.facade.reindex(&Principal::Anonymous);
+            let overlap = world.facade.reindex(&human());
+            assert_eq!(
+                world.facade.reindex(&human()).unwrap(),
+                ReindexResult::InFlight,
+                "second authorized overlap"
+            );
+            release.send(()).unwrap();
+            assert!(matches!(denied, Err(ServiceError::Denied(_))));
+            assert_eq!(overlap.unwrap(), ReindexResult::InFlight);
+            assert_eq!(first.join().unwrap().unwrap(), ReindexResult::Done(1));
+        });
+        assert_eq!(
+            world.facade.reindex(&human()).unwrap(),
+            ReindexResult::Done(1)
+        );
+        let rows = world.audit.recent(10).unwrap();
+        assert_eq!(rows.len(), 5);
+        assert!(
+            rows.iter()
+                .all(|row| row.action == "MANAGE" && row.resource == "admin")
+        );
+        assert_eq!(
+            rows.iter().filter(|row| row.decision == "denied").count(),
+            1
+        );
     }
 
     fn create_intent(root: RootName, path: &str) -> CreateIntent {

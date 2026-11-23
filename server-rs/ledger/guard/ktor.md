@@ -290,3 +290,27 @@ proposal service and SQLite repository, with an injected mutator and guarded bas
 the typed policy, availability and write failures. The Kotlin recovery at `ProposalService.kt:256-262`
 runs before an unexpected write failure reaches the catch-all in `KtorServer.kt:605-614`, which logs the
 diagnostic and sends the generic `internal_error` envelope.
+
+## GuardedMutatingFacade.kt asset
+
+The census assigns no Kotlin declarations or witness gaps to this slice. The Rust-only tests use real policy,
+root resolution, absence classification, index building and SQLite audit rows, with injected content and faults.
+The authorized reindex tests also run the real SearchIndexer and FTS5 provider.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| GuardedMutatingFacade.kt | Rust-only | `asset_authorization_precedes_ambiguity_availability_and_absence` | An anonymous request is denied and audited before the ambiguous id, unverified absence or known outage can be disclosed. An authorized request receives the distinct typed outcomes. |
+| GuardedMutatingFacade.kt | Rust-only | `asset_revalidates_pins_and_preserves_the_agent_edit_gate` | A read-only agent receives the rooted EDIT denial. A pin to a non-owner and a bare retired id both return PageMissing without reading the page. |
+| GuardedMutatingFacade.kt | Rust-only | `asset_recheck_distinguishes_a_bound_miss_a_lost_root_and_a_read_failure` | Rechecking an indexed page distinguishes unverified absence, root loss and unreadable content without writing an asset. |
+| GuardedMutatingFacade.kt | Rust-only | `asset_publishes_exact_bytes_with_one_edit_audit_and_skips_rebuild_for_a_duplicate` | The accepted pin selects the page folder and publishes the URL, hash and exact bytes under one EDIT audit, with no history commit. A published duplicate neither clobbers bytes nor rescans. |
+| GuardedMutatingFacade.kt | Rust-only | `asset_keeps_durable_bytes_on_rebuild_error_or_panic_and_repairs_an_orphan` | A post-write error or unwind returns WrittenButUnindexed with the bytes intact. A failed orphan repair preserves Exists, and a later retry publishes the original asset. |
+| GuardedMutatingFacade.kt | Rust-only | `root_loss_after_asset_write_preserves_whether_this_request_wrote_bytes` | A rebuild that marks the root down and carries its section returns WrittenButUnindexed after a write, or typed RootUnavailable after a duplicate. |
+| GuardedMutatingFacade.kt | Rust-only | `asset_preserves_store_refusals_and_rebuilds_only_when_the_authority_may_have_written` | Parent loss, a rejected path, a typed write-entry outage and a non-durable failure retain their outcomes without a rebuild. A durable-but-unmirrored result attempts a rebuild and returns WrittenButUnindexed. |
+| GuardedMutatingFacade.kt | Rust-only | `rescan_audits_manage_before_rebuild_and_publishes_the_snapshot_for_an_admin` | A viewer's denied MANAGE is audited without scanning. An admin's allowed MANAGE produces and returns the new published snapshot. |
+| GuardedMutatingFacade.kt | Rust-only | `reindex_audits_before_reporting_overlap_and_releases_on_success` | With the first request parked inside the real search rebuild, a denied caller is audited and an authorized overlap returns InFlight. A second authorized overlap is still refused with InFlight. The first call and the next authorized call both return Done(1). |
+| GuardedMutatingFacade.kt | Rust-only | `reindex_releases_latch_after_an_error`, `reindex_releases_latch_after_a_panic` | With the drop guard's release omitted, both tests reached their retry assertion and returned InFlight instead of Done(1). The release runs on both typed failure and unwind. |
+
+The asset route maps the outcomes at `PageWriteRoutes.kt:172-214`. The classified disk-read error becomes
+Unreadable inside the facade. Typed failures from authorization, root resolution and the store's write entry
+propagate as in the shared route guard. A successful write stays durable when the follow-up rebuild fails or
+loses its root. Admin rescan and reindex keep the MANAGE gate and leave rebuild failures to the admin route.
