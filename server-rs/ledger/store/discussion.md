@@ -136,3 +136,32 @@ Validation mutation: temporarily replaced `DiscussionPersistenceFailure::new(err
 `persistence` with `DiscussionPersistenceFailure::new(error.to_string())`.
 `injected_trigger_failure_surfaces_as_persistence_failure` went red at its rusqlite-cause
 assertion (0 passed, 1 failed). Restored by editing the constructor argument back to `error`.
+
+## Boot restore and reconcile helpers
+
+No Kotlin test declarations or assertion gaps are assigned to these helpers. Existing Kotlin test
+rows retain their dispositions. The Rust-only tests in `discussion_boot.rs` drive the public
+helpers through fake history and store ports, the shared full-read permit and the write monitor.
+They cover tombstone proof and restore order, exact change bytes, entry and commit order, commit
+identity and message, outcome log levels and cause chains, and typed error propagation.
+
+`DiscussionBoot::restore_tombstones` and `reconcile_batch` return `DiscussionBootError` for the
+boot runner's per-root error handling. Store I/O, unavailability and history errors retain their
+types and messages. `NotCommitted` and `Unknown` warn with the full cause chain and reconciliation
+continues. The boot runner owns truncation, root selection, the visit and trailing batch, and
+per-root unsynced handling.
+
+Validation mutation: bypassing the comparison with the target's HEAD blob made
+`a_tombstone_with_a_different_head_blob_is_never_restored` fail with one restore call where it
+expected zero. Restored the comparison by editing the helper.
+
+The lock tests verify that reconciliation reads from the permit's store, reaches hashing while the
+monitor is held by another thread, and can reacquire the permit during commit. The 100 ms absence
+checks for permit acquisition during hashing and for commit while the monitor is held are one-sided.
+A descheduled contender or worker can let a missing lock pass unnoticed.
+
+Fixed directory segments, typed discussion IDs and typed entry names make directory and child-path
+validation errors unreachable. The `Path` variant exists only to return a typed error instead of panicking.
+
+`restore_tombstones` and `reconcile_batch` are temporarily public to avoid dead-code warnings.
+Make both private when the boot runner calls them.
