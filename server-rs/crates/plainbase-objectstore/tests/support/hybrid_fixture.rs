@@ -7,12 +7,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 
+use indexmap::IndexSet;
 use plainbase_domain::content::TreePath;
+use plainbase_domain::repository::StoreError;
 use plainbase_domain::root::RootBinding;
 use plainbase_domain::service::RootStoreError;
 use plainbase_fs::{FileAtomics, LocalContentStore, RealFileAtomics};
 use plainbase_objectstore::{
-    MirrorState, ObjectContentStore, ObjectContentStoreOptions, ObjectIo, RowsAtStartProvider,
+    FETCH_BYTE_BUDGET, FETCH_PARALLELISM, MirrorState, ObjectContentStore,
+    ObjectContentStoreOptions, ObjectHydrateError, ObjectIo, RowsAtStartProvider,
 };
 
 use super::fake_object_store::FakeObjectStore;
@@ -26,6 +29,10 @@ pub struct HybridFixtureOptions {
     pub binding: RootBinding,
     /// An optional fresh read of the index boundary at the start of each LIST.
     pub rows_at_start: Option<Arc<RowsAtStartProvider>>,
+    /// A tiny actual byte budget forces deferral without a large corpus.
+    pub fetch_byte_budget: i64,
+    /// A single fetch permit makes budget deferral independent of scheduling.
+    pub fetch_parallelism: usize,
 }
 
 impl Default for HybridFixtureOptions {
@@ -37,6 +44,8 @@ impl Default for HybridFixtureOptions {
             key_prefix: String::new(),
             binding: RootBinding::new("https://fake|bucket|"),
             rows_at_start: None,
+            fetch_byte_budget: FETCH_BYTE_BUDGET,
+            fetch_parallelism: FETCH_PARALLELISM,
         }
     }
 }
@@ -59,6 +68,7 @@ pub struct HybridFixture {
     pub state: Arc<MirrorState>,
     pub mirror_atomics: Arc<FailableFileAtomics>,
     pub state_atomics: Arc<FailableFileAtomics>,
+    pub dirty_paths: Mutex<IndexSet<TreePath>>,
     pub temp: tempfile::TempDir,
 }
 
@@ -96,6 +106,8 @@ impl HybridFixture {
             options.key_prefix,
         );
         store_options.atomics = mirror_atomics.clone();
+        store_options.fetch_byte_budget = options.fetch_byte_budget;
+        store_options.fetch_parallelism = options.fetch_parallelism;
         if let Some(rows_at_start) = options.rows_at_start {
             store_options.rows_at_start = rows_at_start;
         }
@@ -117,8 +129,19 @@ impl HybridFixture {
             state,
             mirror_atomics,
             state_atomics,
+            dirty_paths: Mutex::default(),
             temp,
         }
+    }
+
+    /// Runs boot hydration with the fixture's current dirty journal.
+    pub fn hydrate(&self, strict: bool) -> Result<(), ObjectHydrateError> {
+        self.store.hydrate(strict, || {
+            self.dirty_paths
+                .lock()
+                .map(|paths| paths.clone())
+                .map_err(|_| StoreError::new("fixture dirty journal lock poisoned"))
+        })
     }
 
     /// Seeds confirmed bytes in both stores and refreshes the mirror's read snapshot.

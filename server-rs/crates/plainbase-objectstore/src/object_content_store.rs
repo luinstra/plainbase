@@ -1,6 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/objectstore/ObjectContentStore.kt`.
 
-use std::fmt;
+use std::error::Error;
 use std::future::{Future, poll_fn};
 use std::io;
 use std::panic::resume_unwind;
@@ -9,10 +9,12 @@ use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
+use std::{fmt, fs};
 
 use arc_swap::ArcSwapOption;
 use indexmap::IndexSet;
 use plainbase_domain::content::{ContentEntry, ContentStat, ScanResult, StoreRead, TreePath};
+use plainbase_domain::kt;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::root::{
     BindingEpoch, ObjectManifest, ObjectManifestProvider, RootBinding, RowsAtStart,
@@ -20,15 +22,15 @@ use plainbase_domain::root::{
 use plainbase_domain::service::RootStoreError;
 use plainbase_fs::{
     FileAtomics, GlobPathError, IgnoreRules, LocalContentStore, RealFileAtomics,
-    absolute_normalized, is_blank,
+    absolute_normalized, is_blank, root_liveness_probe,
 };
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     Cancelled, ClientError, FetchedObject, Listing, MirrorListedEntry, MirrorState,
-    ObjectBucketLister, ObjectGeneration, ObjectHistoryBundleStore, ObjectIo, ObjectListError,
-    ObjectMirrorFiles, ObjectStoreClient,
+    MirrorWriteError, ObjectBucketLister, ObjectGeneration, ObjectHistoryBundleStore, ObjectIo,
+    ObjectListError, ObjectMirrorFiles, ObjectStoreClient, ObjectStoreException,
 };
 
 /// Large recovery transfers need more time than page operations. Keep a finite whole-request
@@ -114,6 +116,36 @@ pub enum ChunkFetchError {
     Cancelled(#[from] Cancelled),
 }
 
+/// Failures that prevent hydration from finishing at boot.
+#[derive(Debug, thiserror::Error)]
+pub enum ObjectHydrateError {
+    /// The derived mirror could not be created.
+    #[error("{message}")]
+    CreateMirror {
+        message: String,
+        #[source]
+        source: io::Error,
+    },
+    /// The LIST self-check failed before publishing a generation.
+    #[error("{0}")]
+    List(#[source] ObjectStoreException),
+    /// The host could not interpret the raw path used to check mirror presence.
+    #[error("{0}")]
+    Presence(#[from] GlobPathError),
+    /// The whole fetch chunk failed before any of its outcomes could be applied.
+    #[error("{0}")]
+    Fetch(#[from] ChunkFetchError),
+    /// The durable dirty journal could not be read before stale file deletion.
+    #[error("{0}")]
+    DirtyPaths(#[from] StoreError),
+    /// The mirror could not be enumerated for stale file deletion.
+    #[error("{0}")]
+    MirrorWalk(#[from] RootStoreError),
+    /// Restore cannot safely reconcile history with an incomplete mirror.
+    #[error("{0}")]
+    Strict(#[source] ObjectStoreException),
+}
+
 /// Reads the durable rows and their epoch together, before a generation's first LIST page.
 pub type RowsAtStartProvider = dyn Fn() -> Result<RowsAtStart, StoreError> + Send + Sync;
 
@@ -131,6 +163,10 @@ pub struct ObjectContentStoreOptions {
     pub ignore_rules: IgnoreRules,
     /// Filesystem operations for applying raw bucket files.
     pub atomics: Arc<dyn FileAtomics>,
+    /// Maximum actual bytes per fetch chunk before remaining entries are deferred.
+    pub fetch_byte_budget: i64,
+    /// Maximum concurrent GETs during hydration. Polling fetches sequentially.
+    pub fetch_parallelism: usize,
 }
 
 impl ObjectContentStoreOptions {
@@ -149,6 +185,8 @@ impl ObjectContentStoreOptions {
             }),
             ignore_rules: IgnoreRules::default(),
             atomics: Arc::new(RealFileAtomics),
+            fetch_byte_budget: FETCH_BYTE_BUDGET,
+            fetch_parallelism: FETCH_PARALLELISM,
         }
     }
 }
@@ -185,6 +223,8 @@ pub struct ObjectContentStore<C: ObjectStoreClient + ?Sized> {
     mirror_root: PathBuf,
     ignore_rules: IgnoreRules,
     atomics: Arc<dyn FileAtomics>,
+    fetch_byte_budget: i64,
+    fetch_parallelism: usize,
     // Publish only full, live LIST observations as immutable values. A failed page leaves the
     // previous generation in place, and a restarted store has no observation until it lists.
     generation: ArcSwapOption<ObjectGeneration>,
@@ -222,6 +262,8 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
             mirror_root: absolute_normalized(&options.mirror_root)?,
             ignore_rules: options.ignore_rules,
             atomics: options.atomics,
+            fetch_byte_budget: options.fetch_byte_budget,
+            fetch_parallelism: options.fetch_parallelism,
             generation: ArcSwapOption::empty(),
             mirror_probe: ArcSwapOption::empty(),
             apply_lock: Mutex::new(()),
@@ -366,6 +408,253 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         self.client.close();
     }
 
+    /// Materializes the bucket mirror while the caller holds the data directory lock at boot.
+    /// The first LIST doubles as the credential and transport self-check. A failed check refuses
+    /// boot, with no degraded boot or trust-all retry. Restore uses strict hydration so history
+    /// reconciliation cannot mistake missing mirror bytes for deletions.
+    /// Read the live dirty journal once, just before deleting bucket-absent files.
+    pub fn hydrate(
+        &self,
+        strict: bool,
+        dirty_paths: impl FnOnce() -> Result<IndexSet<TreePath>, StoreError>,
+    ) -> Result<(), ObjectHydrateError>
+    where
+        C: 'static,
+    {
+        // Keep directory creation out of construction so preview never creates a mirror.
+        fs::create_dir_all(&self.mirror_root)
+            .map_err(|source| mirror_directory_failure(&self.mirror_root, source))?;
+        // Each hydrate binds liveness to the tree it is about to fill.
+        self.mirror_probe
+            .store(Some(Arc::new(Box::new(root_liveness_probe(
+                &self.mirror_root,
+                || {},
+            )))));
+        let before = self.state.snapshot();
+        let generation = self
+            .list_generation(|prefix, token| self.io.run(self.client.list(prefix, token, None)))
+            .map_err(|failure| ObjectHydrateError::List(self.boot_refusal(failure)))?;
+        let listed = &generation.listed;
+
+        // The mirror is deletable derived state. A surviving ETag cannot vouch for a missing
+        // file, so refetch it even when the bucket generation hasn't changed.
+        let mut pending = Vec::new();
+        for (path, entry) in listed {
+            if before.get(path) != Some(&entry.etag) || !self.mirror_has_raw(&entry.raw_relative)? {
+                pending.push((path.clone(), entry.clone()));
+            }
+        }
+        let changed = pending.len();
+        let mut healed = 0;
+        while !pending.is_empty() {
+            let mut deferred = Vec::new();
+            for chunk in pack_for_fetch(pending, FETCH_BYTE_BUDGET, FETCH_CHUNK) {
+                // Boot owns the data directory lock and needs no apply lock. Apply the chunk
+                // only after all its bounded-parallel GETs finish.
+                let outcomes = self.fetch_chunk_bounded(
+                    chunk,
+                    self.fetch_parallelism,
+                    self.fetch_byte_budget,
+                    None,
+                    |path, failure| {
+                        tracing::warn!(
+                            "hydrate GET of '{path}' failed ({failure}); invalidating so a later poll re-detects"
+                        );
+                    },
+                )?;
+                healed += self
+                    .apply_hydrated_chunk(outcomes, strict, &mut deferred)
+                    .map_err(ObjectHydrateError::Strict)?;
+                self.state.persist();
+            }
+            // Only budget deferrals return. Each pass attempts at least its first key and
+            // every failure or 404 is terminal for this hydrate, so the worklist shrinks.
+            pending = deferred;
+        }
+
+        let dirty = dirty_paths()?;
+        // Keep the first occurrence from the state snapshot, then visit orphaned mirror files
+        // and sidecars even if their state entries were lost.
+        let mut candidates: IndexSet<_> = before.into_keys().collect();
+        candidates.extend(self.authoritative_mirror_paths()?);
+        for path in candidates {
+            // The write-ahead mark precedes the bucket write, so a live dirty mark protects a
+            // file whose durable write may not be visible to this LIST yet.
+            if listed.contains_key(&path) || dirty.contains(&path) {
+                continue;
+            }
+            if self.delete_mirror_file(&path) {
+                self.state.invalidate(&path);
+            } else if strict {
+                // A surviving stale file would masquerade as authoritative during reconciliation.
+                return Err(ObjectHydrateError::Strict(ObjectStoreException::new(
+                    format!(
+                        "strict hydrate (restore path): deleting bucket-absent mirror file '{path}' failed; \
+                     the mirror would be incomplete for the boot reconcile"
+                    ),
+                )));
+            }
+        }
+        self.state.persist();
+
+        // A scan checks the live files and ETags against the latest LIST. A flag set here
+        // would go stale after a poll heals a key or a mirror file disappears at runtime.
+        // Budget deferrals retry within this hydrate. The unhealed count reports keys that
+        // still need the operator's attention after all passes finish.
+        let unhealed = changed - healed;
+        let listed_count = listed.len();
+        tracing::info!(
+            "hydrated mirror from the bucket: {listed_count} object(s), {healed} fetched, {unhealed} unhealed"
+        );
+        if unhealed > 0 {
+            tracing::warn!(
+                "{unhealed} object(s) could not be hydrated into the mirror; readable mirror pages remain available \
+                 and the poll keeps retrying. An incomplete mirror scan cannot authorize new OBJECT_LIST retirements; \
+                 search may still remove rows for previously committed retirements"
+            );
+        }
+        Ok(())
+    }
+
+    fn apply_hydrated_chunk(
+        &self,
+        outcomes: Vec<ChunkFetchOutcome<TreePath>>,
+        strict: bool,
+        deferred: &mut Vec<(TreePath, MirrorListedEntry)>,
+    ) -> Result<usize, ObjectStoreException> {
+        let mut healed = 0;
+        for outcome in outcomes {
+            match outcome {
+                // Retry a budget deferral in the next pass even in strict mode. Aborting here
+                // would make every boot fail against a provider that understates object sizes.
+                ChunkFetchOutcome::Deferred { entry } => deferred.push(entry),
+                ChunkFetchOutcome::Absent { key } | ChunkFetchOutcome::Failed { key } => {
+                    if strict {
+                        return Err(ObjectStoreException::new(format!(
+                            "strict hydrate (restore path): GET of '{key}' failed or 404'd while listed; \
+                             the mirror would be incomplete for the boot reconcile"
+                        )));
+                    }
+                    // Retaining a matching old ETag could stop a later poll from retrying the key.
+                    self.state.invalidate(&key);
+                }
+                ChunkFetchOutcome::Fetched { entry, body } => {
+                    healed += usize::from(self.apply_hydrated_body(entry, body, strict)?);
+                }
+            }
+        }
+        Ok(healed)
+    }
+
+    fn apply_hydrated_body(
+        &self,
+        (path, entry): (TreePath, MirrorListedEntry),
+        body: FetchedObject,
+        strict: bool,
+    ) -> Result<bool, ObjectStoreException> {
+        // Writes reach the bucket first, so applying its bytes cannot lose a durable edit.
+        // A mark for a write that never landed will drift-skip when reconciled. Boot scans the
+        // whole parent to catch stale NFC siblings the narrower poll sweep cannot name.
+        let result = Self::retry_mirror_write(|| {
+            self.write_mirror_raw(&entry.raw_relative, &body.bytes, true)
+        });
+        match result {
+            Ok(()) => {
+                self.state.record_confirmed(path, body.etag);
+                Ok(true)
+            }
+            Err(failure) if strict => Err(ObjectStoreException::new(format!(
+                "strict hydrate (restore path): mirror write of '{path}' failed after a successful \
+                 GET ({failure}); the mirror would be incomplete for the boot reconcile"
+            ))),
+            Err(failure) => {
+                // The bucket stays authoritative. Invalidate so its durable bytes get another
+                // chance to reach the mirror, without refusing the rest of a warm hydrate.
+                tracing::warn!(
+                    "mirror_hydrate_failed: '{path}' could not be applied ({failure}); the poll will retry"
+                );
+                self.state.invalidate(&path);
+                Ok(false)
+            }
+        }
+    }
+
+    fn retry_mirror_write(
+        mut write: impl FnMut() -> Result<(), MirrorWriteError>,
+    ) -> Result<(), MirrorWriteError> {
+        // Retry ordinary failures once. A panic must escape instead of looking like bad I/O.
+        write().or_else(|_| write())
+    }
+
+    fn list_generation(
+        &self,
+        list_page: impl FnMut(&str, Option<&str>) -> Result<Listing, ClientError>,
+    ) -> Result<Arc<ObjectGeneration>, ObjectListError> {
+        // The lister captures the durable boundary before the first page. Publish only after
+        // all pages succeed, so a failed later page cannot replace the prior observation.
+        let generation = Arc::new(self.list_bucket(list_page)?);
+        self.generation.store(Some(Arc::clone(&generation)));
+        Ok(generation)
+    }
+
+    fn write_mirror_raw(
+        &self,
+        raw_relative: &str,
+        bytes: &[u8],
+        full_nfc_sweep: bool,
+    ) -> Result<(), MirrorWriteError> {
+        self.mirror_files()
+            .write_raw(raw_relative, bytes, full_nfc_sweep)
+    }
+
+    #[must_use = "retain the recorded ETag when the mirror file could not be removed"]
+    fn delete_mirror_file(&self, path: &TreePath) -> bool {
+        self.mirror_files().delete(path)
+    }
+
+    /// Gives LIST and the pre-hydrate history-bundle GET the same actionable boot refusal.
+    /// Keep the original cause for the caller that logs the failure.
+    pub fn boot_refusal(
+        &self,
+        failure: impl Error + Send + Sync + 'static,
+    ) -> ObjectStoreException {
+        let causes = std::iter::successors(Some(&failure as &(dyn Error + 'static)), |&cause| {
+            // A transparent LIST error delegates source() past the client error that carries
+            // the transport classification. Visit that typed error explicitly.
+            if let Some(ObjectListError::Client(client)) = cause.downcast_ref::<ObjectListError>() {
+                Some(client as &(dyn Error + 'static))
+            } else {
+                cause.source()
+            }
+        });
+        let mut clients = causes.filter_map(|cause| cause.downcast_ref::<ClientError>());
+        let message = if clients
+            .clone()
+            .any(|error| matches!(error, ClientError::Tls(_)))
+        {
+            format!(
+                "object storage TLS self-check failed against the configured endpoint: {failure}. \
+                 Fix the endpoint or the CA trust of this host; never disable certificate validation to fix this."
+            )
+        } else if let Some(client) = clients.find(|error| error.is_definitive_pre_send()) {
+            let mut cause = failure.to_string();
+            if let ClientError::Connect(error) = client {
+                strip_os_error_suffix(&mut cause, error);
+            }
+            format!(
+                "object storage endpoint is unreachable: {cause}. \
+                 Check storage.object.endpoint and network reachability; object-mode boot requires the bucket."
+            )
+        } else {
+            format!(
+                "object storage self-check failed: {failure}. \
+                 Check the endpoint, bucket, credentials, and this host's clock (SigV4); \
+                 never disable certificate validation to fix this."
+            )
+        };
+        ObjectStoreException::with_source(message, failure)
+    }
+
     /// Borrows the file operations shared by scan, hydration and polling.
     fn mirror_files(&self) -> ObjectMirrorFiles<'_> {
         ObjectMirrorFiles::new(
@@ -464,6 +753,33 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
 
     fn history_bundles(&self) -> ObjectHistoryBundleStore<'_, C> {
         ObjectHistoryBundleStore::new(&*self.client, &self.io, &self.key_prefix)
+    }
+}
+
+fn mirror_directory_failure(path: &Path, source: io::Error) -> ObjectHydrateError {
+    let mut message = kt::decode_to_string(path.as_os_str().as_encoded_bytes());
+    // The JVM's common NIO refusals show the path alone. Other errors include the host's
+    // reason without Rust's numeric OS error suffix.
+    let errno = source.raw_os_error();
+    if errno != Some(13)
+        && !matches!(
+            source.kind(),
+            io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound
+        )
+    {
+        let mut reason = source.to_string();
+        strip_os_error_suffix(&mut reason, &source);
+        message.push_str(": ");
+        message.push_str(&reason);
+    }
+    ObjectHydrateError::CreateMirror { message, source }
+}
+
+fn strip_os_error_suffix(message: &mut String, error: &io::Error) {
+    if let Some(errno) = error.raw_os_error()
+        && let Some(reason) = message.strip_suffix(&format!(" (os error {errno})"))
+    {
+        message.truncate(reason.len());
     }
 }
 
