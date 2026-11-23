@@ -1,1 +1,1300 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/GuardedMutatingFacade.kt`.
+
+use std::{fmt, sync::Arc};
+
+use plainbase_domain::history::CommitIdentity;
+use plainbase_domain::model::{Conflict, WriteOutcome};
+use plainbase_domain::page::{IndexedPage, PageId, PageIndex};
+use plainbase_domain::principal::{EditGrant, Principal};
+use plainbase_domain::repository::AgentMode;
+use plainbase_domain::root::{RootAvailability, RootName, RootedPageId, UnavailableCause};
+use plainbase_domain::service::{
+    AbsenceClassifier, AgentWriteDecision, AmbiguousPageId, CommitGlob, Edit, FrontmatterPatcher,
+    IdResolution, IndexBuilder, PageRootResolver, PolicyService, ProposalAuthorLabeler,
+    ProposalFacade, ProposeCommand, ProposeOutcome, ResolvedClaimants, RootStatus, RootUnavailable,
+    RootedResource, SaveRequest, SaveResult, ServiceError, WriteClass, WriteIntent, WriteOrigin,
+    WritePipeline, agent_write_decision, synthetic_email,
+};
+use plainbase_protocol::WriteConflictReason;
+
+/// The stable, single-line rationale persisted for an automatically downgraded save or create.
+const DEGRADE_RATIONALE: &str = "Auto-degraded: an agent direct commit fell outside agentDirectCommit.globs and was filed as a proposal for review.";
+
+/// Resolves the guarded proposal facade at request time so the two facades can refer to each other.
+pub type ProposalFacadeLookup = Box<dyn Fn() -> Option<Arc<dyn ProposalFacade>> + Send + Sync>;
+
+/// Inputs for the guarded mutation surface.
+pub struct GuardedMutatingFacadePorts {
+    pub policy: Arc<PolicyService>,
+    pub write_pipeline: Arc<WritePipeline>,
+    pub index_builder: Arc<IndexBuilder>,
+    pub availability: Arc<RootAvailability>,
+    /// Owns durable claimant and root status decisions for reads and writes.
+    pub resolver: Arc<PageRootResolver>,
+    /// Shares the read-side rule for distinguishing proven absence from unavailable bytes.
+    pub absence: Arc<AbsenceClassifier>,
+    pub proposals: ProposalFacadeLookup,
+    /// Each glob grants direct commits only for paths in the root that declared it.
+    pub agent_direct_commit_globs: Vec<CommitGlob>,
+    /// Needed when a direct agent commit must be attributed in Git.
+    pub proposal_labeler: Option<Arc<ProposalAuthorLabeler>>,
+}
+
+impl fmt::Debug for GuardedMutatingFacadePorts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GuardedMutatingFacadePorts")
+            .finish_non_exhaustive()
+    }
+}
+
+/// Keeps raw mutators private and passes only audited grants to them.
+/// Root selection derives the resource for the gate. The gate runs before any result can disclose
+/// page existence or root health, and before any write can reach the pipeline.
+pub struct GuardedMutatingFacade {
+    ports: GuardedMutatingFacadePorts,
+}
+
+impl fmt::Debug for GuardedMutatingFacade {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GuardedMutatingFacade")
+            .finish_non_exhaustive()
+    }
+}
+
+impl GuardedMutatingFacade {
+    /// Wires the save pipeline, root authority, and guarded proposal lookup.
+    pub fn new(ports: GuardedMutatingFacadePorts) -> Self {
+        Self { ports }
+    }
+
+    /// Saves to the durable owner or validated pin, or files a guarded proposal for an agent PUT.
+    pub fn save(
+        &self,
+        principal: &Principal,
+        request: SaveRequest,
+    ) -> Result<SaveResult, ServiceError> {
+        // The server-set origin lets proposal apply take the direct path even when an agent
+        // approves in open mode. It must not file a second proposal for an already reviewed edit.
+        let agent_put = matches!(principal, Principal::Agent(_))
+            && request.origin != WriteOrigin::ProposalApply;
+        // This lookup has no audit effect. An agent PUT audits only its selected branch:
+        // the page gate for a direct commit or a miss, and the proposal gate for a downgrade.
+        let mode = if agent_put {
+            self.ports.policy.agent_mode_for(principal)?
+        } else {
+            None
+        };
+
+        // Use one published snapshot for the page used by both the decision and the pipeline.
+        let snapshot = self.ports.index_builder.current();
+        let page_id = request.page_id;
+        // Returning a 404 from root resolution before the gate would turn the anonymous 401
+        // into an existence oracle and drop the denied audit row.
+        let (resolution, claims) = match &request.expected_root {
+            // A pin names the already selected root. It still has to bind the id durably:
+            // re-resolving here could send an approved edit to an unreviewed repository.
+            Some(root) => (self.ports.resolver.resolve_pinned(root, page_id)?, None),
+            None => {
+                // Keep the tombstone decision on the same durable read as ownership. A reclaim
+                // between separate reads could otherwise turn a proven deletion into a 404.
+                let claims = self.ports.resolver.claimants(page_id)?;
+                (claims.resolution(), Some(claims))
+            }
+        };
+
+        let root = match resolution {
+            IdResolution::One { root } => root,
+            IdResolution::Ambiguous {
+                candidates,
+                has_retired_candidate,
+            } => {
+                self.check_page_edit(principal, page_id, None)?;
+                return Err(AmbiguousPageId {
+                    id: page_id,
+                    candidates,
+                    has_retired_candidate,
+                }
+                .into());
+            }
+            IdResolution::None => {
+                // RootedResource carries authority as well as audit context. Putting a rejected
+                // pin in it would change the result to a topology denial; the audit omits that pin.
+                self.check_page_edit(principal, page_id, None)?;
+                return Ok(gone_or_not_found(claims.as_ref()));
+            }
+        };
+        let rooted = RootedPageId { root, id: page_id };
+
+        if agent_put && let Some(current) = snapshot.page_at(&rooted) {
+            return self.save_agent_put(principal, request, mode, current);
+        }
+
+        let grant = self.check_page_edit(principal, page_id, Some(&rooted.root))?;
+        self.require_available(&rooted.root)?;
+        if let Some(current) = snapshot.page_at(&rooted) {
+            return self.direct_write_resolved(&grant, request, current);
+        }
+
+        // The rooted lookup cannot pick up a page carrying the same id elsewhere. An owner whose
+        // bytes the snapshot lacks may still be in limbo. Only a verified absence can be reported
+        // as gone, and a fresh bare claimant read can now see a concurrent unbind's tombstone.
+        self.missing_snapshot_page(&rooted, &request, &snapshot)
+    }
+
+    fn check_page_edit(
+        &self,
+        principal: &Principal,
+        page_id: PageId,
+        root: Option<&RootName>,
+    ) -> Result<EditGrant, ServiceError> {
+        self.ports.policy.check_edit(
+            principal,
+            WriteClass::PageEdit,
+            &RootedResource {
+                root: root.cloned(),
+                resource: page_id.value(),
+            },
+        )
+    }
+
+    fn missing_snapshot_page(
+        &self,
+        rooted: &RootedPageId,
+        request: &SaveRequest,
+        snapshot: &PageIndex,
+    ) -> Result<SaveResult, ServiceError> {
+        self.ports
+            .absence
+            .require_verified_absence(&rooted.root, rooted.id, snapshot)?;
+        let claims = if request.expected_root.is_none() {
+            Some(self.ports.resolver.claimants(rooted.id)?)
+        } else {
+            None
+        };
+        Ok(gone_or_not_found(claims.as_ref()))
+    }
+
+    fn save_agent_put(
+        &self,
+        principal: &Principal,
+        mut request: SaveRequest,
+        mode: Option<AgentMode>,
+        current: &IndexedPage,
+    ) -> Result<SaveResult, ServiceError> {
+        // Missing mode may mean the token was revoked or expired. Keep the agent principal and
+        // choose the guarded proposal path, which can recheck its authority without a page audit.
+        // Match the same server-resolved path and root the pipeline would write.
+        let decision = mode.map_or(
+            AgentWriteDecision::DegradeToProposal {
+                target_path: &current.path,
+            },
+            |mode| {
+                agent_write_decision(
+                    mode,
+                    &self.ports.agent_direct_commit_globs,
+                    &current.root,
+                    &current.path,
+                )
+            },
+        );
+        match decision {
+            AgentWriteDecision::DirectCommit { .. } => {
+                let identity = self.agent_commit_identity(principal)?;
+                let grant =
+                    self.check_page_edit(principal, request.page_id, Some(&current.root))?;
+                self.require_available(&current.root)?;
+                request.author = Some(identity.clone());
+                request.committer = Some(identity);
+                self.direct_write_resolved(&grant, request, current)
+            }
+            AgentWriteDecision::DegradeToProposal { .. } => {
+                self.degrade_to_proposal(principal, request, &current.root)
+            }
+        }
+    }
+
+    /// Resolves the snapshot label and synthetic email used for both Git identities on agent
+    /// direct saves and creates so the commit and audit row attribute the same agent.
+    fn agent_commit_identity(&self, principal: &Principal) -> Result<CommitIdentity, ServiceError> {
+        let labeler = self.ports.proposal_labeler.as_ref().ok_or_else(|| {
+            ServiceError::Internal(
+                "an agent direct commit needs the ProposalAuthorLabeler for git attribution (wire it in buildGuardedApplication)"
+                    .into(),
+            )
+        })?;
+        let author = labeler.resolve(principal)?;
+        Ok(CommitIdentity {
+            email: synthetic_email(&author.issuer, &author.external_id),
+            name: author.label,
+        })
+    }
+
+    fn direct_write_resolved(
+        &self,
+        grant: &EditGrant,
+        request: SaveRequest,
+        current: &IndexedPage,
+    ) -> Result<SaveResult, ServiceError> {
+        // Compare the file's honored id so a duplicate or adopted page whose assigned id differs
+        // can still take a body edit. Both buffers use the same lenient frontmatter grammar. The
+        // honored id line is ASCII, so re-encoding the captured Markdown preserves that value.
+        // Adding, changing or removing the honored id is a rename. Refuse it before the pipeline,
+        // in line with the pipeline's edit classification.
+        let patcher = FrontmatterPatcher::default();
+        let submitted = patcher.read_id_value(&request.bytes);
+        let honored = patcher.read_id_value(current.markdown.as_bytes());
+        if !same_identity(submitted.as_deref(), honored.as_deref()) {
+            return Ok(SaveResult::IdMismatch);
+        }
+
+        // The root and path come from the page we authorized and glob-matched, even if another
+        // snapshot has since been published. Pass the pipeline's durable outcomes through intact.
+        self.ports
+            .write_pipeline
+            .write(
+                grant,
+                &WriteIntent {
+                    page_id: request.page_id,
+                    root: current.root.clone(),
+                    path: current.path.clone(),
+                    base_hash: request.base_hash,
+                    bytes: request.bytes,
+                    author: request.author,
+                    committer: request.committer,
+                },
+            )
+            .map(SaveResult::Written)
+    }
+
+    /// Checks the serving status after the corresponding mutation gate has authorized the root.
+    fn require_available(&self, root: &RootName) -> Result<(), ServiceError> {
+        // An editability or policy denial takes precedence over an outage. After authorization,
+        // use one availability snapshot so status and its recorded cause cannot disagree.
+        let snapshot = self.ports.availability.current();
+        let reason = match self.ports.resolver.status_of(root, &snapshot) {
+            RootStatus::Available => return Ok(()),
+            RootStatus::Detached => UnavailableCause::Detached,
+            RootStatus::Unavailable => {
+                snapshot
+                    .unavailable()
+                    .get(root)
+                    .ok_or_else(|| {
+                        ServiceError::Internal(
+                            format!("unavailable root '{root}' has no recorded cause").into(),
+                        )
+                    })?
+                    .cause
+            }
+        };
+        Err(RootUnavailable {
+            root: root.clone(),
+            reason,
+        }
+        .into())
+    }
+
+    /// Obtains the guarded proposal entry point for downgrading saves and creates.
+    fn proposal_facade(&self) -> Result<Arc<dyn ProposalFacade>, ServiceError> {
+        (self.ports.proposals)().ok_or_else(|| {
+            ServiceError::Internal("ProposalFacade not wired for this GuardedMutatingFacade".into())
+        })
+    }
+
+    fn degrade_to_proposal(
+        &self,
+        principal: &Principal,
+        request: SaveRequest,
+        root: &RootName,
+    ) -> Result<SaveResult, ServiceError> {
+        // The proposal gate owns authorization, availability and authorship. Pin the root that
+        // the direct write would have used and let that gate revalidate it before persisting.
+        // A changed id stays in the submitted bytes for human review on this path.
+        let outcome = self.proposal_facade()?.propose(
+            principal,
+            ProposeCommand::Edit(Edit {
+                page_id: request.page_id,
+                root: Some(root.clone()),
+                base_hash: request.base_hash,
+                client_target_path: None,
+                proposed_content: request.bytes,
+                rationale: DEGRADE_RATIONALE.into(),
+            }),
+        )?;
+        match outcome {
+            ProposeOutcome::Created { id, unified_diff } => Ok(SaveResult::DegradedToProposal {
+                proposal_id: id,
+                unified_diff,
+            }),
+            ProposeOutcome::StaleBase => Ok(SaveResult::DegradeStaleBase),
+            // These outcomes signal a broken proposal port contract. The outer error handler
+            // reports an internal failure, preserving the diagnostic for operators.
+            ProposeOutcome::InvalidRequest { .. } => Err(ServiceError::Internal(
+                "degrade passes no client target_path; InvalidRequest is impossible".into(),
+            )),
+            ProposeOutcome::InvalidCreateContent { .. } => Err(ServiceError::Internal(
+                "an edit degrade files ProposeCommand.Edit; InvalidCreateContent is impossible"
+                    .into(),
+            )),
+        }
+    }
+}
+
+fn gone_or_not_found(claims: Option<&ResolvedClaimants>) -> SaveResult {
+    // Only bare saves supply claims. A registered tombstone proves the page existed; for a pin,
+    // the answer is whether that specific root still holds it.
+    // A 404 for a proven deletion would tell an agent the page never existed, so it could discard
+    // live citations.
+    if claims.is_some_and(|claims| !claims.retired.is_empty()) {
+        SaveResult::Written(WriteOutcome::Conflict(Conflict {
+            reason: WriteConflictReason::PAGE_DELETED.to_owned(),
+            current_content: None,
+            current_hash: None,
+            current_path: None,
+        }))
+    } else {
+        SaveResult::PageNotFound
+    }
+}
+
+#[must_use]
+fn same_identity(submitted: Option<&str>, honored: Option<&str>) -> bool {
+    // The JVM compares accepted bare UUID forms canonically. Quoted or malformed values retain
+    // their raw text, so distinct unparseable values do not become equal.
+    match (submitted.and_then(PageId::of), honored.and_then(PageId::of)) {
+        (Some(submitted), Some(honored)) => submitted == honored,
+        _ => submitted == honored,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use indexmap::{IndexMap, IndexSet};
+    use plainbase_domain::content::{
+        CasResult, ContentEntry, ContentFile, ContentPathPolicy, ContentStat, ContentStore,
+        CreateResult, ScanResult, StoreRead, TreePath, WatchCallbacks, WatchHandle,
+    };
+    use plainbase_domain::history::{
+        Commit, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
+    };
+    use plainbase_domain::kt::{Clock, SystemClock};
+    use plainbase_domain::page::{PageIndexView, ProposalId};
+    use plainbase_domain::principal::{Agent, Human};
+    use plainbase_domain::render::MarkdownRenderer;
+    use plainbase_domain::repository::{
+        ApiTokenRepository, ApiTokenRow, AuditEntry, AuditRepository, BindOutcome,
+        DirtyPageRepository, IdMapRepository, NoRetirements, NoTopology, Role, RoleRepository,
+        Supersession,
+    };
+    use plainbase_domain::root::{
+        BindingLatch, HistoryMode, ObservationEpoch, Root, RootBackend, RootConvergence, RootLimbo,
+        RootRegistry, RootedPath,
+    };
+    use plainbase_domain::service::{
+        ApplyOutcome, CitationFactory, ContentWriteMonitor, DenyReason, IndexBuilderPorts,
+        IndexBuilderSource, PageIdentityService, ProposalCommandResource, ProposalSummaryView,
+        ProposalView, RebaseOutcome, RejectOutcome, RootStoreError, UrlAliasRegistry,
+        UuidV7IdProvider, WriteHistoryHook, WritePipelinePorts,
+    };
+    use plainbase_markdown::{FrontmatterReader, PulldownRenderer};
+    use plainbase_store::sqldelight::{
+        DatabaseFactory, SqlDelightApiTokenRepository, SqlDelightAuditRepository,
+        SqlDelightDirtyPageRepository, SqlDelightIdMapRepository,
+        SqlDelightPageCheckpointRepository, SqlDelightRoleRepository, SqlDelightUrlAliasRepository,
+        SqlDelightUserRepository,
+    };
+
+    use super::*;
+
+    const PAGE_ID: &str = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
+    const OTHER_ID: &str = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+    const AGENT_ID: &str = "test-bot";
+
+    fn human() -> Principal {
+        Principal::Human(Human {
+            issuer: "proxy".into(),
+            external_id: AGENT_ID.into(),
+        })
+    }
+
+    fn document(id: &str, heading: &str) -> Vec<u8> {
+        format!("---\nid: {id}\n---\n# {heading}\n").into_bytes()
+    }
+
+    #[derive(Default)]
+    struct Content(Mutex<IndexMap<TreePath, Vec<u8>>>);
+
+    impl ContentStore for Content {
+        fn available(&self) -> Result<bool, RootStoreError> {
+            Ok(true)
+        }
+
+        fn scan(&self) -> Result<ScanResult, RootStoreError> {
+            let files = self.0.lock().unwrap();
+            Ok(ScanResult {
+                files: files
+                    .keys()
+                    .map(|path| ContentFile {
+                        path: path.clone(),
+                        raw_name: path.name().to_owned(),
+                    })
+                    .collect(),
+                folders: vec![],
+                issues: vec![],
+                complete: true,
+            })
+        }
+
+        fn read(&self, path: &TreePath) -> Result<Option<Vec<u8>>, RootStoreError> {
+            Ok(self.0.lock().unwrap().get(path).cloned())
+        }
+
+        fn read_classified(&self, path: &TreePath) -> Result<StoreRead, RootStoreError> {
+            Ok(self
+                .read(path)?
+                .map_or(StoreRead::NoBytes, StoreRead::Bytes))
+        }
+
+        fn list(&self, _: Option<&TreePath>) -> Vec<ContentEntry> {
+            panic!("save unexpectedly listed content")
+        }
+
+        fn stat(&self, _: &TreePath) -> Option<ContentStat> {
+            panic!("save unexpectedly checked stat")
+        }
+
+        fn write(&self, _: &TreePath, _: &[u8]) -> Result<(), RootStoreError> {
+            panic!("save bypassed compare and swap")
+        }
+
+        fn compare_and_swap_write(
+            &self,
+            path: &TreePath,
+            base_hash: &str,
+            bytes: &[u8],
+            hasher: &dyn Fn(&[u8]) -> String,
+        ) -> Result<CasResult, RootStoreError> {
+            let mut files = self.0.lock().unwrap();
+            let Some(current) = files.get_mut(path) else {
+                return Ok(CasResult::Deleted);
+            };
+            let current_hash = hasher(current);
+            if current_hash != base_hash {
+                return Ok(CasResult::Mismatch {
+                    current_bytes: Some(current.clone()),
+                    current_hash: Some(current_hash),
+                });
+            }
+            *current = bytes.to_vec();
+            Ok(CasResult::Written {
+                new_hash: hasher(bytes),
+            })
+        }
+
+        fn create_exclusive(
+            &self,
+            _: &TreePath,
+            _: &[u8],
+            _: &dyn Fn(&[u8]) -> String,
+        ) -> Result<CreateResult, RootStoreError> {
+            panic!("save unexpectedly created content")
+        }
+
+        fn write_asset_exclusive(
+            &self,
+            _: &EditGrant,
+            _: &TreePath,
+            _: &[u8],
+            _: &dyn Fn(&[u8]) -> String,
+        ) -> Result<CreateResult, RootStoreError> {
+            panic!("save unexpectedly wrote an asset")
+        }
+
+        fn watch(&self, _: WatchCallbacks) -> Result<Box<dyn WatchHandle>, RootStoreError> {
+            panic!("save unexpectedly started a watcher")
+        }
+    }
+
+    type CommitCall = (
+        RootName,
+        TreePath,
+        Option<CommitIdentity>,
+        Option<CommitIdentity>,
+    );
+
+    #[derive(Default)]
+    struct History {
+        fail_commit: AtomicBool,
+        calls: Mutex<Vec<CommitCall>>,
+    }
+
+    impl HistoryProvider for History {
+        fn enabled(&self) -> bool {
+            false
+        }
+
+        fn commit(
+            &self,
+            _: &TreePath,
+            _: &[u8],
+            _: Option<&CommitIdentity>,
+            _: Option<&CommitIdentity>,
+        ) -> Result<Option<Commit>, HistoryError> {
+            panic!("save bypassed its history hook")
+        }
+
+        fn commit_changes(
+            &self,
+            _: &[HistoryChange],
+            _: &str,
+            _: &CommitIdentity,
+            _: &CommitIdentity,
+        ) -> Result<CommitOutcome, HistoryError> {
+            panic!("save unexpectedly committed a group of changes")
+        }
+
+        fn last_commits(&self, _: &[TreePath]) -> Result<IndexMap<TreePath, Commit>, HistoryError> {
+            Ok(IndexMap::new())
+        }
+
+        fn log(&self, _: &TreePath, _: Option<i32>) -> Result<Vec<Commit>, HistoryError> {
+            Ok(Vec::new())
+        }
+
+        fn diff(&self, _: &str, _: &str, _: &TreePath) -> Result<FileDiff, HistoryError> {
+            panic!("save unexpectedly queried a history diff")
+        }
+
+        fn prepare(&self) -> Result<(), HistoryError> {
+            Ok(())
+        }
+        fn gate_check(&self) -> Result<(), HistoryError> {
+            Ok(())
+        }
+        fn current_head(&self) -> Option<String> {
+            None
+        }
+        fn is_ancestor(&self, _: &str, _: &str) -> bool {
+            false
+        }
+        fn deleted_in(&self, _: &str, _: &str) -> Option<IndexSet<TreePath>> {
+            None
+        }
+    }
+
+    impl WriteHistoryHook for History {
+        fn commit(
+            &self,
+            root: &RootName,
+            path: &TreePath,
+            _: &[u8],
+            author: Option<&CommitIdentity>,
+            committer: Option<&CommitIdentity>,
+        ) -> Result<Option<String>, HistoryError> {
+            self.calls.lock().unwrap().push((
+                root.clone(),
+                path.clone(),
+                author.cloned(),
+                committer.cloned(),
+            ));
+            if self.fail_commit.load(Ordering::SeqCst) {
+                return Err(HistoryError::Other("commit failed after write".into()));
+            }
+            Ok(Some("test-commit".into()))
+        }
+    }
+
+    struct Proposals {
+        policy: Arc<PolicyService>,
+        outcome: Mutex<ProposeOutcome>,
+        edits: Mutex<Vec<Edit>>,
+    }
+
+    impl ProposalFacade for Proposals {
+        fn propose(
+            &self,
+            principal: &Principal,
+            command: ProposeCommand,
+        ) -> Result<ProposeOutcome, ServiceError> {
+            let ProposeCommand::Edit(edit) = command else {
+                panic!("save proposed a create");
+            };
+            self.policy.check_edit(
+                principal,
+                WriteClass::PageEdit,
+                &RootedResource {
+                    root: edit.root.clone(),
+                    resource: ProposalCommandResource::PROPOSE.into(),
+                },
+            )?;
+            self.edits.lock().unwrap().push(edit);
+            Ok(self.outcome.lock().unwrap().clone())
+        }
+
+        fn reject(
+            &self,
+            _: &Principal,
+            _: ProposalId,
+            _: Option<&str>,
+        ) -> Result<RejectOutcome, ServiceError> {
+            panic!("save unexpectedly rejected a proposal")
+        }
+
+        fn approve(&self, _: &Principal, _: ProposalId) -> Result<ApplyOutcome, ServiceError> {
+            panic!("save unexpectedly approved a proposal")
+        }
+
+        fn rebase(&self, _: &Principal, _: ProposalId) -> Result<RebaseOutcome, ServiceError> {
+            panic!("save unexpectedly rebased a proposal")
+        }
+
+        fn list(&self, _: &Principal) -> Result<Vec<ProposalSummaryView>, ServiceError> {
+            panic!("save unexpectedly listed proposals")
+        }
+
+        fn get(&self, _: &Principal, _: ProposalId) -> Result<Option<ProposalView>, ServiceError> {
+            panic!("save unexpectedly loaded a proposal")
+        }
+    }
+
+    fn renderer(view: &dyn PageIndexView) -> Box<dyn MarkdownRenderer + '_> {
+        Box::new(PulldownRenderer::new(view))
+    }
+
+    struct World {
+        facade: GuardedMutatingFacade,
+        id_map: Arc<dyn IdMapRepository>,
+        audit: Arc<dyn AuditRepository>,
+        tokens: Arc<dyn ApiTokenRepository>,
+        dirty: Arc<dyn DirtyPageRepository>,
+        proposals: Arc<Proposals>,
+        history: Arc<History>,
+        main: Arc<Content>,
+        notes: Arc<Content>,
+        notes_root: RootName,
+        file: TreePath,
+        id: PageId,
+    }
+
+    impl World {
+        fn new(enforced: bool) -> Self {
+            Self::with_editable(enforced, |_, _| true)
+        }
+
+        fn with_editable(
+            enforced: bool,
+            editable: impl Fn(&RootName, &dyn IdMapRepository) -> bool + Send + Sync + 'static,
+        ) -> Self {
+            let db = Arc::new(DatabaseFactory::create_in_memory_driver().unwrap());
+            let roles = Arc::new(SqlDelightRoleRepository::new(db.clone()));
+            roles
+                .upsert("proxy", AGENT_ID, Role::Editor, SystemClock.now())
+                .unwrap();
+            let tokens: Arc<dyn ApiTokenRepository> =
+                Arc::new(SqlDelightApiTokenRepository::new(db.clone()));
+            let audit: Arc<dyn AuditRepository> =
+                Arc::new(SqlDelightAuditRepository::new(db.clone()));
+            let id_map: Arc<dyn IdMapRepository> =
+                Arc::new(SqlDelightIdMapRepository::new(db.clone()));
+            let dirty: Arc<dyn DirtyPageRepository> =
+                Arc::new(SqlDelightDirtyPageRepository::new(db.clone()));
+            let aliases = Arc::new(
+                UrlAliasRegistry::new(Arc::new(SqlDelightUrlAliasRepository::new(db.clone())))
+                    .unwrap(),
+            );
+            let availability = Arc::new(RootAvailability::new(Arc::new(SystemClock)));
+            let edit_id_map = id_map.clone();
+            let policy = Arc::new(
+                PolicyService::new(
+                    roles,
+                    tokens.clone(),
+                    audit.clone(),
+                    Arc::new(UuidV7IdProvider),
+                    Arc::new(SystemClock),
+                    enforced,
+                    |_| true,
+                )
+                .with_editable_of(move |root| editable(root, edit_id_map.as_ref())),
+            );
+            let proposals = Arc::new(Proposals {
+                policy: policy.clone(),
+                outcome: Mutex::new(ProposeOutcome::StaleBase),
+                edits: Mutex::default(),
+            });
+            let history = Arc::new(History::default());
+            let main = Arc::new(Content::default());
+            let notes = Arc::new(Content::default());
+            let notes_root = RootName::require("notes").unwrap();
+            let root = |name| {
+                Root::new(
+                    name,
+                    RootBackend::Local {
+                        path: "/unused".into(),
+                    },
+                    true,
+                    HistoryMode::Off,
+                )
+            };
+            let main_def = root(RootName::PRIMARY);
+            let notes_def = root(notes_root.clone());
+            let registry =
+                Arc::new(RootRegistry::of(vec![main_def.clone(), notes_def.clone()]).unwrap());
+            let policies = IndexMap::from([
+                (RootName::PRIMARY, ContentPathPolicy::all()),
+                (notes_root.clone(), ContentPathPolicy::all()),
+            ]);
+            let builder = Arc::new(
+                IndexBuilder::new(
+                    vec![
+                        IndexBuilderSource::new(main_def, main.clone(), history.clone()),
+                        IndexBuilderSource::new(notes_def, notes.clone(), history.clone()),
+                    ],
+                    &|root| i32::try_from(registry.rank(root).unwrap()).unwrap(),
+                    IndexBuilderPorts {
+                        frontmatter_parser: Arc::new(FrontmatterReader),
+                        renderer_factory: Arc::new(renderer),
+                        identity: Arc::new(PageIdentityService::new(Arc::new(UuidV7IdProvider))),
+                        patcher: Arc::new(FrontmatterPatcher::default()),
+                        id_map: id_map.clone(),
+                        alias_registry: aliases.clone(),
+                        checkpoint: Arc::new(SqlDelightPageCheckpointRepository::new(db.clone())),
+                        citations: CitationFactory,
+                        registered_roots: policies.keys().cloned().collect(),
+                        listeners: vec![],
+                        page_listeners: vec![],
+                        search_indexer: None,
+                        availability: availability.clone(),
+                        retirements: Arc::new(NoRetirements),
+                        limbo: Arc::new(RootLimbo::default()),
+                        epochs: Arc::new(ObservationEpoch::new(
+                            Arc::new(NoRetirements),
+                            Arc::new(RootConvergence::default()),
+                        )),
+                        bindings: Arc::new(BindingLatch::new(Arc::new(NoTopology))),
+                        policies: policies.clone(),
+                    },
+                )
+                .unwrap(),
+            );
+            let stores: IndexMap<_, Arc<dyn ContentStore>> = IndexMap::from([
+                (RootName::PRIMARY, main.clone() as Arc<dyn ContentStore>),
+                (notes_root.clone(), notes.clone() as Arc<dyn ContentStore>),
+            ]);
+            let pipeline = Arc::new(WritePipeline::new(WritePipelinePorts {
+                stores: Box::new(move |root| stores.get(root).cloned()),
+                index_builder: builder.clone(),
+                citations: CitationFactory,
+                frontmatter_parser: Arc::new(FrontmatterReader),
+                dirty_pages: dirty.clone(),
+                id_map: id_map.clone(),
+                alias_registry: aliases,
+                availability: availability.clone(),
+                history_hook: history.clone(),
+                policies: policies.clone(),
+                monitor: Arc::new(ContentWriteMonitor::default()),
+            }));
+            let proposal_lookup = proposals.clone();
+            let facade = GuardedMutatingFacade::new(GuardedMutatingFacadePorts {
+                policy,
+                write_pipeline: pipeline,
+                index_builder: builder,
+                availability,
+                resolver: Arc::new(PageRootResolver::new(
+                    id_map.clone(),
+                    registry,
+                    policies.clone(),
+                )),
+                absence: Arc::new(AbsenceClassifier::new(id_map.clone(), policies)),
+                proposals: Box::new(move || Some(proposal_lookup.clone())),
+                agent_direct_commit_globs: vec![
+                    CommitGlob::parse("page.md", RootName::PRIMARY).unwrap(),
+                ],
+                proposal_labeler: Some(Arc::new(ProposalAuthorLabeler::new(
+                    tokens.clone(),
+                    Arc::new(SqlDelightUserRepository::new(db)),
+                ))),
+            });
+            Self {
+                facade,
+                id_map,
+                audit,
+                tokens,
+                dirty,
+                proposals,
+                history,
+                main,
+                notes,
+                notes_root,
+                file: TreePath::require("page.md").unwrap(),
+                id: PageId::require(PAGE_ID).unwrap(),
+            }
+        }
+
+        fn index_page(&self, store: &Content, heading: &str) -> Vec<u8> {
+            let original = document(PAGE_ID, heading);
+            store
+                .0
+                .lock()
+                .unwrap()
+                .insert(self.file.clone(), original.clone());
+            self.facade.ports.index_builder.rebuild().unwrap();
+            original
+        }
+
+        fn agent(&self, mode: AgentMode) -> Principal {
+            self.tokens
+                .insert(ApiTokenRow {
+                    id: AGENT_ID.into(),
+                    secret_hash: vec![0; 32],
+                    agent_label: "Test Bot".into(),
+                    issuer: "agent".into(),
+                    external_id: AGENT_ID.into(),
+                    mode,
+                    created_at: SystemClock.now(),
+                    last_used_at: None,
+                    expires_at: None,
+                    revoked_at: None,
+                })
+                .unwrap();
+            Principal::Agent(Agent {
+                token_id: AGENT_ID.into(),
+            })
+        }
+
+        fn request(&self, original: &[u8], bytes: Vec<u8>, root: Option<RootName>) -> SaveRequest {
+            SaveRequest::new(self.id, CitationFactory.content_hash(original), bytes, root)
+        }
+
+        fn bind(&self, root: RootName, id: PageId) {
+            assert_eq!(
+                self.id_map
+                    .bind(
+                        &RootedPath {
+                            root,
+                            path: self.file.clone()
+                        },
+                        id,
+                        true,
+                        &Supersession::none(),
+                    )
+                    .unwrap(),
+                BindOutcome::Bound
+            );
+        }
+
+        fn assert_one_audit(&self, kind: &str, resource: &str, decision: &str) {
+            let rows = self.audit.recent(10).unwrap();
+            let [
+                AuditEntry {
+                    principal_kind,
+                    action,
+                    resource: name,
+                    decision: verdict,
+                    ..
+                },
+            ] = rows.as_slice()
+            else {
+                panic!("expected one audit row, got {rows:?}")
+            };
+            assert_eq!(principal_kind, kind);
+            assert_eq!(action, "EDIT");
+            assert_eq!(name, resource);
+            assert_eq!(verdict, decision);
+        }
+    }
+
+    #[test]
+    fn revoked_agent_keeps_agent_identity_and_cannot_save_or_file_a_proposal() {
+        let world = World::new(true);
+        let before = world.index_page(&world.main, "Before");
+        let principal = world.agent(AgentMode::Commit);
+        world.tokens.revoke(AGENT_ID, SystemClock.now()).unwrap();
+        let result = world.facade.save(
+            &principal,
+            world.request(&before, document(PAGE_ID, "After"), None),
+        );
+        assert!(
+            matches!(&result, Err(ServiceError::Denied(denied)) if denied.principal == principal),
+            "expected the revoked agent to be denied, got {result:?}"
+        );
+        world.assert_one_audit("agent", "docs:proposal", "denied");
+        assert_eq!(world.main.read(&world.file).unwrap(), Some(before));
+        assert!(world.proposals.edits.lock().unwrap().is_empty());
+        assert!(world.history.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn revoked_agent_downgrades_to_a_proposal_when_auth_is_off() {
+        let world = World::new(false);
+        let before = world.index_page(&world.main, "Before");
+        let principal = world.agent(AgentMode::Commit);
+        world.tokens.revoke(AGENT_ID, SystemClock.now()).unwrap();
+        let result = world.facade.save(
+            &principal,
+            world.request(&before, document(PAGE_ID, "After"), None),
+        );
+
+        assert_eq!(result.unwrap(), SaveResult::DegradeStaleBase);
+        assert_eq!(world.main.read(&world.file).unwrap(), Some(before));
+        assert!(world.history.calls.lock().unwrap().is_empty());
+        let edits = world.proposals.edits.lock().unwrap();
+        let [edit] = edits.as_slice() else {
+            panic!("expected one proposal, got {edits:?}");
+        };
+        assert_eq!(edit.root.as_ref(), Some(&RootName::PRIMARY));
+        world.assert_one_audit("agent", "docs:proposal", "allowed");
+    }
+
+    #[test]
+    fn anonymous_denial_precedes_ambiguity_absence_and_availability_disclosure() {
+        let world = World::new(true);
+        let before = world.index_page(&world.main, "Before");
+        world.bind(world.notes_root.clone(), world.id);
+        world
+            .facade
+            .ports
+            .availability
+            .mark_unavailable(&RootName::PRIMARY, UnavailableCause::Vanished);
+
+        let bare = world.request(&before, before.clone(), None);
+        let pinned = world.request(&before, before.clone(), Some(RootName::PRIMARY));
+        let mut unknown = world.request(&before, before.clone(), None);
+        unknown.page_id = PageId::require(OTHER_ID).unwrap();
+        for request in [bare, pinned, unknown] {
+            assert!(matches!(world.facade.save(&Principal::Anonymous, request),
+                Err(ServiceError::Denied(denied)) if denied.reason == DenyReason::Policy));
+        }
+        let rows = world.audit.recent(10).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows.iter()
+                .all(|row| row.principal_kind == "anonymous" && row.decision == "denied")
+        );
+        assert!(world.history.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn authorized_save_preserves_ambiguity_unverified_absence_and_root_loss() {
+        let world = World::new(true);
+        world.bind(RootName::PRIMARY, world.id);
+        world.bind(world.notes_root.clone(), world.id);
+        let request = |root| world.request(b"", document(PAGE_ID, "After"), root);
+        assert!(matches!(world.facade.save(&human(), request(None)),
+            Err(ServiceError::AmbiguousPageId(ambiguous))
+            if ambiguous.candidates == [RootName::PRIMARY, world.notes_root.clone()]
+                && !ambiguous.has_retired_candidate));
+        assert!(
+            matches!(world.facade.save(&human(), request(Some(world.notes_root.clone()))),
+            Err(ServiceError::AbsenceUnverified(absence)) if absence.root == world.notes_root)
+        );
+        world
+            .facade
+            .ports
+            .availability
+            .mark_unavailable(&world.notes_root, UnavailableCause::Vanished);
+        assert!(
+            matches!(world.facade.save(&human(), request(Some(world.notes_root.clone()))),
+            Err(ServiceError::RootUnavailable(unavailable))
+            if unavailable.root == world.notes_root && unavailable.reason == UnavailableCause::Vanished)
+        );
+        assert!(world.history.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn editability_denial_precedes_a_known_root_outage() {
+        let world = World::with_editable(true, |_, _| false);
+        world.bind(RootName::PRIMARY, world.id);
+        world
+            .facade
+            .ports
+            .availability
+            .mark_unavailable(&RootName::PRIMARY, UnavailableCause::Vanished);
+        let request = world.request(b"", document(PAGE_ID, "After"), Some(RootName::PRIMARY));
+        assert!(matches!(world.facade.save(&human(), request),
+            Err(ServiceError::Denied(denied)) if denied.reason == DenyReason::RootNotEditable));
+        world.assert_one_audit("human", &format!("docs:{PAGE_ID}"), "denied");
+    }
+
+    #[test]
+    fn bare_tombstone_reports_page_deleted_and_an_unbound_pin_reports_page_not_found() {
+        let world = World::new(true);
+        world.bind(RootName::PRIMARY, world.id);
+        world.bind(RootName::PRIMARY, PageId::require(OTHER_ID).unwrap());
+        let request = |root| world.request(b"", document(PAGE_ID, "After"), root);
+        assert_eq!(
+            world.facade.save(&human(), request(None)).unwrap(),
+            SaveResult::Written(WriteOutcome::Conflict(Conflict {
+                reason: "page_deleted".into(),
+                current_content: None,
+                current_hash: None,
+                current_path: None,
+            }))
+        );
+        let notes = world.index_page(&world.notes, "Same id in another root");
+        let pinned = world.request(&notes, document(PAGE_ID, "After"), Some(RootName::PRIMARY));
+        assert_eq!(
+            world.facade.save(&human(), pinned).unwrap(),
+            SaveResult::PageNotFound
+        );
+        assert_eq!(world.notes.read(&world.file).unwrap(), Some(notes));
+        assert!(
+            world
+                .audit
+                .recent(10)
+                .unwrap()
+                .iter()
+                .all(|row| row.resource == PAGE_ID)
+        );
+    }
+
+    #[test]
+    fn a_snapshot_miss_rechecks_a_bare_claim_retired_during_authorization() {
+        let world = World::with_editable(true, |root, id_map| {
+            // Replace the binding after root resolution but before the absence classifier runs.
+            let path = RootedPath {
+                root: root.clone(),
+                path: TreePath::require("page.md").unwrap(),
+            };
+            let replacement = PageId::require(OTHER_ID).unwrap();
+            assert_eq!(
+                id_map
+                    .bind(&path, replacement, true, &Supersession::none())
+                    .unwrap(),
+                BindOutcome::Bound
+            );
+            true
+        });
+        world.bind(RootName::PRIMARY, world.id);
+        let request = world.request(b"", document(PAGE_ID, "After"), None);
+        assert_eq!(
+            world.facade.save(&human(), request).unwrap(),
+            SaveResult::Written(WriteOutcome::Conflict(Conflict {
+                reason: "page_deleted".into(),
+                current_content: None,
+                current_hash: None,
+                current_path: None,
+            }))
+        );
+        world.assert_one_audit("human", &format!("docs:{PAGE_ID}"), "allowed");
+    }
+
+    #[test]
+    fn direct_agent_save_validates_the_pin_and_uses_its_page_path_and_agent_identity() {
+        let world = World::new(true);
+        let before = world.index_page(&world.main, "Main");
+        let notes = world.index_page(&world.notes, "Notes");
+        let principal = world.agent(AgentMode::Commit);
+        let after = document(PAGE_ID, "Edited");
+        let request = world.request(&before, after.clone(), Some(RootName::PRIMARY));
+        assert_eq!(
+            world.facade.save(&principal, request).unwrap(),
+            SaveResult::Written(WriteOutcome::Written {
+                new_hash: CitationFactory.content_hash(&after),
+                commit: Some("test-commit".into()),
+            })
+        );
+        assert_eq!(world.main.read(&world.file).unwrap(), Some(after));
+        assert_eq!(world.notes.read(&world.file).unwrap(), Some(notes));
+        let identity = CommitIdentity {
+            name: "Test Bot".into(),
+            email: "test-bot@agent.plainbase.local".into(),
+        };
+        assert_eq!(
+            *world.history.calls.lock().unwrap(),
+            [(
+                RootName::PRIMARY,
+                world.file.clone(),
+                Some(identity.clone()),
+                Some(identity)
+            )]
+        );
+        assert!(world.proposals.edits.lock().unwrap().is_empty());
+        world.assert_one_audit("agent", &format!("docs:{PAGE_ID}"), "allowed");
+    }
+
+    #[test]
+    fn direct_agent_save_refuses_an_unavailable_root_without_writing() {
+        let world = World::new(true);
+        let before = world.index_page(&world.main, "Before");
+        let principal = world.agent(AgentMode::Commit);
+        world
+            .facade
+            .ports
+            .availability
+            .mark_unavailable(&RootName::PRIMARY, UnavailableCause::Vanished);
+        let request = world.request(&before, document(PAGE_ID, "After"), Some(RootName::PRIMARY));
+
+        let result = world.facade.save(&principal, request);
+
+        assert_eq!(
+            world.main.read(&world.file).unwrap(),
+            Some(before),
+            "save returned {result:?}"
+        );
+        assert!(matches!(result,
+            Err(ServiceError::RootUnavailable(unavailable))
+            if unavailable.root == RootName::PRIMARY && unavailable.reason == UnavailableCause::Vanished));
+        assert!(world.history.calls.lock().unwrap().is_empty());
+        assert!(world.proposals.edits.lock().unwrap().is_empty());
+        world.assert_one_audit("agent", &format!("docs:{PAGE_ID}"), "allowed");
+    }
+
+    #[test]
+    fn agent_save_reports_unverified_absence_for_a_bound_page_missing_from_the_snapshot() {
+        let world = World::new(true);
+        world.bind(RootName::PRIMARY, world.id);
+        let before = document(PAGE_ID, "Before");
+        world
+            .main
+            .0
+            .lock()
+            .unwrap()
+            .insert(world.file.clone(), before.clone());
+        let principal = world.agent(AgentMode::Commit);
+        let request = world.request(&before, document(PAGE_ID, "After"), None);
+
+        let result = world.facade.save(&principal, request);
+
+        assert!(
+            matches!(&result, Err(ServiceError::AbsenceUnverified(absence))
+                if absence.root == RootName::PRIMARY && absence.subject == PAGE_ID),
+            "expected AbsenceUnverified, got {result:?}"
+        );
+        assert_eq!(world.main.read(&world.file).unwrap(), Some(before));
+        assert!(world.history.calls.lock().unwrap().is_empty());
+        assert!(world.proposals.edits.lock().unwrap().is_empty());
+        world.assert_one_audit("agent", &format!("docs:{PAGE_ID}"), "allowed");
+    }
+
+    #[test]
+    fn a_glob_in_another_root_downgrades_with_the_resolved_pin_and_exact_edit_bytes() {
+        let world = World::new(true);
+        let before = world.index_page(&world.notes, "Notes");
+        let principal = world.agent(AgentMode::Commit);
+        let after = document(OTHER_ID, "Changed identity for review");
+        let created = ProposalId::require(OTHER_ID).unwrap();
+        *world.proposals.outcome.lock().unwrap() = ProposeOutcome::Created {
+            id: created,
+            unified_diff: "stored diff".into(),
+        };
+        let result = world
+            .facade
+            .save(&principal, world.request(&before, after.clone(), None));
+        assert_eq!(
+            result.unwrap(),
+            SaveResult::DegradedToProposal {
+                proposal_id: created,
+                unified_diff: "stored diff".into(),
+            }
+        );
+        let edits = world.proposals.edits.lock().unwrap();
+        let [edit] = edits.as_slice() else {
+            panic!("expected one proposal, got {edits:?}")
+        };
+        assert_eq!(edit.page_id, world.id);
+        assert_eq!(edit.root.as_ref(), Some(&world.notes_root));
+        assert_eq!(edit.base_hash, CitationFactory.content_hash(&before));
+        assert_eq!(edit.client_target_path, None);
+        assert_eq!(edit.proposed_content, after);
+        assert_eq!(
+            edit.rationale,
+            "Auto-degraded: an agent direct commit fell outside agentDirectCommit.globs and was filed as a proposal for review."
+        );
+        assert_eq!(world.notes.read(&world.file).unwrap(), Some(before));
+        assert!(world.history.calls.lock().unwrap().is_empty());
+        world.assert_one_audit("agent", "notes:proposal", "allowed");
+    }
+
+    #[test]
+    fn proposal_mode_downgrade_preserves_stale_base_and_proposal_apply_preserves_attribution() {
+        let world = World::new(false);
+        let before = world.index_page(&world.main, "Before");
+        let principal = world.agent(AgentMode::Propose);
+        let after = document(PAGE_ID, "Reviewed");
+        assert_eq!(
+            world
+                .facade
+                .save(&principal, world.request(&before, after.clone(), None))
+                .unwrap(),
+            SaveResult::DegradeStaleBase
+        );
+        world.assert_one_audit("agent", "docs:proposal", "allowed");
+
+        let author = CommitIdentity {
+            name: "Proposer".into(),
+            email: "author@example.test".into(),
+        };
+        let committer = CommitIdentity {
+            name: "Approver".into(),
+            email: "committer@example.test".into(),
+        };
+        let mut request = world.request(&before, after.clone(), Some(RootName::PRIMARY));
+        request.origin = WriteOrigin::ProposalApply;
+        request.author = Some(author.clone());
+        request.committer = Some(committer.clone());
+        assert!(matches!(
+            world.facade.save(&principal, request).unwrap(),
+            SaveResult::Written(WriteOutcome::Written { .. })
+        ));
+        assert_eq!(world.main.read(&world.file).unwrap(), Some(after));
+        assert_eq!(
+            *world.history.calls.lock().unwrap(),
+            [(
+                RootName::PRIMARY,
+                world.file.clone(),
+                Some(author),
+                Some(committer)
+            )]
+        );
+        assert_eq!(world.proposals.edits.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn direct_save_checks_honored_id_and_preserves_written_but_unindexed() {
+        let world = World::new(true);
+        let before = world.index_page(&world.main, "Before");
+        let mismatch = world.request(&before, document(OTHER_ID, "After"), None);
+        assert_eq!(
+            world.facade.save(&human(), mismatch).unwrap(),
+            SaveResult::IdMismatch
+        );
+        assert_eq!(world.main.read(&world.file).unwrap(), Some(before.clone()));
+
+        world.history.fail_commit.store(true, Ordering::SeqCst);
+        let after = document(PAGE_ID, "Saved before the commit fault");
+        let after_hash = CitationFactory.content_hash(&after);
+        let request = world.request(&before, after.clone(), None);
+        assert_eq!(
+            world.facade.save(&human(), request).unwrap(),
+            SaveResult::Written(WriteOutcome::WrittenButUnindexed {
+                new_hash: after_hash.clone(),
+                cause: "commit failed after write".into(),
+            })
+        );
+        assert_eq!(world.main.read(&world.file).unwrap(), Some(after));
+        let dirty = world
+            .dirty
+            .get(&RootedPageId {
+                root: RootName::PRIMARY,
+                id: world.id,
+            })
+            .unwrap()
+            .expect("post-write failure must retain the recovery row");
+        assert_eq!(dirty.expected_hash, after_hash);
+    }
+
+    #[test]
+    fn accepted_uuid_spellings_compare_canonically_and_non_uuids_compare_as_raw_values() {
+        let upper = PAGE_ID.to_ascii_uppercase();
+        let compact = PAGE_ID.replace('-', "");
+        assert!(same_identity(Some(&upper), Some(&compact)));
+        let quoted = format!("\"{PAGE_ID}\"");
+        assert!(same_identity(Some(&quoted), Some(&quoted)));
+        assert!(!same_identity(Some(&quoted), Some(PAGE_ID)));
+        assert!(!same_identity(Some("invalid"), Some("Invalid")));
+        assert!(!same_identity(None, Some("invalid")));
+        assert!(same_identity(None, None));
+    }
+}

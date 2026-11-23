@@ -223,3 +223,30 @@ unverified absence and ambiguity. Unexpected policy, label, repository and base-
 `KtorServer.kt:605-614`, which logs the cause and sends `internal_error` with `Internal server error`.
 MCP propose, list and detail use `PlainbaseMcpServer.kt:331-356`, which retains the typed mappings and
 logs unexpected causes while sending `internal` with `Internal error`.
+
+## GuardedMutatingFacade.kt
+
+The census assigns no Kotlin declarations or assertion gaps to the save slice. The tests below are Rust-only.
+They exercise the facade with the real policy, rooted resolver, absence classifier, index builder, write pipeline,
+and SQLite audit and recovery repositories. Content, history, and the guarded proposal entry point are injected.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| GuardedMutatingFacade.kt | Rust-only | `revoked_agent_keeps_agent_identity_and_cannot_save_or_file_a_proposal`, `revoked_agent_downgrades_to_a_proposal_when_auth_is_off` | A revoked COMMIT agent keeps its agent identity and reaches the proposal gate. With auth enforced, it records one denied agent audit and produces neither a write nor a proposal edit. With auth off, it records one allowed agent audit, submits one edit for `docs`, and returns `DegradeStaleBase` with bytes and history untouched. The fall-through mutation returned a direct write with auth off and failed the audit-resource assertion with auth enforced. |
+| GuardedMutatingFacade.kt | Rust-only | `anonymous_denial_precedes_ambiguity_absence_and_availability_disclosure` | Each anonymous request denies and audits before a page or root outcome reaches the caller. |
+| GuardedMutatingFacade.kt | Rust-only | `authorized_save_preserves_ambiguity_unverified_absence_and_root_loss` | Authorized requests see ranked candidates, typed unverified absence, and the recorded root-loss cause. |
+| GuardedMutatingFacade.kt | Rust-only | `editability_denial_precedes_a_known_root_outage` | A rooted editability refusal takes precedence over an outage. |
+| GuardedMutatingFacade.kt | Rust-only | `bare_tombstone_reports_page_deleted_and_an_unbound_pin_reports_page_not_found` | A proven bare deletion carries null conflict fields. A pin that no longer owns the id cannot write to another live root. |
+| GuardedMutatingFacade.kt | Rust-only | `a_snapshot_miss_rechecks_a_bare_claim_retired_during_authorization` | Retiring a live claim after root selection and before absence classification still produces the bare deletion conflict. |
+| GuardedMutatingFacade.kt | Rust-only | `direct_agent_save_validates_the_pin_and_uses_its_page_path_and_agent_identity` | A pinned in-glob commit targets the selected root, commits once with both agent identities, and audits once. |
+| GuardedMutatingFacade.kt | Rust-only | `a_glob_in_another_root_downgrades_with_the_resolved_pin_and_exact_edit_bytes` | The other root's glob cannot authorize a write. The proposal receives the pinned root, exact bytes, base hash and rationale, returns the diff, and owns the single audit. |
+| GuardedMutatingFacade.kt | Rust-only | `proposal_mode_downgrade_preserves_stale_base_and_proposal_apply_preserves_attribution` | The proposal's stale-base outcome survives. A reviewed edit goes straight to the pipeline in open mode with the supplied author and committer. |
+| GuardedMutatingFacade.kt | Rust-only | `direct_save_checks_honored_id_and_preserves_written_but_unindexed` | Direct id tampering leaves bytes alone. A post-write failure returns the durable outcome with its cause and retains the recovery row. |
+| GuardedMutatingFacade.kt | Rust-only | `accepted_uuid_spellings_compare_canonically_and_non_uuids_compare_as_raw_values` | The facade compares accepted UUID spellings by identity and compares all other optional values as raw text. |
+| GuardedMutatingFacade.kt | Rust-only | `direct_agent_save_refuses_an_unavailable_root_without_writing` | An in-glob COMMIT save returns `RootUnavailable(Vanished)` with unchanged content, no history call, no proposal, and one allowed page audit. Removing the `DirectCommit` availability check replaced the bytes and returned `WrittenButUnindexed`, failing the unchanged-content assertion. |
+| GuardedMutatingFacade.kt | Rust-only | `agent_save_reports_unverified_absence_for_a_bound_page_missing_from_the_snapshot` | An agent save for a live binding missing from the snapshot returns `AbsenceUnverified` with the owning root and page id, unchanged content, no history call, no proposal, and one allowed page audit. Returning `PageNotFound` early for the agent snapshot miss failed the outcome assertion. |
+
+`PageWriteRoutes.kt:110-135` maps save outcomes. `RouteSupport.kt:372-456` catches denial, root unavailability,
+unverified absence and ambiguity by type. Port faults and wiring or proposal invariant failures reach the catch-all
+at `KtorServer.kt:605-614`. On apply, the save error first passes through the APPLYING recovery and rethrow at
+`ProposalService.kt:256-262`; `GuardedProposalFacade.kt:231-246` calls the pinned save from that recovery scope.
