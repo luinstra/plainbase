@@ -131,3 +131,21 @@ Existing deferred rows in other ledgers
 - `ProposalContentPolicyTest.kt:126` (`domain/service.md:3295`). hidden proposals disclose nothing and remain pending until the target is re-included
 - `GuardedApplicationFactoryTest.kt:53` (`domain/service.md:3296`). the returned graph keeps the supplied holders
 - `GuardedApplicationFactoryTest.kt:71` (`domain/service.md:3297`). a known page refuses after the supplied root becomes unavailable
+
+## GuardedReadFacade search, tree, preview, history, asset and snapshot reads
+
+The census assigns no Kotlin declarations or assertion gaps to this slice. No existing test row changes disposition.
+Rust-only facade tests cover read authorization and its resource strings, pinned search registration and availability
+before query parsing, tree refresh on availability and registry rank, read-only preview, and access to the entire
+published snapshot. They also cover history provider selection and result order, the ungated per-root Git flag, an `Internal` with the JVM's message for an unregistered root's Git capability lookup,
+history and diff re-probes that mark lost roots, live diff failure sources, and asset membership, file visibility, fresh bytes, missing bytes, live I/O and root loss. An authorized history or diff on a root already marked down returns `RootUnavailable` with its recorded cause before any probe or provider call.
+
+Skipping the history re-probe made
+`history_reprobes_after_a_command_failure_and_marks_a_root_lost_during_the_call` receive the original command
+failure as `Internal` where it expected `RootUnavailable(Vanished)`. The restored test also checks the shared mark
+by making a subsequent pinned lookup against a carried page.
+
+`RouteSupport.kt:372-456` maps denial and root unavailability. `HistoryRoutes.kt:83-85` maps an unknown revision
+to 404 only for diff; the adapter-specific source stays in the live root's error chain. Other backend failures
+reach the catch-all 500 in `KtorServer.kt:605-614`. Search store failures also reach the
+`PlainbaseMcpServer.kt:352-355` tool error handler.

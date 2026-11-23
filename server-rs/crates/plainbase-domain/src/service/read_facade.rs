@@ -25,11 +25,12 @@ use crate::root::{RootName, RootedPath};
 /// [`ReadFacade::tree`] also skip the gate in the impl, and their `# Errors` notes say so.
 ///
 /// The impl (Kotlin's `GuardedReadFacade`) lives on the frameworks side because the `AccessDenied` to HTTP-status mapping is
-/// a frameworks concern. It holds the raw read services and the policy service as PRIVATE deps. Not ported yet.
+/// a frameworks concern. Its Rust counterpart in `plainbase-guard` keeps the raw read and policy services private.
 ///
-/// Every method fails with a `ServiceError`. Every method except [`ReadFacade::git_enabled`] can also fail with
-/// `Internal`: in enforced mode the read check looks up a human's role or an agent's token mode in the app DB, and the
-/// id-addressed and alias reads consult the id_map, either of which can fail. The `# Errors` note on each method lists
+/// Every method fails with a `ServiceError`. Every method can also fail with `Internal`. For gated methods, the read
+/// check can fail in enforced mode when it looks up a human's role or an agent's token mode in the app DB. The
+/// id-addressed and alias reads also consult the id_map, which can fail. [`ReadFacade::git_enabled`] returns `Internal`
+/// when its provider lookup fails for an unregistered root. The `# Errors` note on each method lists
 /// the other variants it can produce, and any further `Internal` source.
 pub trait ReadFacade: Send + Sync {
     /// The full page payload for `id`, or `None`. `root` is the optional `?root=` pin: `None` resolves the owning root
@@ -138,6 +139,7 @@ pub trait ReadFacade: Send + Sync {
     /// # Errors
     /// `Denied` from the read check. No `RootUnavailable`: the impl does not gate on availability; it names no root and
     /// answers the memoized tree JSON.
+    /// `Internal` if JSON encoding fails.
     // The REST guard maps denial to 401/403. Store failures in the role or token lookup reach HTTP 500.
     fn tree(&self, principal: &Principal) -> Result<String, ServiceError>;
 
@@ -159,7 +161,8 @@ pub trait ReadFacade: Send + Sync {
     /// # Errors
     /// `Denied` from the read check. `RootUnavailable` when `root` is not serving, or when it is lost during the git call
     /// (the root-loss boundary marks it). `Internal` for a git failure on a live root, which carries the git adapter's
-    /// error as its source.
+    /// error as its source. `Internal` also covers `RootStoreError::Io` or `RootStoreError::Other` from the root probe
+    /// and missing store or history provider wiring.
     // Errors pass through the root-loss boundary to the REST guard. The history route has no separate
     // unknown-revision catch, so every `Internal` reaches the HTTP catch-all 500.
     fn history(
@@ -174,7 +177,8 @@ pub trait ReadFacade: Send + Sync {
     ///
     /// # Errors
     /// `Denied` from the read check. `RootUnavailable` when `root` is not serving, or when it is lost during the git call.
-    /// `Internal` for a git failure on a live root, as for [`ReadFacade::history`].
+    /// `Internal` for a git failure on a live root, `RootStoreError::Io` or `RootStoreError::Other` from the root probe,
+    /// or missing store or history provider wiring, as for [`ReadFacade::history`].
     // The diff route alone catches the git adapter's unknown-revision error and answers 404, so it must
     // find that error in the `Internal` source chain. Other `Internal` values reach HTTP 500; domain
     // errors pass through the root-loss boundary to the REST guard.
@@ -193,14 +197,13 @@ pub trait ReadFacade: Send + Sync {
     ///
     /// It is PER-ROOT, like the history reads it accompanies. History is per-root topology, so a flag read off MAIN would
     /// hide an extra root's real history whenever main is `off`, and advertise history an extra does not have whenever only
-    /// main is on. The `/history` and `/diff` responses pair the flag with commits from the PAGE's provider, so both must
-    /// come from the same root or the pair contradicts itself.
+    /// main is on. The `/history` and `/diff` responses pair the flag with the history or diff from the PAGE's provider,
+    /// so both must come from the same root or the pair contradicts itself.
     ///
     /// # Errors
-    /// No `Denied`, because the principal is not checked. No `RootUnavailable` either: the impl does not run the
-    /// availability gate and answers from the root's provider flag directly, which contradicts
-    /// the interface-level rule. A root that is not registered is a wiring fault, not an error: the Rust per-root lookup
-    /// panics (history_providers.rs).
+    /// No `Denied`, because the principal is not checked. No `RootUnavailable`, because the implementation skips the
+    /// interface-level availability gate and reads the root's provider flag directly. An unregistered root is a wiring
+    /// fault and causes this method to return `ServiceError::Internal`.
     fn git_enabled(&self, principal: &Principal, root: &RootName) -> Result<bool, ServiceError>;
 
     /// A content-tree asset read under `root` (the route-parsed root segment). The read check fires BEFORE membership, so
@@ -214,8 +217,8 @@ pub trait ReadFacade: Send + Sync {
     ///
     /// # Errors
     /// `Denied` from the read check. `RootUnavailable` when `root` is not serving, or when the root goes down during the
-    /// content read. `Internal` when the content read fails with an I/O error on a root that is still serving;
-    /// the content store propagates it.
+    /// content read. `Internal` for `RootStoreError::Io` or `RootStoreError::Other` from the content store, missing
+    /// store wiring, or an `id_map` lookup failure while classifying missing bytes.
     // The asset route uses the REST guard's `page_by_id` error mapping.
     fn asset_read(
         &self,
