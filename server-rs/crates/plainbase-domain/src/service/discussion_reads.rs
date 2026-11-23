@@ -6,7 +6,6 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use indexmap::IndexSet;
-use time::OffsetDateTime;
 
 use crate::content::TreePath;
 use crate::discussion::{
@@ -16,6 +15,7 @@ use crate::discussion::{
     IdentityDigest, PageAttachment, PageAttachmentError, Present, RawEntry, RowDerivation,
     RowReadError, RowUpdate, Stored, UnreadableReason, discussion_limit,
 };
+use crate::kt::epoch_millis;
 use crate::page::{IndexedPage, PageId, PageIndex};
 use crate::root::{RootAvailability, RootName, RootedPageId};
 use crate::service::{
@@ -1153,13 +1153,6 @@ fn comment_times(comment: &CommentRecord) -> impl Iterator<Item = i64> {
     .map(epoch_millis)
 }
 
-/// Kotlin `Instant.toEpochMilliseconds()`: floored, so an instant before 1970 rounds down.
-fn epoch_millis(instant: OffsetDateTime) -> i64 {
-    // The date range of `OffsetDateTime` fits in signed 64-bit milliseconds, including the largest supported years.
-    i64::try_from(instant.unix_timestamp_nanos().div_euclid(1_000_000))
-        .expect("the time crate's year range fits in i64 milliseconds")
-}
-
 fn summary(row: &DiscussionRow) -> DiscussionSummary {
     DiscussionSummary {
         id: row.id.clone(),
@@ -1307,7 +1300,7 @@ mod tests {
     use std::time::Duration;
 
     use indexmap::IndexMap;
-    use time::{Date, Month};
+    use time::{Date, Month, OffsetDateTime};
 
     use super::*;
     use crate::discussion::{

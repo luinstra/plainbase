@@ -342,20 +342,19 @@ impl TintedSchemes {
         entries: &IndexMap<String, Value>,
         palette: &IndexMap<String, Text>,
     ) -> DocumentResult {
-        if let Some(failure) = Self::required_failure(entries) {
+        let (system, palette_header_line) = match Self::required_fields(entries) {
+            Ok(fields) => fields,
+            Err(failure) => return DocumentResult::Rejected(failure),
+        };
+        if let Some(failure) = Self::known_value_failure(entries, system) {
             return DocumentResult::Rejected(failure);
         }
-        if let Some(failure) = Self::known_value_failure(entries) {
-            return DocumentResult::Rejected(failure);
-        }
-        // Parsing makes `system` a scalar, and the required-key check guarantees it exists.
-        let system = Self::text_entry(entries, "system").expect("Required value was null.");
         let expected = if system.text == "base24" {
             &Self::BASE24_SLOTS[..]
         } else {
             &Self::BASE24_SLOTS[..16]
         };
-        if let Some(failure) = Self::palette_failure(entries, palette, expected) {
+        if let Some(failure) = Self::palette_failure(palette_header_line, palette, expected) {
             return DocumentResult::Rejected(failure);
         }
         DocumentResult::Parsed {
@@ -377,21 +376,22 @@ impl TintedSchemes {
         }
     }
 
-    fn required_failure(entries: &IndexMap<String, Value>) -> Option<TintedFailure> {
-        if !entries.contains_key("system") {
-            Some(Self::failure(TintedRule::SystemMissing, None))
-        } else if !entries.contains_key("name") || !entries.contains_key("author") {
-            Some(Self::failure(TintedRule::RequiredKeyMissing, None))
-        } else if !entries.contains_key("palette") {
-            Some(Self::failure(TintedRule::PaletteMissing, None))
-        } else {
-            None
+    fn required_fields(entries: &IndexMap<String, Value>) -> Result<(&Text, i32), TintedFailure> {
+        let system = Self::text_entry(entries, "system")
+            .ok_or_else(|| Self::failure(TintedRule::SystemMissing, None))?;
+        if !entries.contains_key("name") || !entries.contains_key("author") {
+            return Err(Self::failure(TintedRule::RequiredKeyMissing, None));
         }
+        let palette_header = entries
+            .get("palette")
+            .ok_or_else(|| Self::failure(TintedRule::PaletteMissing, None))?;
+        Ok((system, palette_header.line()))
     }
 
-    fn known_value_failure(entries: &IndexMap<String, Value>) -> Option<TintedFailure> {
-        // The parser accepts only scalar text for `system`, and the sole caller checks that it exists.
-        let system = Self::text_entry(entries, "system").expect("Required value was null.");
+    fn known_value_failure(
+        entries: &IndexMap<String, Value>,
+        system: &Text,
+    ) -> Option<TintedFailure> {
         let variant = Self::text_entry(entries, "variant");
         let declared_slug = Self::text_entry(entries, "slug");
         if system.text != "base16" && system.text != "base24" {
@@ -431,7 +431,7 @@ impl TintedSchemes {
     // The palette keeps file order, so the first unexpected slot and the first bad color are
     // the ones Kotlin's linked map reports.
     fn palette_failure(
-        entries: &IndexMap<String, Value>,
+        palette_header_line: i32,
         palette: &IndexMap<String, Text>,
         expected: &[&str],
     ) -> Option<TintedFailure> {
@@ -443,11 +443,10 @@ impl TintedSchemes {
             return Some(Self::failure(TintedRule::SlotUnexpected, Some(value.line)));
         }
         if expected.iter().any(|slot| !palette.contains_key(*slot)) {
-            // The sole caller checks that a palette header exists before checking its slots.
-            let header = entries
-                .get("palette")
-                .unwrap_or_else(|| panic!("Key palette is missing in the map."));
-            return Some(Self::failure(TintedRule::SlotMissing, Some(header.line())));
+            return Some(Self::failure(
+                TintedRule::SlotMissing,
+                Some(palette_header_line),
+            ));
         }
         palette.values().find_map(|value| {
             let rule = if Self::is_canonical_hex(&value.text) {
@@ -579,15 +578,15 @@ impl TintedSchemes {
     // Whole-input Kotlin matches use \A and \z. Java dot excludes all five line
     // terminators; ASCII ranges stay ASCII. The entry lookaheads are checked after capture.
     fn entry_key<'a>(line: &'a str, pattern: &Regex) -> Option<&'a str> {
-        // Both callers use fixed patterns in which every match includes capture group 1.
         let entry = pattern.captures(line)?;
+        let key = entry.get(1)?.as_str();
         let after = &line[entry.get(0)?.end()..];
         (after.starts_with(' ')
             || matches!(
                 after,
                 "" | "\n" | "\r\n" | "\r" | "\u{85}" | "\u{2028}" | "\u{2029}"
             ))
-        .then(|| entry.get(1).expect("entry key capture").as_str())
+        .then_some(key)
     }
 
     fn top_entry(line: &str) -> Option<&str> {

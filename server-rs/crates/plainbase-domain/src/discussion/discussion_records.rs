@@ -77,8 +77,7 @@ pub struct Retraction {
 }
 
 /// Unknown frontmatter retained in one backing string; `leading_length` locates its leading continuation prefix.
-// This offset never leaves memory and is read only by leading and trailing. The codec supplies the leading
-// text's byte length; the JVM server uses a UTF-16 offset for the same internal split.
+// This offset stays in memory. Rust slices at the leading text's byte length, while the JVM uses UTF-16 units.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FrontmatterExtras {
     content: String,
@@ -102,8 +101,6 @@ impl FrontmatterExtras {
     /// Kotlin throws `IllegalArgumentException` from `init`; this returns the error instead. Kotlin accepts an index
     /// between the two units of a surrogate pair; a byte offset inside a character has no Rust string to slice, so it
     /// is refused too.
-    // The codec and from_parts pass the length of the prefix they just concatenated, so construction
-    // cannot fail for those callers.
     pub fn new(content: String, leading_length: usize) -> Result<Self, FrontmatterExtrasError> {
         if !content.is_char_boundary(leading_length) {
             return Err(FrontmatterExtrasError::LeadingLength);
@@ -112,6 +109,15 @@ impl FrontmatterExtras {
             content,
             leading_length,
         })
+    }
+
+    pub(crate) fn from_assembled(mut leading: String, trailing: &str) -> Self {
+        let leading_length = leading.len();
+        leading.push_str(trailing);
+        Self {
+            content: leading,
+            leading_length,
+        }
     }
 
     /// The Kotlin secondary constructor: `leading` verbatim, then each trailing block with exactly one final newline.

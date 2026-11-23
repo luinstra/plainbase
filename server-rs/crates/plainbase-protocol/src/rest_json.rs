@@ -77,11 +77,36 @@ impl RequestField {
 }
 
 /// A request DTO the decoder can build: Kotlin's generated `serializer()` for a request class.
-pub trait RequestDto: Sized {
+///
+/// Implementations are limited to the DTOs whose field tables and reads are tested in this crate.
+pub trait RequestDto: sealed::Sealed + Sized {
     /// The fields in Kotlin declaration order.
     const FIELDS: &'static [RequestField];
 
     fn from_fields(fields: DecodedFields) -> Self;
+}
+
+mod sealed {
+    use crate::ProposeChangeRequest;
+    use crate::rest::{
+        ChangePasswordRequest, CreatePageRequest, CreateUserRequest, GrantRoleRequest,
+        LoginRequest, MintTokenRequest, RejectChangeRequest, ResetConsumeRequest,
+        SessionRevokeRequest, SetupConsumeRequest,
+    };
+
+    pub trait Sealed {}
+
+    impl Sealed for ChangePasswordRequest {}
+    impl Sealed for CreatePageRequest {}
+    impl Sealed for CreateUserRequest {}
+    impl Sealed for GrantRoleRequest {}
+    impl Sealed for LoginRequest {}
+    impl Sealed for MintTokenRequest {}
+    impl Sealed for ProposeChangeRequest {}
+    impl Sealed for RejectChangeRequest {}
+    impl Sealed for ResetConsumeRequest {}
+    impl Sealed for SessionRevokeRequest {}
+    impl Sealed for SetupConsumeRequest {}
 }
 
 /// One decoded request, keyed by wire name. A value is `None` only for a nullable field that was absent or `null`.
@@ -395,6 +420,8 @@ pub(crate) mod tests {
         body: Option<JsonText>,
         kind: Option<JsonText>,
     }
+
+    impl sealed::Sealed for CreatePageTable {}
 
     impl RequestDto for CreatePageTable {
         const FIELDS: &'static [RequestField] = &[

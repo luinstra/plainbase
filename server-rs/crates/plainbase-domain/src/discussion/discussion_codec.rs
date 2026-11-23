@@ -742,13 +742,7 @@ fn parse_lines(lines: &[&str], document_keys: &[&str]) -> LineResult {
             }
         }
     }
-    let leading_text = leading.unwrap_or_default();
-    // This offset stays in memory. FrontmatterExtras uses the leading text's byte length, while
-    // the JVM server uses its UTF-16 length for the same split.
-    // The byte length of the leading string remains a character boundary after appending trailing text.
-    let leading_length = leading_text.len();
-    let extras = FrontmatterExtras::new(leading_text + &trailing, leading_length)
-        .expect("the leading text is a prefix of the extras content");
+    let extras = FrontmatterExtras::from_assembled(leading.unwrap_or_default(), &trailing);
     LineResult::Values { values, extras }
 }
 
@@ -880,58 +874,35 @@ fn parse_known_block(key: &str, colon_end: usize, block: &[&str]) -> KnownResult
 
 /// Kotlin's `parseQuoted`. Its `Result.failure` messages are dropped by both callers, which report a fixed detail, so
 /// this returns `None` instead.
-// Decisions inspect ASCII syntax or a whole character, so byte iteration preserves the JVM server's
-// UTF-16 parser behavior and only stops at character boundaries.
 fn parse_quoted(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    if bytes.len() < 2 || bytes[0] != b'"' {
+    let mut characters = text.chars();
+    if characters.next()? != '"' {
         return None;
     }
     let mut out = String::new();
-    let mut index = 1;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'"' => return (index == bytes.len() - 1).then_some(out),
-            b'\\' => {
-                match *bytes.get(index + 1)? {
-                    b'\\' => out.push('\\'),
-                    b'"' => out.push('"'),
-                    b'n' => out.push('\n'),
-                    // An escaped CR is value data, not a line separator.
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        if index + 6 >= bytes.len() {
-                            return None;
-                        }
-                        let hex = &bytes[index + 2..index + 6];
-                        // Only ASCII 0-9, a-f and A-F reach conversion, so no sign is possible.
-                        if !hex.iter().all(u8::is_ascii_hexdigit) {
-                            return None;
-                        }
-                        let code_point = hex.iter().fold(0_u32, |value, &digit| {
-                            value * 16 + char::from(digit).to_digit(16).expect("an ASCII hex digit")
-                        });
-                        // Kotlin refuses 0xD800 to 0xDFFF; `char::from_u32` is `None` for exactly those here.
-                        out.push(char::from_u32(code_point)?);
-                        index += 4;
+    while let Some(character) = characters.next() {
+        match character {
+            '"' => return characters.as_str().is_empty().then_some(out),
+            '\\' => match characters.next()? {
+                '\\' => out.push('\\'),
+                '"' => out.push('"'),
+                'n' => out.push('\n'),
+                // An escaped CR is value data within the quoted string.
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' => {
+                    let mut code_point = 0;
+                    for _ in 0..4 {
+                        code_point = code_point * 16 + characters.next()?.to_digit(16)?;
                     }
-                    _ => return None,
+                    // The JVM refuses 0xD800..=0xDFFF. For a four-digit escape,
+                    // `char::from_u32` returns `None` for exactly that range.
+                    out.push(char::from_u32(code_point)?);
                 }
-                index += 2;
-            }
-            _ => {
-                // The loop checks for remaining bytes and advances only over whole characters or ASCII escapes.
-                let character = text[index..]
-                    .chars()
-                    .next()
-                    .expect("the index is on a character boundary");
-                if is_escaped_code_point(character) {
-                    return None;
-                }
-                out.push(character);
-                index += character.len_utf8();
-            }
+                _ => return None,
+            },
+            _ if is_escaped_code_point(character) => return None,
+            _ => out.push(character),
         }
     }
     None
@@ -1003,11 +974,7 @@ fn quote_anchor(values: &Values, prefix: &str) -> Option<Quote> {
     let raw_headings = list_value(values, &format!("{prefix}_heading_path"))?;
     let headings = raw_headings
         .iter()
-        .map(|raw| {
-            let (level, text) = match_heading(raw)?;
-            // match_heading admits only levels 1 to 6, satisfying HeadingEntry's constructor requirement.
-            Some(Entry::new(level, text).expect("the heading pattern admits levels 1 to 6"))
-        })
+        .map(|raw| match_heading(raw))
         .collect::<Option<Vec<Entry>>>()?;
     if !is_sha256(hash) {
         return None;
@@ -1077,12 +1044,7 @@ fn actor(values: &Values, prefix: &str) -> Option<Actor> {
     let issuer = str_value(values, &format!("{prefix}_issuer"))?;
     let id = str_value(values, &format!("{prefix}_id"))?;
     let label = str_value(values, &format!("{prefix}_label"))?;
-    // Blank uses the JVM server's whitespace set, including its control and non-breaking spaces.
-    if kt::is_blank(issuer) || kt::is_blank(id) {
-        return None;
-    }
-    // The blank-part checks above satisfy SubjectKey's only constructor requirement.
-    let subject = SubjectKey::new(issuer, id).expect("issuer and id are not blank");
+    let subject = SubjectKey::new(issuer, id).ok()?;
     Some(Actor {
         subject,
         label: label.to_owned(),
@@ -1394,20 +1356,13 @@ fn head_key(line: &str) -> Option<&str> {
     HEAD.captures(line)?.get(1).map(|value| value.as_str())
 }
 
-fn match_heading(raw: &str) -> Option<(i32, &str)> {
+fn match_heading(raw: &str) -> Option<Entry> {
     // Only this fixed heading pattern is compiled. File text is matched after compilation.
     static HEADING: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?s)\A([1-6]) (.*)\z").expect("headingPattern regex"));
     let heading = HEADING.captures(raw)?;
-    // The first group captures one ASCII digit from 1 to 6, which fits in i32.
-    Some((
-        heading
-            .get(1)?
-            .as_str()
-            .parse()
-            .expect("heading level digit"),
-        heading.get(2)?.as_str(),
-    ))
+    let level = heading.get(1)?.as_str().parse().ok()?;
+    Entry::new(level, heading.get(2)?.as_str()).ok()
 }
 
 fn is_comment_hash(text: &str) -> bool {
@@ -1492,8 +1447,12 @@ mod tests {
             "headingPattern",
             2793,
             |text| {
-                match_heading(text)
-                    .map(|(level, value)| vec![Some(level.to_string()), Some(value.to_owned())])
+                match_heading(text).map(|entry| {
+                    vec![
+                        Some(entry.level().to_string()),
+                        Some(entry.text().to_owned()),
+                    ]
+                })
             },
         );
     }
@@ -3596,7 +3555,12 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
             ("", None),
         ];
         for (raw, expected) in cases {
-            assert_eq!(match_heading(raw), expected, "{raw:?}");
+            let heading = match_heading(raw);
+            assert_eq!(
+                heading.as_ref().map(|entry| (entry.level(), entry.text())),
+                expected,
+                "{raw:?}"
+            );
         }
     }
 

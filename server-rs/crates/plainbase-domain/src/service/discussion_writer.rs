@@ -15,7 +15,7 @@ use crate::discussion::{
     DiscussionRead, DiscussionRecord, DiscussionRecordFields, DiscussionStatus, DiscussionStore,
     EntriesRead, EntryName, EntryPath, EntryPut, EntryVersion, FrontmatterExtras,
     MAX_COMMENT_BYTES, MAX_COMMENT_ENTRIES, MAX_MARKER_BYTES, PageRef, Quote, RawEntry,
-    Reattachment, Retraction, StatusChange, StoreWrite, Tombstone, Written,
+    Reattachment, Retraction, StatusChange, StoreWrite, Stored, Tombstone, Written,
 };
 use crate::history::{CommitIdentity, CommitOutcome, HistoryChange, HistoryProvider};
 use crate::kt;
@@ -242,15 +242,11 @@ struct Target<'a> {
     id: &'a DiscussionId,
 }
 
-/// A narrowed read, assembled: the files and what the write needs from the raw read, or the refusal.
-// A read that is not `Ready` always carries its refusal; the enum makes that structural.
-enum LoadedRead {
-    Ready {
-        files: Box<DiscussionFiles>,
-        comment_count: i32,
-        prior_bytes: Option<Vec<u8>>,
-    },
-    Refused(DiscussionWriteOutcome),
+type LoadedRead<T> = Result<T, DiscussionWriteOutcome>;
+
+struct Replacement<T> {
+    selected: T,
+    prior_bytes: Vec<u8>,
 }
 
 impl DiscussionWriter {
@@ -431,15 +427,10 @@ impl DiscussionWriter {
 
     fn add_comment(&self, command: &AddComment) -> Result<DiscussionWriteOutcome, ServiceError> {
         let id = &command.id;
-        let (files, comment_count) =
-            match self.load(&command.root, id, IndexSet::from([EntryName::Marker]), None)? {
-                LoadedRead::Ready {
-                    files,
-                    comment_count,
-                    ..
-                } => (files, comment_count),
-                LoadedRead::Refused(refusal) => return Ok(refusal),
-            };
+        let (files, comment_count) = match self.load(&command.root, id)? {
+            Ok(ready) => ready,
+            Err(refusal) => return Ok(refusal),
+        };
         if files.marker.value.fields().status == DiscussionStatus::Resolved {
             return Ok(refused(409, "discussion_resolved"));
         }
@@ -489,27 +480,22 @@ impl DiscussionWriter {
     ) -> Result<DiscussionWriteOutcome, ServiceError> {
         let Target { root, actor, id } = target;
         let name = comment_entry(comment_id);
-        let only = IndexSet::from([EntryName::Marker, name.clone()]);
-        let (files, prior_bytes) = match self.load(root, id, only, Some(&name))? {
-            LoadedRead::Ready {
-                files, prior_bytes, ..
-            } => (files, prior_bytes),
-            LoadedRead::Refused(refusal) => return Ok(refusal),
+        let Replacement {
+            selected: (marker, comment),
+            prior_bytes,
+        } = match self.load_replacement(root, id, &name, |files| {
+            let comment = files.comments.into_iter().find(|it| it.name == name)?;
+            Some((files.marker, comment))
+        })? {
+            Ok(ready) => ready,
+            Err(refusal) => return Ok(refusal),
         };
-        let Some(comment) = files.comments.iter().find(|comment| comment.name == name) else {
-            return Ok(refused(404, "comment_not_found"));
-        };
-        if let Some(refusal) =
-            check_relied(relied_on, &files.marker.value, Some(&comment.value), true)
-        {
+        if let Some(refusal) = check_relied(relied_on, &marker.value, Some(&comment.value), true) {
             return Ok(refusal);
         }
         if comment.value.retraction.is_some() {
             return Ok(refused(409, "comment_retracted"));
         }
-        // The comment above can only come from an entry with this name. `load` saves its bytes before assembly.
-        let prior_bytes =
-            prior_bytes.expect("the narrowed read did not retain the target comment's bytes");
         let bytes = encode_comment_record(&rewrite(&comment.value, self.now()?))?;
         if bytes.len() > MAX_COMMENT_BYTES {
             return Ok(refused(422, "discussion_too_large"));
@@ -542,14 +528,13 @@ impl DiscussionWriter {
         command: &SetStatus,
         relied_on: &ReliedOn,
     ) -> Result<DiscussionWriteOutcome, ServiceError> {
-        let only = IndexSet::from([EntryName::Marker]);
-        let (marker, prior_bytes) =
-            match self.load(&command.root, &command.id, only, Some(&EntryName::Marker))? {
-                LoadedRead::Ready {
-                    files, prior_bytes, ..
-                } => (files.marker, prior_bytes),
-                LoadedRead::Refused(refusal) => return Ok(refusal),
-            };
+        let Replacement {
+            selected: marker,
+            prior_bytes,
+        } = match self.load_marker_replacement(&command.root, &command.id)? {
+            Ok(ready) => ready,
+            Err(refusal) => return Ok(refusal),
+        };
         if let Some(refusal) = check_relied(relied_on, &marker.value, None, false) {
             return Ok(refusal);
         }
@@ -560,9 +545,6 @@ impl DiscussionWriter {
         if command.target == DiscussionStatus::Open && status == DiscussionStatus::Open {
             return Ok(refused(409, "already_open"));
         }
-        // A ready read contains a decoded marker, so `load` already saved bytes from a marker entry.
-        let prior_bytes =
-            prior_bytes.expect("the narrowed read did not retain the target marker's bytes");
         let next = record(DiscussionRecordFields {
             status: command.target,
             status_change: Some(StatusChange {
@@ -589,14 +571,13 @@ impl DiscussionWriter {
         command: &Reattach,
         relied_on: &ReliedOn,
     ) -> Result<DiscussionWriteOutcome, ServiceError> {
-        let only = IndexSet::from([EntryName::Marker]);
-        let (marker, prior_bytes) =
-            match self.load(&command.root, &command.id, only, Some(&EntryName::Marker))? {
-                LoadedRead::Ready {
-                    files, prior_bytes, ..
-                } => (files.marker, prior_bytes),
-                LoadedRead::Refused(refusal) => return Ok(refusal),
-            };
+        let Replacement {
+            selected: marker,
+            prior_bytes,
+        } = match self.load_marker_replacement(&command.root, &command.id)? {
+            Ok(ready) => ready,
+            Err(refusal) => return Ok(refusal),
+        };
         if let Some(refusal) = check_relied(relied_on, &marker.value, None, false) {
             return Ok(refusal);
         }
@@ -614,9 +595,6 @@ impl DiscussionWriter {
         if (self.hasher)(&page_bytes) != command.anchor.content_hash {
             return Ok(refused(409, "page_changed"));
         }
-        // A ready read contains a decoded marker, and the saved bytes come from that same read.
-        let prior_bytes =
-            prior_bytes.expect("the narrowed read did not retain the target marker's bytes");
         let next = record(DiscussionRecordFields {
             reattachment: Some(Reattachment {
                 by: command.actor.actor.clone(),
@@ -725,29 +703,46 @@ impl DiscussionWriter {
         self.persist(&command.root, mutation, write)
     }
 
-    // The store tests membership in `only`; it never observes insertion order.
     fn load(
         &self,
         root: &RootName,
         id: &DiscussionId,
-        only: IndexSet<EntryName>,
-        undo_name: Option<&EntryName>,
-    ) -> Result<LoadedRead, ServiceError> {
+    ) -> Result<LoadedRead<(Box<DiscussionFiles>, i32)>, ServiceError> {
+        let only = IndexSet::from([EntryName::Marker]);
         let mut read = self.ports.store.read(root, id, Some(&only))?;
-        let EntriesRead::Present {
-            entries,
-            comment_count,
-        } = &mut read
-        else {
-            return Ok(loaded_read(root, id, assemble(id, &mut read)?, 0, None));
+        let comment_count = match &read {
+            EntriesRead::Present { comment_count, .. } => *comment_count,
+            _ => 0,
         };
-        let comment_count = *comment_count;
-        // Rebuild only the first matching entry, even if a later entry has the same name. Its position
-        // identifies that exact entry.
-        let prior_bytes = undo_name
-            .and_then(|name| entries.iter().position(|entry| &entry.name == name))
-            .map(|at| {
-                let undo_entry = &mut entries[at];
+        Ok(loaded_read(root, id, assemble(id, &mut read)?).map(|files| (files, comment_count)))
+    }
+
+    fn load_marker_replacement(
+        &self,
+        root: &RootName,
+        id: &DiscussionId,
+    ) -> Result<LoadedRead<Replacement<Stored<DiscussionRecord>>>, ServiceError> {
+        self.load_replacement(root, id, &EntryName::Marker, |files| Some(files.marker))
+    }
+
+    fn load_replacement<T>(
+        &self,
+        root: &RootName,
+        id: &DiscussionId,
+        name: &EntryName,
+        select: impl FnOnce(DiscussionFiles) -> Option<T>,
+    ) -> Result<LoadedRead<Replacement<T>>, ServiceError> {
+        // The store tests membership in `only`. It never observes insertion order.
+        // In the marker case both names are `Marker`, so the set keeps one.
+        let only = IndexSet::from([EntryName::Marker, name.clone()]);
+        let mut read = self.ports.store.read(root, id, Some(&only))?;
+        let undo_entry = match &mut read {
+            EntriesRead::Present { entries, .. } => entries.iter_mut().find(|it| &it.name == name),
+            _ => None,
+        };
+        // Keep the first raw match for rollback even when the adapter returns duplicate names.
+        let prior_bytes = undo_entry
+            .map(|undo_entry| {
                 let bytes = undo_entry.take()?;
                 *undo_entry = RawEntry::new(
                     undo_entry.name.clone(),
@@ -760,13 +755,21 @@ impl DiscussionWriter {
             })
             .transpose()
             .map_err(RootStoreError::from)?;
-        Ok(loaded_read(
-            root,
-            id,
-            assemble(id, &mut read)?,
-            comment_count,
-            prior_bytes,
-        ))
+        // Assembly refusals take precedence over a missing replacement target.
+        let loaded = loaded_read(root, id, assemble(id, &mut read)?);
+        Ok(loaded.and_then(|files| {
+            let Some((prior_bytes, selected)) = prior_bytes.zip(select(*files)) else {
+                let reason = match name {
+                    EntryName::Marker => "discussion_not_found",
+                    EntryName::Comment(_) => "comment_not_found",
+                };
+                return Err(refused(404, reason));
+            };
+            Ok(Replacement {
+                selected,
+                prior_bytes,
+            })
+        }))
     }
 
     fn persist(
@@ -1070,27 +1073,21 @@ fn loaded_read(
     root: &RootName,
     id: &DiscussionId,
     read: DiscussionRead,
-    comment_count: i32,
-    prior_bytes: Option<Vec<u8>>,
-) -> LoadedRead {
+) -> LoadedRead<Box<DiscussionFiles>> {
     match read {
         DiscussionRead::Absent | DiscussionRead::Incomplete { .. } => {
-            LoadedRead::Refused(refused(404, "discussion_not_found"))
+            Err(refused(404, "discussion_not_found"))
         }
-        DiscussionRead::Unreadable(_) => LoadedRead::Refused(refused(409, "discussion_unreadable")),
+        DiscussionRead::Unreadable(_) => Err(refused(409, "discussion_unreadable")),
         DiscussionRead::Failed { cause } => {
             tracing::warn!(
                 "discussion read failed for root {}, discussion {}: {cause}",
                 root.value(),
                 id.value()
             );
-            LoadedRead::Refused(refused(503, "content_unreadable"))
+            Err(refused(503, "content_unreadable"))
         }
-        DiscussionRead::Ok { files } => LoadedRead::Ready {
-            files,
-            comment_count,
-            prior_bytes,
-        },
+        DiscussionRead::Ok { files } => Ok(files),
     }
 }
 
@@ -2382,8 +2379,8 @@ mod tests {
     }
 
     // Undoing a refused commit restores exact prior bytes, including CRLF and unknown keys, matching
-    // the JVM filesystem-store test. These bytes come from the rebuilt entry in `load`; without that
-    // rebuild, assembly would take the same entry's bytes a second time and panic.
+    // the JVM filesystem-store test. `load_replacement` rebuilds the entry so assembly can take its
+    // bytes again without panicking.
     #[test]
     fn a_refused_commit_writes_back_the_exact_prior_comment_bytes() {
         let fixture = Fixture::committing(CommitScript::NotCommitted);

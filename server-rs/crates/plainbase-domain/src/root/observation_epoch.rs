@@ -97,17 +97,14 @@ pub struct EpochConfirmation {
 }
 
 impl EpochConfirmation {
-    fn new(observation_id: ObservationId, gone: IndexSet<BindingRef>) -> Self {
-        // The only caller checks the local set for emptiness before passing ownership here.
-        // No other thread can change the set between that check and this one.
-        assert!(
-            !gone.is_empty(),
-            "an epoch confirmation that names nothing gone confirms nothing"
-        );
-        EpochConfirmation {
+    fn new(observation_id: ObservationId, gone: IndexSet<BindingRef>) -> Option<Self> {
+        if gone.is_empty() {
+            return None;
+        }
+        Some(Self {
             observation_id,
             gone,
-        }
+        })
     }
 
     pub fn observation_id(&self) -> ObservationId {
@@ -337,19 +334,19 @@ impl ObservationEpoch {
                 witnessed: folded,
             }),
         ));
-        if gone.is_empty() {
-            return None;
-        }
+        let confirmation = EpochConfirmation::new(observation_id, gone)?;
         tracing::info!(
             "the observation epoch for root '{root}' witnessed {} page(s) that this scan does not see: it has watched \
              this tree without a gap since it read them, so they are DELETED - {}",
-            gone.len(),
-            gone.iter()
+            confirmation.gone().len(),
+            confirmation
+                .gone()
+                .iter()
                 .map(|binding| binding.path.value())
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        Some(EpochConfirmation::new(observation_id, gone))
+        Some(confirmation)
     }
 
     /// Opens a fresh epoch over `witnessed`, and mints NOTHING. The new [`ObservationId`] is what makes the break that
@@ -927,11 +924,13 @@ mod tests {
     // opened under, which the confirmation carries, and the binding epoch the pass captured; its covers are the
     // confirmation's `gone`, in order.
     #[test]
-    fn the_epoch_mint_takes_the_confirmations_token_and_the_passs_binding_epoch() {
+    fn the_epoch_mint_takes_the_confirmations_token_and_the_passs_binding_epoch()
+    -> Result<(), &'static str> {
         let handbook = handbook();
         let rows = [binding("zeta.md"), binding("alpha.md")];
         let confirmation =
-            EpochConfirmation::new(ObservationId::new(5), durable(&[&rows[1], &rows[0]]));
+            EpochConfirmation::new(ObservationId::new(5), durable(&[&rows[1], &rows[0]]))
+                .ok_or("nonempty bindings should confirm the epoch")?;
         let stamps = PassStamps::for_tests(
             HashMap::from([(handbook.clone(), ObservationId::new(99))]),
             HashMap::from([(handbook.clone(), BindingEpoch::new(9))]),
@@ -955,12 +954,12 @@ mod tests {
             proof.covers().iter().collect::<Vec<_>>(),
             [&rows[1], &rows[0]]
         );
+        Ok(())
     }
 
     #[test]
-    #[should_panic(expected = "an epoch confirmation that names nothing gone confirms nothing")]
     fn an_epoch_confirmation_that_names_nothing_gone_is_refused() {
-        EpochConfirmation::new(ObservationId::new(1), IndexSet::new());
+        assert!(EpochConfirmation::new(ObservationId::new(1), IndexSet::new()).is_none());
     }
 
     #[test]

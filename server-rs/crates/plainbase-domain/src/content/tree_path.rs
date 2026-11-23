@@ -39,6 +39,13 @@ impl TreePath {
         &self.segments
     }
 
+    /// The proper ancestor paths, root-first.
+    pub(crate) fn proper_prefixes(&self) -> impl Iterator<Item = Self> + '_ {
+        (1..self.segments.len()).map(|len| Self {
+            segments: self.segments[..len].to_vec(),
+        })
+    }
+
     /// The canonical text form: NFC segments joined by `/`, no leading slash.
     pub fn value(&self) -> String {
         self.segments.join("/")

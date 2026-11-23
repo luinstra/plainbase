@@ -201,20 +201,16 @@ impl DiscussionReparseExecutor {
         }
     }
 
-    // Refuse roots outside the scope. The main caller is the sink checked by `sink_for`; the watcher catches
-    // and logs failures from sink calls.
     pub fn discussion_changed(
         &self,
         root: &RootName,
         id: &DiscussionId,
     ) -> Result<(), DiscussionSyncStateError> {
         self.require_root(root)?;
-        self.enqueue_one(root, id);
-        self.enqueue_check(root, id);
+        self.enqueue_discussion(root, id);
         Ok(())
     }
 
-    // The watcher catches and logs sink failures, as for `discussion_changed`.
     pub fn collection_changed(&self, root: &RootName) -> Result<(), DiscussionSyncStateError> {
         self.require_root(root)?;
         self.enqueue_root(root);
@@ -249,6 +245,11 @@ impl DiscussionReparseExecutor {
         if let Err(failure) = closing {
             tracing::warn!(error = %source_chain(&*failure), "closing the discussion re-parse alarm failed");
         }
+    }
+
+    fn enqueue_discussion(&self, root: &RootName, id: &DiscussionId) {
+        self.enqueue_one(root, id);
+        self.enqueue_check(root, id);
     }
 
     fn enqueue_one(&self, root: &RootName, id: &DiscussionId) {
@@ -981,6 +982,7 @@ impl DiscussionReparseExecutor {
 }
 
 /// Kotlin's anonymous sink. It holds the executor, as the inner object holds `this`.
+// Its root was checked against the immutable scope at construction.
 struct ReparseSink {
     executor: Arc<DiscussionReparseExecutor>,
     root: RootName,
@@ -989,18 +991,12 @@ struct ReparseSink {
 impl DiscussionWatchSink for ReparseSink {
     // Called from the discussion watcher worker thread; the executor is `Sync`.
     fn discussion_changed(&self, id: &DiscussionId) {
-        // Only `sink_for` builds this sink, after checking this same root against the immutable scope.
-        if let Err(refused) = self.executor.discussion_changed(&self.root, id) {
-            panic!("{refused}");
-        }
+        self.executor.enqueue_discussion(&self.root, id);
     }
 
     // Called from the discussion watcher worker thread; the executor is `Sync`.
     fn collection_changed(&self) {
-        // The sink retains the root checked against the immutable scope at construction.
-        if let Err(refused) = self.executor.collection_changed(&self.root) {
-            panic!("{refused}");
-        }
+        self.executor.enqueue_root(&self.root);
     }
 }
 

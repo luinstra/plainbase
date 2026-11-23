@@ -426,3 +426,9 @@ shared-golden test now compares strings, so it also never converts a score-carry
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | acceptance/ForeverApiGoldenSuite.kt | PB-PROPOSE-1: propose/get/list/reject + apply/rebase wire shapes are frozen (incl. status/operation vocabularies) | ported | Matches the 20-test floor with the original eight response snapshots (`protocol/protocol.md:43`, `protocol/protocol.md:44`, `protocol/protocol.md:45`, `protocol/protocol.md:46`, `protocol/protocol.md:47`, `protocol/protocol.md:52`, `protocol/protocol.md:53`, `protocol/protocol.md:58`), ten error snapshots (`protocol/protocol.md:48`, `protocol/protocol.md:49`, `protocol/protocol.md:50`, `protocol/protocol.md:51`, `protocol/protocol.md:54`, `protocol/protocol.md:55`, `protocol/protocol.md:56`, `protocol/protocol.md:57`, `protocol/protocol.md:59`, `protocol/protocol.md:60`), and two vocabulary tests (`protocol/protocol.md:61`, `protocol/protocol.md:62`). |
+
+## Rust-only MCP discussion list refusal order
+
+- `discussion_request_parser::tests::mcp_list_refuses_a_missing_root_before_a_bad_query` checks that a string limit
+  with no page or root returns `invalid_root` and asks for a root pin. Evaluating the query first returned
+  `invalid_query` before the field order was restored.

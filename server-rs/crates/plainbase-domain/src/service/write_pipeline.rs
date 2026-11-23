@@ -890,10 +890,10 @@ fn walk_folder_urls(folder_path: Option<&TreePath>, section: &RootSection) -> Fo
         return FolderUrlWalk::Available(None);
     };
     let mut prefix: Option<TreePath> = None;
-    for taken in 1..=folder_path.segments().len() {
-        // A nonempty prefix of the validated path's whole segments is itself a valid path.
-        let ancestor = TreePath::require(&folder_path.segments()[..taken].join("/"))
-            .unwrap_or_else(|error| panic!("{error}"));
+    for ancestor in folder_path
+        .proper_prefixes()
+        .chain(std::iter::once_with(|| folder_path.clone()))
+    {
         if indexed_folder_paths.contains(&ancestor) {
             match existing_folder_urls.get(&ancestor) {
                 Some(Some(url)) => prefix = Some(url.clone()),

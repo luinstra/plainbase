@@ -23,8 +23,6 @@ pub struct SubjectKey {
 
 impl SubjectKey {
     /// Kotlin throws `IllegalArgumentException` from `init`; this returns the error instead.
-    // DiscussionCodec returns a null actor for a blank part before constructing the key, so its construction
-    // cannot fail. The other callers go through `of` below.
     pub fn new(issuer: &str, id: &str) -> Result<Self, SubjectKeyError> {
         // `isBlank` uses the Kotlin whitespace set (U+001C to U+001F count, U+0085 does not).
         if kt::is_blank(issuer) {

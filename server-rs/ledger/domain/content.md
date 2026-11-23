@@ -189,3 +189,8 @@ Rust-only tests (no Kotlin counterpart, pinning rules read from ContentStore.kt)
 
 The shared `FakeContentStore` lives in `service/absence_classifier.rs`'s tests module (see `service.md`), because
 `content_store` is private to `content` and the units that reuse it are in `service`.
+
+## Rust-only epoch millisecond conversion
+
+- `kt::tests::epoch_millis_floors_fractional_milliseconds_before_1970` checks that 1 ns and 1 ms plus 1 ns before
+  the Unix epoch floor to -1 and -2 ms. Truncating toward zero returned 0 and -1 before the floor was restored.

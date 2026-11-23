@@ -125,19 +125,23 @@ impl ConfigInputCatalog {
 }
 
 macro_rules! settings {
-    ($( $name:ident => ($env:expr, $file:expr, $category:ident, $sensitivity:ident) ),+ $(,)?) => {
+    ($( $name:ident => ($source:ident $alias:literal $(env $env:literal)?, $category:ident, $sensitivity:ident) ),+ $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Setting { $( $name ),+ }
 
         impl Setting {
             pub const ENTRIES: &'static [Self] = &[$(Self::$name),+];
 
+            pub fn id(self) -> &'static str {
+                match self { $( Self::$name => $alias ),+ }
+            }
+
             pub const fn env_name(self) -> Option<&'static str> {
-                match self { $( Self::$name => $env ),+ }
+                match self { $( Self::$name => settings!(@env $source $alias $(env $env)?) ),+ }
             }
 
             pub const fn file_path(self) -> Option<&'static str> {
-                match self { $( Self::$name => $file ),+ }
+                match self { $( Self::$name => settings!(@file $source $alias) ),+ }
             }
 
             pub const fn category(self) -> InputCategory {
@@ -149,49 +153,47 @@ macro_rules! settings {
             }
         }
     };
+    (@env file $file:literal env $env:literal) => { Some($env) };
+    (@env file $file:literal) => { None };
+    (@env env $env:literal) => { Some($env) };
+    (@file file $file:literal) => { Some($file) };
+    (@file env $env:literal) => { None };
 }
 
 settings! {
-    DataDir => (Some("DATA_DIR"), None, Path, Nonsecret),
-    Home => (Some("HOME"), None, Path, Nonsecret),
-    ContentDir => (Some("CONTENT_DIR"), Some("contentDir"), Path, Nonsecret),
-    Host => (Some("PLAINBASE_HOST"), Some("host"), Text, Nonsecret),
-    Port => (Some("PLAINBASE_PORT"), Some("port"), Integer, Nonsecret),
-    MaxWriteBodyBytes => (Some("PLAINBASE_MAX_WRITE_BODY_BYTES"), Some("maxWriteBodyBytes"), Integer, Nonsecret),
-    MaxAssetBytes => (Some("PLAINBASE_MAX_ASSET_BYTES"), Some("maxAssetBytes"), Integer, Nonsecret),
-    GitEnabled => (Some("PLAINBASE_GIT_ENABLED"), Some("git.enabled"), Boolean, Nonsecret),
-    GitAuthorName => (Some("PLAINBASE_GIT_AUTHOR_NAME"), Some("git.authorName"), Text, Nonsecret),
-    GitAuthorEmail => (Some("PLAINBASE_GIT_AUTHOR_EMAIL"), Some("git.authorEmail"), Text, Nonsecret),
-    AuthMode => (Some("PLAINBASE_AUTH_MODE"), Some("auth.mode"), Text, Nonsecret),
-    TrustedProxy => (Some("PLAINBASE_TRUSTED_PROXY"), Some("auth.trustedProxy"), List, Nonsecret),
-    InsecureHttp => (Some("PLAINBASE_INSECURE_HTTP"), Some("auth.insecureHttp"), Boolean, Nonsecret),
-    ProxySecret => (Some("PLAINBASE_PROXY_SECRET"), Some("auth.proxySecret"), Secret, Secret),
-    ProxyIdentityHeader => (Some("PLAINBASE_PROXY_IDENTITY_HEADER"), Some("auth.proxyIdentityHeader"), Text, Nonsecret),
-    AgentDirectCommitGlobs => (Some("PLAINBASE_AGENT_DIRECT_COMMIT_GLOBS"), Some("auth.agentDirectCommit.globs"), List, Nonsecret),
-    McpAllowedHosts => (Some("PLAINBASE_MCP_ALLOWED_HOSTS"), Some("auth.mcpAllowedHosts"), List, Nonsecret),
-    McpAllowedOrigins => (Some("PLAINBASE_MCP_ALLOWED_ORIGINS"), Some("auth.mcpAllowedOrigins"), List, Nonsecret),
-    StorageBackend => (Some("PLAINBASE_STORAGE_BACKEND"), Some("storage.backend"), Text, Nonsecret),
-    S3Endpoint => (Some("PLAINBASE_S3_ENDPOINT"), Some("storage.object.endpoint"), Endpoint, Endpoint),
-    S3Bucket => (Some("PLAINBASE_S3_BUCKET"), Some("storage.object.bucket"), Text, Nonsecret),
-    S3Region => (Some("PLAINBASE_S3_REGION"), Some("storage.object.region"), Text, Nonsecret),
-    S3Prefix => (Some("PLAINBASE_S3_PREFIX"), Some("storage.object.prefix"), Text, Nonsecret),
-    S3PathStyle => (Some("PLAINBASE_S3_PATH_STYLE"), Some("storage.object.pathStyle"), Boolean, Nonsecret),
-    S3PollSeconds => (Some("PLAINBASE_S3_POLL_SECONDS"), Some("storage.object.pollSeconds"), Integer, Nonsecret),
-    S3AccessKeyId => (Some("PLAINBASE_S3_ACCESS_KEY_ID"), None, Secret, Secret),
-    S3SecretAccessKey => (Some("PLAINBASE_S3_SECRET_ACCESS_KEY"), None, Secret, Secret),
-    Theme => (None, Some("theme"), Theme, Nonsecret),
-    ThemeLight => (None, Some("theme.light"), Theme, Nonsecret),
-    ThemeDark => (None, Some("theme.dark"), Theme, Nonsecret),
+    DataDir => (env "DATA_DIR", Path, Nonsecret),
+    Home => (env "HOME", Path, Nonsecret),
+    ContentDir => (file "contentDir" env "CONTENT_DIR", Path, Nonsecret),
+    Host => (file "host" env "PLAINBASE_HOST", Text, Nonsecret),
+    Port => (file "port" env "PLAINBASE_PORT", Integer, Nonsecret),
+    MaxWriteBodyBytes => (file "maxWriteBodyBytes" env "PLAINBASE_MAX_WRITE_BODY_BYTES", Integer, Nonsecret),
+    MaxAssetBytes => (file "maxAssetBytes" env "PLAINBASE_MAX_ASSET_BYTES", Integer, Nonsecret),
+    GitEnabled => (file "git.enabled" env "PLAINBASE_GIT_ENABLED", Boolean, Nonsecret),
+    GitAuthorName => (file "git.authorName" env "PLAINBASE_GIT_AUTHOR_NAME", Text, Nonsecret),
+    GitAuthorEmail => (file "git.authorEmail" env "PLAINBASE_GIT_AUTHOR_EMAIL", Text, Nonsecret),
+    AuthMode => (file "auth.mode" env "PLAINBASE_AUTH_MODE", Text, Nonsecret),
+    TrustedProxy => (file "auth.trustedProxy" env "PLAINBASE_TRUSTED_PROXY", List, Nonsecret),
+    InsecureHttp => (file "auth.insecureHttp" env "PLAINBASE_INSECURE_HTTP", Boolean, Nonsecret),
+    ProxySecret => (file "auth.proxySecret" env "PLAINBASE_PROXY_SECRET", Secret, Secret),
+    ProxyIdentityHeader => (file "auth.proxyIdentityHeader" env "PLAINBASE_PROXY_IDENTITY_HEADER", Text, Nonsecret),
+    AgentDirectCommitGlobs => (file "auth.agentDirectCommit.globs" env "PLAINBASE_AGENT_DIRECT_COMMIT_GLOBS", List, Nonsecret),
+    McpAllowedHosts => (file "auth.mcpAllowedHosts" env "PLAINBASE_MCP_ALLOWED_HOSTS", List, Nonsecret),
+    McpAllowedOrigins => (file "auth.mcpAllowedOrigins" env "PLAINBASE_MCP_ALLOWED_ORIGINS", List, Nonsecret),
+    StorageBackend => (file "storage.backend" env "PLAINBASE_STORAGE_BACKEND", Text, Nonsecret),
+    S3Endpoint => (file "storage.object.endpoint" env "PLAINBASE_S3_ENDPOINT", Endpoint, Endpoint),
+    S3Bucket => (file "storage.object.bucket" env "PLAINBASE_S3_BUCKET", Text, Nonsecret),
+    S3Region => (file "storage.object.region" env "PLAINBASE_S3_REGION", Text, Nonsecret),
+    S3Prefix => (file "storage.object.prefix" env "PLAINBASE_S3_PREFIX", Text, Nonsecret),
+    S3PathStyle => (file "storage.object.pathStyle" env "PLAINBASE_S3_PATH_STYLE", Boolean, Nonsecret),
+    S3PollSeconds => (file "storage.object.pollSeconds" env "PLAINBASE_S3_POLL_SECONDS", Integer, Nonsecret),
+    S3AccessKeyId => (env "PLAINBASE_S3_ACCESS_KEY_ID", Secret, Secret),
+    S3SecretAccessKey => (env "PLAINBASE_S3_SECRET_ACCESS_KEY", Secret, Secret),
+    Theme => (file "theme", Theme, Nonsecret),
+    ThemeLight => (file "theme.light", Theme, Nonsecret),
+    ThemeDark => (file "theme.dark", Theme, Nonsecret),
 }
 
 impl Setting {
-    pub fn id(self) -> &'static str {
-        // Every Setting variant declares at least one alias as a literal in the catalog.
-        self.file_path()
-            .or(self.env_name())
-            .expect("a setting has an alias")
-    }
-
     pub const fn path_relevance(self) -> InputPathRelevance {
         match self {
             Self::DataDir => InputPathRelevance::Derived,

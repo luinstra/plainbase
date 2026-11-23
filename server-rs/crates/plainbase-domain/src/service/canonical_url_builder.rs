@@ -140,7 +140,7 @@ impl CanonicalUrlBuilder {
         folders
             .iter()
             .map(|folder| {
-                let mut chain = ancestors_of(&folder.path);
+                let mut chain: Vec<_> = folder.path.proper_prefixes().collect();
                 chain.push(folder.path.clone());
                 let url_path = if chain.iter().any(|it| losers.contains(it)) {
                     None
@@ -268,7 +268,7 @@ fn url_path(
     folder_segments: &HashMap<&TreePath, String>,
     losers: &HashSet<&TreePath>,
 ) -> Option<TreePath> {
-    let ancestors = ancestors_of(page);
+    let ancestors: Vec<_> = page.proper_prefixes().collect();
     if losers.contains(page) || ancestors.iter().any(|it| losers.contains(it)) {
         return None;
     }
@@ -285,17 +285,6 @@ fn url_path(
         .collect::<Vec<_>>()
         .join("/");
     Some(require_slug_path(&joined))
-}
-
-/// The proper ancestor directories of `path`, root-first.
-fn ancestors_of(path: &TreePath) -> Vec<TreePath> {
-    // The range yields only nonempty prefixes of the segments already validated by `TreePath`.
-    (1..path.segments().len())
-        .map(|it| {
-            TreePath::require(&path.segments()[..it].join("/"))
-                .unwrap_or_else(|error| panic!("{error}"))
-        })
-        .collect()
 }
 
 // Every caller joins at least one slug. Slugification removes `.`, `/` and NUL and substitutes a fixed

@@ -323,18 +323,18 @@ impl DiscussionRequestParser {
         let page = field(value, "page_id")
             .map(|it| Self::page_id(&grammar_text(string(it)?)))
             .transpose()?;
-        let root = mcp_root(value, page.is_none())?;
-        let query = Self::list_query(&mcp_query(value)?, page.is_none())?;
+        let root = mcp_root(value)?;
         Ok(match page {
             Some(page_id) => DiscussionListArguments::Page {
                 page_id,
                 root,
-                query,
+                query: Self::list_query(&mcp_query(value)?, false)?,
             },
-            // `mcp_root` refuses a missing root whenever no page id was given.
             None => DiscussionListArguments::Root {
-                root: root.expect("Required value was null."),
-                query,
+                root: root.ok_or_else(|| {
+                    invalid(400, ErrorCodes::INVALID_ROOT, "A root pin is required")
+                })?,
+                query: Self::list_query(&mcp_query(value)?, true)?,
             },
         })
     }
@@ -342,7 +342,7 @@ impl DiscussionRequestParser {
     pub fn mcp_get(element: &JsonTree) -> Result<DiscussionGetArguments, DiscussionRequestInvalid> {
         let value = fields(element, &["id", "root", "cursor", "limit"], &["id"])?;
         let id = Self::discussion_id(&grammar_text(string(required(value, "id"))?))?;
-        let root = mcp_root(value, false)?;
+        let root = mcp_root(value)?;
         let query = Self::detail_query(&mcp_query(value)?)?;
         Ok(DiscussionGetArguments { id, root, query })
     }
@@ -359,7 +359,7 @@ impl DiscussionRequestParser {
         // MCP checks the body type before page-id shape; REST parses the path id before the body.
         string(required(value, "body"))?;
         let page_id = Self::page_id(&grammar_text(page_raw))?;
-        let root = mcp_root(value, false)?;
+        let root = mcp_root(value)?;
         let parsed = start_fields(required(value, "anchor"), required(value, "body"))?;
         Ok(DiscussionStartArguments {
             page_id,
@@ -374,7 +374,7 @@ impl DiscussionRequestParser {
     ) -> Result<DiscussionCommentArguments, DiscussionRequestInvalid> {
         let value = fields(element, &["id", "root", "body"], &["id", "body"])?;
         let id = Self::discussion_id(&grammar_text(string(required(value, "id"))?))?;
-        let root = mcp_root(value, false)?;
+        let root = mcp_root(value)?;
         let body = comment_body(string(required(value, "body"))?)?;
         Ok(DiscussionCommentArguments { id, root, body })
     }
@@ -391,11 +391,11 @@ impl DiscussionRequestParser {
 
     pub fn reattach(element: &JsonTree) -> Result<Quote, DiscussionRequestInvalid> {
         let fields = fields(element, &["anchor"], &["anchor"])?;
-        anchor(required(fields, "anchor"), true).map(as_quote)
+        quote_anchor(required(fields, "anchor"))
     }
 
     pub fn preview(element: &JsonTree) -> Result<Quote, DiscussionRequestInvalid> {
-        anchor(element, true).map(as_quote)
+        quote_anchor(element)
     }
 
     /// Refuses any body but an absent one or `{}`.
@@ -443,25 +443,16 @@ fn start_fields(
     body_value: &JsonTree,
 ) -> Result<DiscussionStartRequest, DiscussionRequestInvalid> {
     let body = string(body_value)?;
-    let anchor = anchor(anchor_value, false)?;
+    let anchor = anchor(anchor_value)?;
     let body = comment_body(body)?;
     Ok(DiscussionStartRequest { anchor, body })
 }
 
 fn mcp_root(
     fields: &IndexMap<JsonText, JsonTree>,
-    required: bool,
 ) -> Result<Option<RootName>, DiscussionRequestInvalid> {
     let Some(raw) = field(fields, "root") else {
-        return if required {
-            Err(invalid(
-                400,
-                ErrorCodes::INVALID_ROOT,
-                "A root pin is required",
-            ))
-        } else {
-            Ok(None)
-        };
+        return Ok(None);
     };
     let invalid_root = || invalid(400, ErrorCodes::INVALID_ROOT, "Invalid root name");
     let JsonTree::String(name) = raw else {
@@ -490,10 +481,38 @@ fn mcp_query(
     Ok(query)
 }
 
-fn anchor(
+fn anchor(element: &JsonTree) -> Result<DiscussionAnchorRequest, DiscussionRequestInvalid> {
+    let (kind, fields) = anchor_shape(element)?;
+    match kind {
+        AnchorKind::Page => Ok(DiscussionAnchorRequest::Page {
+            content_hash: anchor_content_hash(fields)?,
+        }),
+        AnchorKind::Quote => quote_fields(fields).map(DiscussionAnchorRequest::Quote),
+    }
+}
+
+fn quote_anchor(element: &JsonTree) -> Result<Quote, DiscussionRequestInvalid> {
+    let (kind, fields) = anchor_shape(element)?;
+    match kind {
+        AnchorKind::Page => Err(invalid(
+            400,
+            ErrorCodes::INVALID_REQUEST_BODY,
+            "Quote anchor required",
+        )),
+        AnchorKind::Quote => quote_fields(fields),
+    }
+}
+
+enum AnchorKind {
+    Page,
+    Quote,
+}
+
+fn anchor_shape(
     element: &JsonTree,
-    quote_only: bool,
-) -> Result<DiscussionAnchorRequest, DiscussionRequestInvalid> {
+) -> Result<(AnchorKind, &IndexMap<JsonText, JsonTree>), DiscussionRequestInvalid> {
+    const PAGE_FIELDS: &[&str] = &["kind", "content_hash"];
+
     let JsonTree::Object(object_value) = element else {
         return Err(invalid(
             400,
@@ -511,15 +530,19 @@ fn anchor(
             ));
         }
     };
-    let allowed: &[&str] = match kind.as_str() {
-        "page" => &["kind", "content_hash"],
-        "quote" => &[
-            "kind",
-            "content_hash",
-            "selected_text",
-            "block_start",
-            "block_end",
-        ],
+    let (kind, allowed, required_keys): (AnchorKind, &[&str], &[&str]) = match kind.as_str() {
+        "page" => (AnchorKind::Page, PAGE_FIELDS, PAGE_FIELDS),
+        "quote" => (
+            AnchorKind::Quote,
+            &[
+                "kind",
+                "content_hash",
+                "selected_text",
+                "block_start",
+                "block_end",
+            ],
+            &["kind", "content_hash", "selected_text"],
+        ),
         _ => {
             return Err(invalid(
                 400,
@@ -528,19 +551,12 @@ fn anchor(
             ));
         }
     };
-    let required_keys: &[&str] = if kind == "page" {
-        allowed
-    } else {
-        &["kind", "content_hash", "selected_text"]
-    };
-    fields(element, allowed, required_keys)?;
-    if quote_only && kind != "quote" {
-        return Err(invalid(
-            400,
-            ErrorCodes::INVALID_REQUEST_BODY,
-            "Quote anchor required",
-        ));
-    }
+    Ok((kind, fields(element, allowed, required_keys)?))
+}
+
+fn anchor_content_hash(
+    object_value: &IndexMap<JsonText, JsonTree>,
+) -> Result<String, DiscussionRequestInvalid> {
     let content_hash = grammar_text(string(required(object_value, "content_hash"))?);
     if !is_content_hash(&content_hash) {
         return Err(invalid(
@@ -549,9 +565,13 @@ fn anchor(
             "Invalid anchor content hash",
         ));
     }
-    if kind == "page" {
-        return Ok(DiscussionAnchorRequest::Page { content_hash });
-    }
+    Ok(content_hash)
+}
+
+fn quote_fields(
+    object_value: &IndexMap<JsonText, JsonTree>,
+) -> Result<Quote, DiscussionRequestInvalid> {
+    let content_hash = anchor_content_hash(object_value)?;
     let selected = string(required(object_value, "selected_text"))?;
     let start = field(object_value, "block_start");
     let end = field(object_value, "block_end");
@@ -597,20 +617,10 @@ fn anchor(
             selected_text: selected,
         }),
     };
-    Ok(DiscussionAnchorRequest::Quote(Quote {
+    Ok(Quote {
         content_hash,
         selection,
-    }))
-}
-
-/// Kotlin's `as DiscussionAnchorRequest.Quote` after a quote-only parse, which has refused every other kind.
-fn as_quote(anchor: DiscussionAnchorRequest) -> Quote {
-    match anchor {
-        DiscussionAnchorRequest::Quote(quote) => quote,
-        DiscussionAnchorRequest::Page { .. } => {
-            unreachable!("a quote-only anchor parse returned a page anchor")
-        }
-    }
+    })
 }
 
 // Match the JVM boundary's whole-string grammar: sha256: followed by 64 lowercase ASCII hex digits.
@@ -635,8 +645,10 @@ fn offset(element: &JsonTree) -> Result<i64, DiscussionRequestInvalid> {
     if is_string || !is_offset(&content) {
         return Err(invalid_offset());
     }
-    // The grammar admits at most ten ASCII digits, which always fit in i64.
-    Ok(kt::to_long_or_null(&content).expect("an offset is at most ten ASCII digits"))
+    // Ten decimal digits fit in i64.
+    Ok(content
+        .bytes()
+        .fold(0, |value, digit| value * 10 + i64::from(digit - b'0')))
 }
 
 // Match the JVM boundary's whole-string grammar: zero or one to ten ASCII digits without leading zeros.
@@ -1255,6 +1267,15 @@ mod tests {
             )
             .code,
             "invalid_request_body"
+        );
+    }
+
+    #[test]
+    fn mcp_list_refuses_a_missing_root_before_a_bad_query() {
+        let error = refusal(r#"{"limit":"1"}"#, DiscussionRequestParser::mcp_list);
+        assert_eq!(
+            (error.status, error.code, error.message.as_str()),
+            (400, "invalid_root", "A root pin is required")
         );
     }
 

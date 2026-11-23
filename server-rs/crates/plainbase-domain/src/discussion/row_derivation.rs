@@ -7,6 +7,7 @@ use super::{
     DiscussionRowData, EntriesRead, EntryBytesConsumed, EntryName, EntryRowData, EntryVersion,
     IdentityDigest, IdentityDigestError, RowUpdate, Stored, Upsert,
 };
+use crate::kt::epoch_millis;
 use crate::service::RootStoreError;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -97,7 +98,7 @@ impl RowDerivation {
         ]
         .into_iter()
         .flatten()
-        .map(to_epoch_milliseconds)
+        .map(epoch_millis)
         .max();
         // Kotlin measures `encodeToByteArray().size`, the UTF-8 byte count, not `length`; that is `str::len`.
         // (Kotlin would encode a lone surrogate as one `?` byte; a Rust string cannot hold one.)
@@ -135,7 +136,7 @@ impl RowDerivation {
                 starter_kind: Some(marker.started_by.kind.wire().to_owned()),
                 starter_label: Some(Self::clip_utf8(&marker.started_by.actor.label)),
                 quote_preview,
-                created: Some(to_epoch_milliseconds(marker.created)),
+                created: Some(epoch_millis(marker.created)),
                 updated,
                 comment_count,
                 ..DiscussionRowData::new("ok")
@@ -184,13 +185,6 @@ fn entry(name: &EntryName, version: &EntryVersion, author_key: String) -> EntryR
         version: token.clone(),
         author_key,
     }
-}
-
-/// Kotlin `Instant.toEpochMilliseconds()`: floored, so an instant before 1970 rounds down.
-fn to_epoch_milliseconds(instant: OffsetDateTime) -> i64 {
-    // Even the largest year supported by OffsetDateTime fits in i64 after conversion to milliseconds.
-    i64::try_from(instant.unix_timestamp_nanos().div_euclid(1_000_000))
-        .expect("the time crate's year range fits in i64 milliseconds")
 }
 
 /// Folds each comment into its entry row and the latest of its timestamps, without keeping its body.

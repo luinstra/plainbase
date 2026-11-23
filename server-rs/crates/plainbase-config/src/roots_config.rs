@@ -18,6 +18,7 @@ pub enum RootsOrigin {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootsConfig {
     list: Vec<Root>,
+    primary_position: usize,
     pub origin: RootsOrigin,
     pub primary_declared: bool,
     // Retain managed-root insertion order, as the JVM server does.
@@ -32,9 +33,10 @@ impl RootsConfig {
         primary_declared: bool,
         managed: IndexSet<RootName>,
     ) -> Result<Self, RootsConfigError> {
-        if !list.iter().any(|root| root.name == RootName::PRIMARY) {
-            return Err(RootsConfigError::MissingPrimary);
-        }
+        let primary_position = list
+            .iter()
+            .position(|root| root.name == RootName::PRIMARY)
+            .ok_or(RootsConfigError::MissingPrimary)?;
         // Report duplicate names in first-appearance order, not second-occurrence order.
         let mut counts = IndexMap::<&RootName, usize>::new();
         for root in &list {
@@ -62,6 +64,7 @@ impl RootsConfig {
         }
         Ok(Self {
             list,
+            primary_position,
             origin,
             primary_declared,
             managed,
@@ -73,11 +76,8 @@ impl RootsConfig {
     }
 
     pub fn primary(&self) -> &Root {
-        // Construction requires docs, and callers cannot mutate the private list through &Self.
-        self.list
-            .iter()
-            .find(|root| root.name == RootName::PRIMARY)
-            .expect("validated roots contain docs")
+        // The private list and its primary position are set together at construction and never change.
+        &self.list[self.primary_position]
     }
 
     pub fn extras(&self) -> impl Iterator<Item = &Root> {
@@ -98,19 +98,18 @@ impl RootsConfig {
                 prefix: storage.prefix.clone(),
             },
         };
-        // The only root is the fixed, nonreserved docs root. Topology validation looks only at names.
-        Self::of(
-            vec![Root::new(
+        Self {
+            list: vec![Root::new(
                 RootName::PRIMARY,
                 backend,
                 true,
                 HistoryMode::Auto,
             )],
-            RootsOrigin::Synthesized,
-            false,
-            IndexSet::new(),
-        )
-        .expect("the synthesized docs root satisfies topology invariants")
+            primary_position: 0,
+            origin: RootsOrigin::Synthesized,
+            primary_declared: false,
+            managed: IndexSet::new(),
+        }
     }
 }
 

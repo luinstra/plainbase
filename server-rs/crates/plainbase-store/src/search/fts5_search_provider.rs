@@ -713,10 +713,10 @@ fn quote(token: &str) -> String {
 /// offsets, half-open `[start, end)`, ascending, non-overlapping, never splitting a surrogate pair (touching ranges
 /// merge). Unbalanced sentinels are defensive territory: the markers are stripped, the unpaired range is dropped, and
 /// the page still serves, never a 500.
-pub struct SnippetMarkers;
+pub(crate) struct SnippetMarkers;
 
 impl SnippetMarkers {
-    pub fn to_highlights(marked: &str) -> (String, Vec<Highlight>) {
+    pub(crate) fn to_highlights(marked: &str) -> (String, Vec<Highlight>) {
         let mut text = String::with_capacity(marked.len());
         // Offsets count UTF-16 code units, as the JVM server's StringBuilder length does, because they reach the
         // wire. Each char adds its whole UTF-16 width, so every offset is a code-point boundary. Kotlin also snaps an
@@ -781,8 +781,8 @@ fn merge(ranges: Vec<(usize, usize)>) -> Vec<Highlight> {
         .collect()
 }
 
-// Wire offsets are signed 32-bit integers; a snippet is bounded by SQLite's 1,000,000,000-byte MAX_LENGTH, so it has fewer
-// than 2^31 UTF-16 units and the conversion cannot fail.
+// The SQL caller gets snippets bounded by SQLite's 1,000,000,000-byte MAX_LENGTH.
+// Their UTF-16 offsets fit in the wire format's signed 32-bit integers.
 fn utf16_offset(units: usize) -> i32 {
     i32::try_from(units)
         .expect("a snippet under SQLite's MAX_LENGTH has fewer than 2^31 UTF-16 units")

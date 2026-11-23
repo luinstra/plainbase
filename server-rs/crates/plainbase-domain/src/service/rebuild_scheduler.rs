@@ -69,14 +69,18 @@ impl std::fmt::Debug for RebuildScheduler {
     }
 }
 
-/// All guarded by the scheduler's lock. `first_event_at == None` means nothing is pending; while a rebuild is running it
-/// doubles as the dirty flag: events during the run repopulate it, and rebuild completion re-arms exactly once.
+/// All guarded by the scheduler's lock. Events during a rebuild repopulate `pending` so completion re-arms once.
 struct SchedulerState {
-    first_event_at: Option<i64>,
-    last_event_at: i64,
+    pending: Option<PendingEvents>,
     armed: bool,
     running: bool,
     closed: bool,
+}
+
+#[derive(Clone, Copy)]
+struct PendingEvents {
+    first: i64,
+    last: i64,
 }
 
 impl RebuildScheduler {
@@ -103,8 +107,7 @@ impl RebuildScheduler {
             alarm,
             this: Weak::clone(this),
             state: Mutex::new(SchedulerState {
-                first_event_at: None,
-                last_event_at: 0,
+                pending: None,
                 armed: false,
                 running: false,
                 closed: false,
@@ -122,12 +125,13 @@ impl RebuildScheduler {
             return Ok(());
         }
         let now = (self.clock)();
-        if state.first_event_at.is_none() {
-            state.first_event_at = Some(now);
-        }
-        state.last_event_at = now;
+        let pending = PendingEvents {
+            first: state.pending.map_or(now, |events| events.first),
+            last: now,
+        };
+        state.pending = Some(pending);
         if !state.running {
-            self.arm(&mut state, now)?;
+            self.arm(&mut state, pending, now)?;
         }
         Ok(())
     }
@@ -145,6 +149,7 @@ impl RebuildScheduler {
     fn arm(
         &self,
         state: &mut SchedulerState,
+        pending: PendingEvents,
         now: i64,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         if state.armed {
@@ -152,7 +157,7 @@ impl RebuildScheduler {
         }
         state.armed = true;
         // Elapsed-time subtraction wraps, as the JVM server's signed 64-bit arithmetic does.
-        let delay = Self::deadline(state).wrapping_sub(now).max(0);
+        let delay = Self::deadline(pending).wrapping_sub(now).max(0);
         let this = Weak::clone(&self.this);
         self.alarm.after(
             delay,
@@ -166,29 +171,30 @@ impl RebuildScheduler {
     }
 
     /// The fire time of the pending rebuild: debounce-quiet, but never later than the cap after the first event.
-    fn deadline(state: &SchedulerState) -> i64 {
-        // Every caller holds the state lock and has just recorded or checked a pending event.
-        let first = state.first_event_at.expect("Required value was null.");
+    fn deadline(pending: PendingEvents) -> i64 {
         // Deadline addition wraps, as the JVM server's signed 64-bit arithmetic does.
-        state
-            .last_event_at
+        pending
+            .last
             .wrapping_add(Self::DEBOUNCE_MILLIS)
-            .min(first.wrapping_add(Self::MAX_LATENCY_MILLIS))
+            .min(pending.first.wrapping_add(Self::MAX_LATENCY_MILLIS))
     }
 
     fn on_alarm(&self) -> Result<(), Box<dyn Error + Send + Sync>> {
         {
             let mut state = self.lock();
             state.armed = false;
-            if state.closed || state.running || state.first_event_at.is_none() {
+            if state.closed || state.running {
                 return Ok(());
             }
+            let Some(pending) = state.pending else {
+                return Ok(());
+            };
             let now = (self.clock)();
-            if now < Self::deadline(&state) {
+            if now < Self::deadline(pending) {
                 // Later events pushed the debounce out; sleep the remainder instead of cancelling.
-                return self.arm(&mut state, now);
+                return self.arm(&mut state, pending, now);
             }
-            state.first_event_at = None;
+            state.pending = None;
             state.running = true;
         }
         // Contain and log rebuild errors and panics, then reset `running` so an unwind cannot leave the
@@ -208,9 +214,11 @@ impl RebuildScheduler {
         let mut state = self.lock();
         state.running = false;
         // Events that arrived during the run (the dirty flag): exactly one follow-up.
-        if !state.closed && state.first_event_at.is_some() {
+        if !state.closed
+            && let Some(pending) = state.pending
+        {
             let now = (self.clock)();
-            self.arm(&mut state, now)?;
+            self.arm(&mut state, pending, now)?;
         }
         Ok(())
     }
@@ -225,12 +233,7 @@ impl RebuildScheduler {
 
 /// Kotlin's `System.currentTimeMillis()`: milliseconds since the Unix epoch.
 fn current_time_millis() -> i64 {
-    let millis = kt::SystemClock
-        .now()
-        .unix_timestamp_nanos()
-        .div_euclid(1_000_000);
-    // Every representable OffsetDateTime fits in i64 Unix milliseconds.
-    i64::try_from(millis).expect("the wall clock fits a Long of milliseconds")
+    kt::epoch_millis(kt::SystemClock.now())
 }
 
 /// A caught panic as an error, for the containment points that treat it as Kotlin treats a RuntimeException. The payload

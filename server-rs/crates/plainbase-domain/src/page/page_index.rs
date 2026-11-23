@@ -177,8 +177,15 @@ impl PageIndex {
     // it from a fresh PageIndex::new(Vec::new()) snapshot.
     pub fn empty() -> Arc<PageIndex> {
         static EMPTY: LazyLock<Arc<PageIndex>> = LazyLock::new(|| {
-            // With no sections or pages, there are no duplicates or misplaced pages to reject.
-            Arc::new(PageIndex::new(Vec::new()).expect("an empty snapshot has nothing to refuse"))
+            Arc::new(PageIndex {
+                sections: Vec::new(),
+                pages: Vec::new(),
+                by_rooted_id: IndexMap::new(),
+                by_path: IndexMap::new(),
+                by_url_path: IndexMap::new(),
+                sections_by_root: HashMap::new(),
+                views_by_root: HashMap::new(),
+            })
         });
         Arc::clone(&EMPTY)
     }

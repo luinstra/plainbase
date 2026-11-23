@@ -567,9 +567,32 @@ impl Clock for SystemClock {
     }
 }
 
+const _: () = {
+    use time::UtcDateTime;
+
+    // Expand the UTC date extrema by the full i32 range of whole offset seconds.
+    let earliest = UtcDateTime::MIN.unix_timestamp() as i128 - i32::MAX as i128;
+    let latest = UtcDateTime::MAX.unix_timestamp() as i128 - i32::MIN as i128;
+    assert!(earliest * 1_000 >= i64::MIN as i128);
+    assert!(latest * 1_000 + 999 <= i64::MAX as i128);
+};
+
+/// Kotlin's `Instant.toEpochMilliseconds()` floors even before 1970 because the fractional second is nonnegative.
+pub(crate) fn epoch_millis(instant: time::OffsetDateTime) -> i64 {
+    instant.unix_timestamp() * 1_000 + i64::from(instant.nanosecond() / 1_000_000)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn epoch_millis_floors_fractional_milliseconds_before_1970() {
+        let millis = [-1, -1_000_001].map(|nanos| {
+            epoch_millis(time::OffsetDateTime::from_unix_timestamp_nanos(nanos).unwrap())
+        });
+        assert_eq!(millis, [-1, -2]);
+    }
 
     #[test]
     fn whitespace_follows_the_jdk_set_not_the_unicode_property() {
