@@ -250,3 +250,23 @@ and SQLite audit and recovery repositories. Content, history, and the guarded pr
 unverified absence and ambiguity by type. Port faults and wiring or proposal invariant failures reach the catch-all
 at `KtorServer.kt:605-614`. On apply, the save error first passes through the APPLYING recovery and rethrow at
 `ProposalService.kt:256-262`; `GuardedProposalFacade.kt:231-246` calls the pinned save from that recovery scope.
+
+## GuardedMutatingFacade.kt create
+
+The census assigns this slice no Kotlin declarations or witness gaps. These Rust-only tests use the guarded facade,
+real policy and pipeline, and SQLite audit and recovery stores. Content, history, and proposal dispatch are injected.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| GuardedMutatingFacade.kt | Rust-only | `proposal_apply_create_bypasses_agent_downgrade_and_preserves_attribution` | An agent applying in open mode writes the approved bytes to the requested root, retains distinct author and committer, and records one rooted CREATE audit. Applying the normal agent decision returned `DegradedToProposal` instead of `DirectCreated(Written)` and failed this test. |
+| GuardedMutatingFacade.kt | Rust-only | `direct_agent_create_writes_verbatim_with_agent_author_and_committer` | An in-glob COMMIT agent writes the exact bytes, returns the pipeline hash and commit, and uses the agent snapshot for both Git identities. |
+| GuardedMutatingFacade.kt | Rust-only | `create_downgrade_pins_the_requested_root_and_baked_id_and_bytes` | A matching path in another root's glob downgrades with the requested root, target path, minted id, exact bytes and rationale. It returns the proposal id and diff, audits once at the proposal gate, and leaves both roots untouched. |
+| GuardedMutatingFacade.kt | Rust-only | `read_only_and_revoked_agents_are_denied_at_the_create_proposal_gate` | Read-only and revoked agents reach the guarded proposal gate as agents and receive one denied CREATE audit without a write or proposal. |
+| GuardedMutatingFacade.kt | Rust-only | `create_downgrade_preserves_proposal_refusals_and_reports_stale_base_as_internal` | Invalid content and invalid location keep their distinct outcomes and exact proposal messages. The unexpected stale-base outcome returns the internal error with the original diagnostic. |
+| GuardedMutatingFacade.kt | Rust-only | `direct_create_authorization_precedes_availability_and_availability_precedes_diagram_refusal` | A denied create reports editability before a known outage. An authorized create in the same outage reports typed root unavailability before the diagram refusal. Neither creates bytes. |
+| GuardedMutatingFacade.kt | Rust-only | `authorized_creates_refuse_standalone_diagrams_before_root_policy_and_enforce_policy_on_apply` | An in-glob agent receives the exact standalone Mermaid refusal even when the root policy also excludes the file. Proposal apply still enforces the root content policy and preserves its exact refusal. |
+
+`PageCreateRoutes.kt:189-205` maps create outcomes and runs in the guard whose typed denial and root-unavailable
+catches are in `RouteSupport.kt:372-411`. Proposal application invokes create at `GuardedProposalFacade.kt:247-259` and
+passes failures through APPLYING recovery and rethrow at `ProposalService.kt:256-262`. The impossible create stale-base
+outcome and missing wiring reach the catch-all at `KtorServer.kt:605-614`.

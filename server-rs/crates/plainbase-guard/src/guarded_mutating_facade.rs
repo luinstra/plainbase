@@ -2,6 +2,8 @@
 
 use std::{fmt, sync::Arc};
 
+use indexmap::IndexMap;
+use plainbase_domain::content::{ContentPathPolicy, DiagramAsset, TreePath, allows_root_file};
 use plainbase_domain::history::CommitIdentity;
 use plainbase_domain::model::{Conflict, WriteOutcome};
 use plainbase_domain::page::{IndexedPage, PageId, PageIndex};
@@ -9,11 +11,12 @@ use plainbase_domain::principal::{EditGrant, Principal};
 use plainbase_domain::repository::AgentMode;
 use plainbase_domain::root::{RootAvailability, RootName, RootedPageId, UnavailableCause};
 use plainbase_domain::service::{
-    AbsenceClassifier, AgentWriteDecision, AmbiguousPageId, CommitGlob, Edit, FrontmatterPatcher,
-    IdResolution, IndexBuilder, PageRootResolver, PolicyService, ProposalAuthorLabeler,
-    ProposalFacade, ProposeCommand, ProposeOutcome, ResolvedClaimants, RootStatus, RootUnavailable,
-    RootedResource, SaveRequest, SaveResult, ServiceError, WriteClass, WriteIntent, WriteOrigin,
-    WritePipeline, agent_write_decision, synthetic_email,
+    AbsenceClassifier, AgentWriteDecision, AmbiguousPageId, CommitGlob, Create, CreateIntent,
+    CreateOutcome, Edit, FrontmatterPatcher, IdResolution, IndexBuilder, PageRootResolver,
+    PolicyService, ProposalAuthorLabeler, ProposalFacade, ProposeCommand, ProposeOutcome,
+    ResolvedClaimants, RootStatus, RootUnavailable, RootedResource, SaveRequest, SaveResult,
+    ServiceError, WriteClass, WriteIntent, WriteOrigin, WritePipeline, agent_write_decision,
+    synthetic_email,
 };
 use plainbase_protocol::WriteConflictReason;
 
@@ -38,6 +41,8 @@ pub struct GuardedMutatingFacadePorts {
     pub agent_direct_commit_globs: Vec<CommitGlob>,
     /// Needed when a direct agent commit must be attributed in Git.
     pub proposal_labeler: Option<Arc<ProposalAuthorLabeler>>,
+    /// Content eligibility for the root named by a mutation.
+    pub policies: IndexMap<RootName, Arc<ContentPathPolicy>>,
 }
 
 impl fmt::Debug for GuardedMutatingFacadePorts {
@@ -62,7 +67,7 @@ impl fmt::Debug for GuardedMutatingFacade {
 }
 
 impl GuardedMutatingFacade {
-    /// Wires the save pipeline, root authority, and guarded proposal lookup.
+    /// Wires the write pipeline, root authority, and guarded proposal lookup.
     pub fn new(ports: GuardedMutatingFacadePorts) -> Self {
         Self { ports }
     }
@@ -181,23 +186,8 @@ impl GuardedMutatingFacade {
         mode: Option<AgentMode>,
         current: &IndexedPage,
     ) -> Result<SaveResult, ServiceError> {
-        // Missing mode may mean the token was revoked or expired. Keep the agent principal and
-        // choose the guarded proposal path, which can recheck its authority without a page audit.
         // Match the same server-resolved path and root the pipeline would write.
-        let decision = mode.map_or(
-            AgentWriteDecision::DegradeToProposal {
-                target_path: &current.path,
-            },
-            |mode| {
-                agent_write_decision(
-                    mode,
-                    &self.ports.agent_direct_commit_globs,
-                    &current.root,
-                    &current.path,
-                )
-            },
-        );
-        match decision {
+        match self.decide_agent_write(mode, &current.root, &current.path) {
             AgentWriteDecision::DirectCommit { .. } => {
                 let identity = self.agent_commit_identity(principal)?;
                 let grant =
@@ -211,6 +201,20 @@ impl GuardedMutatingFacade {
                 self.degrade_to_proposal(principal, request, &current.root)
             }
         }
+    }
+
+    fn decide_agent_write<'path>(
+        &self,
+        mode: Option<AgentMode>,
+        root: &RootName,
+        path: &'path TreePath,
+    ) -> AgentWriteDecision<'path> {
+        // Missing mode may mean the token was revoked or expired. Keep the agent principal and
+        // choose the guarded proposal path, which can recheck its authority without a page audit.
+        mode.map_or(
+            AgentWriteDecision::DegradeToProposal { target_path: path },
+            |mode| agent_write_decision(mode, &self.ports.agent_direct_commit_globs, root, path),
+        )
     }
 
     /// Resolves the snapshot label and synthetic email used for both Git identities on agent
@@ -337,6 +341,99 @@ impl GuardedMutatingFacade {
             )),
         }
     }
+
+    /// Creates at the server-composed path, or files a guarded create proposal for an agent write.
+    pub fn create(
+        &self,
+        principal: &Principal,
+        mut intent: CreateIntent,
+        origin: WriteOrigin,
+    ) -> Result<CreateOutcome, ServiceError> {
+        // An agent can approve in open mode. The server-set origin keeps reviewed content on
+        // the direct path with its supplied identities, while the execution gates still apply.
+        if matches!(principal, Principal::Agent(_)) && origin != WriteOrigin::ProposalApply {
+            let mode = self.ports.policy.agent_mode_for(principal)?;
+            // Match the server-composed path in the requested root. Only the selected branch
+            // audits: the create gate below or the guarded proposal gate.
+            match self.decide_agent_write(mode, &intent.root, &intent.path) {
+                AgentWriteDecision::DirectCommit { .. } => {
+                    let identity = self.agent_commit_identity(principal)?;
+                    intent.author = Some(identity.clone());
+                    intent.committer = Some(identity);
+                }
+                AgentWriteDecision::DegradeToProposal { .. } => {
+                    return self.degrade_create_to_proposal(principal, intent);
+                }
+            }
+        }
+
+        // The route validates the explicitly requested root before building the intent, so
+        // the create audit is always rooted. Authorize before reporting availability or refusals.
+        let grant = self.ports.policy.check_create(
+            principal,
+            WriteClass::PageCreate,
+            &RootedResource {
+                root: Some(intent.root.clone()),
+                resource: intent.path.value(),
+            },
+        )?;
+        self.require_available(&intent.root)?;
+        if DiagramAsset::is_standalone(&intent.path) {
+            return Ok(CreateOutcome::DirectCreated(
+                WriteOutcome::InvalidLocation {
+                    reason: "standalone Mermaid diagram document writes are unsupported".into(),
+                },
+            ));
+        }
+        if !allows_root_file(&self.ports.policies, &intent.root, &intent.path) {
+            return Ok(CreateOutcome::DirectCreated(
+                WriteOutcome::InvalidLocation {
+                    reason: "target_path is excluded by the root content policy.".into(),
+                },
+            ));
+        }
+        self.ports
+            .write_pipeline
+            .create(&grant, &intent)
+            .map(CreateOutcome::DirectCreated)
+    }
+
+    fn degrade_create_to_proposal(
+        &self,
+        principal: &Principal,
+        intent: CreateIntent,
+    ) -> Result<CreateOutcome, ServiceError> {
+        // Use the same gate as an explicit proposal so revoked and read-only agents are
+        // rechecked there and the audit names the proposal. The intent already carries a legal
+        // root and an id baked into the bytes. Pin that id so the stored row and blob agree.
+        let outcome = self.proposal_facade()?.propose(
+            principal,
+            ProposeCommand::Create(Create {
+                root: intent.root,
+                target_path: intent.path,
+                proposed_content: intent.bytes,
+                rationale: DEGRADE_RATIONALE.into(),
+                page_id: Some(intent.page_id),
+            }),
+        )?;
+        match outcome {
+            ProposeOutcome::Created { id, unified_diff } => Ok(CreateOutcome::DegradedToProposal {
+                proposal_id: id,
+                unified_diff,
+            }),
+            ProposeOutcome::InvalidCreateContent { message } => {
+                Ok(CreateOutcome::InvalidContent(message))
+            }
+            ProposeOutcome::InvalidRequest { message } => Ok(CreateOutcome::DirectCreated(
+                WriteOutcome::InvalidLocation { reason: message },
+            )),
+            // A create has no base to become stale. Report the bad proposal outcome to the
+            // outer error handler with its diagnostic intact.
+            ProposeOutcome::StaleBase => Err(ServiceError::Internal(
+                "a create degrade has no base; StaleBase is impossible".into(),
+            )),
+        }
+    }
 }
 
 fn gone_or_not_found(claims: Option<&ResolvedClaimants>) -> SaveResult {
@@ -371,10 +468,10 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use indexmap::{IndexMap, IndexSet};
+    use indexmap::{IndexSet, map::Entry};
     use plainbase_domain::content::{
-        CasResult, ContentEntry, ContentFile, ContentPathPolicy, ContentStat, ContentStore,
-        CreateResult, ScanResult, StoreRead, TreePath, WatchCallbacks, WatchHandle,
+        CasResult, ContentEntry, ContentFile, ContentStat, ContentStore, CreateResult, ScanResult,
+        StoreRead, WatchCallbacks, WatchHandle,
     };
     use plainbase_domain::history::{
         Commit, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
@@ -458,15 +555,15 @@ mod tests {
         }
 
         fn list(&self, _: Option<&TreePath>) -> Vec<ContentEntry> {
-            panic!("save unexpectedly listed content")
+            panic!("a write unexpectedly listed content")
         }
 
         fn stat(&self, _: &TreePath) -> Option<ContentStat> {
-            panic!("save unexpectedly checked stat")
+            panic!("a write unexpectedly checked stat")
         }
 
         fn write(&self, _: &TreePath, _: &[u8]) -> Result<(), RootStoreError> {
-            panic!("save bypassed compare and swap")
+            panic!("a write bypassed compare and swap")
         }
 
         fn compare_and_swap_write(
@@ -495,11 +592,19 @@ mod tests {
 
         fn create_exclusive(
             &self,
-            _: &TreePath,
-            _: &[u8],
-            _: &dyn Fn(&[u8]) -> String,
+            path: &TreePath,
+            bytes: &[u8],
+            hasher: &dyn Fn(&[u8]) -> String,
         ) -> Result<CreateResult, RootStoreError> {
-            panic!("save unexpectedly created content")
+            match self.0.lock().unwrap().entry(path.clone()) {
+                Entry::Occupied(_) => Ok(CreateResult::Exists { path: path.clone() }),
+                Entry::Vacant(entry) => {
+                    entry.insert(bytes.to_vec());
+                    Ok(CreateResult::Created {
+                        new_hash: hasher(bytes),
+                    })
+                }
+            }
         }
 
         fn write_asset_exclusive(
@@ -509,11 +614,11 @@ mod tests {
             _: &[u8],
             _: &dyn Fn(&[u8]) -> String,
         ) -> Result<CreateResult, RootStoreError> {
-            panic!("save unexpectedly wrote an asset")
+            panic!("a write unexpectedly wrote an asset")
         }
 
         fn watch(&self, _: WatchCallbacks) -> Result<Box<dyn WatchHandle>, RootStoreError> {
-            panic!("save unexpectedly started a watcher")
+            panic!("a write unexpectedly started a watcher")
         }
     }
 
@@ -542,7 +647,7 @@ mod tests {
             _: Option<&CommitIdentity>,
             _: Option<&CommitIdentity>,
         ) -> Result<Option<Commit>, HistoryError> {
-            panic!("save bypassed its history hook")
+            panic!("a write bypassed its history hook")
         }
 
         fn commit_changes(
@@ -552,7 +657,7 @@ mod tests {
             _: &CommitIdentity,
             _: &CommitIdentity,
         ) -> Result<CommitOutcome, HistoryError> {
-            panic!("save unexpectedly committed a group of changes")
+            panic!("a write unexpectedly committed a group of changes")
         }
 
         fn last_commits(&self, _: &[TreePath]) -> Result<IndexMap<TreePath, Commit>, HistoryError> {
@@ -564,7 +669,7 @@ mod tests {
         }
 
         fn diff(&self, _: &str, _: &str, _: &TreePath) -> Result<FileDiff, HistoryError> {
-            panic!("save unexpectedly queried a history diff")
+            panic!("a write unexpectedly queried a history diff")
         }
 
         fn prepare(&self) -> Result<(), HistoryError> {
@@ -610,6 +715,7 @@ mod tests {
         policy: Arc<PolicyService>,
         outcome: Mutex<ProposeOutcome>,
         edits: Mutex<Vec<Edit>>,
+        creates: Mutex<Vec<Create>>,
     }
 
     impl ProposalFacade for Proposals {
@@ -618,18 +724,30 @@ mod tests {
             principal: &Principal,
             command: ProposeCommand,
         ) -> Result<ProposeOutcome, ServiceError> {
-            let ProposeCommand::Edit(edit) = command else {
-                panic!("save proposed a create");
-            };
-            self.policy.check_edit(
-                principal,
-                WriteClass::PageEdit,
-                &RootedResource {
-                    root: edit.root.clone(),
-                    resource: ProposalCommandResource::PROPOSE.into(),
-                },
-            )?;
-            self.edits.lock().unwrap().push(edit);
+            match command {
+                ProposeCommand::Edit(edit) => {
+                    self.policy.check_edit(
+                        principal,
+                        WriteClass::PageEdit,
+                        &RootedResource {
+                            root: edit.root.clone(),
+                            resource: ProposalCommandResource::PROPOSE.into(),
+                        },
+                    )?;
+                    self.edits.lock().unwrap().push(edit);
+                }
+                ProposeCommand::Create(create) => {
+                    self.policy.check_create(
+                        principal,
+                        WriteClass::PageCreate,
+                        &RootedResource {
+                            root: Some(create.root.clone()),
+                            resource: ProposalCommandResource::PROPOSE.into(),
+                        },
+                    )?;
+                    self.creates.lock().unwrap().push(create);
+                }
+            }
             Ok(self.outcome.lock().unwrap().clone())
         }
 
@@ -639,23 +757,23 @@ mod tests {
             _: ProposalId,
             _: Option<&str>,
         ) -> Result<RejectOutcome, ServiceError> {
-            panic!("save unexpectedly rejected a proposal")
+            panic!("a write unexpectedly rejected a proposal")
         }
 
         fn approve(&self, _: &Principal, _: ProposalId) -> Result<ApplyOutcome, ServiceError> {
-            panic!("save unexpectedly approved a proposal")
+            panic!("a write unexpectedly approved a proposal")
         }
 
         fn rebase(&self, _: &Principal, _: ProposalId) -> Result<RebaseOutcome, ServiceError> {
-            panic!("save unexpectedly rebased a proposal")
+            panic!("a write unexpectedly rebased a proposal")
         }
 
         fn list(&self, _: &Principal) -> Result<Vec<ProposalSummaryView>, ServiceError> {
-            panic!("save unexpectedly listed proposals")
+            panic!("a write unexpectedly listed proposals")
         }
 
         fn get(&self, _: &Principal, _: ProposalId) -> Result<Option<ProposalView>, ServiceError> {
-            panic!("save unexpectedly loaded a proposal")
+            panic!("a write unexpectedly loaded a proposal")
         }
     }
 
@@ -722,6 +840,7 @@ mod tests {
                 policy: policy.clone(),
                 outcome: Mutex::new(ProposeOutcome::StaleBase),
                 edits: Mutex::default(),
+                creates: Mutex::default(),
             });
             let history = Arc::new(History::default());
             let main = Arc::new(Content::default());
@@ -806,7 +925,7 @@ mod tests {
                     registry,
                     policies.clone(),
                 )),
-                absence: Arc::new(AbsenceClassifier::new(id_map.clone(), policies)),
+                absence: Arc::new(AbsenceClassifier::new(id_map.clone(), policies.clone())),
                 proposals: Box::new(move || Some(proposal_lookup.clone())),
                 agent_direct_commit_globs: vec![
                     CommitGlob::parse("page.md", RootName::PRIMARY).unwrap(),
@@ -815,6 +934,7 @@ mod tests {
                     tokens.clone(),
                     Arc::new(SqlDelightUserRepository::new(db)),
                 ))),
+                policies,
             });
             Self {
                 facade,
@@ -885,6 +1005,16 @@ mod tests {
         }
 
         fn assert_one_audit(&self, kind: &str, resource: &str, decision: &str) {
+            self.assert_audit_action(kind, "EDIT", resource, decision);
+        }
+
+        fn assert_audit_action(
+            &self,
+            kind: &str,
+            expected_action: &str,
+            resource: &str,
+            decision: &str,
+        ) {
             let rows = self.audit.recent(10).unwrap();
             let [
                 AuditEntry {
@@ -899,10 +1029,303 @@ mod tests {
                 panic!("expected one audit row, got {rows:?}")
             };
             assert_eq!(principal_kind, kind);
-            assert_eq!(action, "EDIT");
+            assert_eq!(action, expected_action);
             assert_eq!(name, resource);
             assert_eq!(verdict, decision);
         }
+    }
+
+    fn create_intent(root: RootName, path: &str) -> CreateIntent {
+        CreateIntent {
+            page_id: PageId::require(PAGE_ID).unwrap(),
+            root,
+            path: TreePath::require(path).unwrap(),
+            bytes: document(PAGE_ID, "New page"),
+            author: None,
+            committer: None,
+        }
+    }
+
+    #[test]
+    fn proposal_apply_create_bypasses_agent_downgrade_and_preserves_attribution() {
+        let world = World::new(false);
+        let principal = world.agent(AgentMode::Propose);
+        *world.proposals.outcome.lock().unwrap() = ProposeOutcome::Created {
+            id: ProposalId::require(OTHER_ID).unwrap(),
+            unified_diff: "second proposal".into(),
+        };
+        let author = CommitIdentity {
+            name: "Proposer".into(),
+            email: "author@example.test".into(),
+        };
+        let committer = CommitIdentity {
+            name: "Approver".into(),
+            email: "committer@example.test".into(),
+        };
+        let mut intent = create_intent(world.notes_root.clone(), "page.md");
+        intent.author = Some(author.clone());
+        intent.committer = Some(committer.clone());
+        let bytes = intent.bytes.clone();
+
+        let result = world
+            .facade
+            .create(&principal, intent, WriteOrigin::ProposalApply);
+
+        assert_eq!(
+            result.unwrap(),
+            CreateOutcome::DirectCreated(WriteOutcome::Written {
+                new_hash: CitationFactory.content_hash(&bytes),
+                commit: Some("test-commit".into()),
+            })
+        );
+        assert_eq!(world.notes.read(&world.file).unwrap(), Some(bytes));
+        assert_eq!(world.main.read(&world.file).unwrap(), None);
+        assert_eq!(
+            *world.history.calls.lock().unwrap(),
+            [(
+                world.notes_root.clone(),
+                world.file.clone(),
+                Some(author),
+                Some(committer)
+            )]
+        );
+        assert!(world.proposals.creates.lock().unwrap().is_empty());
+        world.assert_audit_action("agent", "CREATE", "notes:page.md", "allowed");
+    }
+
+    #[test]
+    fn direct_agent_create_writes_verbatim_with_agent_author_and_committer() {
+        let world = World::new(true);
+        let principal = world.agent(AgentMode::Commit);
+        let intent = create_intent(RootName::PRIMARY, "page.md");
+        let bytes = intent.bytes.clone();
+
+        let result = world
+            .facade
+            .create(&principal, intent, WriteOrigin::DirectPut);
+
+        assert_eq!(
+            result.unwrap(),
+            CreateOutcome::DirectCreated(WriteOutcome::Written {
+                new_hash: CitationFactory.content_hash(&bytes),
+                commit: Some("test-commit".into()),
+            })
+        );
+        assert_eq!(world.main.read(&world.file).unwrap(), Some(bytes));
+        let identity = CommitIdentity {
+            name: "Test Bot".into(),
+            email: "test-bot@agent.plainbase.local".into(),
+        };
+        assert_eq!(
+            *world.history.calls.lock().unwrap(),
+            [(
+                RootName::PRIMARY,
+                world.file.clone(),
+                Some(identity.clone()),
+                Some(identity)
+            )]
+        );
+        assert!(world.proposals.creates.lock().unwrap().is_empty());
+        world.assert_audit_action("agent", "CREATE", "docs:page.md", "allowed");
+    }
+
+    #[test]
+    fn create_downgrade_pins_the_requested_root_and_baked_id_and_bytes() {
+        let world = World::new(true);
+        let principal = world.agent(AgentMode::Commit);
+        let intent = create_intent(world.notes_root.clone(), "page.md");
+        let bytes = intent.bytes.clone();
+        let proposal_id = ProposalId::require(OTHER_ID).unwrap();
+        *world.proposals.outcome.lock().unwrap() = ProposeOutcome::Created {
+            id: proposal_id,
+            unified_diff: "stored create diff".into(),
+        };
+
+        let result = world
+            .facade
+            .create(&principal, intent, WriteOrigin::DirectPut);
+
+        assert_eq!(
+            result.unwrap(),
+            CreateOutcome::DegradedToProposal {
+                proposal_id,
+                unified_diff: "stored create diff".into(),
+            }
+        );
+        let creates = world.proposals.creates.lock().unwrap();
+        let [create] = creates.as_slice() else {
+            panic!("expected one create proposal, got {creates:?}");
+        };
+        assert_eq!(create.root, world.notes_root);
+        assert_eq!(create.target_path, world.file);
+        assert_eq!(create.page_id, Some(world.id));
+        assert_eq!(create.proposed_content, bytes);
+        assert_eq!(
+            create.rationale,
+            "Auto-degraded: an agent direct commit fell outside agentDirectCommit.globs and was filed as a proposal for review."
+        );
+        assert_eq!(world.notes.read(&world.file).unwrap(), None);
+        assert_eq!(world.main.read(&world.file).unwrap(), None);
+        assert!(world.history.calls.lock().unwrap().is_empty());
+        world.assert_audit_action("agent", "CREATE", "notes:proposal", "allowed");
+    }
+
+    #[test]
+    fn read_only_and_revoked_agents_are_denied_at_the_create_proposal_gate() {
+        for (mode, revoked) in [(AgentMode::ReadOnly, false), (AgentMode::Commit, true)] {
+            let world = World::new(true);
+            let principal = world.agent(mode);
+            if revoked {
+                world.tokens.revoke(AGENT_ID, SystemClock.now()).unwrap();
+            }
+            let intent = create_intent(RootName::PRIMARY, "page.md");
+
+            let result = world
+                .facade
+                .create(&principal, intent, WriteOrigin::DirectPut);
+
+            assert!(
+                matches!(result, Err(ServiceError::Denied(denied)) if denied.principal == principal)
+            );
+            world.assert_audit_action("agent", "CREATE", "docs:proposal", "denied");
+            assert_eq!(world.main.read(&world.file).unwrap(), None);
+            assert!(world.proposals.creates.lock().unwrap().is_empty());
+            assert!(world.history.calls.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn create_downgrade_preserves_proposal_refusals_and_reports_stale_base_as_internal() {
+        let world = World::new(true);
+        let principal = world.agent(AgentMode::Propose);
+        let create = || {
+            world.facade.create(
+                &principal,
+                create_intent(RootName::PRIMARY, "page.md"),
+                WriteOrigin::DirectPut,
+            )
+        };
+        assert!(matches!(create(), Err(ServiceError::Internal(cause))
+            if cause.to_string() == "a create degrade has no base; StaleBase is impossible"));
+
+        *world.proposals.outcome.lock().unwrap() = ProposeOutcome::InvalidCreateContent {
+            message: "blob refused".into(),
+        };
+        assert_eq!(
+            create().unwrap(),
+            CreateOutcome::InvalidContent("blob refused".into())
+        );
+
+        *world.proposals.outcome.lock().unwrap() = ProposeOutcome::InvalidRequest {
+            message: "location refused".into(),
+        };
+        assert_eq!(
+            create().unwrap(),
+            CreateOutcome::DirectCreated(WriteOutcome::InvalidLocation {
+                reason: "location refused".into(),
+            })
+        );
+        assert_eq!(world.main.read(&world.file).unwrap(), None);
+        assert!(world.history.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn direct_create_authorization_precedes_availability_and_availability_precedes_diagram_refusal()
+    {
+        for editable in [false, true] {
+            let world = World::with_editable(true, move |_, _| editable);
+            let intent = create_intent(RootName::PRIMARY, "flow.mmd");
+            let path = intent.path.clone();
+            world
+                .facade
+                .ports
+                .availability
+                .mark_unavailable(&intent.root, UnavailableCause::Vanished);
+
+            let result = world
+                .facade
+                .create(&human(), intent, WriteOrigin::DirectPut);
+
+            if editable {
+                assert!(
+                    matches!(result, Err(ServiceError::RootUnavailable(unavailable))
+                    if unavailable.root == RootName::PRIMARY && unavailable.reason == UnavailableCause::Vanished)
+                );
+                world.assert_audit_action("human", "CREATE", "docs:flow.mmd", "allowed");
+
+                let principal = world.agent(AgentMode::Propose);
+                let result = world.facade.create(
+                    &principal,
+                    create_intent(RootName::PRIMARY, "page.md"),
+                    WriteOrigin::ProposalApply,
+                );
+                assert!(
+                    matches!(&result, Err(ServiceError::RootUnavailable(unavailable))
+                    if unavailable.root == RootName::PRIMARY && unavailable.reason == UnavailableCause::Vanished),
+                    "expected RootUnavailable on proposal apply, got {result:?}"
+                );
+            } else {
+                assert!(matches!(result, Err(ServiceError::Denied(denied))
+                    if denied.reason == DenyReason::RootNotEditable));
+                world.assert_audit_action("human", "CREATE", "docs:flow.mmd", "denied");
+            }
+            assert_eq!(world.main.read(&path).unwrap(), None);
+            assert!(world.history.calls.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn authorized_creates_refuse_standalone_diagrams_before_root_policy_and_enforce_policy_on_apply()
+     {
+        let mut world = World::new(false);
+        world.facade.ports.policies.insert(
+            world.notes_root.clone(),
+            Arc::new(ContentPathPolicy::create(|_| false, |_| true, |_| true)),
+        );
+        let principal = world.agent(AgentMode::Commit);
+        world.facade.ports.agent_direct_commit_globs =
+            vec![CommitGlob::parse("*.mmd", world.notes_root.clone()).unwrap()];
+        let diagram = create_intent(world.notes_root.clone(), "flow.mmd");
+        let diagram_path = diagram.path.clone();
+        assert_eq!(
+            world
+                .facade
+                .create(&principal, diagram, WriteOrigin::DirectPut)
+                .unwrap(),
+            CreateOutcome::DirectCreated(WriteOutcome::InvalidLocation {
+                reason: "standalone Mermaid diagram document writes are unsupported".into(),
+            })
+        );
+        assert_eq!(
+            world
+                .facade
+                .create(
+                    &principal,
+                    create_intent(world.notes_root.clone(), "flow.mmd"),
+                    WriteOrigin::ProposalApply
+                )
+                .unwrap(),
+            CreateOutcome::DirectCreated(WriteOutcome::InvalidLocation {
+                reason: "standalone Mermaid diagram document writes are unsupported".into(),
+            })
+        );
+        assert_eq!(
+            world
+                .facade
+                .create(
+                    &principal,
+                    create_intent(world.notes_root.clone(), "page.md"),
+                    WriteOrigin::ProposalApply
+                )
+                .unwrap(),
+            CreateOutcome::DirectCreated(WriteOutcome::InvalidLocation {
+                reason: "target_path is excluded by the root content policy.".into(),
+            })
+        );
+        assert_eq!(world.notes.read(&diagram_path).unwrap(), None);
+        assert_eq!(world.notes.read(&world.file).unwrap(), None);
+        assert!(world.proposals.creates.lock().unwrap().is_empty());
+        assert!(world.history.calls.lock().unwrap().is_empty());
     }
 
     #[test]
