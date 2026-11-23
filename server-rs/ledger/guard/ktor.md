@@ -191,3 +191,35 @@ The census assigns no Kotlin tests or assertion gaps to this job. `disc-projecti
 `RouteSupport.kt:401,451,453` maps root loss, read refusals and discussion read failures.
 `PlainbaseMcpServer.kt:219-233` handles discussion read failures and refusals. Other page-store failures
 reach the REST catch-all in `KtorServer.kt:605-614` or the MCP failure funnel.
+
+## GuardedProposalFacade.kt
+
+The census assigns no Kotlin tests or assertion gaps to this portion of the facade. Rust-only tests in
+`guarded_proposal_facade.rs` use the real `IndexProposalBaseReader` and SQLite proposal repository:
+
+- `standalone_mermaid_cannot_reserve_content` checks the stable refusal, no row and no page-id mint.
+  On an available root, the Mermaid refusal takes precedence over content-policy exclusion for `.hidden/flow.mmd`.
+  Removing the Mermaid check made the test receive `Created` for `diagrams/flow.mmd`.
+- `create_patches_only_the_minted_id_and_keeps_prebaked_bytes` checks the stored root, path, author,
+  and exact bytes for explicit and already-baked creates, including CRLF and non-ASCII body text.
+- `create_refuses_excluded_paths_and_invalid_identity_without_a_row` checks content scope before minting,
+  caller-supplied frontmatter identity, and the stable refusal for an invalid UTF-8 frontmatter block.
+- `edit_checks_durable_ties_and_keeps_the_pinned_snapshot_target` checks ambiguity, a rejected pin,
+  client path mismatch, staleness against live bytes, rooted audit resources, and a snapshot publication
+  between capture and persistence. List and detail still derive drift from the latest snapshot.
+- `edit_distinguishes_unwitnessed_bytes_root_health_and_diagnostic_errors` checks typed unverified absence,
+  recorded outage cause and a raw read cause carried only as an `Internal` diagnostic.
+- `authorization_precedes_author_lookup_and_proposal_disclosure` checks gate resources, denial before a
+  failing label lookup or a page-id mint, and one audit row per denied mutation.
+- `editability_denial_precedes_availability` checks the rooted policy denial for edit and create before
+  an outage is disclosed, and the typed outage for a create whose policy grants access.
+  On an unavailable root, a create at `flow.mmd` reports `RootUnavailable` before the Mermaid refusal.
+- `missing_policy_hides_rows_and_reject_only_updates_an_eligible_pending_row` checks list, detail and
+  rejection visibility, retained pending state, the no-frontmatter patch, review of a down root and the
+  persisted rejection attribution and comment. A second rejection leaves the first decision intact.
+
+`ProposalRoutes.kt:74-158` uses the `RouteSupport.kt:372-456` guard for denial, root unavailable,
+unverified absence and ambiguity. Unexpected policy, label, repository and base-reader failures reach
+`KtorServer.kt:605-614`, which logs the cause and sends `internal_error` with `Internal server error`.
+MCP propose, list and detail use `PlainbaseMcpServer.kt:331-356`, which retains the typed mappings and
+logs unexpected causes while sending `internal` with `Internal error`.
