@@ -90,3 +90,10 @@ unexpected-phase check cannot fail through this API: the only failed initial tra
 this synchronous unit replaces Job identity and completion callbacks with one shared `Arc<Ticket>`. No HTTP request
 extension integration is claimed here. Nothing in the Rust server interrupts threads, so the interrupt-preserving
 barrier and test-cleanup arms have no counterpart. No JVM oracle is needed for static refusal vocabulary.
+
+## Retired pending readiness tests
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/ktor/PendingServerReadyNativeTest.kt | actual pending file publication refuses HTTP calls before release then opens readiness | not applicable | The native CIO pending file publication held off real HTTP calls until release and then opened readiness. The desktop ruling drops enrollment, held admission, launch baselines, and the local provisioning and migration workflow (designs/desktop-model.md:51-53). |
+| frameworks/ktor/PendingServerReadyNativeTest.kt | required arming holds an actual CIO start until its once-only public ready publication | not applicable | The native CIO pending start required arming before it could publish readiness once, and fenced late callbacks after stop. The desktop ruling drops enrollment, held admission, launch baselines, and the local provisioning and migration workflow (designs/desktop-model.md:51-53). |
