@@ -27,8 +27,7 @@ impl AuthMode {
     }
 
     /// Absent and blank values use OFF.
-    // The config loader reports errors as "<command>: <message>" for commands and
-    // INVALID_CONFIG during companion eligibility checks.
+    // The config loader reports errors as "<command>: <message>" for commands.
     pub fn parse(raw: Option<&str>) -> Result<Self, AuthModeError> {
         // Trim uses the JVM server's whitespace set: U+001C to U+001F count, U+0085 does not.
         let token = kt::trim(raw.unwrap_or(""));

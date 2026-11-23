@@ -70,14 +70,12 @@ impl IgnoredInputReason {
 pub enum InputVerification {
     EnvironmentOnly,
     ResolvedUnverifiedExternalDependencies,
-    LiteralInputs,
 }
 
 impl InputVerification {
-    pub const ENTRIES: [Self; 3] = [
+    pub const ENTRIES: [Self; 2] = [
         Self::EnvironmentOnly,
         Self::ResolvedUnverifiedExternalDependencies,
-        Self::LiteralInputs,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -86,7 +84,6 @@ impl InputVerification {
             Self::ResolvedUnverifiedExternalDependencies => {
                 "RESOLVED_UNVERIFIED_EXTERNAL_DEPENDENCIES"
             }
-            Self::LiteralInputs => "LITERAL_INPUTS",
         }
     }
 }
@@ -132,8 +129,7 @@ pub struct ConfigInputRecord {
 impl ConfigInputRecord {
     /// Refuses a raw value for a secret or endpoint input. Kotlin defaults `path_base` to [`InputPathBase::None`] and
     /// `ignored_reason` to null.
-    // Construction errors become INVALID_CONFIG during companion eligibility decoding.
-    // When loading for a command, the config loader prints them as "<command>: <message>".
+    // When loading for a command, the config loader prints a construction error as "<command>: <message>".
     pub fn new(
         input: ConfigInput,
         source: InputSource,
@@ -276,32 +272,10 @@ pub struct ConfigRootProvenance {
     pub declared_primary: bool,
 }
 
-/// Diagnostic only: never a companion eligibility or publication input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CompanionStartupIntent {
-    Requested,
-    Disabled,
-    Unknown,
-}
-
-impl CompanionStartupIntent {
-    pub const ENTRIES: [Self; 3] = [Self::Requested, Self::Disabled, Self::Unknown];
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Requested => "REQUESTED",
-            Self::Disabled => "DISABLED",
-            Self::Unknown => "UNKNOWN",
-        }
-    }
-}
-
-/// Kotlin defaults `companion_startup_intent` to [`CompanionStartupIntent::Unknown`].
 // The JVM server compares decoded configurations by identity, so do not derive value equality here.
 pub struct DecodedConfiguration {
     pub config: PlainbaseConfig,
     pub provenance: ConfigInputProvenance,
-    pub companion_startup_intent: CompanionStartupIntent,
 }
 
 // Kotlin's toString names only the provenance: the config holds secrets such as the proxy secret and the S3 keys.
@@ -410,7 +384,7 @@ mod tests {
                 .collect();
             let provenance = ConfigInputProvenance::new(
                 records,
-                InputVerification::LiteralInputs,
+                InputVerification::ResolvedUnverifiedExternalDependencies,
                 PathBuf::from("/cwd"),
                 "explicit".to_owned(),
                 Vec::new(),
@@ -443,12 +417,9 @@ mod tests {
                 "InputVerification",
                 names(&InputVerification::ENTRIES.map(InputVerification::name)),
             ),
-            (
-                "CompanionStartupIntent",
-                names(&CompanionStartupIntent::ENTRIES.map(CompanionStartupIntent::name)),
-            ),
         ];
         let dumped = rows("enum");
+        assert_eq!(dumped.len(), expected.len());
         for (enum_name, actual) in expected {
             let row = dumped.iter().find(|(label, _)| label == enum_name).unwrap();
             assert_eq!(row.1.as_deref(), Some(actual.as_str()), "{enum_name}");
@@ -505,7 +476,6 @@ mod tests {
                 "explicit".to_owned(),
                 Vec::new(),
             ),
-            companion_startup_intent: CompanionStartupIntent::Unknown,
         };
         let text = format!("{decoded:?}");
         assert!(

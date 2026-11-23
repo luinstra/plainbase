@@ -27,8 +27,7 @@ impl StorageBackend {
     }
 
     /// Absent and blank values use LOCAL.
-    // The config loader reports errors as "<command>: <message>" for commands and
-    // INVALID_CONFIG during companion eligibility checks.
+    // The config loader reports errors as "<command>: <message>" for commands.
     pub fn parse(raw: Option<&str>) -> Result<Self, StorageBackendError> {
         // Trim uses the JVM server's whitespace set, which differs from Rust's.
         let token = kt::trim(raw.unwrap_or(""));

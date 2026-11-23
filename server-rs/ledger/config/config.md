@@ -214,22 +214,22 @@ ported; its JVM corpus and Rust-only coverage are described in the managed roots
 | ConfigInputProvenanceTest.kt | only relative selections depend on invocation CWD and synthesized roots derive from content authority | deferred | round 3: ConfigLoader.observeFromEnv is unported |
 | ConfigInputProvenanceTest.kt | ordinary observation preserves eager file reads lazy host and port fallback and candidate failure order | deferred | round 3: ConfigLoader and its HOCON parsing are unported |
 | ConfigInputProvenanceTest.kt | real subprocess CWD anchors relative state and content independently of a separate legacy probe | deferred | round 3: ConfigLoader.observeFromEnvAndFile is unported, and the child is a JVM process |
-| CompanionEligibilityTest.kt | literal opt-in returns only provenance and creates no runtime state | deferred | round 3: ConfigLoader.companionEligibility is unported |
-| CompanionEligibilityTest.kt | overwritten dependencies cannot be certified by resolved Config alone | deferred | round 3: ConfigLoader.companionEligibility and its HOCON literal scan are unported |
-| CompanionEligibilityTest.kt | null opt-in is normalization required rather than invalid or not opted in | deferred | round 3: ConfigLoader.companionEligibility is unported; the fixed `Refused` messages are checked by `companion_eligibility::tests` |
-| CompanionEligibilityTest.kt | installed parser differential corpus preserves literals and exposes appended active dependencies | deferred | round 3: ConfigLoader.companionEligibility and its HOCON literal scan are unported |
-| CompanionEligibilityTest.kt | longer include-prefixed literal identifiers are eligible through every input route | deferred | round 3: ConfigLoader.companionEligibility is unported |
-| CompanionEligibilityTest.kt | punctuation-delimited include remains normalization-required through every input route | deferred | round 3: ConfigLoader.companionEligibility is unported |
-| CompanionEligibilityTest.kt | active dependency classes are refused in every document before opt-in or decode | deferred | round 3: ConfigLoader.companionEligibility is unported |
-| CompanionEligibilityTest.kt | restricted includes make zero HTTP accesses while the ordinary loader still includes and resolves | deferred | round 3: ConfigLoader and its HOCON include handling are unported |
-| CompanionEligibilityTest.kt | opt-in is exact and candidates never fall back to damaged managed files | deferred | round 3: ConfigLoader.companionEligibility is unported |
-| CompanionEligibilityTest.kt | state-path failures use fixed safe reasons before configuration parsing | deferred | round 3: ConfigLoader.companionEligibility is unported; the fixed refusal texts are checked against the JVM dump |
-| CompanionEligibilityTest.kt | secret file values and credential-bearing endpoints never enter new results or safe errors | deferred | round 3: ConfigLoader.companionEligibility is unported; the endpoint-sensitivity rule, the secret-free `DecodedConfiguration` Debug and the hidden `RootsInput::Candidate` text are checked by Rust tests |
-| CompanionEligibilityTest.kt | malformed quote classes refuse and local-mode ignored endpoints are presence only | deferred | round 3: ConfigLoader.companionEligibility is unported |
-| CompanionEligibilityNativeTest.kt | Unicode legacy path and malformed HOME use safe state-path classifications | deferred | round 3: ConfigLoader.companionEligibility and its legacy-state probe are unported |
-| CompanionEligibilityNativeTest.kt | strict UTF-8 and candidate surrogates refuse safely without writes | deferred | round 3: ConfigLoader.companionEligibility and its strict literal reads are unported |
-| CompanionEligibilityNativeTest.kt | exact byte limit BOM and Unicode have identical file and candidate behavior | deferred | round 3: ConfigLoader.companionEligibility and its byte limit are unported |
-| CompanionEligibilityNativeTest.kt | legacy probe is independent of invocation CWD and preflight never creates selected state | deferred | round 3: ConfigLoader.companionEligibility and its legacy-state probe are unported |
+| CompanionEligibilityTest.kt | literal opt-in returns only provenance and creates no runtime state | not applicable | W3-6 retires the eligibility result and its literal opt-in record. |
+| CompanionEligibilityTest.kt | overwritten dependencies cannot be certified by resolved Config alone | not applicable | W3-6 retires certification by the companion literal scan. |
+| CompanionEligibilityTest.kt | null opt-in is normalization required rather than invalid or not opted in | not applicable | W3-6 retires the opt-in check and its refusal texts. |
+| CompanionEligibilityTest.kt | installed parser differential corpus preserves literals and exposes appended active dependencies | not applicable | W3-6 retires the HOCON literal scanner. The Kotlin parser controls supported that scanner's assertions. |
+| CompanionEligibilityTest.kt | longer include-prefixed literal identifiers are eligible through every input route | not applicable | W3-6 retires the companion eligibility routes and literal scan. |
+| CompanionEligibilityTest.kt | punctuation-delimited include remains normalization-required through every input route | not applicable | W3-6 retires the companion eligibility routes and normalization refusal. |
+| CompanionEligibilityTest.kt | active dependency classes are refused in every document before opt-in or decode | not applicable | W3-6 retires the companion literal scan and opt-in check. |
+| CompanionEligibilityTest.kt | restricted includes make zero HTTP accesses while the ordinary loader still includes and resolves | deferred | W3-6 retires the eligibility assertions. W3-2 replaces live HOCON evaluation. The include and substitution controls belong to CutoverConverter. The ordinary `RESOLVED_UNVERIFIED_EXTERNAL_DEPENDENCIES` vocabulary is covered by `config_input_provenance::tests::enum_names_and_declaration_order_match_the_jvm_dump`; assigning it on an ordinary file load needs cfg-files. |
+| CompanionEligibilityTest.kt | opt-in is exact and candidates never fall back to damaged managed files | not applicable | W3-6 retires both companion eligibility input routes and their opt-in and refusal checks. |
+| CompanionEligibilityTest.kt | state-path failures use fixed safe reasons before configuration parsing | not applicable | W3-6 retires the companion refusal classifications and their formatting. Ordinary path errors have their own tests. |
+| CompanionEligibilityTest.kt | secret file values and credential-bearing endpoints never enter new results or safe errors | deferred | W3-6 retires the eligibility result and its refusals. The ordinary file and environment endpoint projection to withheld presence, with credential markers absent from Debug, needs cfg-inputs and cfg-files. `config_input_provenance::tests` still checks record sensitivity and redacted decoded-configuration Debug. |
+| CompanionEligibilityTest.kt | malformed quote classes refuse and local-mode ignored endpoints are presence only | deferred | W3-6 retires the malformed-quote literal refusals and eligibility result. The ordinary local-storage file decode needs cfg-scalars, cfg-inputs and cfg-files. It must load a file with a credential-bearing endpoint and list or table values for ignored `storage.object` keys, record `Presence(true)` for the endpoint and keep the credential out of Debug. |
+| CompanionEligibilityNativeTest.kt | Unicode legacy path and malformed HOME use safe state-path classifications | not applicable | W3-6 retires the companion state-path classifications. Ordinary path validation remains separate. |
+| CompanionEligibilityNativeTest.kt | strict UTF-8 and candidate surrogates refuse safely without writes | not applicable | W3-6 retires companion literal reads and candidate validation. |
+| CompanionEligibilityNativeTest.kt | exact byte limit BOM and Unicode have identical file and candidate behavior | not applicable | W3-6 retires the companion literal reader and its byte limit. |
+| CompanionEligibilityNativeTest.kt | legacy probe is independent of invocation CWD and preflight never creates selected state | not applicable | W3-6 retires the companion preflight. The ordinary legacy probe stays with cfg-files. |
 | DirectCommitGlobConfigTest.kt | the RETARGET pin: a colon-bearing MAIN glob stays a MAIN glob even once a root of that name exists | deferred | round 3: the globs come from ConfigLoader.fromEnvAndFile; `ConfigValuePolicy::agent_direct_commit_globs` keeps a colon-bearing primary glob on `docs` in the JVM dump test |
 | DirectCommitGlobConfigTest.kt | a PRE-C4 config (globs list only, no block) loads to the identical CommitGlob set, every entry rooted at main | deferred | round 3: ConfigLoader.fromEnvAndFile is unported; primary-list rooting is checked against the JVM dump |
 | DirectCommitGlobConfigTest.kt | the per-root BLOCK is the ONLY way to grant an extra root, and it is opt-in | deferred | round 3: ConfigLoader.fromEnvAndFile is unported; by-root rooting and order are checked against the JVM dump |
@@ -238,8 +238,8 @@ ported; its JVM corpus and Rust-only coverage are described in the managed roots
 | DirectCommitGlobConfigTest.kt | the SAME config WITHOUT roots.docs loads, with the env var as the primary root's list (the refusal is about the conflict) | deferred | round 3: the environment override is ConfigLoader's, which is unported |
 | DirectCommitGlobConfigTest.kt | a direct-commit glob on a NON-editable root WARNS - the editable gate denies first, so it can grant nothing | deferred | round 3: asserted through ConfigBootInspector.rootsWarnings over ConfigLoader.fromEnvAndFile; the inspector is ported, the loader is not; `editable_glob_warnings` is checked against the JVM dump |
 | DirectCommitGlobConfigTest.kt | the same warning covers a non-editable MAIN - whose globs live in their OWN key, not the by-root block | deferred | round 3: as above; the non-editable main with primary-list globs is a JVM dump case |
-| LocalProvisionCandidateTest.kt | fresh local template is anonymous with unchanged listener storage and literal provenance | deferred | round 3: the provenance comes from ConfigLoader.observeOperatorCandidate, which is unported |
-| LocalProvisionCandidateTest.kt | literal operator candidate never reads poisoned operator managed or backup files | deferred | round 3: ConfigLoader.observeOperatorCandidate is unported; the secret-free `DecodedConfiguration` Debug it relies on is checked by `config_input_provenance::tests` |
+| LocalProvisionCandidateTest.kt | fresh local template is anonymous with unchanged listener storage and literal provenance | not applicable | The desktop ruling retires the provisioned operator template and literal candidate path. W3-6 retires its provenance label. |
+| LocalProvisionCandidateTest.kt | literal operator candidate never reads poisoned operator managed or backup files | not applicable | The desktop ruling retires `observeOperatorCandidate` and its isolated provisioned operator input. |
 | S3SmokeCommandTest.kt | an http endpoint is refused as a usage error (never SigV4 creds over cleartext) unless the insecure override is set | deferred | S3SmokeCommand (`plainbase-cli` `s3_smoke_command.rs`) is unported; its endpoint gate is `is_absolute_http_url` then `is_https_url`, whose verdicts on `http://` and `https://` hosts the JVM differential corpus checks |
 | S3SmokeCommandTest.kt | a non-URL endpoint is refused as a usage error | deferred | S3SmokeCommand (`plainbase-cli` `s3_smoke_command.rs`) is unported; `not-a-url` is a JVM differential corpus row, refused by `is_absolute_http_url` |
 
@@ -255,16 +255,16 @@ and desktop frame tests that pass `data_dir_env`, `explicit` or `implicit_home` 
 decoder's root selection (`ManagedRootsConfigTest.kt`, `DesktopServeNativeTest.kt:559`); and `BootGatePurityTest.kt`, which builds configs only to run the boot gate.
 `ConfigValuePolicy` outputs are also asserted, through ConfigLoader, by the `PlainbaseConfigTest.kt` storage-warning
 and accessor rows and by `ThemeSelectionConfigTest.kt` (deferred above); `IndexModuleWiringTest.kt:193` uses
-`agentDirectCommitGlobs` only as the expected value of a Koin wiring check. Also left out: the two
-`LocalProvisionCandidateTest.kt` screening tests (:60, :71), which assert only loader refusals;
-`CapturedCompanionInputsTest.kt`, whose startup intent (:53) is `InvocationInputs.observe` output and whose
-`requiredEnvironmentNames` (:134) is its own projection's list; and `ServerRunTest.kt` (:136, :159), which passes a
-`CompanionStartupIntent` as a serve argument. The endpoint predicates are also reached through ConfigLoader by the
+`agentDirectCommitGlobs` only as the expected value of a Koin wiring check. The desktop ruling retires the two
+`LocalProvisionCandidateTest.kt` screening tests (:60, :71) with the isolated provisioned operator input, and
+`CapturedCompanionInputsTest.kt` with the captured-input path. W3-6 also retires its startup intent and the intent
+argument in `ServerRunTest.kt` (:136, :159). Ordinary provenance still computes required environment names.
+The endpoint predicates are also reached through ConfigLoader by the
 `PlainbaseConfigTest.kt` endpoint rows (deferred above); `ServerBootCliContractTest.kt:114` uses an invalid endpoint
 only to show the refusal happens before the data-directory lock. With no Kotlin test that builds these
-values directly, the Rust tests of `config_value_policy.rs`, `config_input_provenance.rs` and
-`companion_eligibility.rs` replay a JVM dump of the compiled Kotlin (`tests/fixtures/config-policy/`), and the URL
-predicates replay a JVM differential corpus of 1,023 cases there.
+values directly, the Rust tests of `config_value_policy.rs` and `config_input_provenance.rs`
+replay retained JVM dump rows from compiled Kotlin (`tests/fixtures/config-policy/`). The URL predicates replay 1,395 cases there.
+Regenerate the corpus with `url`, then append the targeted tail from `url-inputs http-url-tail.hex` as shown in `ConfigPolicyOracle.kt`.
 
 ## Managed roots publication and transport policy
 
@@ -506,3 +506,20 @@ Mutation executed: replacing the JVM `getInt` call with `getString` produced tex
 `get_int_coerces_quoted_numbers_and_refuses_nonnumeric_strings` failed with `Ok(Text("8080"))` and
 `Ok(Text("not-an-integer"))` in place of `Ok(Int(8080))` and the wrong-type error. Restored the typed getter
 by editing and regenerated the corpus.
+
+## Retired companion configuration
+
+| Kotlin file | Kotlin lines | Rust disposition | Reason |
+| --- | --- | --- | --- |
+| ConfigLoader.kt | 46-354 | retired | The desktop ruling (`desktop-model.md:11-12,51-53`) retires the provisioned operator template and candidate, the enrolled captured-input decoder and the literal input paths. W3-6 additionally retires eligibility, `local.enabled` and its verification label. |
+| ConfigLoader.kt | 399-416 | retired | The desktop ruling (`desktop-model.md:51-53`) retires ordinary decoding of the enrolled launch capture. Ordinary config loaded from disk, a candidate or the environment survives. |
+| ConfigLoader.kt | 456-467 | retired | The desktop ruling (`desktop-model.md:11-12,51-53`) retires startup intent. W3-6 removes the intent type and its `local.enabled` input. |
+| ConfigLoader.kt | 560-582 | retired | The desktop ruling (`desktop-model.md:11-12,51-53`) retires the literal and enrolled captured-input paths. The literal refusal, denying includer and captured result and overflow types served only those paths. W3-6 removes the companion refusal vocabulary. |
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| OfflineLaunchConfigCliSmokeTest.kt | compiled CLI retains builtin HTTP auth across reviewed launch and root transitions | not applicable | The desktop ruling retires the reviewed launch smoke and pending-root transitions. Ordinary HTTP auth keeps its own tests. |
+| OfflineLaunchConfigCliSmokeTest.kt | builtin offline smoke reports setup transport failure and settles only its owned children | not applicable | The desktop ruling retires the reviewed launch smoke. The injected curl exit checks the shell wrapper's error message, exit status and child cleanup. |
+| OfflineLaunchConfigCliSmokeTest.kt | builtin offline smoke reports session transport failure and settles only its owned children | not applicable | The desktop ruling retires the reviewed launch smoke. The injected curl exit checks the shell wrapper's error message, exit status and child cleanup. |
+| OfflineLaunchConfigCliSmokeTest.kt | builtin offline smoke reports replay transport failure and settles only its owned children | not applicable | The desktop ruling retires the reviewed launch smoke. The injected curl exit checks the shell wrapper's error message, exit status and child cleanup. |
+| none (Rust-only) | leftover `local.enabled` follows the unknown-key rule | `config_input_catalog::tests::leftover_local_enabled_is_ignored_like_an_unknown_key` | Parses the two local keys in `unknown-local-keys.toml` and checks that neither is a known setting. Restoring the retired catalog entry fails on `local.enabled`. |

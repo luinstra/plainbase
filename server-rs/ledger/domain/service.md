@@ -157,7 +157,7 @@ Test names are verbatim, except that an em dash in a Kotlin name is written as a
 | nativeTest/frameworks/ktor/SessionLoginNativeTest.kt | login over the real module sets a session cookie and the next request is the human session | deferred | the `Success` path and the cookie seam's `authenticate` through the real module. Needs the route harness. The Rust tests are already native code |
 | nativeTest/frameworks/ktor/AuthDtoContentNegotiationNativeTest.kt | native setup and reset reject plain media then consume the same token as JSON | deferred | asserts `Created`, `LoginOutcome::Success`, `mint_reset_token`, the reset's revoke-all on a live session and the new password (:47-75). Needs the route harness |
 | nativeTest/frameworks/ktor/AuthDtoContentNegotiationNativeTest.kt | native login accepts JSON charset without Origin with the same valid credentials | deferred | the `Success` path through the real module. Needs the route harness |
-| OfflineLaunchConfigCliSmokeTest.kt | compiled CLI retains builtin HTTP auth across reviewed launch and root transitions | deferred | a shell smoke over the compiled CLI: setup consume, an authenticated session and a single-use replay refusal (:89-95). Needs the built binary; a conformance-harness case |
+| OfflineLaunchConfigCliSmokeTest.kt | compiled CLI retains builtin HTTP auth across reviewed launch and root transitions | not applicable | The desktop ruling retires the reviewed launch smoke and pending-root transitions. Ordinary HTTP auth keeps its own tests. |
 | domain/service/AgentDirectCommitDecisionTest.kt | a plain multi-segment glob matches the exact path only | `agent_direct_commit_decision::tests::a_plain_multi_segment_glob_matches_the_exact_path_only` | ported, same globs and paths |
 | domain/service/AgentDirectCommitDecisionTest.kt | `*` matches within ONE segment and NEVER crosses `/` | `agent_direct_commit_decision::tests::matches_within_one_segment_and_never_crosses` | ported |
 | domain/service/AgentDirectCommitDecisionTest.kt | `?` matches exactly one non-`/` char | `agent_direct_commit_decision::tests::matches_exactly_one_non_char` | ported |
@@ -374,8 +374,8 @@ services return. Read and judged to need no row:
   PublicAllowlistLetsLoginThroughTest "anonymous GET /api/v1/session reaches the handler", "a GATED route (PUT a page)
   anonymous → 401 unauthorized", "under proxy mode: login/setup/admin-users STAY 404"; AuthDtoContentNegotiationNativeTest
   "valid plain form credentials cannot mint a native login cookie" and its two DTO round trips;
-  OfflineLaunchConfigCliSmokeTest "builtin offline smoke reports $phase transport failure and settles only its owned
-  children"; DisableUserAtomicTest "a non-existent userId returns false without opening a transaction" (the facade's
+  OfflineLaunchConfigCliSmokeTest "builtin offline smoke reports $phase transport failure and settles only its owned children"
+  (the setup, session and replay cases check wrapper errors and child cleanup, retired under the desktop ruling); DisableUserAtomicTest "a non-existent userId returns false without opening a transaction" (the facade's
   pre-check, before any `SessionService` call).
 - Fixture uses: a login, a bootstrap consume or a `SessionService.create` that only seeds a human principal or a cookie for
   a CSRF, policy, admission or routing assertion. `frameworks/ktor/CsrfTest.kt`, `BearerExemptCsrfTest.kt`,

@@ -3,7 +3,6 @@
 #![forbid(unsafe_code)]
 
 mod auth_config;
-mod companion_eligibility;
 mod config_boot_inspector;
 mod config_decoder;
 mod config_input_catalog;
@@ -25,9 +24,6 @@ pub mod net;
 
 #[allow(unused_imports)]
 pub use auth_config::*;
-
-#[allow(unused_imports)]
-pub use companion_eligibility::*;
 
 #[allow(unused_imports)]
 pub use config_boot_inspector::*;

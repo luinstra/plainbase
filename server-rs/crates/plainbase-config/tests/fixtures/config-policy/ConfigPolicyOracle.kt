@@ -1,23 +1,28 @@
-// JVM oracle for the Rust ports of ConfigValuePolicy.kt, ConfigInputProvenance.kt and CompanionEligibility.kt.
+// JVM oracle for the Rust ports of ConfigValuePolicy.kt and ConfigInputProvenance.kt.
 //
 // It runs the compiled Kotlin sources, so the frozen rows are what the Kotlin server does. Regenerate from the
 // repository root without Gradle (the frozen files came from Kotlin 2.4.20 on JDK 25.0.2). COMPILER and STDLIB are
-// kotlin-compiler-embeddable-2.4.20.jar and kotlin-stdlib-2.4.20.jar from the Gradle module cache, OUT any empty dir:
+// kotlin-compiler-embeddable-2.4.20.jar and kotlin-stdlib-2.4.20.jar from the Gradle module cache. ANNOTATIONS and
+// COROUTINES are annotations-13.0.jar and kotlinx-coroutines-core-jvm-1.8.0.jar from the same cache. OUT is any empty dir.
 //
 //   F=server-rs/crates/plainbase-config/tests/fixtures/config-policy
 //   C=server/src/main/kotlin/com/plainbase/frameworks/config
 //   D=server/src/main/kotlin/com/plainbase/domain
-//   java -cp "$COMPILER:$STDLIB" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -module-name server \
+//   java -cp "$COMPILER:$STDLIB:$ANNOTATIONS:$COROUTINES" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
+//     -no-stdlib -no-reflect -module-name server \
 //     -classpath "$STDLIB" -d "$OUT" $F/BuildInfo.kt $F/ConfigPolicyOracle.kt \
 //     $C/PlainbaseConfig.kt $C/AuthConfig.kt $C/StorageConfig.kt $C/GitConfig.kt $C/RootsConfig.kt $C/ThemeConfig.kt \
 //     $C/ConfigSource.kt $C/ResolvedStatePaths.kt $C/ConfigInputCatalog.kt $C/ConfigValuePolicy.kt \
-//     $C/ConfigInputProvenance.kt $C/CompanionEligibility.kt $D/root/Root.kt $D/root/RootName.kt \
+//     $C/ConfigInputProvenance.kt $D/root/Root.kt $D/root/RootName.kt \
 //     $D/root/ReservedSegments.kt $D/page/PageId.kt $D/theming/ThemeSelection.kt \
 //     $D/service/AgentDirectCommitDecision.kt $D/content/TreePath.kt $D/content/Nfc.kt $D/repository/ApiTokenRepository.kt
 //   java -cp "$OUT:$STDLIB" com.plainbase.frameworks.config.ConfigPolicyOracleKt url > $F/http-url-corpus.tsv
+//   java -cp "$OUT:$STDLIB" com.plainbase.frameworks.config.ConfigPolicyOracleKt url-inputs "$F/http-url-tail.hex" \
+//     >> $F/http-url-corpus.tsv
 //   java -cp "$OUT:$STDLIB" com.plainbase.frameworks.config.ConfigPolicyOracleKt policy > $F/config-policy-jvm.tsv
 //
-// `fuzz <count> <seed>` prints <count> unfiltered random rows in the http-url format, for a larger one-off run.
+// `url-inputs <file>` recomputes URL rows from one UTF-8 hex input per line, in file order.
+// `fuzz <count> <seed>` is a one-off diagnostic that prints unfiltered random rows separately from the frozen corpus.
 //
 // http-url rows: hex(input), isAbsoluteHttpUrl, isHttpsUrl (T/F), "ok" or "err:<URISyntaxException reason>", then
 // hex(URI.getScheme()) and hex(URI.getHost()), "-" for null. Inputs hold no lone surrogate (a Rust string cannot).
@@ -28,6 +33,7 @@ import com.plainbase.domain.root.HistoryMode
 import com.plainbase.domain.root.Root
 import com.plainbase.domain.root.RootBackend
 import com.plainbase.domain.root.RootName
+import java.io.File
 import java.net.URI
 import java.net.URISyntaxException
 import java.nio.file.Path
@@ -36,12 +42,18 @@ import kotlin.random.Random
 fun main(args: Array<String>) {
     when (args.firstOrNull()) {
         "url" -> urlCorpus()
+        "url-inputs" -> File(args[1]).useLines { lines ->
+            lines.forEach { hexInput ->
+                val input = hexInput.hexToByteArray().decodeToString(throwOnInvalidSequence = true)
+                urlRow(input, outcome(input))
+            }
+        }
         "policy" -> policyDump()
         "fuzz" -> {
             val random = Random(args[2].toLong())
             repeat(args[1].toInt()) { randomUrl(random).let { urlRow(it, outcome(it)) } }
         }
-        else -> error("usage: url | policy | fuzz <count> <seed>")
+        else -> error("usage: url | url-inputs <file> | policy | fuzz <count> <seed>")
     }
 }
 
@@ -251,11 +263,7 @@ private fun policyDump() {
 
     dump("enum", "InputSource", InputSource.entries.joinToString(","))
     dump("enum", "IgnoredInputReason", IgnoredInputReason.entries.joinToString(","))
-    dump("enum", "InputVerification", InputVerification.entries.joinToString(","))
-    dump("enum", "CompanionStartupIntent", CompanionStartupIntent.entries.joinToString(","))
-    dump("enum", "EligibilitySource", EligibilitySource.entries.joinToString(","))
-    dump("enum", "EligibilityRefusal", EligibilityRefusal.entries.joinToString(","))
-    EligibilityRefusal.entries.forEach { dump("refusal", it.name, it.message) }
+    dump("enum", "InputVerification", InputVerification.entries.filterNot { it == InputVerification.LITERAL_INPUTS }.joinToString(","))
 
     val ids = listOf(
         "host", "auth.proxySecret", "PLAINBASE_S3_ACCESS_KEY_ID", "storage.object.endpoint", "theme.light",
@@ -278,13 +286,15 @@ private fun policyDump() {
         "host/ENVIRONMENT/-,port/ENVIRONMENT/-,host/ENVIRONMENT/-",
         "port/ENVIRONMENT/-,DATA_DIR/ENVIRONMENT/-,auth.mode/ENVIRONMENT/-",
         "DATA_DIR/ENVIRONMENT/-,contentDir/ENVIRONMENT/DECLARED_PRIMARY,auth.proxySecret/ENVIRONMENT/NON_PROXY_AUTH," +
-            "port/OPERATOR_FILE/-,theme.light/ENVIRONMENT/-,local.enabled/ENVIRONMENT/-,roots.docs.path/ENVIRONMENT/-," +
+            "port/OPERATOR_FILE/-,theme.light/ENVIRONMENT/-,roots.docs.path/ENVIRONMENT/-," +
             "auth.agentDirectCommit.roots.docs/ENVIRONMENT/-,HOME/ENVIRONMENT/-,storage.object.endpoint/ENVIRONMENT/-," +
             "PLAINBASE_S3_ACCESS_KEY_ID/ENVIRONMENT/LOCAL_STORAGE,host/DEFAULT/-,auth.mode/MANAGED_FILE/-," +
             "git.authorName/CANDIDATE_ROOTS/-,git.authorEmail/ENVIRONMENT/HISTORY_DISABLED," +
             "storage.backend/ENVIRONMENT/OBJECT_STORAGE,PLAINBASE_S3_SECRET_ACCESS_KEY/ENVIRONMENT/-",
     ).forEach { spec ->
-        val provenance = ConfigInputProvenance(records(spec), InputVerification.LITERAL_INPUTS, Path.of("/cwd"), "explicit")
+        val provenance = ConfigInputProvenance(
+            records(spec), InputVerification.RESOLVED_UNVERIFIED_EXTERNAL_DEPENDENCIES, Path.of("/cwd"), "explicit",
+        )
         dump("required", spec, provenance.requiredEnvironmentNames.joinToString(","))
     }
 

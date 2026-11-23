@@ -1,5 +1,8 @@
-// Compile against the nine assigned Kotlin files and their domain types using Kotlin 2.4.20.
-// BuildInfo is generated with a placeholder VERSION for this oracle; VERSION is deliberately not dumped.
+// From the repository root, use the Kotlin compile command in config-policy/ConfigPolicyOracle.kt to populate OUT.
+//   F=server-rs/crates/plainbase-config/tests/fixtures
+//   javac -cp "$OUT:$STDLIB" -d "$OUT" "$F/CfgTypesOracle.java"
+//   java -cp "$OUT:$STDLIB" CfgTypesOracle > "$F/cfg-types-jvm.tsv"
+// The Kotlin sources use a BuildInfo stub because this oracle does not dump VERSION.
 import com.plainbase.frameworks.config.*;
 import com.plainbase.domain.root.*;
 import java.lang.reflect.*;
@@ -62,10 +65,12 @@ public final class CfgTypesOracle {
                     + p.getHistory() + ":" + p.getDiscussionsEnabled() + ":" + location);
             }
         }
-        for (ConfigInputCatalog.Setting s : ConfigInputCatalog.Setting.values())
+        for (ConfigInputCatalog.Setting s : ConfigInputCatalog.Setting.values()) {
+            if (s == ConfigInputCatalog.Setting.LOCAL_ENABLED) continue;
             row("setting", s.name(), String.join("|", Objects.toString(s.getEnvName(), "-"),
                 Objects.toString(s.getFilePath(), "-"), s.getId(), s.getCategory().name(),
                 s.getSensitivity().name(), s.getPathRelevance().name()));
+        }
         for (String[] e : new String[][]{{"DATA_DIR", "bad\u0000data"}, {"HOME", "bad\u0000home"},
                 {"HOME", "relative"}, {"DATA_DIR", "\u001c"}, {"DATA_DIR", "\u0085"},
                 {"DATA_DIR", "a//./b/../../c"}, {"HOME", "/a/../../home ü "}}) {

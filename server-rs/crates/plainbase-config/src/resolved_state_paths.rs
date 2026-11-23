@@ -74,7 +74,6 @@ fn normalize_path(path: &Path) -> PathBuf {
     normalized
 }
 
-// The config loader maps invalid paths to INVALID_STATE_PATH during companion eligibility checks.
 // InvalidPath stays distinct for DATA_DIR because the paths command gives it a dedicated diagnostic,
 // while an invalid HOME path becomes INVALID_HOME.
 pub fn resolve_state_paths(

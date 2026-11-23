@@ -182,7 +182,6 @@ settings! {
     Theme => (None, Some("theme"), Theme, Nonsecret),
     ThemeLight => (None, Some("theme.light"), Theme, Nonsecret),
     ThemeDark => (None, Some("theme.dark"), Theme, Nonsecret),
-    LocalEnabled => (None, Some("local.enabled"), Boolean, Nonsecret),
 }
 
 impl Setting {
@@ -328,7 +327,33 @@ pub(crate) mod oracle {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
+    use crate::{TomlTree, TomlValue};
+
+    #[test]
+    fn leftover_local_enabled_is_ignored_like_an_unknown_key() {
+        let input = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/config-policy/unknown-local-keys.toml"
+        ));
+        let tree = TomlTree::parse(Path::new("plainbase.toml"), input.as_bytes()).unwrap();
+        let TomlValue::Table(local) = tree.root().get("local").unwrap().value() else {
+            panic!("expected a local table");
+        };
+        assert_eq!(local.iter().len(), 2);
+        assert!(local.get("enabled").is_some());
+        for (key, _) in local.iter() {
+            assert!(
+                !Setting::ENTRIES.iter().any(|setting| setting
+                    .file_path()
+                    .and_then(|path| path.strip_prefix("local."))
+                    == Some(key)),
+                "unexpected known setting local.{key}"
+            );
+        }
+    }
 
     #[test]
     fn fixed_catalog_metadata_matches_the_jvm_dump_in_declaration_order() {
