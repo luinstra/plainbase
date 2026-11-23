@@ -1,17 +1,18 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/LocalDiscussionStore.kt`.
 
 use std::fmt;
-use std::fs::{self, File, Metadata};
-use std::io::{self, Read};
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 use plainbase_domain::discussion::{
-    COLLECTION_DIR, CollectionVisit, DiscussionId, EntriesRead, EntryListing, EntryName,
-    EntryVersion, MARKER_NAME, MAX_COMMENT_ENTRIES, Present, RESERVED_COLLECTION_ROOT, RawEntry,
-    Stamp, Symlinked, TooMany,
+    COLLECTION_DIR, CollectionVisit, DiscussionId, EntriesRead, EntryListing, EntryName, EntryPut,
+    EntryVersion, Failed, MARKER_NAME, MAX_COMMENT_ENTRIES, Present, RESERVED_COLLECTION_ROOT,
+    RawEntry, Refused, Stamp, StoreWrite, Symlinked, TooMany, Written,
 };
 use plainbase_domain::root::{RootName, UnavailableCause};
 use plainbase_domain::service::{CitationFactory, RootStoreError, RootUnavailable};
@@ -19,12 +20,19 @@ use rustix::fs::{Mode, OFlags};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
-use crate::{absolute_normalized, root_is_traversable, with_directory_stream};
+use crate::{
+    FileAtomics, RealFileAtomics, absolute_normalized, close_file, root_is_traversable,
+    with_directory_stream,
+};
 
 type RootProbe = Box<dyn Fn(&Path) -> bool + Send + Sync>;
 type RootLossCallback = Box<dyn Fn(&RootName) + Send + Sync>;
 type EntryByteReader = Box<dyn Fn(&Path, usize) -> io::Result<Vec<u8>> + Send + Sync>;
 type EntryScanCallback = Box<dyn Fn(&EntryName) -> io::Result<()> + Send + Sync>;
+type PathAction = Box<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
+type EntryHasher = Box<dyn Fn(&Path, usize) -> io::Result<EntryVersion> + Send + Sync>;
+type DirectoryAttributes = Box<dyn Fn(&Path) -> io::Result<Metadata> + Send + Sync>;
+type TempSuffix = Box<dyn Fn() -> String + Send + Sync>;
 
 const RACY_STAMP_WINDOW_MILLIS: i128 = 2_000;
 
@@ -35,6 +43,12 @@ pub struct LocalDiscussionStore {
     on_root_unavailable: RootLossCallback,
     read_entry_bytes: EntryByteReader,
     on_entry_name_scanned: EntryScanCallback,
+    atomics: Arc<dyn FileAtomics>,
+    delete: PathAction,
+    hash_file: EntryHasher,
+    read_created_directory_attributes: DirectoryAttributes,
+    temp_suffix: Option<TempSuffix>,
+    on_temp_path: Option<PathAction>,
 }
 
 impl fmt::Debug for LocalDiscussionStore {
@@ -77,6 +91,14 @@ impl LocalDiscussionStore {
             on_root_unavailable: Box::new(|_| {}),
             read_entry_bytes: Box::new(read_bounded),
             on_entry_name_scanned: Box::new(|_| Ok(())),
+            atomics: Arc::new(RealFileAtomics),
+            delete: Box::new(delete_path),
+            hash_file: Box::new(capped_sha256),
+            read_created_directory_attributes: Box::new(|path| {
+                fs::symlink_metadata(path).map_err(|error| path_error(path, error))
+            }),
+            temp_suffix: None,
+            on_temp_path: None,
         })
     }
 
@@ -114,6 +136,54 @@ impl LocalDiscussionStore {
         callback: impl Fn(&EntryName) -> io::Result<()> + Send + Sync + 'static,
     ) -> Self {
         self.on_entry_name_scanned = Box::new(callback);
+        self
+    }
+
+    /// Supplies the filesystem-dependent link and move primitives.
+    pub fn with_atomics(mut self, atomics: Arc<dyn FileAtomics>) -> Self {
+        self.atomics = atomics;
+        self
+    }
+
+    /// Supplies the removal operation used by write cleanup.
+    pub fn with_delete(
+        mut self,
+        delete: impl Fn(&Path) -> io::Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        self.delete = Box::new(delete);
+        self
+    }
+
+    /// Supplies the capped on-disk version check used to guard writes and cleanup.
+    pub fn with_hash_file(
+        mut self,
+        hash: impl Fn(&Path, usize) -> io::Result<EntryVersion> + Send + Sync + 'static,
+    ) -> Self {
+        self.hash_file = Box::new(hash);
+        self
+    }
+
+    /// Supplies the no-follow identity snapshot taken immediately after creating an ID directory.
+    pub fn with_read_created_directory_attributes(
+        mut self,
+        read: impl Fn(&Path) -> io::Result<Metadata> + Send + Sync + 'static,
+    ) -> Self {
+        self.read_created_directory_attributes = Box::new(read);
+        self
+    }
+
+    /// Supplies a deterministic suffix in place of the random hex for write temporaries.
+    pub fn with_temp_suffix(mut self, suffix: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        self.temp_suffix = Some(Box::new(suffix));
+        self
+    }
+
+    /// Observes a temporary path just before the exclusive open.
+    pub fn with_on_temp_path(
+        mut self,
+        callback: impl Fn(&Path) -> io::Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        self.on_temp_path = Some(Box::new(callback));
         self
     }
 
@@ -219,6 +289,305 @@ impl LocalDiscussionStore {
                 }),
             }
         })
+    }
+
+    /// Creates entry files exclusively, publishing a new discussion's marker after its comments.
+    /// The caller owns synchronization across a discussion mutation and its publication.
+    pub fn create_files(
+        &self,
+        root: &RootName,
+        id: &DiscussionId,
+        puts: Vec<EntryPut>,
+    ) -> Result<StoreWrite, RootStoreError> {
+        self.rooted(root, is_root_ambiguous, |base| {
+            let mut names = IndexSet::new();
+            if puts.is_empty() || puts.iter().any(|put| !names.insert(&put.name)) {
+                return Ok(StoreWrite::Refused(Refused {
+                    reason: "invalid entry".to_owned(),
+                }));
+            }
+            if puts.iter().any(|put| put.bytes.len() > put.name.cap()) {
+                return Ok(write_failed("entry exceeds its size cap"));
+            }
+            let marker_put = names.contains(&EntryName::Marker);
+            match self.create_in_root(root, base, id, puts, marker_put) {
+                Err(RootStoreError::Io(error)) => Ok(write_failed(message(&error))),
+                outcome => outcome,
+            }
+        })
+    }
+
+    fn create_in_root(
+        &self,
+        root: &RootName,
+        base: &Path,
+        id: &DiscussionId,
+        mut puts: Vec<EntryPut>,
+        marker_put: bool,
+    ) -> Result<StoreWrite, RootStoreError> {
+        let collection =
+            match collection_directories(base, marker_put).map_err(RootStoreError::Io)? {
+                DirectoryWalk::Refused(name) => return Ok(refuse_write(root, &name, "symlink")),
+                DirectoryWalk::NotDirectory => {
+                    return Ok(refuse_write(
+                        root,
+                        RESERVED_COLLECTION_ROOT,
+                        "not a directory",
+                    ));
+                }
+                DirectoryWalk::Absent if marker_put => {
+                    return Ok(write_failed("collection directory is missing"));
+                }
+                DirectoryWalk::Absent => return Ok(StoreWrite::Missing),
+                DirectoryWalk::Ready(path) => path,
+            };
+        let id_name = id.value();
+        let id_path = collection.join(&id_name);
+        let created_directory = match self
+            .ensure_id_directory(root, &id_name, &id_path, marker_put)
+            .map_err(RootStoreError::Io)?
+        {
+            IdDirectorySetup::Ready(attributes) => attributes,
+            IdDirectorySetup::Finished(outcome) => return Ok(outcome),
+        };
+
+        // Keep the caller's comment order. Linking the marker last keeps a partial create unpublished.
+        puts.sort_by_key(|put| put.name == EntryName::Marker);
+        let mut created = Vec::new();
+        let mut versions = IndexMap::new();
+        let mut residual = false;
+        let mut failure = None;
+        for EntryPut { name, bytes } in puts {
+            let target = id_path.join(name.file_name());
+            let temp = self.temporary_path(&id_path)?;
+            let file = match self.open_temporary(&temp) {
+                Ok(file) => file,
+                Err(error) => {
+                    failure = Some(message(&error));
+                    break;
+                }
+            };
+            let outcome = (|| {
+                write_bytes(file, &bytes)?;
+                let identity =
+                    fs::symlink_metadata(&temp).map_err(|error| path_error(&temp, error))?;
+                let version = content_version(&bytes, name.cap());
+                let link = self.atomics.create_link(&target, &temp);
+                let entry = CreatedFile {
+                    path: target,
+                    name,
+                    identity,
+                    version,
+                };
+                match link {
+                    Ok(()) => {
+                        versions.insert(entry.name.clone(), entry.version.clone());
+                        created.push(entry);
+                        Ok(())
+                    }
+                    Err(error) => {
+                        let error = link_error(&entry.path, &temp, error);
+                        // A collision belongs to someone else. Other link failures may have
+                        // installed our entry before reporting an error.
+                        if error.kind() != io::ErrorKind::AlreadyExists {
+                            match self.created_file_ownership(&entry) {
+                                Ok(CreatedFileOwnership::Owned) => created.push(entry),
+                                Ok(CreatedFileOwnership::Missing) => {}
+                                Ok(CreatedFileOwnership::Changed) | Err(_) => residual = true,
+                            }
+                        }
+                        Err(error)
+                    }
+                }
+            })();
+            // Clean up only after a successful exclusive open. Later put failures take precedence
+            // over temp cleanup errors, and a cleanup error by itself still lets the puts finish.
+            if let Err(error) = self.delete_if_present(&temp) {
+                residual = true;
+                failure.get_or_insert_with(|| message(&error));
+            }
+            if let Err(error) = outcome {
+                failure = Some(message(&error));
+                break;
+            }
+        }
+        Ok(match failure {
+            Some(cause) => self.rollback_create(
+                &id_path,
+                &id_name,
+                created_directory.as_ref(),
+                created,
+                cause,
+                residual,
+            ),
+            None => StoreWrite::Written(Written {
+                versions,
+                tombstone: None,
+            }),
+        })
+    }
+
+    fn ensure_id_directory(
+        &self,
+        root: &RootName,
+        id_name: &str,
+        path: &Path,
+        create_id: bool,
+    ) -> io::Result<IdDirectorySetup> {
+        let outcome = match inspect(path)? {
+            NodeSnapshot::Missing if create_id => match fs::create_dir(path) {
+                Ok(()) => {
+                    return Ok(match (self.read_created_directory_attributes)(path) {
+                        Ok(attributes) => IdDirectorySetup::Ready(Some(attributes)),
+                        // Creation succeeded, but without its identity cleanup cannot own it.
+                        Err(error) => IdDirectorySetup::Finished(StoreWrite::Failed(Failed {
+                            cause: message(&error),
+                            residual: true,
+                        })),
+                    });
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    if matches!(inspect(path)?, NodeSnapshot::Directory(_)) {
+                        StoreWrite::Exists
+                    } else {
+                        refuse_write(root, id_name, "not a directory")
+                    }
+                }
+                Err(error) => return Err(path_error(path, error)),
+            },
+            NodeSnapshot::Missing => StoreWrite::Missing,
+            NodeSnapshot::Symlink => refuse_write(root, id_name, "symlink"),
+            NodeSnapshot::Directory(_) if create_id => StoreWrite::Exists,
+            NodeSnapshot::Directory(_) => return Ok(IdDirectorySetup::Ready(None)),
+            _ => refuse_write(root, id_name, "not a directory"),
+        };
+        Ok(IdDirectorySetup::Finished(outcome))
+    }
+
+    fn created_file_ownership(&self, entry: &CreatedFile) -> io::Result<CreatedFileOwnership> {
+        let before = inspect(&entry.path)?;
+        if matches!(before, NodeSnapshot::Missing) {
+            return Ok(CreatedFileOwnership::Missing);
+        }
+        let matches_created = |snapshot| {
+            matches!(snapshot, NodeSnapshot::Regular(attributes)
+                if same_identity(&entry.identity, &attributes))
+        };
+        // Even identical bytes can belong to a replacement. Recheck the identity after hashing
+        // too, since an editor can replace the file while the hash is being read.
+        if matches_created(before)
+            && (self.hash_file)(&entry.path, entry.name.cap())? == entry.version
+            && matches_created(inspect(&entry.path)?)
+        {
+            Ok(CreatedFileOwnership::Owned)
+        } else {
+            Ok(CreatedFileOwnership::Changed)
+        }
+    }
+
+    fn rollback_create(
+        &self,
+        id_path: &Path,
+        id_name: &str,
+        created_directory: Option<&Metadata>,
+        created: Vec<CreatedFile>,
+        cause: String,
+        residual: bool,
+    ) -> StoreWrite {
+        let mut failure = Failed { cause, residual };
+        // Unpublish the marker before removing any comments that it made visible.
+        for entry in created.into_iter().rev() {
+            let cleanup = match self.created_file_ownership(&entry) {
+                Ok(CreatedFileOwnership::Owned) => self.delete_if_present(&entry.path),
+                Ok(CreatedFileOwnership::Missing) => Ok(()),
+                Ok(CreatedFileOwnership::Changed) => {
+                    append_rollback_failure(
+                        &mut failure,
+                        format_args!("rollback left changed entry {}", entry.name.file_name()),
+                    );
+                    continue;
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = cleanup {
+                append_rollback_failure(
+                    &mut failure,
+                    format_args!("rollback: {}", message(&error)),
+                );
+            }
+        }
+        if let Some(identity) = created_directory {
+            match self.rollback_created_directory(id_path, identity) {
+                Ok(true) => append_rollback_failure(
+                    &mut failure,
+                    format_args!("rollback left changed directory {id_name}"),
+                ),
+                Ok(false) => {}
+                Err(error) => append_rollback_failure(
+                    &mut failure,
+                    format_args!("rollback directory: {}", message(&error)),
+                ),
+            }
+        }
+        StoreWrite::Failed(failure)
+    }
+
+    fn rollback_created_directory(&self, path: &Path, identity: &Metadata) -> io::Result<bool> {
+        match inspect(path)? {
+            NodeSnapshot::Missing => {}
+            NodeSnapshot::Directory(current) if same_file_identity(identity, &current) => {
+                // Our writes changed size and mtime, and foreign children must stay in place.
+                if !directory_has_entries(path)? {
+                    self.delete_if_present(path)?;
+                }
+            }
+            _ => return Ok(true),
+        }
+        Ok(false)
+    }
+
+    fn temporary_path(&self, parent: &Path) -> Result<PathBuf, RootStoreError> {
+        let suffix = match &self.temp_suffix {
+            Some(suffix) => suffix(),
+            None => random_hex()?,
+        };
+        Ok(parent.join(format!(".pbtmp.{suffix}.tmp")))
+    }
+
+    fn open_temporary(&self, path: &Path) -> io::Result<File> {
+        if let Some(callback) = &self.on_temp_path {
+            callback(path)?;
+        }
+        // CREATE_NEW is exclusive even when the existing leaf is a dangling symlink.
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|error| path_error(path, error))
+    }
+
+    fn delete_if_present(&self, path: &Path) -> io::Result<()> {
+        match (self.delete)(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            outcome => outcome,
+        }
+    }
+
+    /// Removes an empty ID directory after a tombstone has been discarded, logging cleanup failures.
+    pub fn cleanup_empty_id_directory(&self, root: &RootName, id: &DiscussionId, path: &Path) {
+        let cleanup = (|| {
+            if !directory_has_entries(path)? {
+                (self.delete)(path)?;
+            }
+            Ok::<(), io::Error>(())
+        })();
+        if let Err(error) = cleanup {
+            tracing::warn!(
+                error = &error as &dyn std::error::Error,
+                "discarded discussion tombstone for root {root}, discussion {id}; empty-directory cleanup failed: {}",
+                message(&error)
+            );
+        }
     }
 
     fn rooted_read(
@@ -494,6 +863,99 @@ enum NodeSnapshot {
     Other,
 }
 
+enum IdDirectorySetup {
+    Ready(Option<Metadata>),
+    Finished(StoreWrite),
+}
+
+struct CreatedFile {
+    path: PathBuf,
+    name: EntryName,
+    identity: Metadata,
+    version: EntryVersion,
+}
+
+enum CreatedFileOwnership {
+    Missing,
+    Owned,
+    Changed,
+}
+
+/// Determines whether a write outcome needs a root liveness recheck.
+#[must_use]
+fn is_root_ambiguous(outcome: &StoreWrite) -> bool {
+    matches!(
+        outcome,
+        StoreWrite::Missing | StoreWrite::Mismatch { current: None } | StoreWrite::Failed(_)
+    )
+}
+
+fn refuse_write(root: &RootName, name: &str, reason: &str) -> StoreWrite {
+    tracing::warn!("Refused discussion write for root {root} at {name}: {reason}");
+    StoreWrite::Refused(Refused {
+        reason: reason.to_owned(),
+    })
+}
+
+fn write_failed(cause: impl Into<String>) -> StoreWrite {
+    StoreWrite::Failed(Failed {
+        cause: cause.into(),
+        residual: false,
+    })
+}
+
+fn append_rollback_failure(failure: &mut Failed, detail: fmt::Arguments<'_>) {
+    use std::fmt::Write;
+    failure.residual = true;
+    let _ = write!(failure.cause, "; {detail}");
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("nextBytes() failed")]
+struct RandomSuffixFailure(#[source] getrandom::Error);
+
+fn random_hex() -> Result<String, RootStoreError> {
+    let mut bytes = [0; 8];
+    // Temp and tombstone names use an unpredictable 16-digit lowercase hex suffix.
+    getrandom::fill(&mut bytes)
+        .map_err(|error| RootStoreError::Other(Box::new(RandomSuffixFailure(error))))?;
+    Ok(base16ct::lower::encode_string(&bytes))
+}
+
+fn write_bytes(mut file: File, bytes: &[u8]) -> io::Result<()> {
+    let written = file.write_all(bytes);
+    let closed = close_file(file);
+    // Close before linking, and preserve the write error if close also fails.
+    written.and(closed)
+}
+
+fn delete_path(path: &Path) -> io::Result<()> {
+    let attributes = fs::symlink_metadata(path).map_err(|error| path_error(path, error))?;
+    // Delete a symlink itself, including when its target is a directory.
+    if attributes.is_dir() {
+        fs::remove_dir(path).map_err(|error| {
+            if matches!(error.raw_os_error(), Some(libc::ENOTEMPTY | libc::EEXIST)) {
+                path_only_error(path, error)
+            } else {
+                path_error(path, error)
+            }
+        })
+    } else {
+        fs::remove_file(path).map_err(|error| path_error(path, error))
+    }
+}
+
+fn link_error(target: &Path, temp: &Path, error: io::Error) -> io::Error {
+    if error.raw_os_error().is_none() {
+        return error;
+    }
+    // The Unix provider reports both hard-link paths in destination, source order.
+    let mut paths = target.as_os_str().to_owned();
+    paths.push(" -> ");
+    paths.push(temp);
+    path_error(Path::new(&paths), error)
+}
+
 /// Inspects the leaf itself, treating only an absent leaf or ancestor as missing.
 fn inspect(path: &Path) -> io::Result<NodeSnapshot> {
     let attrs = match fs::symlink_metadata(path) {
@@ -521,21 +983,30 @@ enum DirectoryWalk {
     Ready(PathBuf),
 }
 
-/// Checks reserved directory components before accessing the collection, without creating them.
-fn collection_directories(base: &Path) -> io::Result<DirectoryWalk> {
+/// Checks reserved directory components, creating missing ones only for a new discussion.
+fn collection_directories(base: &Path, create: bool) -> io::Result<DirectoryWalk> {
     let app = base.join(RESERVED_COLLECTION_ROOT);
     let collection = app.join(COLLECTION_DIR);
     // The configured root itself may be a symlink. The reserved descendants must be real directories.
-    for (path, components) in [
-        (&app, [RESERVED_COLLECTION_ROOT].as_slice()),
-        (
-            &collection,
-            [RESERVED_COLLECTION_ROOT, COLLECTION_DIR].as_slice(),
-        ),
+    for (path, leaf) in [
+        (&app, RESERVED_COLLECTION_ROOT),
+        (&collection, COLLECTION_DIR),
     ] {
         match inspect(path)? {
+            NodeSnapshot::Missing if create => {
+                if let Some(obstruction) = create_directory(path, leaf)? {
+                    return Ok(obstruction);
+                }
+            }
             NodeSnapshot::Missing => return Ok(DirectoryWalk::Absent),
-            NodeSnapshot::Symlink => return Ok(DirectoryWalk::Refused(components.join("/"))),
+            NodeSnapshot::Symlink => {
+                let name = if leaf == RESERVED_COLLECTION_ROOT {
+                    leaf.to_owned()
+                } else {
+                    format!("{RESERVED_COLLECTION_ROOT}/{leaf}")
+                };
+                return Ok(DirectoryWalk::Refused(name));
+            }
             NodeSnapshot::Directory(_) => {}
             _ => return Ok(DirectoryWalk::NotDirectory),
         }
@@ -543,9 +1014,22 @@ fn collection_directories(base: &Path) -> io::Result<DirectoryWalk> {
     Ok(DirectoryWalk::Ready(collection))
 }
 
+fn create_directory(path: &Path, leaf: &str) -> io::Result<Option<DirectoryWalk>> {
+    match fs::create_dir(path) {
+        Ok(()) => Ok(None),
+        // Another writer may have installed a reserved component since the no-follow check.
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(match inspect(path)? {
+            NodeSnapshot::Directory(_) => None,
+            NodeSnapshot::Symlink => Some(DirectoryWalk::Refused(leaf.to_owned())),
+            _ => Some(DirectoryWalk::NotDirectory),
+        }),
+        Err(error) => Err(path_error(path, error)),
+    }
+}
+
 /// Resolves a discussion directory with the same no-follow checks as the collection.
 fn discussion_directory(base: &Path, id: &DiscussionId) -> io::Result<DirectoryWalk> {
-    let collection = match collection_directories(base)? {
+    let collection = match collection_directories(base, false)? {
         DirectoryWalk::Ready(path) => path,
         outcome => return Ok(outcome),
     };
@@ -575,11 +1059,15 @@ fn walk_entries<T>(
     })?
 }
 
+fn directory_has_entries(path: &Path) -> io::Result<bool> {
+    walk_entries(path, |entries| Ok(entries.next().transpose()?.is_some()))
+}
+
 fn visit_collection(
     base: &Path,
     visitor: &mut dyn FnMut(&DiscussionId, bool) -> io::Result<ControlFlow<()>>,
 ) -> io::Result<CollectionVisit> {
-    let path = match collection_directories(base)? {
+    let path = match collection_directories(base, false)? {
         DirectoryWalk::Absent | DirectoryWalk::NotDirectory => return Ok(CollectionVisit::Absent),
         DirectoryWalk::Refused(name) => {
             tracing::debug!("Discussion list encountered a symbolic link at {name}");
@@ -703,7 +1191,31 @@ fn file_identity(attrs: &Metadata) -> (u64, u64) {
 fn read_bounded(path: &Path, maximum: usize) -> io::Result<Vec<u8>> {
     // Open first without following the leaf, then size the read from the no-follow path snapshot.
     // One extra byte detects growth without making a small file allocate its entire size cap.
-    let file = rustix::fs::open(
+    let file = open_read_no_follow(path)?;
+    let attrs = fs::symlink_metadata(path).map_err(|error| path_error(path, error))?;
+    read_prefix(&file, bounded_read_size(attrs.len(), maximum))
+}
+
+fn capped_sha256(path: &Path, cap: usize) -> io::Result<EntryVersion> {
+    // Use the pre-open size to bound allocation and the final size for the version suffix.
+    let before = fs::symlink_metadata(path).map_err(|error| path_error(path, error))?;
+    let file = open_read_no_follow(path)?;
+    let bytes = read_prefix(
+        &file,
+        bounded_read_size(before.len(), cap.saturating_add(1)),
+    );
+    let closed = close_file(file);
+    let bytes = bytes?;
+    closed?;
+    let after = fs::symlink_metadata(path).map_err(|error| path_error(path, error))?;
+    if !after.is_file() {
+        return Err(io::Error::other(UnstableEntry::NotRegular));
+    }
+    Ok(content_version_with_size(&bytes, after.len(), cap))
+}
+
+fn open_read_no_follow(path: &Path) -> io::Result<File> {
+    rustix::fs::open(
         path,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
@@ -718,11 +1230,13 @@ fn read_bounded(path: &Path, maximum: usize) -> io::Result<Vec<u8>> {
             );
         }
         path_error(path, error)
-    })?;
-    let attrs = fs::symlink_metadata(path).map_err(|error| path_error(path, error))?;
-    let size = bounded_read_size(attrs.len(), maximum);
+    })
+    .map(File::from)
+}
+
+fn read_prefix(file: &File, size: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(size);
-    File::from(file).take(size as u64).read_to_end(&mut bytes)?;
+    file.take(size as u64).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
@@ -900,8 +1414,7 @@ fn stamp_file_key((dev, ino): (u64, u64)) -> String {
 }
 
 /// Versions bytes to be published by a discussion write.
-/// Discussion creation will call this helper.
-pub fn content_version(bytes: &[u8], cap: usize) -> EntryVersion {
+fn content_version(bytes: &[u8], cap: usize) -> EntryVersion {
     content_version_with_size(bytes, bytes.len() as u64, cap)
 }
 
@@ -922,9 +1435,9 @@ mod tests {
     use std::fs;
     use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::{PermissionsExt, symlink};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
 
     use plainbase_domain::content::TreePath;
@@ -1225,6 +1738,791 @@ mod tests {
         (entries, comment_count)
     }
 
+    struct LinkHook<F>(F);
+
+    impl<F> FileAtomics for LinkHook<F>
+    where
+        F: Fn(&Path, &Path) -> io::Result<()> + Send + Sync,
+    {
+        fn create_link(&self, target: &Path, temp: &Path) -> io::Result<()> {
+            (self.0)(target, temp)
+        }
+
+        fn atomic_move(&self, source: &Path, target: &Path) -> io::Result<()> {
+            RealFileAtomics.atomic_move(source, target)
+        }
+
+        fn copy_replace(&self, source: &Path, target: &Path) -> io::Result<()> {
+            RealFileAtomics.copy_replace(source, target)
+        }
+
+        fn fsync(&self, path: &Path) -> io::Result<()> {
+            RealFileAtomics.fsync(path)
+        }
+    }
+
+    fn hook_links(
+        hook: impl Fn(&Path, &Path) -> io::Result<()> + Send + Sync + 'static,
+    ) -> Arc<dyn FileAtomics> {
+        Arc::new(LinkHook(hook))
+    }
+
+    fn put(name: EntryName, bytes: impl Into<Vec<u8>>) -> EntryPut {
+        EntryPut {
+            name,
+            bytes: bytes.into(),
+        }
+    }
+
+    fn start_puts() -> Vec<EntryPut> {
+        use plainbase_domain::discussion::CommentRecord;
+        let comment_id = CommentId::require("01900000-0000-7000-8000-000000000002").unwrap();
+        let comment = DiscussionCodec::encode_comment(&CommentRecord {
+            id: comment_id.clone(),
+            discussion_id: id(1),
+            author: Author {
+                actor: Actor {
+                    subject: SubjectKey::new("builtin", "u-1").unwrap(),
+                    label: "Ada".to_owned(),
+                },
+                kind: AuthorKind::Human,
+            },
+            created: OffsetDateTime::from_unix_timestamp(1_790_157_600).unwrap(),
+            edited_at: None,
+            retraction: None,
+            body: "hello\n".to_owned(),
+            extras: FrontmatterExtras::NONE,
+        })
+        .unwrap();
+        vec![
+            put(EntryName::Comment(Comment { id: comment_id }), comment),
+            put(EntryName::Marker, marker_bytes()),
+        ]
+    }
+
+    fn write_fixture(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        write_bytes(File::create_new(path)?, bytes)
+    }
+
+    fn assert_missing(path: &Path) {
+        assert_eq!(
+            fs::symlink_metadata(path).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
+    fn assert_failed(outcome: StoreWrite, cause: &str, residual: bool) {
+        let StoreWrite::Failed(failure) = outcome else {
+            panic!("expected a failed write, got {outcome:?}");
+        };
+        assert_eq!(failure.cause, cause);
+        assert_eq!(failure.residual, residual);
+    }
+
+    fn fail_marker_link(target: &Path, temp: &Path) -> io::Result<()> {
+        if target.file_name().unwrap() == MARKER_NAME {
+            return Err(io::Error::other("marker link failed"));
+        }
+        RealFileAtomics.create_link(target, temp)
+    }
+
+    #[test]
+    fn a_second_create_of_the_same_id_is_exists() {
+        let f = Fixture::new();
+        let links = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&links);
+        let store = f.store.with_atomics(hook_links(move |target, temp| {
+            observed
+                .lock()
+                .unwrap()
+                .push(target.file_name().unwrap().to_owned());
+            RealFileAtomics.create_link(target, temp)
+        }));
+        let versions = start_puts()
+            .into_iter()
+            .map(|put| {
+                (
+                    put.name,
+                    EntryVersion {
+                        token: CitationFactory.content_hash(&put.bytes),
+                    },
+                )
+            })
+            .collect::<IndexMap<_, _>>();
+
+        assert_eq!(
+            store.create_files(&ROOT, &f.id, start_puts()).unwrap(),
+            StoreWrite::Written(Written {
+                versions,
+                tombstone: None
+            })
+        );
+        assert_eq!(
+            *links.lock().unwrap(),
+            [comment(2).file_name().as_str(), MARKER_NAME]
+        );
+        assert_eq!(
+            store.create_files(&ROOT, &f.id, start_puts()).unwrap(),
+            StoreWrite::Exists
+        );
+    }
+
+    #[test]
+    fn a_failed_marker_link_removes_what_the_create_wrote() {
+        let f = Fixture::new();
+        let collection = f.collection();
+        let store = f.store.with_atomics(hook_links(fail_marker_link));
+        assert_failed(
+            store.create_files(&ROOT, &f.id, start_puts()).unwrap(),
+            "marker link failed",
+            false,
+        );
+        assert_missing(&collection.join(f.id.value()));
+        assert!(collection.exists());
+    }
+
+    #[test]
+    fn create_refuses_an_entry_over_its_cap() {
+        let f = Fixture::new();
+        let puts = vec![
+            put(comment(2), vec![0; MAX_COMMENT_BYTES + 1]),
+            put(EntryName::Marker, marker_bytes()),
+        ];
+        assert_failed(
+            f.store.create_files(&ROOT, &f.id, puts).unwrap(),
+            "entry exceeds its size cap",
+            false,
+        );
+        assert_missing(&f.collection().join(f.id.value()));
+    }
+
+    #[test]
+    fn a_failed_comment_create_in_an_existing_discussion_is_not_a_residual() {
+        let f = Fixture::new();
+        let directory = f.directory();
+        let marker = marker_bytes();
+        write_fixture(&directory.join(MARKER_NAME), &marker).unwrap();
+        let store = f.store.with_atomics(hook_links(|_, _| {
+            Err(io::Error::other("comment link failed"))
+        }));
+        let first_put = start_puts().remove(0);
+
+        assert_failed(
+            store.create_files(&ROOT, &f.id, vec![first_put]).unwrap(),
+            "comment link failed",
+            false,
+        );
+        assert!(fs::symlink_metadata(&directory).unwrap().is_dir());
+        assert_eq!(fs::read(directory.join(MARKER_NAME)).unwrap(), marker);
+        assert_missing(&directory.join(comment(2).file_name()));
+    }
+
+    #[test]
+    fn a_failed_link_leaves_a_foreign_entry_and_reports_a_residual() {
+        let f = Fixture::new();
+        let target = f.directory().join(comment(2).file_name());
+        let store = f.store.with_atomics(hook_links(|target, _| {
+            write_fixture(target, b"foreign")?;
+            Err(io::Error::other("comment link failed"))
+        }));
+        let first_put = start_puts().remove(0);
+
+        let outcome = store.create_files(&ROOT, &f.id, vec![first_put]).unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"foreign");
+        assert_failed(outcome, "comment link failed", true);
+    }
+
+    #[test]
+    fn a_stat_failure_after_creating_the_discussion_directory_reports_a_residual() {
+        let f = Fixture::new();
+        let directory = f.collection().join(f.id.value());
+        let store = f
+            .store
+            .with_read_created_directory_attributes(|_| Err(io::Error::other("stat failed")));
+        assert_eq!(
+            store.create_files(&ROOT, &f.id, start_puts()).unwrap(),
+            StoreWrite::Failed(Failed {
+                cause: "stat failed".to_owned(),
+                residual: true,
+            })
+        );
+        assert!(fs::symlink_metadata(directory).unwrap().is_dir());
+    }
+
+    #[test]
+    fn a_later_put_that_exists_rolls_back_and_fails() {
+        let f = Fixture::new();
+        let directory = f.collection().join(f.id.value());
+        let second = comment(3);
+        let second_name = second.file_name();
+        let store = f
+            .store
+            .with_temp_suffix(|| "test".to_owned())
+            .with_atomics(hook_links(move |target, temp| {
+                if target.file_name().unwrap() == second_name.as_str() {
+                    write_fixture(target, b"foreign")?;
+                }
+                RealFileAtomics.create_link(target, temp)
+            }));
+        let mut puts = start_puts();
+        puts.insert(1, put(second, puts[0].bytes.clone()));
+        let foreign = directory.join(comment(3).file_name());
+        assert_failed(
+            store.create_files(&ROOT, &f.id, puts).unwrap(),
+            &format!(
+                "{} -> {}",
+                foreign.display(),
+                directory.join(".pbtmp.test.tmp").display(),
+            ),
+            false,
+        );
+        assert!(directory.exists());
+        assert_missing(&directory.join(comment(2).file_name()));
+        assert_eq!(fs::read(&foreign).unwrap(), b"foreign");
+    }
+
+    #[test]
+    fn a_failed_rollback_reports_a_residual() {
+        let f = Fixture::new();
+        let path = f
+            .collection()
+            .join(f.id.value())
+            .join(comment(2).file_name());
+        let store = f
+            .store
+            .with_atomics(hook_links(fail_marker_link))
+            .with_delete(|path| {
+                if path.file_name().unwrap() == comment(2).file_name().as_str() {
+                    return Err(io::Error::other("rollback failed"));
+                }
+                delete_path(path)
+            });
+        assert_eq!(
+            store.create_files(&ROOT, &f.id, start_puts()).unwrap(),
+            StoreWrite::Failed(Failed {
+                cause: "marker link failed; rollback: rollback failed".to_owned(),
+                residual: true,
+            })
+        );
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn create_rollback_leaves_an_identity_changed_entry_and_reports_a_residual() {
+        let f = Fixture::new();
+        let path = f
+            .collection()
+            .join(f.id.value())
+            .join(comment(2).file_name());
+        let replaced = path.clone();
+        let saved = f.root.path().join("original");
+        let puts = start_puts();
+        let expected = puts[0].bytes.clone();
+        let store = f.store.with_atomics(hook_links(move |target, temp| {
+            if target.file_name().unwrap() == MARKER_NAME {
+                let modified = fs::metadata(&replaced)?.modified()?;
+                // Keep the old inode alive until after the replacement has identical bytes and mtime.
+                fs::rename(&replaced, &saved)?;
+                write_fixture(&replaced, &fs::read(&saved)?)?;
+                set_mtime(&replaced, modified);
+                return Err(io::Error::other("marker link failed"));
+            }
+            RealFileAtomics.create_link(target, temp)
+        }));
+        let result = store.create_files(&ROOT, &f.id, puts).unwrap();
+        assert_eq!(
+            fs::read(path).expect("rollback must preserve the replacement"),
+            expected
+        );
+        assert_eq!(
+            result,
+            StoreWrite::Failed(Failed {
+                cause: format!(
+                    "marker link failed; rollback left changed entry {}",
+                    comment(2).file_name()
+                ),
+                residual: true,
+            })
+        );
+    }
+
+    #[test]
+    fn create_rollback_leaves_an_entry_replaced_during_hashing() {
+        let f = Fixture::new();
+        let path = f
+            .collection()
+            .join(f.id.value())
+            .join(comment(2).file_name());
+        let saved = f.root.path().join("original");
+        let puts = start_puts();
+        let expected = puts[0].bytes.clone();
+        let store = f
+            .store
+            .with_atomics(hook_links(fail_marker_link))
+            .with_hash_file(move |path, cap| {
+                let version = capped_sha256(path, cap)?;
+                let original = fs::metadata(path)?;
+                fs::rename(path, &saved)?;
+                write_fixture(path, &fs::read(&saved)?)?;
+                set_mtime(path, original.modified()?);
+                let replacement = fs::metadata(path)?;
+                assert_ne!(replacement.ino(), original.ino());
+                assert_eq!(replacement.modified()?, original.modified()?);
+                Ok(version)
+            });
+
+        let outcome = store.create_files(&ROOT, &f.id, puts).unwrap();
+        assert_eq!(
+            fs::read(path).expect("rollback must preserve the replacement"),
+            expected
+        );
+        assert_failed(
+            outcome,
+            &format!(
+                "marker link failed; rollback left changed entry {}",
+                comment(2).file_name()
+            ),
+            true,
+        );
+    }
+
+    fn native_puts() -> Vec<EntryPut> {
+        vec![
+            put(comment(2), COMMENT_BYTES),
+            put(EntryName::Marker, b"marker bytes\n".as_slice()),
+        ]
+    }
+
+    fn assert_refused(outcome: StoreWrite, reason: &str) {
+        assert_eq!(
+            outcome,
+            StoreWrite::Refused(Refused {
+                reason: reason.to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn symlinked_collection_is_refused_and_never_followed() {
+        let f = Fixture::new();
+        let outside = tempfile::tempdir().unwrap();
+        let sentinel = outside.path().join("sentinel");
+        write_fixture(&sentinel, b"outside").unwrap();
+        symlink(outside.path(), f.root.path().join(RESERVED_COLLECTION_ROOT)).unwrap();
+        assert_refused(
+            f.store.create_files(&ROOT, &f.id, start_puts()).unwrap(),
+            "symlink",
+        );
+        assert_eq!(
+            f.store
+                .visit(&ROOT, &mut |_, _| Ok(ControlFlow::Continue(())))
+                .unwrap(),
+            CollectionVisit::Symlinked
+        );
+        assert_eq!(fs::read(sentinel).unwrap(), b"outside");
+        assert_missing(&outside.path().join(COLLECTION_DIR));
+    }
+
+    #[test]
+    fn a_regular_file_where_a_directory_belongs_reads_as_absent_and_refuses_writes() {
+        use tracing::field::{Field, Visit};
+        use tracing::span::{Attributes, Id, Record};
+        use tracing::{Event, Level, Metadata, Subscriber};
+
+        #[derive(Clone, Default)]
+        struct Warnings(Arc<Mutex<Vec<String>>>);
+        impl Subscriber for Warnings {
+            fn register_callsite(
+                &self,
+                _: &'static Metadata<'static>,
+            ) -> tracing::subscriber::Interest {
+                // Another test's thread may have a different subscriber.
+                tracing::subscriber::Interest::sometimes()
+            }
+            fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+                *metadata.level() == Level::WARN
+            }
+            fn new_span(&self, _: &Attributes<'_>) -> Id {
+                Id::from_u64(1)
+            }
+            fn record(&self, _: &Id, _: &Record<'_>) {}
+            fn record_follows_from(&self, _: &Id, _: &Id) {}
+            fn event(&self, event: &Event<'_>) {
+                assert_eq!(*event.metadata().level(), Level::WARN);
+                struct Message(String);
+                impl Visit for Message {
+                    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+                        if field.name() == "message" {
+                            self.0 = format!("{value:?}");
+                        }
+                    }
+                }
+                let mut message = Message(String::new());
+                event.record(&mut message);
+                self.0.lock().unwrap().push(message.0);
+            }
+            fn enter(&self, _: &Id) {}
+            fn exit(&self, _: &Id) {}
+        }
+
+        let f = Fixture::new();
+        let reserved = f.root.path().join(RESERVED_COLLECTION_ROOT);
+        write_fixture(&reserved, b"regular file").unwrap();
+        let warnings = Warnings::default();
+        // Keep tracing from caching a single dispatch's interest across tests.
+        let _interest_guard = tracing::Dispatch::new(warnings.clone());
+        tracing::subscriber::with_default(warnings.clone(), || {
+            assert_eq!(
+                f.store
+                    .visit(&ROOT, &mut |_, _| Ok(ControlFlow::Continue(())))
+                    .unwrap(),
+                CollectionVisit::Absent
+            );
+            assert_refused(
+                f.store.create_files(&ROOT, &f.id, start_puts()).unwrap(),
+                "not a directory",
+            );
+            fs::remove_file(&reserved).unwrap();
+            fs::create_dir_all(f.collection()).unwrap();
+            write_fixture(&f.collection().join(f.id.value()), b"regular file").unwrap();
+            assert_refused(
+                f.store.create_files(&ROOT, &f.id, start_puts()).unwrap(),
+                "not a directory",
+            );
+        });
+        assert_eq!(
+            *warnings.0.lock().unwrap(),
+            [
+                format!(
+                    "Refused discussion write for root {ROOT} at {RESERVED_COLLECTION_ROOT}: not a directory"
+                ),
+                format!(
+                    "Refused discussion write for root {ROOT} at {}: not a directory",
+                    f.id
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn create_is_exclusive_and_links_the_marker_last() {
+        let f = Fixture::new();
+        let links = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&links);
+        let store = f.store.with_atomics(hook_links(move |target, temp| {
+            observed
+                .lock()
+                .unwrap()
+                .push(target.file_name().unwrap().to_owned());
+            RealFileAtomics.create_link(target, temp)
+        }));
+        assert!(matches!(
+            store.create_files(&ROOT, &f.id, native_puts()).unwrap(),
+            StoreWrite::Written(_)
+        ));
+        assert_eq!(
+            *links.lock().unwrap(),
+            [comment(2).file_name().as_str(), MARKER_NAME]
+        );
+        assert_eq!(
+            store.create_files(&ROOT, &f.id, native_puts()).unwrap(),
+            StoreWrite::Exists
+        );
+    }
+
+    mod native {
+        use super::*;
+
+        #[test]
+        fn symlinked_collection_is_refused_and_never_followed() {
+            let f = Fixture::new();
+            let outside = tempfile::tempdir().unwrap();
+            let sentinel = outside.path().join("sentinel");
+            write_fixture(&sentinel, b"outside").unwrap();
+            symlink(outside.path(), f.root.path().join(RESERVED_COLLECTION_ROOT)).unwrap();
+            assert!(matches!(f.read(), EntriesRead::Symlinked(_)));
+            assert!(matches!(
+                f.store.create_files(&ROOT, &f.id, native_puts()).unwrap(),
+                StoreWrite::Refused(_)
+            ));
+            assert_eq!(fs::read(sentinel).unwrap(), b"outside");
+            assert_missing(&outside.path().join(COLLECTION_DIR));
+        }
+    }
+
+    #[test]
+    fn metadata_scan_enforces_global_symlink_and_too_many_precedence() {
+        let f = Fixture::new();
+        let root = RootName::require("docs").unwrap();
+        let store =
+            LocalDiscussionStore::new(IndexMap::from([(root.clone(), f.root.path().to_owned())]))
+                .unwrap();
+        assert!(matches!(
+            store
+                .create_files(&root, &f.id, vec![put(EntryName::Marker, vec![1])])
+                .unwrap(),
+            StoreWrite::Written(_)
+        ));
+        let directory = f.collection().join(f.id.value());
+        let absent = directory.join("absent.md");
+        symlink(&absent, directory.join(comment(2).file_name())).unwrap();
+        assert!(matches!(
+            store.list_entries(&root, &f.id).unwrap(),
+            EntryListing::Symlinked { .. }
+        ));
+        for index in 1000..2001 {
+            write_fixture(&directory.join(comment(index).file_name()), &[1]).unwrap();
+        }
+        assert_eq!(
+            store.list_entries(&root, &f.id).unwrap(),
+            EntryListing::TooMany { count: 1001 }
+        );
+        let marker = directory.join(MARKER_NAME);
+        fs::remove_file(&marker).unwrap();
+        symlink(absent, marker).unwrap();
+        assert_eq!(
+            store.list_entries(&root, &f.id).unwrap(),
+            EntryListing::Symlinked {
+                entry: MARKER_NAME.to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn known_entry_read_keeps_no_follow_guards() {
+        let f = Fixture::new();
+        let root = RootName::require("docs").unwrap();
+        let store =
+            LocalDiscussionStore::new(IndexMap::from([(root.clone(), f.root.path().to_owned())]))
+                .unwrap();
+        assert!(matches!(
+            store
+                .create_files(&root, &f.id, vec![put(EntryName::Marker, vec![1])])
+                .unwrap(),
+            StoreWrite::Written(_)
+        ));
+        let directory = f.collection().join(f.id.value());
+        let marker = directory.join(MARKER_NAME);
+        let read = || {
+            store
+                .read_known_entry(&root, &f.id, &EntryName::Marker)
+                .unwrap()
+        };
+        assert!(matches!(read(), EntriesRead::Present { .. }));
+        fs::remove_file(&marker).unwrap();
+        symlink(directory.join("absent.md"), &marker).unwrap();
+        assert_symlink(read(), MARKER_NAME);
+        fs::remove_file(marker).unwrap();
+        let elsewhere = directory.with_file_name("elsewhere");
+        fs::rename(&directory, &elsewhere).unwrap();
+        symlink(elsewhere, directory).unwrap();
+        assert_symlink(read(), &format!("{}/", f.id));
+    }
+
+    #[test]
+    fn create_keeps_comment_order_when_the_marker_is_supplied_first() {
+        let f = Fixture::new();
+        let links = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&links);
+        let store = f.store.with_atomics(hook_links(move |target, temp| {
+            if target.file_name().unwrap() != MARKER_NAME {
+                assert!(!target.with_file_name(MARKER_NAME).exists());
+            }
+            observed
+                .lock()
+                .unwrap()
+                .push(target.file_name().unwrap().to_owned());
+            RealFileAtomics.create_link(target, temp)
+        }));
+        let puts = vec![
+            put(EntryName::Marker, b"marker".as_slice()),
+            put(comment(3), b"third".as_slice()),
+            put(comment(2), b"second".as_slice()),
+        ];
+        let StoreWrite::Written(written) = store.create_files(&ROOT, &f.id, puts).unwrap() else {
+            panic!("create must write all entries");
+        };
+        assert_eq!(
+            *links.lock().unwrap(),
+            [
+                comment(3).file_name().as_str(),
+                comment(2).file_name().as_str(),
+                MARKER_NAME
+            ]
+        );
+        assert_eq!(
+            written.versions.keys().collect::<Vec<_>>(),
+            [&comment(3), &comment(2), &EntryName::Marker]
+        );
+    }
+
+    #[test]
+    fn create_validates_puts_before_touching_the_collection() {
+        use plainbase_domain::discussion::MAX_MARKER_BYTES;
+        let f = Fixture::new();
+        let create = |puts| f.store.create_files(&ROOT, &f.id, puts).unwrap();
+        assert_refused(create(Vec::new()), "invalid entry");
+        assert_refused(
+            create(vec![
+                put(EntryName::Marker, vec![]),
+                put(EntryName::Marker, vec![0; MAX_MARKER_BYTES + 1]),
+            ]),
+            "invalid entry",
+        );
+        assert_eq!(
+            create(vec![put(EntryName::Marker, vec![0; MAX_MARKER_BYTES + 1])]),
+            StoreWrite::Failed(Failed {
+                cause: "entry exceeds its size cap".to_owned(),
+                residual: false,
+            })
+        );
+        assert_eq!(
+            create(vec![put(comment(2), b"comment".as_slice())]),
+            StoreWrite::Missing
+        );
+        assert!(!f.root.path().join(RESERVED_COLLECTION_ROOT).exists());
+        assert!(matches!(
+            create(vec![
+                put(EntryName::Marker, vec![0; MAX_MARKER_BYTES]),
+                put(comment(2), vec![0; MAX_COMMENT_BYTES])
+            ]),
+            StoreWrite::Written(_)
+        ));
+    }
+
+    #[test]
+    fn create_rolls_back_a_marker_link_that_reported_failure_after_installing_it() {
+        let f = Fixture::new();
+        let directory = f.collection().join(f.id.value());
+        let removed = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&removed);
+        let store = f
+            .store
+            .with_atomics(hook_links(|target, temp| {
+                RealFileAtomics.create_link(target, temp)?;
+                if target.file_name().unwrap() == MARKER_NAME {
+                    return Err(io::Error::other("marker link failed"));
+                }
+                Ok(())
+            }))
+            .with_delete(move |path| {
+                if path.extension().is_some_and(|ext| ext == "md") {
+                    observed
+                        .lock()
+                        .unwrap()
+                        .push(path.file_name().unwrap().to_owned());
+                }
+                delete_path(path)
+            });
+        assert_eq!(
+            store.create_files(&ROOT, &f.id, start_puts()).unwrap(),
+            StoreWrite::Failed(Failed {
+                cause: "marker link failed".to_owned(),
+                residual: false,
+            })
+        );
+        assert_eq!(
+            *removed.lock().unwrap(),
+            [MARKER_NAME, comment(2).file_name().as_str()]
+        );
+        assert_missing(&directory);
+    }
+
+    #[test]
+    fn create_rollback_preserves_an_empty_replacement_directory() {
+        let f = Fixture::new();
+        let directory = f.collection().join(f.id.value());
+        let saved = f.root.path().join("original");
+        let store = f.store.with_on_temp_path(move |temp| {
+            let parent = temp.parent().unwrap();
+            fs::rename(parent, &saved)?;
+            fs::create_dir(parent)?;
+            Err(io::Error::other("temp open failed"))
+        });
+        assert_failed(
+            store.create_files(&ROOT, &f.id, start_puts()).unwrap(),
+            &format!("temp open failed; rollback left changed directory {}", f.id),
+            true,
+        );
+        assert!(fs::symlink_metadata(&directory).unwrap().is_dir());
+        assert!(fs::read_dir(directory).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_temp_cleanup_error_keeps_the_residual_even_when_the_next_link_fails() {
+        let f = Fixture::new();
+        let directory = f.collection().join(f.id.value());
+        let temps = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&temps);
+        let next = AtomicUsize::new(0);
+        let store = f
+            .store
+            .with_atomics(hook_links(fail_marker_link))
+            .with_temp_suffix(move || next.fetch_add(1, Ordering::Relaxed).to_string())
+            .with_delete(move |path| {
+                if path.extension().is_some_and(|ext| ext == "tmp") {
+                    let mut paths = observed.lock().unwrap();
+                    paths.push(path.to_owned());
+                    if paths.len() == 1 {
+                        return Err(io::Error::other("first temp could not be removed"));
+                    }
+                }
+                delete_path(path)
+            });
+        assert_failed(
+            store.create_files(&ROOT, &f.id, start_puts()).unwrap(),
+            "marker link failed",
+            true,
+        );
+        let paths = temps.lock().unwrap();
+        assert_eq!(paths.len(), 2);
+        assert!(paths[0].exists());
+        assert_missing(&paths[1]);
+        assert_missing(&directory.join(comment(2).file_name()));
+        assert_missing(&directory.join(MARKER_NAME));
+    }
+
+    #[test]
+    fn create_leaves_a_planted_temp_symlink_and_its_target_untouched() {
+        let f = Fixture::new();
+        let directory = f.directory();
+        let target = f.root.path().join("outside");
+        write_fixture(&target, b"outside sentinel").unwrap();
+        let destination = target.clone();
+        let temp = directory.join(".pbtmp.planted.tmp");
+        let store = f
+            .store
+            .with_temp_suffix(|| "planted".to_owned())
+            .with_on_temp_path(move |path| symlink(&destination, path));
+        let result = store
+            .create_files(&ROOT, &f.id, vec![put(comment(2), COMMENT_BYTES)])
+            .unwrap();
+        assert_eq!(
+            result,
+            StoreWrite::Failed(Failed {
+                cause: temp.display().to_string(),
+                residual: false
+            })
+        );
+        assert_eq!(fs::read(target).unwrap(), b"outside sentinel");
+        assert!(fs::symlink_metadata(temp).unwrap().is_symlink());
+        assert_missing(&directory.join(comment(2).file_name()));
+    }
+
+    #[test]
+    fn create_rechecks_root_loss_after_a_failed_write() {
+        let f = Fixture::new();
+        let removed = f.root.path().to_owned();
+        let (sent, received) = mpsc::channel();
+        let store = f
+            .store
+            .with_on_temp_path(move |_| fs::remove_dir_all(&removed))
+            .with_on_root_unavailable(move |root| sent.send(root.clone()).unwrap());
+        assert!(matches!(store.create_files(&ROOT, &f.id, start_puts()),
+            Err(RootStoreError::Unavailable(error)) if error.root == ROOT && error.reason == UnavailableCause::Vanished));
+        assert_eq!(received.try_recv().unwrap(), ROOT);
+    }
+
     fn assert_symlink(read: EntriesRead, name: &str) {
         assert!(matches!(read, EntriesRead::Symlinked(link) if link.entry == name));
     }
@@ -1429,10 +2727,13 @@ mod tests {
         fs::write(&path, &large).unwrap();
         let reads = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&reads);
-        let store = f.store.with_read_entry_bytes(move |path, maximum| {
-            observed.fetch_add(1, Ordering::Relaxed);
-            read_bounded(path, maximum)
-        });
+        let store = f
+            .store
+            .with_hash_file(|_, _| panic!("read must not hash the file again"))
+            .with_read_entry_bytes(move |path, maximum| {
+                observed.fetch_add(1, Ordering::Relaxed);
+                read_bounded(path, maximum)
+            });
         let only = IndexSet::from([name]);
         let read = || {
             present(store.read(&ROOT, &f.id, Some(&only)).unwrap())
@@ -1464,14 +2765,17 @@ mod tests {
         fs::write(directory.join(comment(2).file_name()), COMMENT_BYTES).unwrap();
         let reads = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&reads);
-        let store = f.store.with_read_entry_bytes(move |path, maximum| {
-            if path.file_name().unwrap() != MARKER_NAME
-                && observed.fetch_add(1, Ordering::Relaxed) == 0
-            {
-                fs::write(path, vec![b'x'; maximum + 32])?;
-            }
-            read_bounded(path, maximum)
-        });
+        let store = f
+            .store
+            .with_hash_file(|_, _| panic!("read must not hash the file again"))
+            .with_read_entry_bytes(move |path, maximum| {
+                if path.file_name().unwrap() != MARKER_NAME
+                    && observed.fetch_add(1, Ordering::Relaxed) == 0
+                {
+                    fs::write(path, vec![b'x'; maximum + 32])?;
+                }
+                read_bounded(path, maximum)
+            });
         let mut read = store.read(&ROOT, &f.id, None).unwrap();
         assert!(matches!(read, EntriesRead::Present { .. }));
         let assembled = DiscussionAssembly::assemble(&f.id, &mut read, &|_| true, &mut |_| {});

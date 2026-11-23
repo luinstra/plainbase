@@ -90,8 +90,8 @@ The other string, regex, normalization, numeric and parser hazards do not occur 
 | --- | --- | --- | --- |
 | domain/discussion/RowDerivationTest.kt | identity is stored as a digest and an overlong page path as null | discussion/jdbc_discussion_rows.rs `identity_is_stored_as_a_digest_and_an_overlong_page_path_as_null_on_sqlite` | Completes the domain ledger's adapter deferral: the same records are derived, written and read back through SQLite. |
 | frameworks/discussion/DiscussionProjectionNativeTest.kt | clippedUnicodeColumnsSurviveJdbcReopen | discussion/jdbc_discussion_rows.rs `clipped_unicode_columns_survive_jdbc_reopen` | Ported with the same encoded record, derivation and SQLite apply/reopen path. The reopened row has starterLabel `é` repeated 128 times, quotePreview U+1F600 repeated 64 times, starterKind `human`, and a label of at most 256 bytes. No LocalDiscussionStore is needed. |
-| frameworks/discussion/DiscussionProjectionNativeTest.kt | metadataScanEnforcesGlobalSymlinkAndTooManyPrecedence | deferred | Requires LocalDiscussionStore and filesystem metadata scans. |
-| frameworks/discussion/DiscussionProjectionNativeTest.kt | knownEntryReadKeepsNoFollowGuards | deferred | Requires LocalDiscussionStore and its no-follow filesystem reads. |
+| frameworks/discussion/DiscussionProjectionNativeTest.kt | metadataScanEnforcesGlobalSymlinkAndTooManyPrecedence | plainbase-fs `local_discussion_store::tests::metadata_scan_enforces_global_symlink_and_too_many_precedence` | Creates the marker through the real store, then checks comment-link, count and marker-link precedence. |
+| frameworks/discussion/DiscussionProjectionNativeTest.kt | knownEntryReadKeepsNoFollowGuards | plainbase-fs `local_discussion_store::tests::known_entry_read_keeps_no_follow_guards` | Creates the marker through the real store, then checks known-entry reads with leaf and directory symlinks. |
 
 The existing domain/discussion ledger keeps its original ownership. Its two PageAttachment fake-backed rows now have
 `_on_sqlite` twins above. The digest/path derivation row is completed above. Other service tests
