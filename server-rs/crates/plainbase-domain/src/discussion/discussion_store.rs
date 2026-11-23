@@ -12,18 +12,18 @@ use crate::service::RootStoreError;
 
 /// Filesystem-facing port for the raw files that remain authoritative for a discussion.
 ///
-/// visit hands each discussion directory to visitor, with true for a symbolic link. The local adapter maps
-/// walk IO failures to CollectionVisit::Failed, including visitor IO failures in the JVM server. Current
-/// visitors contain their read and commit IO failures. Any future visitor error channel must preserve
-/// the walk-IO mapping rather than retain IO as a Break failure.
+/// `visit` hands each discussion directory to the visitor, with `true` for a symbolic link.
+/// `Ok(ControlFlow::Continue(()))` continues the walk. `Ok(ControlFlow::Break(()))` stops
+/// immediately and returns `Ok(CollectionVisit::Visited { count })` with the count so far.
+/// `Err(error)` stops the walk and returns `Ok(CollectionVisit::Failed { cause })`,
+/// with the error's message as the cause. The local adapter also maps walk IO failures to `Failed`.
 ///
-/// The visitor retains its failure and returns ControlFlow::Break(()); the store stops immediately and
-/// returns Visited with the count so far. The caller reports the retained failure and skips subsequent work:
-/// the reparser's walk-result check and row sweep, boot's trailing batch and walk-result check, and the reads'
-/// walk-result handling and page-files summary. A returned CollectionVisit::Failed instead follows ordinary
-/// result handling: DiscussionBoot still runs its trailing batch, then marks the root unsynced.
-/// DiscussionReads::visit preserves its visitor failure separately.
-/// The page-files visitor can fail while reading a marker; the root-files visitor never fails.
+/// Current visitors retain their read and commit failures and return `Ok(ControlFlow::Break(()))`.
+/// The caller reports the retained failure first. It skips the reparser's walk-result check and row sweep,
+/// boot's trailing batch and walk-result check, or the reads' walk-result handling and page-files summary.
+/// An ordinary `CollectionVisit::Failed` follows walk-result handling. DiscussionBoot still runs its
+/// trailing batch, then marks the root unsynced. DiscussionReads::visit preserves its visitor failure
+/// separately. The page-files visitor can fail while reading a marker. The root-files visitor never fails.
 ///
 /// Before returning RootStoreError::Unavailable for a vanished root, adapters must mark it unavailable with
 /// UnavailableCause::Vanished in shared RootAvailability. The reparse executor uses that state to stop recovery polling.
@@ -36,7 +36,7 @@ pub trait DiscussionStore: Send + Sync {
     fn visit(
         &self,
         root: &RootName,
-        visitor: &mut dyn FnMut(&DiscussionId, bool) -> ControlFlow<()>,
+        visitor: &mut dyn FnMut(&DiscussionId, bool) -> std::io::Result<ControlFlow<()>>,
     ) -> Result<CollectionVisit, RootStoreError>;
 
     fn stamp(&self, root: &RootName, id: &DiscussionId) -> Result<Option<Stamp>, RootStoreError>;

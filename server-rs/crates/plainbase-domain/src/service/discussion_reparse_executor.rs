@@ -1229,7 +1229,7 @@ mod tests {
     type VisitAnswer = Box<
         dyn Fn(
                 usize,
-                &mut dyn FnMut(&DiscussionId, bool) -> ControlFlow<()>,
+                &mut dyn FnMut(&DiscussionId, bool) -> std::io::Result<ControlFlow<()>>,
             ) -> Result<CollectionVisit, RootStoreError>
             + Send
             + Sync,
@@ -1261,7 +1261,7 @@ mod tests {
             mut self,
             visit: impl Fn(
                 usize,
-                &mut dyn FnMut(&DiscussionId, bool) -> ControlFlow<()>,
+                &mut dyn FnMut(&DiscussionId, bool) -> std::io::Result<ControlFlow<()>>,
             ) -> Result<CollectionVisit, RootStoreError>
             + Send
             + Sync
@@ -1299,7 +1299,7 @@ mod tests {
         fn visit(
             &self,
             _: &RootName,
-            visitor: &mut dyn FnMut(&DiscussionId, bool) -> ControlFlow<()>,
+            visitor: &mut dyn FnMut(&DiscussionId, bool) -> std::io::Result<ControlFlow<()>>,
         ) -> Result<CollectionVisit, RootStoreError> {
             let visit = self.visits.fetch_add(1, Ordering::SeqCst) + 1;
             (self.visit)(visit, visitor)
@@ -2295,10 +2295,12 @@ mod tests {
             Store::new()
                 .visiting(move |visit, visitor| match visit {
                     1 | 3 => Ok(failed_walk()),
-                    _ => {
-                        let _ = visitor(&id, false);
-                        Ok(CollectionVisit::Visited { count: 1 })
-                    }
+                    _ => match visitor(&id, false) {
+                        Ok(_) => Ok(CollectionVisit::Visited { count: 1 }),
+                        Err(error) => Ok(CollectionVisit::Failed {
+                            cause: error.to_string(),
+                        }),
+                    },
                 })
                 .reading(|_, _| Ok(empty_read()))
         };
@@ -2326,10 +2328,12 @@ mod tests {
             Store::new()
                 .visiting(move |visit, visitor| match visit {
                     1 | 3 => Ok(failed_walk()),
-                    _ => {
-                        let _ = visitor(&id, false);
-                        Ok(CollectionVisit::Visited { count: 1 })
-                    }
+                    _ => match visitor(&id, false) {
+                        Ok(_) => Ok(CollectionVisit::Visited { count: 1 }),
+                        Err(error) => Ok(CollectionVisit::Failed {
+                            cause: error.to_string(),
+                        }),
+                    },
                 })
                 .reading(|_, _| Ok(failed_read("discussion read failed")))
         };
@@ -2385,9 +2389,11 @@ mod tests {
     fn a_root_lost_during_a_re_parse_changes_no_row() {
         let id = discussion_id(1);
         let store = Store::new()
-            .visiting(move |_, visitor| {
-                let _ = visitor(&id, false);
-                Ok(CollectionVisit::Visited { count: 1 })
+            .visiting(move |_, visitor| match visitor(&id, false) {
+                Ok(_) => Ok(CollectionVisit::Visited { count: 1 }),
+                Err(error) => Ok(CollectionVisit::Failed {
+                    cause: error.to_string(),
+                }),
             })
             .reading(|_, _| Err(vanished().into()));
         let world = World::new(store);
@@ -2422,9 +2428,11 @@ mod tests {
         let store = {
             let (id, failing) = (id.clone(), Arc::clone(&failing));
             Store::new()
-                .visiting(move |_, visitor| {
-                    let _ = visitor(&id, false);
-                    Ok(CollectionVisit::Visited { count: 1 })
+                .visiting(move |_, visitor| match visitor(&id, false) {
+                    Ok(_) => Ok(CollectionVisit::Visited { count: 1 }),
+                    Err(error) => Ok(CollectionVisit::Failed {
+                        cause: error.to_string(),
+                    }),
                 })
                 .reading(move |_, _| {
                     Ok(if failing.load(Ordering::SeqCst) {

@@ -875,10 +875,10 @@ impl DiscussionReads {
         let visited = self
             .store
             .visit(root, &mut |id, symlinked| match visitor(id, symlinked) {
-                Ok(()) => ControlFlow::Continue(()),
+                Ok(()) => Ok(ControlFlow::Continue(())),
                 Err(failure) => {
                     kept = Some(failure);
-                    ControlFlow::Break(())
+                    Ok(ControlFlow::Break(()))
                 }
             });
         // Preserve RootUnavailable and DiscussionReadFailed from the visitor or store; wrap other failures as
@@ -1317,7 +1317,7 @@ mod tests {
         files: IndexMap<DiscussionId, Files>,
         read: Option<ReadHook>,
         listing: Option<ListingHook>,
-        /// The store's answer after its walk, whether the walk ran to the end or was stopped.
+        /// The store's answer after the walk reaches the end or the visitor breaks.
         visit_answer: Option<VisitAnswer>,
         reads: AtomicUsize,
         full_reads: AtomicUsize,
@@ -1338,14 +1338,20 @@ mod tests {
         fn visit(
             &self,
             _: &RootName,
-            visitor: &mut dyn FnMut(&DiscussionId, bool) -> ControlFlow<()>,
+            visitor: &mut dyn FnMut(&DiscussionId, bool) -> std::io::Result<ControlFlow<()>>,
         ) -> Result<CollectionVisit, RootStoreError> {
             let mut count = 0;
             for id in self.files.keys() {
                 self.visited.fetch_add(1, Count::SeqCst);
                 count += 1;
-                if visitor(id, false).is_break() {
-                    break;
+                match visitor(id, false) {
+                    Ok(ControlFlow::Continue(())) => {}
+                    Ok(ControlFlow::Break(())) => break,
+                    Err(error) => {
+                        return Ok(CollectionVisit::Failed {
+                            cause: error.to_string(),
+                        });
+                    }
                 }
             }
             match &self.visit_answer {

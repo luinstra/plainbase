@@ -262,15 +262,14 @@ impl DiscussionReparser {
             .visit(root, &mut |id, _| match self.visit_one(root, id, strict) {
                 Ok(settled) => {
                     applied |= settled;
-                    ControlFlow::Continue(())
+                    Ok(ControlFlow::Continue(()))
                 }
                 Err(failure) => {
                     kept = Some(failure);
-                    ControlFlow::Break(())
+                    Ok(ControlFlow::Break(()))
                 }
             });
-        // A visitor failure skips the walk-result check and the row pass, as Kotlin's throw out of the visitor did, and
-        // goes to the caller's catch before the store's own answer is looked at.
+        // A retained visitor failure skips the walk-result check and the row pass.
         if let Some(failure) = kept {
             return Err(failure);
         }
@@ -462,8 +461,9 @@ mod tests {
         Box<dyn Fn(&DiscussionId) -> Result<EntriesRead, RootStoreError> + Send + Sync>;
     type WalkAnswer = fn(i32) -> Result<CollectionVisit, RootStoreError>;
 
-    /// A discussion store scripted per call: `visit` hands out `visited` and then answers `walk` with the count; `stamp`,
-    /// a full `read` and an empty-set probe answer their closures and are counted. Any other call fails the test.
+    /// A discussion store scripted per call: `visit` hands out `visited` and answers `walk` with the count if it
+    /// reaches the end. `stamp`, a full `read` and an empty-set probe answer their closures and are counted.
+    /// Any other call fails the test.
     struct ScriptedStore {
         visited: Vec<DiscussionId>,
         walk: WalkAnswer,
@@ -538,14 +538,20 @@ mod tests {
         fn visit(
             &self,
             _: &RootName,
-            visitor: &mut dyn FnMut(&DiscussionId, bool) -> ControlFlow<()>,
+            visitor: &mut dyn FnMut(&DiscussionId, bool) -> std::io::Result<ControlFlow<()>>,
         ) -> Result<CollectionVisit, RootStoreError> {
             let mut count = 0;
             for id in &self.visited {
                 self.visits.fetch_add(1, Ordering::SeqCst);
                 count += 1;
-                if visitor(id, false).is_break() {
-                    return Ok(CollectionVisit::Visited { count });
+                match visitor(id, false) {
+                    Ok(ControlFlow::Continue(())) => {}
+                    Ok(ControlFlow::Break(())) => return Ok(CollectionVisit::Visited { count }),
+                    Err(error) => {
+                        return Ok(CollectionVisit::Failed {
+                            cause: error.to_string(),
+                        });
+                    }
                 }
             }
             (self.walk)(count)

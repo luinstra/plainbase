@@ -816,7 +816,7 @@ The corresponding Kotlin store is constructed lazily (`DiscussionModule.kt:66-79
 `resources.construct("discussion boot")` (`Application.kt:344`). A constructor error at that
 boundary would fail startup after `ServerResourceOwner.kt:81-86` rolls back and rethrows.
 
-The root resolver is ported, the store operations are still pending, and tests that need them stay with their census owners.
+The root resolver and the read-side operations are ported. Tests that require mutations or boot residue stay with their assigned operations.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
@@ -836,3 +836,42 @@ The root resolver is ported, the store operations are still pending, and tests t
 | (Rust-only) | Reservation close failure leaves the empty reservation | `local_content_store::write::tests::reservation_close_failure_leaves_only_the_empty_reservation` | An injected `EIO` returns `Unreadable` from the reservation step. The reservation remains empty and no temp is left. Dropping the descriptor returned `Created`. |
 | (Rust-only) | Temp write failure takes precedence over close failure | `local_content_store::write::tests::temporary_write_error_wins_over_close_error` | An injected `ENOSPC` from writing takes precedence over `EIO` from close. The original target bytes survive and the temp is removed. |
 | (Rust-only) | Owner close failure takes precedence over unlock failure | `data_dir_lock::tests::data_dir_lock_owner_close_error_wins_over_unlock_error` | Release reports the marker path and the owner's injected `EIO` when unlock also reports `ENOLCK`. |
+
+| LocalDiscussionStoreTest.kt | an unknown root name is a programming error | local_discussion_store::tests::an_unknown_root_name_is_a_programming_error | Calls the real visit and checks the typed non-IO registration error and original message. |
+
+## LocalDiscussionStore reads
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| LocalDiscussionStoreTest.kt | stamp and visit agree with a full read on every arm | local_discussion_store::tests::stamp_and_visit_agree_with_a_full_read_on_every_arm | Real filesystem entries exercise the visit, stamp and read variants. |
+| LocalDiscussionStoreTest.kt | a stamp changes on every listing or stat change and not otherwise | local_discussion_store::tests::a_stamp_changes_on_every_listing_or_stat_change_and_not_otherwise | Checks each add, append, removal and timestamp change, plus a repeated unchanged stamp. |
+| LocalDiscussionStoreTest.kt | a racy stamp is stored null and re-parsed | local_discussion_store::tests::a_racy_stamp_is_stored_null_and_re_parsed | Checks recent and future marker timestamps with the parent left at its fresh mtime. |
+| LocalDiscussionStoreTest.kt | a recent or future directory timestamp is racy with aged children | local_discussion_store::tests::a_recent_or_future_directory_timestamp_is_racy_with_aged_children | Changes directory mtime with an unchanged, aged marker. |
+| LocalDiscussionStoreTest.kt | a recent empty directory timestamp is racy | local_discussion_store::tests::a_recent_empty_directory_timestamp_is_racy | Checks both aged and recent empty directories. |
+| LocalDiscussionStoreTest.kt | a symlinked discussion stamps stably | local_discussion_store::tests::a_symlinked_discussion_stamps_stably | Checks the exact stable symlink stamp. |
+| LocalDiscussionStoreTest.kt | a symlinked comment stamp changes with the marker | local_discussion_store::tests::a_symlinked_comment_stamp_changes_with_the_marker | Checks marker changes in the presence of a comment link. |
+| LocalDiscussionStoreTest.kt | an oversized recognized directory has no stamp | local_discussion_store::tests::an_oversized_recognized_directory_has_no_stamp | Includes the marker and 1,001 comments. |
+| LocalDiscussionStoreTest.kt | versions derive from the bytes read without a second file read | local_discussion_store::tests::versions_derive_from_the_bytes_read_without_a_second_file_read | Checks the exact bounded digest and size suffix, the small content hash and byte-reader call counts. Add the guard against hashing the file again when the creation seam lands. |
+| LocalDiscussionStoreTest.kt | a stable over-cap entry found on retry has its size detail | local_discussion_store::tests::a_stable_over_cap_entry_found_on_retry_has_its_size_detail | Grows the selected file during the first read and checks the exact assembled size-cap detail after retry. Add the guard against hashing the file again when the creation seam lands. |
+| LocalDiscussionStoreTest.kt | the narrowed read reads only what is named | local_discussion_store::tests::the_narrowed_read_reads_only_what_is_named | Checks selected opens, filename order and the total regular-comment count. |
+| LocalDiscussionStoreTest.kt | a file that changes identity during both reads fails as retryable I/O | local_discussion_store::tests::a_file_that_changes_identity_during_both_reads_fails_as_retryable_io | Replaces the inode with identical bytes on each attempt. Checks exact failure, retry count and the leaf's typed IO result. |
+| LocalDiscussionStoreTest.kt | a file that becomes a directory during its read fails | local_discussion_store::tests::a_file_that_becomes_a_directory_during_its_read_fails | Replaces the leaf with a directory and checks that only one attempt opens it. |
+| LocalDiscussionStoreTest.kt | a mode-000 comment over the bound is not opened | local_discussion_store::tests::a_mode_000_comment_over_the_bound_is_not_opened | Checks the over-limit count, retained marker and marker-only body read. |
+| LocalDiscussionStoreTest.kt | a symlinked discussions directory is refused | local_discussion_store::tests::a_symlinked_discussions_directory_is_refused | Checks the precise read path and actual visit refusal. |
+| LocalDiscussionStoreTest.kt | a symlinked discussion directory is reported and listed | local_discussion_store::tests::a_symlinked_discussion_directory_is_reported_and_listed | Checks the exact read path and the actual visitor's ID and link flag. |
+| LocalDiscussionStoreTest.kt | a marker symlink is refused on normal and over-limit reads | local_discussion_store::tests::a_marker_symlink_is_refused_on_normal_and_over_limit_reads | Checks the marker obstruction below and above the comment limit. |
+| LocalDiscussionStoreTest.kt | a live read failure is failed | local_discussion_store::tests::a_live_read_failure_is_failed | Injects a byte read IO failure and checks its unchanged cause on a live root. |
+| LocalDiscussionStoreTest.kt | a vanished root throws root unavailable | local_discussion_store::tests::a_vanished_root_throws_root_unavailable | Removes the root and checks the callback and typed unavailable result from visit. |
+| LocalDiscussionStoreTest.kt | a root lost mid read throws root unavailable | local_discussion_store::tests::a_root_lost_mid_read_throws_root_unavailable | Removes the root between the byte read and the second attribute snapshot. |
+| LocalDiscussionStoreNativeTest.kt | vanishedRootThrowsRootUnavailable | local_discussion_store::tests::vanished_root_throws_root_unavailable | Checks typed unavailability from the real read after deletion. |
+| LocalDiscussionStoreNativeTest.kt | stampAndVisitAgreeWithAFullRead | local_discussion_store::tests::stamp_and_visit_agree_with_a_full_read | Checks actual visit, stamps, read arms and assembly of an empty discussion. |
+| LocalDiscussionStoreNativeTest.kt | aTransientChildChangesTheAgedDirectoryStamp | local_discussion_store::tests::a_transient_child_changes_the_aged_directory_stamp | Checks that transient membership changes the stamp and makes the directory racy. |
+
+The Rust-only visitor tests use the actual collection walk to check distinct early break and
+visitor IO results, including the root recheck on IO. Additional tests cover listing precedence,
+known-entry reads, selected links over the count limit, a link swap during a byte read, scan hooks
+and canonical names. The Java fixture oracle checks exact framing for three stamp snapshots.
+
+The Rust-only test `local_discussion_store::tests::a_recent_or_future_child_stamp_is_racy_with_an_aged_directory` ages the parent to isolate the effect of recent and future child timestamps.
+
+Rust drops read handles and directory streams without reporting close errors, which has no observable effect on a client, operator or file for a local read-only descriptor.

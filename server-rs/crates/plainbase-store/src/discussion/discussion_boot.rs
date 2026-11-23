@@ -311,7 +311,7 @@ mod tests {
         fn visit(
             &self,
             _: &RootName,
-            _: &mut dyn FnMut(&DiscussionId, bool) -> ControlFlow<()>,
+            _: &mut dyn FnMut(&DiscussionId, bool) -> std::io::Result<ControlFlow<()>>,
         ) -> Result<CollectionVisit, RootStoreError> {
             panic!("unexpected visit")
         }
