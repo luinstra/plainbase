@@ -1,6 +1,7 @@
 //! Absence and search retirement fixtures.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
 use std::fs::File;
@@ -9,7 +10,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use indexmap::{IndexMap, IndexSet};
@@ -28,9 +29,9 @@ use plainbase_domain::repository::{
     PageCheckpointRepository, RetirementRepository, StoreError,
 };
 use plainbase_domain::root::{
-    BindingEpoch, BindingLatch, BreakCause, ObservationEpoch, ObservationId, RetiredBinding, Root,
-    RootAvailability, RootConvergence, RootLimbo, RootName, RootRegistry, RootedPageId,
-    UnavailableCause,
+    AbsenceProof, AcceptedSource, BindingEpoch, BindingLatch, BindingRef, BreakCause,
+    ObservationEpoch, ObservationId, RetiredBinding, Root, RootAvailability, RootConvergence,
+    RootLimbo, RootName, RootRegistry, RootedPageId, UnavailableCause,
 };
 use plainbase_domain::search::{
     PageDocuments, PageSearchState, PageStreamError, RebuildError, SearchProvider, SearchQuery,
@@ -400,6 +401,7 @@ pub struct SearchRetirementWorld {
     whole_retirement_reads: Arc<AtomicI32>,
     point_retirement_reads: Arc<AtomicI32>,
     point_query_failure: Arc<AtomicBool>,
+    next_retirement_query_gate: Arc<Mutex<Option<Arc<RetirementQueryGate>>>>,
 }
 
 impl fmt::Debug for SearchRetirementWorld {
@@ -438,6 +440,35 @@ impl fmt::Display for SearchRetirementWorldError {
 }
 
 impl Error for SearchRetirementWorldError {}
+
+/// A failed precondition or release wait in a search retirement race fixture.
+#[derive(Debug)]
+pub enum SearchRetirementRaceError {
+    MissingBinding,
+    UnexpectedRetirementSet(IndexSet<RootedPageId>),
+    VictimStillPublished,
+    MissingStaleSearchRow,
+    QueryGateReleaseTimeout,
+}
+
+impl fmt::Display for SearchRetirementRaceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::MissingBinding => "page binding is missing for retirement",
+            Self::UnexpectedRetirementSet(applied) => {
+                return write!(
+                    f,
+                    "unexpected retirement set (expected only the victim, got {applied:?})"
+                );
+            }
+            Self::VictimStillPublished => "retired victim is still published",
+            Self::MissingStaleSearchRow => "retired victim's search row is missing",
+            Self::QueryGateReleaseTimeout => "timed out waiting for retirement query gate release",
+        })
+    }
+}
+
+impl Error for SearchRetirementRaceError {}
 
 /// A completed publication-listener operation, recorded in delivery order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -496,6 +527,7 @@ impl SearchRetirementWorld {
             whole_retirement_reads: Arc::default(),
             point_retirement_reads: Arc::default(),
             point_query_failure: Arc::default(),
+            next_retirement_query_gate: Arc::default(),
         };
         world.seed_corpus()?;
         world.state = Some(world.open_state()?);
@@ -646,6 +678,76 @@ impl SearchRetirementWorld {
     /// Arms a failure before the next point retirement lookup reaches the identity repository.
     pub fn fail_next_point_query(&self) {
         self.point_query_failure.store(true, Ordering::Relaxed);
+    }
+
+    /// Applies an operator proof with the same stamp-before-binding order as admin force-retire.
+    pub fn retire(&self, root: &RootName, id: PageId) -> FixtureResult<IndexSet<RootedPageId>> {
+        let state = self.state()?;
+        // Capture stamps first so a stale binding read cannot be paired with a newer epoch.
+        let observation = state.retirements.observation(root)?;
+        let binding_epoch = state.retirements.binding_epoch(root)?;
+        let binding = state
+            .id_map
+            .binding_in_root(root, id)?
+            .ok_or(SearchRetirementRaceError::MissingBinding)?;
+        let proof = AbsenceProof::accepted(
+            root.clone(),
+            AcceptedSource::Operator,
+            observation,
+            binding_epoch,
+            IndexSet::from([BindingRef {
+                path: binding.path.path,
+                id,
+            }]),
+        )?;
+        Ok(state
+            .retirements
+            .apply_proofs(&[proof], &HashSet::new(), &HashSet::new, &[])?)
+    }
+
+    /// Leaves the victim retired and out of the published holder, with its old FTS row intact.
+    pub fn establish_retired_victim_with_stale_search(
+        &self,
+    ) -> FixtureResult<IndexSet<RootedPageId>> {
+        std::fs::remove_file(self.victim_path())?;
+        let victim = RootedPageId {
+            root: RootName::PRIMARY,
+            id: self.victim_id,
+        };
+        let applied = self.retire(&victim.root, victim.id)?;
+        if applied.len() != 1 || !applied.contains(&victim) {
+            return Err(SearchRetirementRaceError::UnexpectedRetirementSet(applied).into());
+        }
+        self.fail_next_delete()?;
+        let builder = self.builder()?;
+        builder.rebuild()?;
+        if builder.current().page_at(&victim).is_some() {
+            return Err(SearchRetirementRaceError::VictimStillPublished.into());
+        }
+        if !self.provider()?.indexed_state()?.contains_key(&victim) {
+            return Err(SearchRetirementRaceError::MissingStaleSearchRow.into());
+        }
+        Ok(applied)
+    }
+
+    /// Pauses the next whole retirement query after it has read and released the app database.
+    pub fn arm_retirement_query_gate(&self) -> Arc<RetirementQueryGate> {
+        let gate = Arc::new(RetirementQueryGate::default());
+        *lock(&self.next_retirement_query_gate) = Some(gate.clone());
+        gate
+    }
+
+    /// Clears race event logs, retirement read counts, and provider index observations and faults.
+    pub fn reset_race_observability(&self) -> Result<(), SearchRetirementWorldError> {
+        let provider = self.provider()?;
+        lock(&self.provider_observations).events.clear();
+        self.whole_retirement_reads.store(0, Ordering::Relaxed);
+        self.point_retirement_reads.store(0, Ordering::Relaxed);
+        provider.reset_observability();
+        lock(&self.provider_observations)
+            .delegated_delete_failures
+            .clear();
+        Ok(())
     }
 
     /// A snapshot of provider events in the order they were recorded.
@@ -1011,6 +1113,7 @@ impl SearchRetirementWorld {
             observations: self.provider_observations.clone(),
         });
         let whole_id_map = id_map.clone();
+        let next_retirement_query_gate = self.next_retirement_query_gate.clone();
         let point_id_map = id_map.clone();
         let whole_reads = self.whole_retirement_reads.clone();
         let point_reads = self.point_retirement_reads.clone();
@@ -1019,9 +1122,17 @@ impl SearchRetirementWorld {
             provider.clone(),
             SectionSplitter,
             move || {
-                // These are diagnostic counts. Atomic addition wraps as the JVM's signed counts do.
                 whole_reads.fetch_add(1, Ordering::Relaxed);
-                whole_id_map.retired_unbound_ids()
+                // Finish the read before parking so a concurrent writer can change the binding.
+                let retired = whole_id_map.retired_unbound_ids()?;
+                let gate = lock(&next_retirement_query_gate).take();
+                if let Some(gate) = gate {
+                    gate.captured.get_or_init(|| retired.clone());
+                    gate.entered.signal();
+                    gate.await_release()?;
+                    gate.completed.signal();
+                }
+                Ok(retired)
             },
             move |rooted| {
                 point_reads.fetch_add(1, Ordering::Relaxed);
@@ -1195,6 +1306,48 @@ impl RebuildGate {
             return Err(StoreError::new(
                 "timed out waiting for rebuild gate release",
             ));
+        }
+        Ok(())
+    }
+}
+
+/// A one-shot gate for a fully materialized retirement set after the database read has ended.
+#[derive(Debug, Default)]
+pub struct RetirementQueryGate {
+    entered: GateSignal,
+    release: GateSignal,
+    completed: GateSignal,
+    captured: OnceLock<IndexSet<RootedPageId>>,
+}
+
+impl RetirementQueryGate {
+    /// Waits for the whole retirement read to park with its captured set.
+    #[must_use]
+    pub fn wait_until_entered(&self, timeout: Duration) -> bool {
+        self.entered.wait(timeout)
+    }
+
+    /// The ordered retirement set, once the query has captured it.
+    pub fn captured(&self) -> Option<&IndexSet<RootedPageId>> {
+        self.captured.get()
+    }
+
+    /// Lets the query return its captured set to the indexer.
+    pub fn release(&self) {
+        self.release.signal();
+    }
+
+    /// Waits until the query has passed the gate.
+    #[must_use]
+    pub fn wait_until_completed(&self, timeout: Duration) -> bool {
+        self.completed.wait(timeout)
+    }
+
+    /// Waits up to ten seconds for the controller to release the query.
+    pub fn await_release(&self) -> Result<(), StoreError> {
+        if !self.release.wait(Duration::from_secs(10)) {
+            let timeout = SearchRetirementRaceError::QueryGateReleaseTimeout;
+            return Err(StoreError::caused_by(timeout.to_string(), timeout));
         }
         Ok(())
     }

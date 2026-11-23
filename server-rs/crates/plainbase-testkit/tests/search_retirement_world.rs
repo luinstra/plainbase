@@ -15,7 +15,8 @@ use plainbase_domain::root::{HistoryMode, RootName, RootedPageId, RootedPath};
 use plainbase_domain::search::{SearchProvider, SearchQuery};
 use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightDirtyPageRepository};
 use plainbase_testkit::{
-    SearchRetirementPublication, SearchRetirementWorld, SearchRetirementWorldError,
+    SearchRetirementPublication, SearchRetirementRaceError, SearchRetirementWorld,
+    SearchRetirementWorldError,
 };
 
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
@@ -703,6 +704,184 @@ fn rebuild_gate_holds_the_old_fts_generation_until_release() -> TestResult {
     assert_eq!(
         world.provider_events_snapshot(),
         ["old-swap-complete", "old-swap-complete"]
+    );
+    world.close()
+}
+
+#[test]
+fn retirement_query_gate_parks_with_the_materialized_set_until_release() -> TestResult {
+    let mut world = SearchRetirementWorld::new()?;
+    let builder = world.builder()?;
+    builder.rebuild()?;
+    let expected = world.establish_retired_victim_with_stale_search()?;
+    let gate = world.arm_retirement_query_gate();
+    let timeout = Duration::from_secs(5);
+    let handbook_victim = RootedPageId {
+        root: world.handbook().clone(),
+        id: world.handbook_victim_id,
+    };
+    let (entered, captured, applied, still_parked, completed, rebuilt) = thread::scope(|scope| {
+        let rebuild = scope.spawn(|| builder.rebuild_search_index());
+        let entered = gate.wait_until_entered(timeout);
+        let captured = gate.captured();
+        let applied = entered.then(|| world.retire(&handbook_victim.root, handbook_victim.id));
+        let still_parked = !gate.wait_until_completed(Duration::ZERO) && !rebuild.is_finished();
+        gate.release();
+        let completed = entered && gate.wait_until_completed(timeout);
+        let rebuilt = rebuild.join().expect("the rebuild thread did not panic");
+        (entered, captured, applied, still_parked, completed, rebuilt)
+    });
+
+    assert!(entered, "the whole retirement read did not reach its gate");
+    assert_eq!(captured, Some(&expected));
+    assert_eq!(applied.unwrap()?, IndexSet::from([handbook_victim.clone()]));
+    assert!(still_parked);
+    assert!(completed);
+    assert_eq!(rebuilt?, 4);
+    assert!(
+        world
+            .provider()?
+            .indexed_state()?
+            .contains_key(&handbook_victim)
+    );
+
+    let consumed_gate = Arc::downgrade(&gate);
+    drop(gate);
+    assert!(consumed_gate.upgrade().is_none());
+    assert_eq!(builder.rebuild_search_index()?, 3);
+    assert!(
+        !world
+            .provider()?
+            .indexed_state()?
+            .contains_key(&handbook_victim)
+    );
+    world.close()
+}
+
+#[test]
+fn operator_retirement_removes_the_exact_binding_without_deleting_the_file() -> TestResult {
+    let mut world = SearchRetirementWorld::new()?;
+    world.builder()?.rebuild()?;
+    let victim = RootedPageId {
+        root: RootName::PRIMARY,
+        id: world.victim_id,
+    };
+    let bytes = fs::read(world.victim_path())?;
+    let id_map = world.id_map()?;
+    let binding = id_map.binding_in_root(&victim.root, victim.id)?.unwrap();
+    let handbook_binding = id_map.binding_in_root(world.handbook(), world.handbook_victim_id)?;
+    assert!(handbook_binding.is_some());
+
+    assert_eq!(
+        world.retire(&victim.root, victim.id)?,
+        IndexSet::from([victim.clone()])
+    );
+    let metadata = world.application_metadata()?;
+    assert!(id_map.binding_in_root(&victim.root, victim.id)?.is_none());
+    assert_eq!(metadata.retired, IndexSet::from([victim.clone()]));
+    assert_eq!(metadata.retired_bindings.len(), 1);
+    let retired = &metadata.retired_bindings[0];
+    assert_eq!(retired.path, binding.path);
+    assert_eq!(retired.id, binding.id);
+    assert_eq!(retired.materialized, binding.materialized);
+    assert!(!metadata.checkpoints.contains_key(&victim));
+    assert_eq!(
+        id_map.binding_in_root(world.handbook(), world.handbook_victim_id)?,
+        handbook_binding
+    );
+    assert_eq!(fs::read(world.victim_path())?, bytes);
+
+    let failure = world.retire(&victim.root, victim.id).unwrap_err();
+    assert!(matches!(
+        failure.downcast_ref(),
+        Some(SearchRetirementRaceError::MissingBinding)
+    ));
+    assert_eq!(
+        failure.to_string(),
+        "page binding is missing for retirement"
+    );
+    world.close()
+}
+
+#[test]
+fn retired_victim_setup_leaves_the_old_fts_row_but_excludes_the_victim_from_the_holder()
+-> TestResult {
+    let mut world = SearchRetirementWorld::new()?;
+    let victim = RootedPageId {
+        root: RootName::PRIMARY,
+        id: world.victim_id,
+    };
+    let builder = world.builder()?;
+    assert!(builder.rebuild()?.page_at(&victim).is_some());
+    let provider = world.provider()?;
+    let before = provider.indexed_state()?;
+    assert!(before.contains_key(&victim));
+
+    assert_eq!(
+        world.establish_retired_victim_with_stale_search()?,
+        IndexSet::from([victim.clone()])
+    );
+    assert_eq!(
+        world.victim_path().symlink_metadata().unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert!(world.id_map()?.is_retired_unbound(&victim)?);
+    assert!(builder.current().page_at(&victim).is_none());
+    assert_eq!(provider.indexed_state()?, before);
+    assert_eq!(world.delete_failure_count(), 1);
+    world.close()
+}
+
+#[test]
+fn race_observability_reset_clears_only_the_race_observations_and_index_faults() -> TestResult {
+    let mut world = SearchRetirementWorld::new()?;
+    world.set_record_monitor_events(true)?;
+    world.builder()?.rebuild()?;
+    world.establish_retired_victim_with_stale_search()?;
+    world.update_main_anchor()?;
+    world.builder()?.reindex(&RootedPath {
+        root: RootName::PRIMARY,
+        path: TreePath::require("docs-anchor.md")?,
+    })?;
+    world.with_search_writer(|writer| {
+        writer.execute_batch(
+            "CREATE TRIGGER refuse_reset_test_delete BEFORE DELETE ON search_page
+             BEGIN SELECT RAISE(ABORT, 'reset test delete failure'); END;",
+        )?;
+        Ok(())
+    })?;
+    let provider = world.provider()?;
+    let victim = RootedPageId {
+        root: RootName::PRIMARY,
+        id: world.victim_id,
+    };
+    assert!(provider.delete(&[victim]).is_err());
+    provider.fail_next_indexes(2)?;
+    assert_eq!(world.whole_retirement_read_count(), 2);
+    assert_eq!(world.point_retirement_read_count(), 1);
+    assert_eq!(world.delegated_delete_exceptions().len(), 1);
+    assert!(!world.provider_events_snapshot().is_empty());
+    assert!(provider.index_calls() > 0);
+    assert_eq!(provider.index_failures_remaining(), 2);
+    assert_eq!(world.delete_failure_count(), 1);
+    let scans = world.scanned_roots_snapshot();
+    let publications = world.publication_events();
+
+    world.reset_race_observability()?;
+
+    assert_eq!(world.whole_retirement_read_count(), 0);
+    assert_eq!(world.point_retirement_read_count(), 0);
+    assert!(world.delegated_delete_exceptions().is_empty());
+    assert!(world.provider_events_snapshot().is_empty());
+    assert_eq!(provider.index_calls(), 0);
+    assert_eq!(provider.index_failures_remaining(), 0);
+    assert_eq!(world.delete_failure_count(), 1);
+    assert_eq!(world.scanned_roots_snapshot(), scans);
+    assert_eq!(world.publication_events(), publications);
+    provider.index(&[])?;
+    assert_eq!(
+        world.provider_events_snapshot(),
+        ["index-attempt", "creator-index"]
     );
     world.close()
 }
