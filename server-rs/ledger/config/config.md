@@ -625,3 +625,36 @@ scalar helpers return `DecoderInputError` through the same reporting boundary on
 | none (Rust-only) | Absolute endpoint check before HTTPS | `config_decoder::tests::object_storage_checks_absolute_endpoint_before_https` | A relative environment endpoint reports the absolute URL refusal with insecure HTTP disabled. |
 | none (Rust-only) | Missing endpoint before missing bucket | `config_decoder::tests::object_storage_reports_missing_endpoint_before_missing_bucket` | The endpoint refusal wins when both required settings are absent. |
 | none (Rust-only) | JVM credential blankness | `config_decoder::tests::object_storage_rejects_jvm_blank_credentials` | A single U+001C is blank under the JVM rule and yields the missing credentials refusal for either credential. |
+
+## Decoder assembly, roots and authorization
+
+No Kotlin declaration or witness gap is assigned to cfg-roots. These direct decoder tests use parsed
+TOML sources and exercise Rust behavior without file loading.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | Operator and managed topology, root policies and provenance | `config_decoder::tests::full_decode_keeps_operator_and_managed_root_order_policy_and_provenance` | Checks effective scalars, ordered root ranks, operator and managed origins, path bases, primary selection, history and permissions, NFC globs and literal folder labels, plus policy and provenance order. |
+| none (Rust-only) | Candidate provenance and derived primary | `config_decoder::tests::candidate_roots_get_candidate_provenance_after_synthesized_primary` | Preserves candidate origin, implicit state selection, and the derived CONTENT_DIR path base for synthesized docs. |
+| none (Rust-only) | Empty managed table | `config_decoder::tests::empty_managed_table_is_equivalent_to_no_managed_roots` | An empty managed table and an absent table produce the same synthesized local topology. |
+| none (Rust-only) | Auth assembly and MCP precedence | `config_decoder::tests::full_decode_assembles_auth_and_keeps_ordered_mcp_hosts_and_environment_origins` | Asserts ordered hosts and overridden origins with duplicates, auth mode, CIDRs, insecure HTTP, proxy header, secret presence, and the legacy direct-commit list. |
+| none (Rust-only) | Auth field read order | `config_decoder::tests::auth_reports_the_first_invalid_field_in_decoder_read_order` | Replaces one invalid field at a time and observes each refusal from auth mode through MCP origins. Checks fallback for a blank proxy header. |
+| none (Rust-only) | Primary direct-commit eager reads and conflicts | `config_decoder::tests::primary_globs_eagerly_read_both_file_lists_before_resolving_conflicts` | Pins the two file reads before selection, exact environment and legacy-file conflict messages, and an explicit empty environment list. |
+| none (Rust-only) | Extra direct-commit policy refusals | `config_decoder::tests::direct_commit_root_policies_refuse_bad_tables_names_and_patterns` | Pins wrong types, invalid and unregistered names, declared-root order in the refusal, and invalid glob text. |
+| none (Rust-only) | Reserved primary in managed roots | `config_decoder::tests::managed_roots_refuse_reserved_docs_with_the_toml_message` | Checks the typed refusal and exact text for a managed docs declaration, including that the same text takes precedence over the overlap refusal when both files declare docs. |
+| none (Rust-only) | Missing operator primary and overlap | `config_decoder::tests::roots_refuse_missing_primary_and_overlapping_declarations_in_order` | Checks primary presence before managed-primary rejection and names duplicate roots in operator order. |
+| none (Rust-only) | Object storage and roots | `config_decoder::tests::object_storage_synthesizes_primary_and_refuses_explicit_topology` | Checks object-primary synthesis, the exact explicit-topology refusal, and validation before that refusal. |
+| none (Rust-only) | Root types and full keys | `config_decoder::tests::root_block_and_leaves_refuse_wrong_toml_types_with_full_keys` | Checks wrong-type errors for both sources, the root entry and all known leaves. |
+| none (Rust-only) | Root name refusal order | `config_decoder::tests::roots_refuse_ambiguous_invalid_and_reserved_names_before_their_fields` | Pins exact page-ID ambiguity, slug and reserved-segment text before entry type validation. |
+| none (Rust-only) | Root scalar refusals | `config_decoder::tests::roots_refuse_bad_backend_path_history_and_display_name` | Pins exact backend, missing and blank paths, history, extra-root auto, NUL path, and display text refusals. |
+| none (Rust-only) | Primary history contradictions | `config_decoder::tests::primary_history_and_git_enabled_must_agree` | Pins both contradictory primary history and Git flag combinations. |
+| none (Rust-only) | Root content glob refusals | `config_decoder::tests::root_globs_refuse_each_invalid_shape_with_the_original_pattern_and_index` | Pins empty, backslash, leading and trailing slash, reserved prefix, traversal, and matcher syntax messages. |
+| none (Rust-only) | Folder label refusals | `config_decoder::tests::folder_labels_refuse_bad_paths_types_values_and_normalized_collisions` | Pins path shapes, literal type refusal in document order, control and blank labels, and duplicate NFC paths after individual validation. |
+
+Removing the MCP origin environment selection failed
+`full_decode_assembles_auth_and_keeps_ordered_mcp_hosts_and_environment_origins` at the origin
+assertion after the ordered host assertion passed. The production selection was restored by editing.
+
+`ConfigLoader.loadForCommand` catches both argument and configuration exceptions from the Kotlin
+decoder (`ConfigLoader.kt:430-443`) and reports the command-prefixed message. The Rust decoder
+returns `DecoderInputError` for that reporting boundary. Root glob syntax errors retain their
+cause while displaying only the configured-pattern refusal.
