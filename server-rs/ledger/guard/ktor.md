@@ -149,3 +149,27 @@ by making a subsequent pinned lookup against a carried page.
 to 404 only for diff; the adapter-specific source stays in the live root's error chain. Other backend failures
 reach the catch-all 500 in `KtorServer.kt:605-614`. Search store failures also reach the
 `PlainbaseMcpServer.kt:352-355` tool error handler.
+
+## IndexProposalBaseReader.kt
+
+The census assigns no Kotlin tests or assertion gaps to this reader. Rust-only tests in
+`index_proposal_base_reader.rs`:
+
+- `unavailable_proposal_base_is_root_down`. Reading through the bare `read` collapses a downed root to
+  `ConfirmedAbsent`. The classified read preserves `RootDown`.
+- `proposal_bytes_keep_durable_absence_and_fresh_content_distinct`. A durable binding makes missing
+  bytes unverified. An unbound miss is confirmed, and present bytes pass through verbatim.
+- `path_of_follows_only_the_pinned_roots_visible_page_in_the_latest_snapshot`. A published move
+  changes the path in the pinned root. Hidden or missing pages stay hidden even when another root
+  publishes the same ID.
+- `unreadable_pages_and_assets_still_occupy_only_eligible_file_paths`. Unreadable pages and assets
+  collide by eligible rooted file path. Directories, URL slugs, other roots and hidden paths do not
+  collide. Hidden and unconfigured targets short-circuit before the store read.
+- `read_failures_keep_their_type_and_the_missing_store_message`. A live read failure retains its IO
+  type and message. Missing store wiring returns the original message through the port's `Other` error.
+
+Read failures in propose, rebase and drift propagate to the REST catch-all in
+`KtorServer.kt:605-614`. The MCP propose handler uses the tool error funnel in
+`PlainbaseMcpServer.kt:341-355`. In apply recovery, a read failure escapes the recovery call in
+`ProposalService.kt:256-261` before it can rethrow the original apply failure. The same failure
+aborts boot reconciliation at `Application.kt:508` and reaches the startup catch at `Application.kt:527-532`.
