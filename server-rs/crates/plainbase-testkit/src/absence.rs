@@ -50,7 +50,7 @@ use plainbase_store::search::{Fts5SearchProvider, SearchDb};
 use plainbase_store::sqldelight::{
     AppDb, DatabaseFactory, SqlDelightDirtyPageRepository, SqlDelightIdMapRepository,
     SqlDelightPageCheckpointRepository, SqlDelightRetirementRepository,
-    SqlDelightUrlAliasRepository,
+    SqlDelightRootTopologyRepository, SqlDelightUrlAliasRepository,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -64,6 +64,10 @@ pub struct AbsenceBuilderOptions {
     pub retirements: Option<Arc<dyn RetirementRepository>>,
     pub policies: Option<IndexMap<RootName, Arc<ContentPathPolicy>>>,
     pub search_indexer: Option<Arc<SearchIndexer>>,
+    /// Overrides the shared availability holder for fixtures with builder-local availability.
+    pub availability: Option<Arc<RootAvailability>>,
+    /// Enables the durable object binding latch on the world's app database.
+    pub durable_topology: bool,
 }
 
 impl fmt::Debug for AbsenceBuilderOptions {
@@ -73,7 +77,7 @@ impl fmt::Debug for AbsenceBuilderOptions {
     }
 }
 
-/// Builders over the same app state and real search engine, with docs ranked before extra.
+/// Builders over the same app state and real search engine.
 ///
 /// Roots start unobserved. Tests must declare watcher coverage before a scan can earn an epoch.
 pub struct AbsenceWorld {
@@ -86,8 +90,6 @@ pub struct AbsenceWorld {
     pub convergence: Arc<RootConvergence>,
     pub engine: Arc<Fts5SearchProvider>,
     pub indexer: Arc<SearchIndexer>,
-    main_dir: PathBuf,
-    extra: Root,
     registry: RootRegistry,
     all_policies: IndexMap<RootName, Arc<ContentPathPolicy>>,
     alias_registry: Arc<UrlAliasRegistry>,
@@ -120,8 +122,18 @@ impl Observation {
 impl AbsenceWorld {
     /// Opens one app database and a separate, disposable search database.
     pub fn new(main_dir: &Path, extra_dir: &Path) -> Result<Self, Box<dyn Error + Send + Sync>> {
-        let extra = local_root("extra", extra_dir, true)?;
-        let registry = RootRegistry::of(vec![local_root("docs", main_dir, true)?, extra.clone()])?;
+        Self::open(RootRegistry::of(vec![
+            local_root("docs", main_dir, true)?,
+            local_root("extra", extra_dir, true)?,
+        ])?)
+    }
+
+    /// Opens the same fixture with only the supplied primary root.
+    pub fn single_root(root: Root) -> FixtureResult<Self> {
+        Self::open(RootRegistry::of(vec![root])?)
+    }
+
+    fn open(registry: RootRegistry) -> FixtureResult<Self> {
         let all_policies =
             allow_all_policies(registry.roots().iter().map(|root| root.name.clone()));
         let app_db = Arc::new(DatabaseFactory::create_in_memory_driver()?);
@@ -168,8 +180,6 @@ impl AbsenceWorld {
             convergence,
             engine,
             indexer,
-            main_dir: main_dir.to_owned(),
-            extra,
             registry,
             all_policies,
             alias_registry,
@@ -178,6 +188,22 @@ impl AbsenceWorld {
             search_db,
             search_dir,
         })
+    }
+
+    pub(crate) fn primary(&self) -> &Root {
+        self.registry.primary()
+    }
+
+    /// A root topology repository over the app database that bindings, checkpoints and proof application use.
+    pub fn topology(&self) -> Arc<SqlDelightRootTopologyRepository> {
+        Arc::new(SqlDelightRootTopologyRepository::new(self.app_db.clone()))
+    }
+
+    fn extra(&self) -> io::Result<&Root> {
+        self.registry
+            .extras()
+            .next()
+            .ok_or_else(|| io::Error::other("absence world has no extra root"))
     }
 
     /// The epoch held by builders created since the most recent restart.
@@ -219,7 +245,7 @@ impl AbsenceWorld {
             static REVOKE_FAILURE: Cell<Option<StoreError>> = const { Cell::new(None) };
         }
 
-        let root = self.extra.name.clone();
+        let root = self.extra()?.name.clone();
         let availability = self.availability.clone();
         let observation = self.observation.clone();
         let rebound_root = root.clone();
@@ -230,7 +256,7 @@ impl AbsenceWorld {
             }
         });
         Ok(LocalContentStore::new(dir.to_owned())?
-            .with_root_name(self.extra.name.clone())
+            .with_root_name(root.clone())
             .with_on_root_unavailable(move || {
                 availability.mark_unavailable(&root, UnavailableCause::Vanished);
                 Ok(())
@@ -251,19 +277,20 @@ impl AbsenceWorld {
         &self,
         extra_store: Arc<dyn ContentStore>,
     ) -> io::Result<Vec<IndexBuilderSource>> {
-        let main_store = LocalContentStore::new(self.main_dir.clone())?;
+        let main_path = self
+            .primary()
+            .local_path()
+            .ok_or_else(|| io::Error::other("absence world's primary root is not local"))?;
+        let extra = self.extra()?;
+        let main_store = LocalContentStore::new(main_path.to_owned())?;
         // The default no-op history fails closed. It mints nothing and advances nothing.
         Ok(vec![
             IndexBuilderSource::new(
-                self.registry.primary().clone(),
+                self.primary().clone(),
                 Arc::new(main_store),
                 Arc::new(NoOpHistoryProvider),
             ),
-            IndexBuilderSource::new(
-                self.extra.clone(),
-                extra_store,
-                Arc::new(NoOpHistoryProvider),
-            ),
+            IndexBuilderSource::new(extra.clone(), extra_store, Arc::new(NoOpHistoryProvider)),
         ])
     }
 
@@ -278,6 +305,11 @@ impl AbsenceWorld {
         if let Some(indexer) = &options.search_indexer {
             listeners.push(Arc::new(SearchPublication(indexer.clone())));
         }
+        let bindings = if options.durable_topology {
+            BindingLatch::new(self.topology())
+        } else {
+            BindingLatch::new(Arc::new(NoTopology))
+        };
         IndexBuilder::new(
             sources,
             &|root| root_rank(&self.registry, root),
@@ -299,13 +331,15 @@ impl AbsenceWorld {
                 listeners,
                 page_listeners: Vec::new(),
                 search_indexer: options.search_indexer,
-                availability: self.availability.clone(),
+                availability: options
+                    .availability
+                    .unwrap_or_else(|| self.availability.clone()),
                 retirements: options
                     .retirements
                     .unwrap_or_else(|| self.retirements.clone()),
                 limbo: self.limbo.clone(),
                 epochs: self.epochs(),
-                bindings: Arc::new(BindingLatch::new(Arc::new(NoTopology))),
+                bindings: Arc::new(bindings),
                 policies: options
                     .policies
                     .unwrap_or_else(|| self.all_policies.clone()),
