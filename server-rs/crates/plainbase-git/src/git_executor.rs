@@ -692,6 +692,16 @@ fn group_has_live_members(group: Pid) -> io::Result<bool> {
 
 #[cfg(any(target_os = "linux", test))]
 fn proc_group_has_live_members(proc_root: &std::path::Path, group: Pid) -> io::Result<bool> {
+    proc_group_has_live_members_with_reader(proc_root, group, |path| std::fs::read(path))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn proc_group_has_live_members_with_reader(
+    proc_root: &std::path::Path,
+    group: Pid,
+    mut read_stat: impl FnMut(&std::path::Path) -> io::Result<Vec<u8>>,
+) -> io::Result<bool> {
+    let mut pending = false;
     for entry in std::fs::read_dir(proc_root)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -702,26 +712,38 @@ fn proc_group_has_live_members(proc_root: &std::path::Path, group: Pid) -> io::R
         else {
             continue;
         };
-        let stat = match std::fs::read(entry.path().join("stat")) {
+        let stat_path = entry.path().join("stat");
+        let mut read_record = || match read_stat(&stat_path) {
             // An exiting process can leave an empty record after its entry was listed.
-            Ok(stat) if stat.is_empty() => continue,
-            Ok(stat) => stat,
+            Ok(stat) if stat.is_empty() => Ok(None),
+            Ok(stat) => proc_stat_group(&stat, pid).map(Some),
             // Processes can exit between enumeration and opening (NotFound) or reading (ESRCH) their stat record.
             Err(failure)
                 if failure.kind() == io::ErrorKind::NotFound
                     || failure.raw_os_error() == Some(Errno::SRCH.raw_os_error()) =>
             {
-                continue;
+                Ok(None)
             }
-            Err(failure) => return Err(failure),
+            Err(failure) => Err(failure),
         };
-        let (state, pgid, threads) = proc_stat_group(&stat, pid)?;
+        let Some((mut state, mut pgid, mut threads)) = read_record()? else {
+            continue;
+        };
+        // Reopen once because the released PID may be gone or resolve to a new leader after exec.
+        // A second released record still has an unknown group, so it keeps the scan pending.
+        if (pgid, threads) == (-1, 0) {
+            let Some(record) = read_record()? else {
+                continue;
+            };
+            (state, pgid, threads) = record;
+            pending |= pgid == -1;
+        }
         // A zombie leader can retain live threads; only a single-thread zombie proves completion.
         if pgid == group.as_raw_pid() && (state != b'Z' || threads > 1) {
             return Ok(true);
         }
     }
-    Ok(false)
+    Ok(pending)
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -758,11 +780,9 @@ fn proc_stat_group(stat: &[u8], expected_pid: i32) -> io::Result<(u8, i32, i32)>
         return Err(invalid());
     }
     let group = number(fields.next().ok_or_else(invalid)?)?;
-    if group < 0 {
-        return Err(invalid());
-    }
     let threads = number(fields.nth(14).ok_or_else(invalid)?)?;
-    if threads < 1 {
+    // Linux prints group -1 and zero threads for a task released during the read. The scan reads it once more.
+    if (group < 0 || threads < 1) && (group, threads) != (-1, 0) {
         return Err(invalid());
     }
     Ok((state[0], group, threads))
@@ -816,11 +836,11 @@ impl GitResult {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
     use std::sync::Arc;
     use std::sync::mpsc;
 
@@ -877,6 +897,29 @@ mod tests {
                 $name
             ))
         };
+    }
+
+    pub(crate) fn install_test_script(path: &Path, script: &str, mode: Option<&str>) {
+        // A concurrent fork in the test process could inherit a writable script FD and cause ETXTBSY.
+        let status = Command::new("/bin/sh")
+            .args([
+                "-ec",
+                r#"printf '%s' "$2" > "$1"
+if [ -n "$3" ]; then
+    exec /bin/chmod "$3" "$1"
+fi"#,
+                "install-test-script",
+            ])
+            .arg(path)
+            .arg(script)
+            .arg(mode.unwrap_or_default())
+            .status()
+            .expect("could not run script installer");
+        assert!(
+            status.success(),
+            "installing {} failed: {status}",
+            path.display()
+        );
     }
 
     #[test]
@@ -968,8 +1011,7 @@ mod tests {
             let home = root.join("home");
             fs::create_dir(&home).unwrap();
             let binary = root.join("fake-git");
-            fs::write(&binary, script).unwrap();
-            fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+            install_test_script(&binary, script, Some("755"));
             Self {
                 _directory: directory,
                 root,
@@ -1000,9 +1042,10 @@ mod tests {
 
     #[test]
     fn binary_lookup_uses_the_server_path_before_the_child_environment_is_cleared() {
-        let fixture = FakeGit::new("#!/bin/sh\necho FAKE-GIT-FROM-PARENT-PATH\n");
+        let script = "#!/bin/sh\necho FAKE-GIT-FROM-PARENT-PATH\n";
+        let fixture = FakeGit::new(script);
         let binary = fixture.root.join("git");
-        fs::copy(&fixture.binary, &binary).unwrap();
+        install_test_script(&binary, script, Some("755"));
         let path = std::env::join_paths([fixture.root.as_path(), std::path::Path::new("/usr/bin")])
             .unwrap();
         let resolved = resolve_git_binary(OsStr::new("git"), Some(&path)).unwrap();
@@ -1024,15 +1067,15 @@ mod tests {
 
     #[test]
     fn binary_lookup_skips_non_executable_files_and_directories_and_fails_when_missing() {
-        let fixture = FakeGit::new("#!/bin/sh\nexit 0\n");
+        let script = "#!/bin/sh\nexit 0\n";
+        let fixture = FakeGit::new(script);
         let blocked = fixture.root.join("blocked");
         let directory = fixture.root.join("directory");
         fs::create_dir(&blocked).unwrap();
         fs::create_dir(&directory).unwrap();
-        fs::write(blocked.join("git"), "not executable").unwrap();
-        fs::set_permissions(blocked.join("git"), fs::Permissions::from_mode(0o644)).unwrap();
+        install_test_script(&blocked.join("git"), "not executable", Some("644"));
         fs::create_dir(directory.join("git")).unwrap();
-        fs::copy(&fixture.binary, fixture.root.join("git")).unwrap();
+        install_test_script(&fixture.root.join("git"), script, Some("755"));
         let path = std::env::join_paths([&blocked, &directory, &fixture.root]).unwrap();
         assert_eq!(
             resolve_git_binary(OsStr::new("git"), Some(&path)).unwrap(),
@@ -1550,6 +1593,8 @@ mod tests {
         assert_eq!(cases, 32);
     }
 
+    const PROMPT_COMPLETION_BUDGET: Duration = Duration::from_secs(2);
+
     struct ControlledInvocation<'a> {
         fixture: &'a FakeGit,
         worker: Option<std::thread::JoinHandle<()>>,
@@ -1558,12 +1603,23 @@ mod tests {
 
     impl<'a> ControlledInvocation<'a> {
         fn start(fixture: &'a FakeGit, timeout: i64, env: &[(&str, &str)], stdin: Vec<u8>) -> Self {
-            Self::start_with_clock(fixture, timeout, env, stdin, Instant::now)
+            Self::start_with_args(fixture, timeout, &["status"], env, stdin)
+        }
+
+        fn start_with_args(
+            fixture: &'a FakeGit,
+            timeout: i64,
+            args: &'static [&'static str],
+            env: &[(&str, &str)],
+            stdin: Vec<u8>,
+        ) -> Self {
+            Self::start_with_clock(fixture, timeout, args, env, stdin, Instant::now)
         }
 
         fn start_with_clock(
             fixture: &'a FakeGit,
             timeout: i64,
+            args: &'static [&'static str],
             env: &[(&str, &str)],
             stdin: Vec<u8>,
             start_clock: impl FnOnce() -> Instant + Send + 'static,
@@ -1577,7 +1633,7 @@ mod tests {
             let worker = std::thread::spawn(move || {
                 let env: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
                 let _ = send.send(executor.run_internal(
-                    &["status"],
+                    args,
                     &env,
                     Some(&stdin),
                     true,
@@ -1590,6 +1646,38 @@ mod tests {
                 worker: Some(worker),
                 receive,
             }
+        }
+
+        fn start_at_pid_readiness(
+            fixture: &'a FakeGit,
+            pid_file: &str,
+            args: &'static [&'static str],
+            env: &[(&str, &str)],
+            stdin: Vec<u8>,
+        ) -> (Self, Instant) {
+            let ready = fixture.home.join(pid_file);
+            let (send_start, receive_start) = mpsc::channel();
+            let invocation = Self::start_with_clock(
+                fixture,
+                PROMPT_COMPLETION_BUDGET.as_secs() as i64,
+                args,
+                env,
+                stdin,
+                move || {
+                    wait_for_control_within(
+                        "fixture PID publication",
+                        Duration::from_secs(30),
+                        || fs::read_to_string(&ready).is_ok_and(|text| text.ends_with('\n')),
+                    );
+                    let started = Instant::now();
+                    send_start.send(started).unwrap();
+                    started
+                },
+            );
+            let started = receive_start
+                .recv_timeout(Duration::from_secs(30))
+                .expect("fixture did not publish its invocation start time");
+            (invocation, started)
         }
 
         fn release(&self, marker: &str) {
@@ -1727,20 +1815,34 @@ mod tests {
     #[test]
     fn controlled_fake_git_parent_exit_keeps_the_original_deadline_for_a_held_child() {
         let fixture = FakeGit::new(fixture!("controlled-child.sh"));
-        let started = Instant::now();
-        let mut invocation = ControlledInvocation::start(&fixture, 2, &[], Vec::new());
+        let ready = fixture.home.join("ready");
+        let (send_start, receive_start) = mpsc::channel();
+        let mut invocation = ControlledInvocation::start_with_clock(
+            &fixture,
+            2,
+            &["status"],
+            &[],
+            Vec::new(),
+            move || {
+                // Start from fixture readiness so process startup cannot eat the parent-exit window.
+                wait_for_control_within("held child readiness", Duration::from_secs(30), || {
+                    ready.exists()
+                });
+                let started = Instant::now();
+                send_start.send(started).unwrap();
+                started
+            },
+        );
         let parent = invocation.pid("group.pid");
         let child = invocation.pid("child.pid");
-        if started.elapsed() >= Duration::from_millis(500) {
-            eprintln!(
-                "skipped: fixture readiness missed the 500 ms deadline control window under load"
-            );
-            return;
-        }
+        let started = receive_start.recv_timeout(Duration::from_secs(30)).unwrap();
         std::thread::sleep(Duration::from_secs(1).saturating_sub(started.elapsed()));
         invocation.release("release-parent");
         wait_for_control("direct parent reaping", || process_gone(parent));
-        assert!(!process_gone(child));
+        assert!(
+            !process_gone(child),
+            "missed the held-child observation window between parent exit and the two-second deadline"
+        );
         invocation.pending();
         let result = invocation.finish();
         assert_eq!(result.exit_code, -1);
@@ -1748,8 +1850,16 @@ mod tests {
             result.stderr,
             "git status timed out while completing the invocation"
         );
-        assert!(started.elapsed() >= Duration::from_secs(2));
-        assert!(started.elapsed() < Duration::from_secs(5));
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_secs(2),
+            "completed in {elapsed:?}"
+        );
+        // A reset cannot finish before three seconds because the parent was held for the first second.
+        assert!(
+            elapsed < Duration::from_millis(2750),
+            "deadline reset or cleanup stalled: {elapsed:?}"
+        );
         assert!(process_gone(child));
     }
 
@@ -1809,12 +1919,13 @@ mod tests {
             let (_, delay) = delay.split_once('\t').unwrap();
             let fixture = FakeGit::new(fixture!("escaped-pipe-parent.sh"));
             let script = fixture.home.join("escaped-pipe.sh");
-            fs::write(&script, fixture!("escaped-pipe.sh")).unwrap();
+            install_test_script(&script, fixture!("escaped-pipe.sh"), None);
             let executable = std::env::current_exe().unwrap();
             let ready = fixture.home.join("escaped.pid");
             let mut invocation = ControlledInvocation::start_with_clock(
                 &fixture,
                 1,
+                &["status"],
                 &[
                     (HELPER, "1"),
                     ("TEST_EXECUTABLE", executable.to_str().unwrap()),
@@ -1855,60 +1966,86 @@ mod tests {
         }
     }
 
-    fn controlled_helper_failure(parent_exit: &str) -> GitResult {
+    fn controlled_helper_failure(parent_exit: &str, args: &'static [&'static str]) -> GitResult {
         let fixture = FakeGit::new(fixture!("controlled-stdin-failure.sh"));
-        let mut invocation = ControlledInvocation::start(
+        let (mut invocation, started) = ControlledInvocation::start_at_pid_readiness(
             &fixture,
-            30,
+            "group.pid",
+            args,
             &[("PARENT_EXIT", parent_exit)],
             vec![b'x'; 4 * 1024 * 1024],
         );
         let parent = invocation.pid("group.pid");
+        assert!(!process_gone(parent));
         invocation.pending();
         // More bytes than a pipe can hold ensures the writer is still pending when the reader exits.
         invocation.release("release-parent");
         let result = invocation.finish();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < PROMPT_COMPLETION_BUDGET,
+            "helper failure with parent exit {parent_exit} took {elapsed:?} from readiness to completion"
+        );
         assert!(process_gone(parent));
         assert_eq!(result.exit_code, -1);
-        assert!(
-            result
-                .stderr
-                .starts_with("git status helper failed while completing the invocation")
-        );
         result
     }
 
     #[test]
     fn a_helper_body_failure_after_normal_parent_exit_is_not_suppressed() {
-        let result = controlled_helper_failure("0");
+        let result = controlled_helper_failure("0", &["status"]);
+        assert_eq!(
+            result.stderr,
+            "git status helper failed while completing the invocation"
+        );
         assert!(!result.stderr.contains("timed out"));
     }
 
     #[test]
     fn a_nonzero_git_helper_failure_retains_drained_stderr_and_completed_work() {
-        let result = controlled_helper_failure("23");
+        let result = controlled_helper_failure("23", &["hash-object", "--stdin"]);
+        assert!(result.stdout.is_empty());
         assert_eq!(
             result.stderr,
-            "git status helper failed while completing the invocation\ndistinctive helper failure\n"
+            "git hash-object helper failed while completing the invocation\ndistinctive helper failure\n"
         );
     }
 
     #[test]
     fn an_overflow_helper_signals_while_the_invocation_caller_owns_process_observation() {
-        // Both streams must kill a descendant as well as the producer, before the normal deadline.
+        // The held descendant keeps the group alive if overflow cleanup waits for the deadline.
         for stream in ["stdout", "stderr"] {
             let fixture = FakeGit::new(fixture!("controlled-overflow.sh"));
-            let mut invocation =
-                ControlledInvocation::start(&fixture, 30, &[("OUTPUT_STREAM", stream)], Vec::new());
+            let (mut invocation, started) = ControlledInvocation::start_at_pid_readiness(
+                &fixture,
+                "child.pid",
+                &["log"],
+                &[("OUTPUT_STREAM", stream)],
+                Vec::new(),
+            );
+            let parent = invocation.pid("group.pid");
             let child = invocation.pid("child.pid");
+            assert!(!process_gone(parent));
             assert!(!process_gone(child));
+            invocation.pending();
             invocation.release("start");
             let result = invocation.finish();
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < PROMPT_COMPLETION_BUDGET,
+                "{stream} overflow took {elapsed:?} from readiness to completion"
+            );
             assert_eq!(result.exit_code, -1);
-            assert!(result.stderr.contains("exceeded the in-memory read cap"));
+            assert!(
+                result
+                    .stderr
+                    .starts_with("git log output exceeded the in-memory read cap"),
+                "{result:?}"
+            );
             assert!(!result.stderr.contains("timed out"));
             assert!(!result.stderr.contains("helper failed"));
             assert!(result.stdout.len() <= 64 * 1024);
+            assert!(process_gone(parent));
             assert!(process_gone(child));
         }
     }
@@ -2118,5 +2255,163 @@ mod tests {
                 Err(Errno::CHILD)
             ));
         }
+    }
+
+    fn released_process_stat(state: char, group: i32, threads: i32) -> String {
+        format!(
+            "122 (python3) {state} 0 {group} -1 0 -1 4227148 124 0 0 0 0 0 0 0 20 0 {threads} 0 \
+             117692122 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 17 11 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+        )
+    }
+
+    fn assert_released_process_keeps_scan_pending(state: char) {
+        let proc_root = tempfile::tempdir().unwrap();
+        let root = proc_root.path();
+        let group = Pid::from_raw(42).unwrap();
+        fs::create_dir(root.join("102")).unwrap();
+        fs::write(
+            root.join("102/stat"),
+            "102 (git) Z 1 42 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1\n",
+        )
+        .unwrap();
+        fs::create_dir(root.join("122")).unwrap();
+        fs::write(root.join("122/stat"), released_process_stat(state, -1, 0)).unwrap();
+
+        let observation = proc_group_has_live_members(root, group);
+        assert!(
+            matches!(observation, Ok(true)),
+            "released {state} record should keep the scan pending, got {observation:?}"
+        );
+
+        fs::remove_dir_all(root.join("122")).unwrap();
+        assert!(!proc_group_has_live_members(root, group).unwrap());
+    }
+
+    #[test]
+    fn proc_scan_keeps_released_x_pending() {
+        assert_released_process_keeps_scan_pending('X');
+    }
+
+    #[test]
+    fn proc_scan_keeps_released_z_pending() {
+        assert_released_process_keeps_scan_pending('Z');
+    }
+
+    #[test]
+    fn proc_scan_keeps_released_r_pending() {
+        assert_released_process_keeps_scan_pending('R');
+    }
+
+    #[test]
+    fn proc_scan_rejects_either_release_marker_alone() {
+        let proc_root = tempfile::tempdir().unwrap();
+        let root = proc_root.path();
+        let group = Pid::from_raw(42).unwrap();
+        fs::create_dir(root.join("122")).unwrap();
+        for (pgid, threads) in [(-1, 1), (43, 0)] {
+            fs::write(
+                root.join("122/stat"),
+                released_process_stat('X', pgid, threads),
+            )
+            .unwrap();
+            assert_eq!(
+                proc_group_has_live_members(root, group).unwrap_err().kind(),
+                io::ErrorKind::InvalidData,
+                "process group {pgid}, thread count {threads}"
+            );
+        }
+    }
+
+    fn assert_released_stat_reread(
+        second_read: io::Result<Vec<u8>>,
+        expected: Result<bool, io::ErrorKind>,
+    ) {
+        let proc_root = tempfile::tempdir().unwrap();
+        let pid_dir = proc_root.path().join("122");
+        fs::create_dir(&pid_dir).unwrap();
+        let stat_path = pid_dir.join("stat");
+        let group = Pid::from_raw(42).unwrap();
+        let mut reads = [
+            Ok(released_process_stat('X', -1, 0).into_bytes()),
+            second_read,
+        ]
+        .into_iter();
+        let observation =
+            proc_group_has_live_members_with_reader(proc_root.path(), group, |path| {
+                assert_eq!(path, stat_path);
+                reads
+                    .next()
+                    .expect("at most two reads of the released record")
+            });
+        assert_eq!(observation.map_err(|failure| failure.kind()), expected);
+        assert!(
+            reads.next().is_none(),
+            "released record should be read a second time"
+        );
+    }
+
+    #[test]
+    fn proc_scan_released_reread_gone_completes() {
+        for gone in [
+            Err(io::ErrorKind::NotFound.into()),
+            Err(io::Error::from_raw_os_error(Errno::SRCH.raw_os_error())),
+            Ok(Vec::new()),
+        ] {
+            assert_released_stat_reread(gone, Ok(false));
+        }
+    }
+
+    #[test]
+    fn proc_scan_released_reread_live_member_keeps_scan_live() {
+        let live = released_process_stat('R', 42, 1).into_bytes();
+        assert_released_stat_reread(Ok(live), Ok(true));
+    }
+
+    #[test]
+    fn proc_scan_released_reread_zombie_leader_completes() {
+        let zombie = released_process_stat('Z', 42, 1).into_bytes();
+        assert_released_stat_reread(Ok(zombie), Ok(false));
+    }
+
+    #[test]
+    fn proc_scan_released_reread_still_released_keeps_scan_pending() {
+        let released = released_process_stat('X', -1, 0).into_bytes();
+        assert_released_stat_reread(Ok(released), Ok(true));
+    }
+
+    #[test]
+    fn proc_scan_released_reread_malformed_is_an_error() {
+        assert_released_stat_reread(
+            Ok(b"malformed stat record".to_vec()),
+            Err(io::ErrorKind::InvalidData),
+        );
+    }
+
+    #[test]
+    fn proc_scan_later_valid_reread_preserves_pending() {
+        let proc_root = tempfile::tempdir().unwrap();
+        let root = proc_root.path();
+        let group = Pid::from_raw(42).unwrap();
+        fs::create_dir(root.join("122")).unwrap();
+        fs::create_dir(root.join("123")).unwrap();
+
+        // Use scan order because read_dir does not guarantee which PID comes first.
+        let mut reads = [(-1, 0), (-1, 0), (-1, 0), (43, 1)].into_iter();
+        let observation = proc_group_has_live_members_with_reader(root, group, |path| {
+            let pid = path
+                .parent()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap();
+            let (pgid, threads) = reads.next().expect("two reads per process");
+            Ok(
+                format!("{pid} (git) R 0 {pgid} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 {threads}\n")
+                    .into_bytes(),
+            )
+        });
+        assert!(reads.next().is_none(), "both processes should be reread");
+        assert_eq!(observation.map_err(|failure| failure.kind()), Ok(true));
     }
 }

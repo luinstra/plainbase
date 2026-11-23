@@ -6,7 +6,7 @@ printf '%s\n' "$$" > "$HOME/group.pid"
 printf '%s\n' "$!" > "$HOME/child.pid"
 while [ ! -f "$HOME/start" ]; do sleep 0.01; done
 if [ "$OUTPUT_STREAM" = stderr ]; then
-    while :; do printf 'overflow\n' >&2; done
+    exec yes overflow >&2
 else
-    while :; do printf 'overflow\n'; done
+    exec yes overflow
 fi
