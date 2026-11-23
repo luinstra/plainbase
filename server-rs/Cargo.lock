@@ -1219,6 +1219,7 @@ dependencies = [
  "plainbase-security",
  "plainbase-store",
  "rusqlite",
+ "rustls",
  "serde_json",
  "sha2",
  "tempfile",
