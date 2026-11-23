@@ -26,6 +26,7 @@ time.workspace = true
 plainbase-cli.workspace = true
 plainbase-domain = { workspace = true, features = ["test-mint"] }
 plainbase-guard.workspace = true
+plainbase-http.workspace = true
 plainbase-lifecycle.workspace = true
 plainbase-protocol.workspace = true
 rusqlite = { workspace = true, features = ["trace"] }

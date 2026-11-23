@@ -717,6 +717,36 @@ mod tests {
         assert_eq!(patcher().patch(&once, id()), PatchResult::AlreadyPresent);
     }
 
+    fn assert_single_point_insertion(
+        key_val: &str,
+        body: &str,
+    ) -> proptest::test_runner::TestCaseResult {
+        // The generator is printable ASCII, so this filter matches isLetterOrDigit on its inputs.
+        let filtered: String = key_val
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect();
+        // Keep empty strings and `id` from producing a missing key or an AlreadyPresent result.
+        let safe_key = if filtered.is_empty() || filtered == "id" {
+            "title"
+        } else {
+            &filtered
+        };
+        let safe_body: String = body.chars().filter(|&c| c != '-' && c != '\r').collect();
+        let input = format!("---\n{safe_key}: value\n---\n{safe_body}").into_bytes();
+
+        let id = id();
+        let output = patched(patcher().patch(&input, id));
+        // Locate the insertion by the common prefix, then verify that removing it recovers all input bytes.
+        let k = common_prefix_length(&input, &output);
+        let tail = output.len() - input.len();
+        prop_assert_eq!(&output[..k], &input[..k]);
+        prop_assert_eq!(&output[k + tail..], &input[k..]);
+        prop_assert!(kt::decode_to_string(&output[k..k + tail]).contains(&id.value()));
+        prop_assert!(patcher().post_check_holds(&input, &output, id));
+        Ok(())
+    }
+
     proptest! {
         // Kotlin's `checkAll(200, ...)` sets no seed, so neither does this; the failure file is off so a
         // counterexample is not written into the crate.
@@ -733,28 +763,60 @@ mod tests {
             key_val in "[ -~]{0,20}",
             body in "[ -~]{0,40}",
         ) {
-            // Generate accepted blocks: a simple-key line plus an arbitrary body, never carrying an id key.
-            // Exclude "id" so the generated key never collides with the id key (which would flip the expected
-            // result to AlreadyPresent and spuriously fail the Patched assertion below). Kotlin's
-            // `isLetterOrDigit` is `is_ascii_alphanumeric` on this printable-ASCII domain.
-            let filtered: String = key_val.chars().filter(char::is_ascii_alphanumeric).collect();
-            let safe_key = if filtered.is_empty() || filtered == "id" { "title".to_owned() } else { filtered };
-            let safe_body: String = body.chars().filter(|&c| c != '-' && c != '\r').collect();
-            let input = format!("---\n{safe_key}: value\n---\n{safe_body}").into_bytes();
-
-            let id = id();
-            let output = patched(patcher().patch(&input, id));
-            // Single-point insertion: there is exactly one offset k where the output equals the input with the
-            // id line spliced in. Locate it by the unique prefix and suffix split and confirm the removed slice
-            // is exactly the id line, i.e. the output minus the insertion equals the input.
-            let k = common_prefix_length(&input, &output);
-            let tail = output.len() - input.len(); // == the insertion length
-            prop_assert_eq!(&output[..k], &input[..k]);
-            prop_assert_eq!(&output[k + tail..], &input[k..]);
-            prop_assert!(kt::decode_to_string(&output[k..k + tail]).contains(&id.value()));
-            // The post-extraction invariant holds on every accepted output (the backstop).
-            prop_assert!(patcher().post_check_holds(&input, &output, id));
+            assert_single_point_insertion(&key_val, &body)?;
         }
+    }
+
+    #[test]
+    fn the_insertion_property_holds_at_the_string_generator_boundaries() {
+        // Kotest's string edge sampler chooses the minimum length or one above it, using a printable ASCII codepoint.
+        assert_single_point_insertion("", "").unwrap();
+        for ch in ' '..='~' {
+            let edge = ch.to_string();
+            assert_single_point_insertion(&edge, "").unwrap();
+            assert_single_point_insertion("", &edge).unwrap();
+        }
+        assert_single_point_insertion(&"k".repeat(20), &"b".repeat(40)).unwrap();
+    }
+
+    #[test]
+    fn differential_oracle_every_patched_block_is_a_real_top_level_yaml_mapping_spliced_intact() {
+        let corpus = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/frontmatter-patcher/patcher-oracle.tsv"
+        ));
+        // SnakeYAML checked the mapping and all retained pairs on the JVM before these outputs were frozen.
+        // The refusal rows also catch a port that starts accepting a block outside the vetted set.
+        let mut distinct = 0;
+        let mut generated = 0;
+        for row in corpus.split_terminator('\n').skip(1) {
+            distinct += 1;
+            let mut fields = row.split('\t');
+            generated += fields.next().unwrap().parse::<usize>().unwrap();
+            let inner = base16ct::lower::decode_vec(fields.next().unwrap()).unwrap();
+            let document = [b"---\n".as_slice(), &inner, b"\n---\nbody\n"].concat();
+            let actual = patcher().patch(&document, id());
+            match (fields.next().unwrap(), actual) {
+                ("Patched", PatchResult::Patched { bytes }) => {
+                    let expected = base16ct::lower::decode_vec(fields.next().unwrap()).unwrap();
+                    assert_eq!(bytes, expected, "oracle row {distinct}: {row}");
+                }
+                ("AlreadyPresent", PatchResult::AlreadyPresent) => {}
+                (
+                    "NOT_A_MAPPING",
+                    PatchResult::Refused {
+                        reason: RefusalReason::NotAMapping,
+                        ..
+                    },
+                ) => {}
+                (expected, actual) => {
+                    panic!("oracle row {distinct}: expected {expected}, got {actual:?}: {row}")
+                }
+            }
+            assert_eq!(fields.next(), None, "oracle row {distinct}: {row}");
+        }
+        assert_eq!(distinct, 4_981);
+        assert_eq!(generated, 6_000);
     }
 
     #[test]

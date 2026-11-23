@@ -87,9 +87,9 @@ Left out because they use these types only as fixtures or tools for a different 
   component wrote), and `ReanchorGoldenTest.kt:47`, `SelectionResolverTest.kt:187-250`,
   `DiscussionCodecOracleTest.kt:87-187`, `SelectionResolverRenderedTest.kt:37` and `AdoptionPassTest.kt:855` (which
   take `bodyStart` or the block offsets as a reference value).
-- `frameworks/markdown/FrontmatterExtractionTest.kt`: its assertions are the reader's value parsing (subset
-  enforcement, quotes, list shapes, duplicate keys). Its "inner `--- x` line" test documents a reader degradation,
-  not a detector result.
+- `frameworks/markdown/FrontmatterExtractionTest.kt` covers the reader's value parsing, including subset enforcement,
+  quotes, list shapes and duplicate keys. Its inner `--- x` test belongs with the reader because it documents a reader
+  degradation. The composer round trip in plainbase-testkit asserts that the reader recovers the exact title and slug.
 - Every file under `server/src/nativeTest/kotlin/` (searched; `SelectionResolverRenderedNativeTest.kt` uses
   `FrontmatterBlock.detect` only as a reference).
 

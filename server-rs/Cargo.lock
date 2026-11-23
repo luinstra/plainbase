@@ -1211,6 +1211,7 @@ dependencies = [
  "plainbase-fs",
  "plainbase-git",
  "plainbase-guard",
+ "plainbase-http",
  "plainbase-lifecycle",
  "plainbase-markdown",
  "plainbase-objectstore",

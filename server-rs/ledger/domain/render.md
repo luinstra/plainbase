@@ -78,8 +78,8 @@ a row that is still deferred says why. A test whose subject is a consumer
   `List<SourceBlock>` as input. Owned by the discussion unit; the rendered integration ports now run in plainbase-markdown and are mapped in `domain/discussion.md`.
 - `test/domain/render/HeadingIdsGoldenTest.kt` and `test/domain/render/HeadingSluggerPropertyTest.kt`: the subject is
   `HeadingSlugger` (PB-SLUG-1), owned by the HeadingSlugger unit. `GoldenTsv.kt` is a helper.
-- `test/frameworks/markdown/FrontmatterExtractionTest.kt`, all tests: the subject is `FrontmatterReader`; it never calls
-  the renderer.
+- `test/frameworks/markdown/FrontmatterExtractionTest.kt` tests `FrontmatterReader`, including the composer round trip
+  in plainbase-testkit. It never calls the renderer.
 
 ## Handed to owning units (not in this file)
 
