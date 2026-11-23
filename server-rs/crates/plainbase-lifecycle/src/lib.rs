@@ -7,7 +7,6 @@ mod graceful_shutdown;
 pub mod scheduling;
 mod server_resource_owner;
 
-#[allow(unused_imports)]
 pub use completion_wait::*;
 #[allow(unused_imports)]
 pub use graceful_shutdown::*;

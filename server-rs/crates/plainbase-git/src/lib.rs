@@ -14,13 +14,10 @@ mod no_op_history_provider;
 pub use git_bundle_dr::*;
 #[allow(unused_imports)]
 pub use git_cli_history_provider::*;
-#[allow(unused_imports)]
 pub use git_executor::*;
 #[allow(unused_imports)]
 pub use git_plumbing::*;
 #[allow(unused_imports)]
 pub use git_repo_locks::*;
-#[allow(unused_imports)]
 pub use native_root_guard::*;
-#[allow(unused_imports)]
 pub use no_op_history_provider::*;
