@@ -15,9 +15,14 @@ use plainbase_domain::service::RootStoreError;
 use plainbase_fs::{
     FOLDER_META_NAME, FileAtomics, GlobPathError, IgnoreRules, LocalContentStore, close_file,
 };
+use tokio_util::sync::CancellationToken;
 
-use crate::{ClientError, Listing, MirrorKeyFunnel, ObjectStoreException, S3WireKey};
+use crate::{
+    BUNDLE_TRANSFER_TIMEOUT_MILLIS, ClientError, Listing, MirrorKeyFunnel, ObjectIo,
+    ObjectStoreClient, ObjectStoreException, PutCondition, S3WireKey,
+};
 
+// This subtree belongs to the application and is excluded from the content mirror.
 const APP_OWNED_PREFIX: &str = ".plainbase/";
 
 /// Failures applying raw bucket bytes, distinguished for the caller's retry and reporting.
@@ -384,6 +389,89 @@ pub struct ObjectGeneration {
     pub rows_at_start: IndexSet<BindingRef>,
     /// The binding epoch from the same boundary as the rows.
     pub binding_epoch: BindingEpoch,
+}
+
+/// Transfers the history bundle under the reserved app-owned key using the store's client.
+pub struct ObjectHistoryBundleStore<'a, C: ObjectStoreClient + ?Sized> {
+    client: &'a C,
+    io: &'a ObjectIo,
+    key_prefix: &'a str,
+}
+
+impl<C: ObjectStoreClient + ?Sized> fmt::Debug for ObjectHistoryBundleStore<'_, C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ObjectHistoryBundleStore")
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a, C: ObjectStoreClient + ?Sized> ObjectHistoryBundleStore<'a, C> {
+    /// Uses the same private runtime and configured prefix as the content store.
+    pub fn new(client: &'a C, io: &'a ObjectIo, key_prefix: &'a str) -> Self {
+        Self {
+            client,
+            io,
+            key_prefix,
+        }
+    }
+
+    fn bundle_key(&self) -> String {
+        format!("{}{APP_OWNED_PREFIX}history.bundle", self.key_prefix)
+    }
+
+    /// Streams to disk so restoring full history does not depend on the replacement host's heap.
+    #[must_use = "a missing bundle must not be treated as a successful download"]
+    pub fn fetch_to(&self, target: &Path) -> Result<bool, ClientError> {
+        self.io.run(self.client.get_to_file(
+            &self.bundle_key(),
+            target,
+            Some(BUNDLE_TRANSFER_TIMEOUT_MILLIS),
+        ))
+    }
+
+    /// Uploads an in-memory bundle using the same unconditional transfer as a streamed ship.
+    pub fn put(&self, bytes: &[u8]) -> Result<(), ClientError> {
+        self.io.run(self.client.put(
+            &self.bundle_key(),
+            bytes,
+            PutCondition::None,
+            None,
+            Some(BUNDLE_TRANSFER_TIMEOUT_MILLIS),
+        ))?;
+        Ok(())
+    }
+
+    /// Streams a bundle from disk. The shipper serializes uploads and keeps the source immutable.
+    pub fn put_from(&self, source: &Path) -> Result<(), ClientError> {
+        self.io.run(self.client.put_from_file(
+            &self.bundle_key(),
+            source,
+            None,
+            Some(BUNDLE_TRANSFER_TIMEOUT_MILLIS),
+        ))?;
+        Ok(())
+    }
+
+    /// Streams a scheduled ship using the shipper's cancellation token. The final flush calls
+    /// [`Self::put_from`] without cancellation. Nothing in the Rust server interrupts threads.
+    pub fn put_from_cancellable(
+        &self,
+        source: &Path,
+        token: &CancellationToken,
+    ) -> Result<(), ClientError> {
+        self.io
+            .run_cancellable(
+                token,
+                self.client.put_from_file(
+                    &self.bundle_key(),
+                    source,
+                    None,
+                    Some(BUNDLE_TRANSFER_TIMEOUT_MILLIS),
+                ),
+            )
+            .map_err(|_| ClientError::Cancelled)??;
+        Ok(())
+    }
 }
 
 fn remove_stale_nfc_siblings_targeted(target: &Path) -> io::Result<()> {

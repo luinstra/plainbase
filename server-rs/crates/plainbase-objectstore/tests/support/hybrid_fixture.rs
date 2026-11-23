@@ -1,0 +1,244 @@
+//! Port of `server/src/test/kotlin/com/plainbase/frameworks/objectstore/HybridFixture.kt`.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use plainbase_domain::content::TreePath;
+use plainbase_domain::root::RootBinding;
+use plainbase_domain::service::RootStoreError;
+use plainbase_fs::{FileAtomics, LocalContentStore, RealFileAtomics};
+use plainbase_objectstore::{
+    MirrorState, ObjectContentStore, ObjectContentStoreOptions, ObjectIo, RowsAtStartProvider,
+};
+
+use super::fake_object_store::FakeObjectStore;
+
+/// Inputs for the shared hybrid fixture. Mirror and state flush faults are independent.
+pub struct HybridFixtureOptions {
+    pub conflict_status: i32,
+    pub mirror_atomics: Arc<FailableFileAtomics>,
+    pub state_atomics: Arc<FailableFileAtomics>,
+    pub key_prefix: String,
+    pub binding: RootBinding,
+    /// An optional fresh read of the index boundary at the start of each LIST.
+    pub rows_at_start: Option<Arc<RowsAtStartProvider>>,
+}
+
+impl Default for HybridFixtureOptions {
+    fn default() -> Self {
+        Self {
+            conflict_status: 412,
+            mirror_atomics: Arc::new(FailableFileAtomics::default()),
+            state_atomics: Arc::new(FailableFileAtomics::default()),
+            key_prefix: String::new(),
+            binding: RootBinding::new("https://fake|bucket|"),
+            rows_at_start: None,
+        }
+    }
+}
+
+impl fmt::Debug for HybridFixtureOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HybridFixtureOptions")
+            .finish_non_exhaustive()
+    }
+}
+
+/// A private mirror and a fresh in-memory bucket for one test. The temp tree owns cleanup.
+#[derive(Debug)]
+pub struct HybridFixture {
+    pub store: ObjectContentStore<FakeObjectStore>,
+    pub mirror_root: PathBuf,
+    pub state_file: PathBuf,
+    pub fake: Arc<FakeObjectStore>,
+    pub mirror: Arc<LocalContentStore>,
+    pub state: Arc<MirrorState>,
+    pub mirror_atomics: Arc<FailableFileAtomics>,
+    pub state_atomics: Arc<FailableFileAtomics>,
+    pub temp: tempfile::TempDir,
+}
+
+impl Default for HybridFixture {
+    fn default() -> Self {
+        Self::with_options(HybridFixtureOptions::default())
+    }
+}
+
+impl HybridFixture {
+    pub fn with_options(options: HybridFixtureOptions) -> Self {
+        let temp = tempfile::Builder::new()
+            .prefix("pb-hybrid-")
+            .tempdir()
+            .unwrap();
+        let mirror_root = temp.path().join("mirror");
+        fs::create_dir(&mirror_root).unwrap();
+        let state_file = temp.path().join("mirror-state.json");
+        let fake = Arc::new(FakeObjectStore::new(options.conflict_status));
+        let mirror_atomics = options.mirror_atomics;
+        let state_atomics = options.state_atomics;
+        // Local writes and hybrid apply share the same mirror write fault seam.
+        let mirror = Arc::new(
+            LocalContentStore::new(mirror_root.clone())
+                .unwrap()
+                .with_atomics(mirror_atomics.clone()),
+        );
+        let state = Arc::new(MirrorState::with_atomics(
+            state_file.clone(),
+            state_atomics.clone(),
+        ));
+        let mut store_options = ObjectContentStoreOptions::new(
+            mirror_root.clone(),
+            options.binding,
+            options.key_prefix,
+        );
+        store_options.atomics = mirror_atomics.clone();
+        if let Some(rows_at_start) = options.rows_at_start {
+            store_options.rows_at_start = rows_at_start;
+        }
+        let io = Arc::new(ObjectIo::new().unwrap());
+        let store = ObjectContentStore::new(
+            fake.clone(),
+            io,
+            mirror.clone(),
+            state.clone(),
+            store_options,
+        )
+        .unwrap();
+        Self {
+            store,
+            mirror_root,
+            state_file,
+            fake,
+            mirror,
+            state,
+            mirror_atomics,
+            state_atomics,
+            temp,
+        }
+    }
+
+    /// Seeds confirmed bytes in both stores and refreshes the mirror's read snapshot.
+    pub fn seed_existing(&self, path: &TreePath, bytes: &[u8]) -> Result<(), RootStoreError> {
+        let etag = self
+            .fake
+            .seed(&self.mirror.resolve_repo_relative_path(path), bytes);
+        self.mirror.write_mirror(path, bytes)?;
+        self.state.record_confirmed(path.clone(), etag);
+        self.state.persist();
+        self.mirror.scan()?;
+        Ok(())
+    }
+}
+
+type Fail = dyn Fn() -> bool + Send + Sync;
+type FailForTarget = dyn Fn(&Path) -> bool + Send + Sync;
+
+/// Injects atomic and copy failures without changing the operations that succeed.
+pub struct FailableFileAtomics {
+    delegate: Arc<dyn FileAtomics>,
+    should_fail: Mutex<Option<Arc<Fail>>>,
+    should_fail_for_target: Mutex<Option<Arc<FailForTarget>>>,
+    /// Exercises the fallback on a filesystem where atomic rename is unavailable.
+    pub atomic_move_unsupported: AtomicBool,
+    pub copy_replace_calls: AtomicI32,
+}
+
+impl fmt::Debug for FailableFileAtomics {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FailableFileAtomics")
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for FailableFileAtomics {
+    fn default() -> Self {
+        Self::new(Arc::new(RealFileAtomics))
+    }
+}
+
+impl FailableFileAtomics {
+    pub fn new(delegate: Arc<dyn FileAtomics>) -> Self {
+        Self {
+            delegate,
+            should_fail: Mutex::default(),
+            should_fail_for_target: Mutex::default(),
+            atomic_move_unsupported: AtomicBool::default(),
+            copy_replace_calls: AtomicI32::default(),
+        }
+    }
+
+    pub fn set_should_fail(&self, predicate: impl Fn() -> bool + Send + Sync + 'static) {
+        *self.should_fail.lock().unwrap() = Some(Arc::new(predicate));
+    }
+
+    /// Singles out one target in a batch of writes.
+    pub fn set_should_fail_for_target(
+        &self,
+        predicate: impl Fn(&Path) -> bool + Send + Sync + 'static,
+    ) {
+        *self.should_fail_for_target.lock().unwrap() = Some(Arc::new(predicate));
+    }
+
+    /// Lets a later reconcile heal an initially failed write.
+    pub fn fail_first(&self, times: i32) {
+        let remaining = AtomicI32::new(times);
+        self.set_should_fail(move || remaining.fetch_sub(1, Ordering::SeqCst) > 0);
+    }
+
+    /// Keeps retries failing so no confirmed ETag can be recorded.
+    pub fn fail_always(&self) {
+        self.set_should_fail(|| true);
+    }
+
+    fn fails(&self, target: &Path) -> bool {
+        let should_fail = self.should_fail.lock().unwrap().clone();
+        if should_fail.is_some_and(|predicate| predicate()) {
+            return true;
+        }
+        let should_fail_for_target = self.should_fail_for_target.lock().unwrap().clone();
+        should_fail_for_target.is_some_and(|predicate| predicate(target))
+    }
+}
+
+impl FileAtomics for FailableFileAtomics {
+    fn create_link(&self, link: &Path, existing: &Path) -> io::Result<()> {
+        self.delegate.create_link(link, existing)
+    }
+
+    fn atomic_move(&self, source: &Path, target: &Path) -> io::Result<()> {
+        if self.atomic_move_unsupported.load(Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::CrossesDevices,
+                format!(
+                    "{} -> {}: simulated unsupported atomic move",
+                    source.display(),
+                    target.display()
+                ),
+            ));
+        }
+        if self.fails(target) {
+            return Err(io::Error::other(
+                "simulated mirror write failure (atomicMove)",
+            ));
+        }
+        self.delegate.atomic_move(source, target)
+    }
+
+    fn copy_replace(&self, source: &Path, target: &Path) -> io::Result<()> {
+        self.copy_replace_calls.fetch_add(1, Ordering::SeqCst);
+        if self.fails(target) {
+            return Err(io::Error::other(
+                "simulated mirror write failure (copyReplace)",
+            ));
+        }
+        self.delegate.copy_replace(source, target)
+    }
+
+    fn fsync(&self, path: &Path) -> io::Result<()> {
+        self.delegate.fsync(path)
+    }
+}
