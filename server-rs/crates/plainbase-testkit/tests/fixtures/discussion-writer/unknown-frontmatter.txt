@@ -1,0 +1,95 @@
+---
+  lead: 1
+format: "plainbase-discussion/1"
+id: "01900000-0000-7000-8000-000000000001"
+x_future: "kept"
+page_id: "0190aaaa-0000-4000-8000-000000000003"
+page_path: "guides/setup.md"
+status: "open"
+created: "2026-09-23T10:00:00.000Z"
+started_by_issuer: "builtin"
+started_by_id: "u-1"
+started_by_label: "Ada"
+started_by_kind: "human"
+anchor_kind: "page"
+anchor_content_hash: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+x_list:
+  - "a"
+# note
+x_note: |
+  one
+
+  two
+---
+=== next file ===
+---
+format: "plainbase-comment/1"
+id: "01900000-0000-7000-8000-000000000002"
+discussion_id: "01900000-0000-7000-8000-000000000001"
+author_issuer: "builtin"
+author_id: "u-1"
+author_label: "Ada"
+author_kind: "human"
+created: "2026-09-23T10:00:00.000Z"
+x_mood: "calm"
+---
+Looks good.
+=== next file ===
+---
+  lead: 1
+format: "plainbase-discussion/1"
+id: "01900000-0000-7000-8000-000000000001"
+page_id: "0190aaaa-0000-4000-8000-000000000003"
+page_path: "guides/setup.md"
+status: "resolved"
+created: "2026-09-23T10:00:00.000Z"
+started_by_issuer: "builtin"
+started_by_id: "u-1"
+started_by_label: "Ada"
+started_by_kind: "human"
+status_changed_by_issuer: "builtin"
+status_changed_by_id: "u-2"
+status_changed_by_label: "Bo"
+status_changed_at: "2026-09-23T11:30:00.250Z"
+anchor_kind: "page"
+anchor_content_hash: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+x_future: "kept"
+x_list:
+  - "a"
+# note
+x_note: |
+  one
+
+  two
+---
+=== next file ===
+---
+format: "plainbase-comment/1"
+id: "01900000-0000-7000-8000-000000000002"
+discussion_id: "01900000-0000-7000-8000-000000000001"
+author_issuer: "builtin"
+author_id: "u-1"
+author_label: "Ada"
+author_kind: "human"
+created: "2026-09-23T10:00:00.000Z"
+edited_at: "2026-09-23T11:30:00.250Z"
+x_mood: "calm"
+---
+Edited.
+=== next file ===
+---
+format: "plainbase-comment/1"
+id: "01900000-0000-7000-8000-000000000003"
+discussion_id: "01900000-0000-7000-8000-000000000001"
+author_issuer: "builtin"
+author_id: "u-1"
+author_label: "Ada"
+author_kind: "human"
+created: "2026-09-23T10:00:00.000Z"
+retracted_by_issuer: "builtin"
+retracted_by_id: "u-1"
+retracted_by_label: "Ada"
+retracted_at: "2026-09-23T11:30:00.250Z"
+x_mood: "calm"
+---
+retracted by Ada

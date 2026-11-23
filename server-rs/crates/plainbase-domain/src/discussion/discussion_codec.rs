@@ -3451,8 +3451,8 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         assert_eq!(UnreadableReason::BadValue, escaped.reason);
     }
 
-    // DiscussionWriterTest: only the codec assertion of each test. The writer half needs DiscussionWriter and its
-    // fixture, which are not ported; see the ledger.
+    // These tests exercise the codec directly. The tests in
+    // plainbase-testkit/tests/discussion_writer.rs check the same refusals through DiscussionWriter.
 
     /// The writer fixture's `marker(anchor = anchor)`.
     fn writer_marker(anchor: Anchor) -> DiscussionRecord {

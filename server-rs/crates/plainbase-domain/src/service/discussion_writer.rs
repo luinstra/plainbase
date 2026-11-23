@@ -281,11 +281,12 @@ impl DiscussionWriter {
         grant: &DiscussionGrant,
         command: DiscussionCommand,
     ) -> Result<DiscussionWriteOutcome, ServiceError> {
-        // A grant for another command is a caller bug; its failure reaches the HTTP catch-all 500.
-        assert!(
-            grant.root() == Some(command.root()) && grant.action() == command.action(),
-            "discussion grant does not match command"
-        );
+        // Route a mismatched grant to the HTTP catch-all before touching the store.
+        if grant.root() != Some(command.root()) || grant.action() != command.action() {
+            return Err(ServiceError::Internal(
+                "discussion grant does not match command".into(),
+            ));
+        }
         if grant.ownership_required() {
             let relied_on = grant.relied_on();
             let proved = match grant.action() {
@@ -3208,16 +3209,27 @@ mod tests {
         assert_eq!(fixture.requests(), 0);
     }
 
-    // A discussion grant cannot be reused for another action, matching the JVM server.
     #[test]
-    #[should_panic(expected = "discussion grant does not match command")]
-    fn a_grant_for_another_action_panics() {
+    fn a_grant_for_another_root_or_action_returns_internal_before_io() {
         let fixture = Fixture::new();
-        let grant =
-            discussion_grant_for_tests(root(), DiscussionAction::Comment, ReliedOn::default());
-        let _ = fixture
-            .writer()
-            .write(&grant, edit(comment_id(), "changed"));
+        let archive = RootName::require("archive").unwrap();
+        for (root, action) in [
+            (root(), DiscussionAction::Comment),
+            (archive, DiscussionAction::Edit),
+        ] {
+            let grant = discussion_grant_for_tests(root, action, ReliedOn::default());
+            let failure = fixture
+                .writer()
+                .write(&grant, edit(comment_id(), "changed"))
+                .unwrap_err();
+            assert!(matches!(failure, ServiceError::Internal(_)), "{failure:?}");
+            assert_eq!(
+                failure.to_string(),
+                "discussion grant does not match command"
+            );
+        }
+        assert!(fixture.store.calls().is_empty());
+        assert_eq!(fixture.requests(), 0);
     }
 
     #[test]
