@@ -176,7 +176,7 @@ aborts boot reconciliation at `Application.kt:508` and reaches the startup catch
 
 ## DiscussionReadProjection.kt
 
-The census assigns no Kotlin tests or assertion gaps to this job. `disc-projection` owns `DiscussionPageSupplierCacheTest.kt` and `DiscussionWireGoldenTest.kt`.
+The census assigns no Kotlin tests or assertion gaps to this job. See [the testkit ledger](../testkit/discussion.md) for `DiscussionPageSupplierCacheTest.kt` and `DiscussionWireGoldenTest.kt`.
 
 | Rust-only test in `discussion_read_projection::tests` | Coverage |
 | --- | --- |
