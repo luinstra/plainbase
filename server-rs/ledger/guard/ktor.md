@@ -48,10 +48,10 @@ changes independently. Removing availability identity from the key makes
 `exception<Throwable>` handler at `KtorServer.kt:605-614` logs the error and sends the HTTP 500
 `internal_error` envelope.
 
-The Rust cache tests supply snapshots directly. The Kotlin test `tree JSON is memoized per snapshot
-and invalidated by a rescan (§C4)` (`RestRoutingTest.kt:163`) is the one to port to cover
-`TreeJsonCache::new` with a real index builder. It checks that a rescan produces a new cached string
-with the same contents. A cache that captured the initial snapshot in `new` would fail the identity check.
+The cache tests supply snapshots directly. `guard_smoke::tree_json_is_memoized_per_snapshot_and_invalidated_by_a_rescan_c4`
+covers `TreeJsonCache::new` with a real builder and guarded rescan of `demo-docs` with the unmaterialized deploy-guide seed. It ports the memo reuse, new
+identity and equal bytes from `RestRoutingTest.kt:163`, and checks the guarded tree's returned bytes.
+`later-AdminRoute` owns the remaining HTTP 200 assertion through the REST harness.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
@@ -61,7 +61,7 @@ with the same contents. A cache that captured the initial snapshot in `new` woul
 
 Existing deferred rows and their cache coverage
 
-- `RestRoutingTest.kt:163` (`domain/root.md:66`, `domain/service.md:1048`). `a_new_page_snapshot_with_equal_content_rebuilds_the_memo` checks reuse and equal bytes with a new identity after a snapshot swap.
+- `RestRoutingTest.kt:163` (`domain/root.md:66`, `domain/service.md:1048`, `testkit/ktor.md:9`). `guard_smoke::tree_json_is_memoized_per_snapshot_and_invalidated_by_a_rescan_c4` covers reuse and equal bytes with a new identity after a guarded rescan. The admin route and REST harness are needed for HTTP 200.
 - `MultiRootRuntimeTest.kt:77` (`protocol/protocol.md:285`). `the_initial_index_lists_empty_roots_in_registry_rank` checks configured order and availability for both listed roots.
 - `MultiRootRuntimeTest.kt:108` (`domain/service.md:1050`). `the_initial_index_lists_empty_roots_in_registry_rank` checks omitted display names. `an_availability_only_publication_invalidates_the_carried_tree` checks the configured `Archive` label and the `/archive` URL.
 - `MultiRootRuntimeTest.kt:228` (`domain/service.md:1051`). `an_availability_only_publication_invalidates_the_carried_tree` checks that a carried root remains listed with `available: false` and an empty subtree.
