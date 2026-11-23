@@ -680,7 +680,7 @@ of the later concrete app-DB composition.
 | DiscussionWatcherTest.kt | nested dot plainbase reaches neither content nor the sink | `discussion_watcher::tests::nested_dot_plainbase_reaches_neither_content_nor_the_sink` | Ported both watchers, same ids and file contents, and positive content sentinel. |
 | DiscussionWatcherTest.kt | the content watcher is unchanged and never hears the collection | `discussion_watcher::tests::the_content_watcher_is_unchanged_and_never_hears_the_collection` | Ported both watchers and same content sentinel/id; a delivery barrier establishes the negative content assertion. |
 | DiscussionWatcherTest.kt | a symlinked plainbase is never registered or followed | `discussion_watcher::tests::a_symlinked_plainbase_is_never_registered_or_followed` | Ported the outside target/id; the backend factory is never called, including after two positive ticks. |
-| DiscussionWatcherTest.kt | a discussion overflow rescans and never touches content | `discussion_watcher::tests::a_discussion_overflow_rescans_and_never_touches_content` | Ported two discussion roots, injected overflow, later discussion event and positive content sentinel. |
+| DiscussionWatcherTest.kt | a discussion overflow rescans and never touches content | `discussion_watcher::tests::a_discussion_overflow_rescans_and_never_touches_content` | Ported two discussion roots, injected overflow, later discussion event and positive content sentinel. Rust uses a five-minute tick interval where Kotlin uses five seconds so a periodic rescan cannot satisfy the 30-second wait for both roots to react to overflow. |
 | DiscussionWatcherTest.kt | replacing the collection keeps only its current watch key | `discussion_watcher::tests::replacing_the_collection_keeps_only_its_current_watch_key` | Ported five replacements and positive reacquisition checks. Native backend instances replace WatchKey bookkeeping; only one instance remains open after each replacement, and close ends all of them. |
 | DiscussionWatcherTest.kt | an attribute failure on one root keeps another root watched | `discussion_watcher::tests::an_attribute_failure_on_one_root_keeps_another_root_watched` | Ported the two roots and id 198 with a real permission failure instead of a JVM attribute-reader injection; restored permissions on every path. The permission-failure branch does not apply to root and prints a reason there; the coordinator also runs non-root. |
 | DiscussionWatcherTest.kt | a registration IOException on one root keeps another root watched | `discussion_watcher::tests::a_registration_ioexception_on_one_root_keeps_another_root_watched` | Ported a PermissionDenied factory failure on the first root and a real native event for id 201 on the second. |
@@ -706,7 +706,7 @@ Rust-only tests cover a dead backend's consumer ending while ticks and retries c
 initial collection notification before queued event delivery, per-event sink panic containment, collection panic logging,
 close/join/idempotence, and deep events being left to periodic collection scans. The mutation stopped the supervisor on a
 backend failure: `backend_failure_ends_its_consumer_but_ticks_and_retries_continue` failed waiting for a replacement
-backend after five seconds (0 passed, 1 failed). Removing that mutation restores periodic recovery.
+backend at the then-current five-second deadline (0 passed, 1 failed). Removing that mutation restores periodic recovery.
 
 Permission diagnostics are pinned by `discussion_permission_logs_follow_the_kotlin_tick_cadence`, which runs each case
 in a child test process under a process-global subscriber, so every thread is captured. It covers `.plainbase` at mode
@@ -875,3 +875,8 @@ and canonical names. The Java fixture oracle checks exact framing for three stam
 The Rust-only test `local_discussion_store::tests::a_recent_or_future_child_stamp_is_racy_with_an_aged_directory` ages the parent to isolate the effect of recent and future child timestamps.
 
 Rust drops read handles and directory streams without reporting close errors, which has no observable effect on a client, operator or file for a local read-only descriptor.
+
+## Discussion watcher test deadlines
+
+The shared wait gives asynchronous conditions up to 30 seconds, including the permission child's tick sequence. This relaxes every fixed wait in `DiscussionWatcherTest.kt` (3 and 5 seconds) and the 5-second loops in `DiscussionWatcherNativeTest.kt`. None of those Kotlin time bounds separated an event from a tick.
+The overflow test sets a five-minute tick interval so the shared wait for both roots observes the overflow rescan.

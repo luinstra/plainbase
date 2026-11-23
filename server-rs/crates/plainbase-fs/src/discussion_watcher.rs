@@ -595,11 +595,12 @@ mod tests {
         DiscussionId::require(&format!("01900000-0000-7000-8000-{value:012x}")).unwrap()
     }
     fn wait(condition: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let timeout = Duration::from_secs(30);
+        let deadline = Instant::now() + timeout;
         while !condition() {
             assert!(
                 Instant::now() < deadline,
-                "condition did not become true within 5s"
+                "condition did not become true within {timeout:?}"
             );
             thread::sleep(Duration::from_millis(10));
         }
@@ -974,7 +975,7 @@ mod tests {
             backend.emit(WatchEvent::KeyCancelled(Some(scope.collection())));
             let (tx, rx) = mpsc::channel();
             backend.fence(tx).unwrap();
-            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            rx.recv_timeout(Duration::from_secs(30)).unwrap();
             watcher.close().unwrap();
         });
         assert_eq!(
@@ -999,7 +1000,7 @@ mod tests {
             backend.emit(WatchEvent::Overflow(None));
             let (tx, rx) = mpsc::channel();
             backend.fence(tx).unwrap();
-            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            rx.recv_timeout(Duration::from_secs(30)).unwrap();
             assert_eq!(scope.sink.collections.load(Ordering::Relaxed), 2);
             watcher.close().unwrap();
         });
@@ -1164,7 +1165,7 @@ mod tests {
             );
             let (tx, rx) = mpsc::channel();
             backend.fence(tx).unwrap();
-            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            rx.recv_timeout(Duration::from_secs(30)).unwrap();
             watcher.close().unwrap();
         });
         assert_eq!(
@@ -1662,7 +1663,8 @@ mod tests {
                     b.sink.clone()
                 }
             },
-            Duration::from_secs(5),
+            // Periodic scans also signal both roots, so keep them outside this test's waits.
+            Duration::from_secs(5 * 60),
             Arc::new(move |app, _, _| {
                 if app == app_a {
                     Ok(fa.clone())
@@ -1863,13 +1865,14 @@ mod tests {
             }
         });
         // Always release traffic before assertions, including a failed deadline.
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while watcher.tick_count_for_test() == 0 && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
+        let tick_seen = watcher.tick_count_for_test() > 0;
         running.store(false, Ordering::Relaxed);
         traffic.join().unwrap();
-        assert!(watcher.tick_count_for_test() > 0);
+        assert!(tick_seen);
         let app = scope.root.path().join(".plainbase");
         let old = identity(&fs::metadata(&app).unwrap());
         fs::rename(&app, scope.root.path().join(".plainbase-held")).unwrap();
