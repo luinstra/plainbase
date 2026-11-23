@@ -2300,28 +2300,36 @@ mod tests {
 
     #[test]
     fn retired_binding_and_id_map_where_id_root_are_index_served_in_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let db =
+            super::super::DatabaseFactory::create_driver(&dir.path().join("plainbase.db")).unwrap();
+        assert_lookup_plans_use_indexes(&db);
+        db.close().unwrap();
+
+        let control = Fixture::new();
+        assert_lookup_plans_use_indexes(&control.repo.db);
+    }
+
+    fn assert_lookup_plans_use_indexes(db: &AppDb) {
         // Every live None, bare-permalink lookup and root-scoped incumbent check is a point SELECT on id_map or
         // retired_binding; an O(rows) SCAN on any of them is a random-id flood DoS. The UNIQUE(id, root)
         // autoindex name is not asserted: SQLite numbers it by constraint order.
-        let f = Fixture::new();
         let plan = |sql: &str| -> String {
-            f.repo
-                .db
-                .autocommit::<_, StoreError>(|c| {
-                    let mut statement = c
-                        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
-                        .map_err(store_error)?;
-                    let details = statement
-                        .query_map([], |r| r.get::<_, String>("detail"))
-                        .map_err(store_error)?;
-                    let mut text = String::new();
-                    for detail in details {
-                        text.push_str(&detail.map_err(store_error)?);
-                        text.push('\n');
-                    }
-                    Ok(text)
-                })
-                .unwrap()
+            db.autocommit::<_, StoreError>(|c| {
+                let mut statement = c
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                    .map_err(store_error)?;
+                let details = statement
+                    .query_map([], |r| r.get::<_, String>("detail"))
+                    .map_err(store_error)?;
+                let mut text = String::new();
+                for detail in details {
+                    text.push_str(&detail.map_err(store_error)?);
+                    text.push('\n');
+                }
+                Ok(text)
+            })
+            .unwrap()
         };
         let id = "x'00000000000000000000000000000000'";
 

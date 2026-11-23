@@ -151,7 +151,7 @@ fn labeled_queries(sql: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-fn statement_end(sql: &str) -> Option<usize> {
+pub(super) fn statement_end(sql: &str) -> Option<usize> {
     let bytes = sql.as_bytes();
     let mut i = 0;
     let mut has_sql = false;
@@ -198,6 +198,7 @@ fn statement_end(sql: &str) -> Option<usize> {
 mod tests {
     use std::collections::HashSet;
 
+    use super::super::DatabaseFactory;
     use super::super::begin_immediate_sqlite_driver::tests::DatabaseFile;
     use super::*;
 
@@ -260,6 +261,22 @@ mod tests {
     fn all_91_labeled_queries_prepare_on_a_copy_of_schema_18() {
         let file = DatabaseFile::copy_of_schema();
         let connection = rusqlite::Connection::open(&file.path).unwrap();
+        assert_all_91_labeled_queries_prepare(&connection);
+    }
+
+    #[test]
+    fn all_91_labeled_queries_prepare_on_a_factory_created_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = DatabaseFactory::create_driver(&dir.path().join("plainbase.db")).unwrap();
+        db.autocommit::<_, StoreError>(|connection| {
+            assert_all_91_labeled_queries_prepare(connection);
+            Ok(())
+        })
+        .unwrap();
+        db.close().unwrap();
+    }
+
+    fn assert_all_91_labeled_queries_prepare(connection: &rusqlite::Connection) {
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
