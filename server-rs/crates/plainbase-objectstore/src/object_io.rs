@@ -170,11 +170,18 @@ impl Default for ObjectTimeouts {
     }
 }
 
+#[cfg(test)]
+type TestConnector = dyn for<'a> Fn(&'a str, u16) -> Pin<Box<dyn Future<Output = io::Result<TcpStream>> + Send + 'a>>
+    + Send
+    + Sync;
+
 /// A transport created only for object-backed roots, shared with recovery-bundle operations.
 /// Synchronous bridges run on owned OS threads, never inside an asynchronous task.
 pub struct ObjectIo {
     runtime: Option<Runtime>,
     tls: Arc<rustls::ClientConfig>,
+    #[cfg(test)]
+    connector: Option<Box<TestConnector>>,
 }
 
 impl fmt::Debug for ObjectIo {
@@ -207,7 +214,25 @@ impl ObjectIo {
         Ok(Self {
             runtime: Some(runtime),
             tls: Arc::new(tls),
+            #[cfg(test)]
+            connector: None,
         })
+    }
+
+    /// Replaces TCP connect inside the normal deadlines so tests can count or stall attempts.
+    #[cfg(test)]
+    pub(crate) fn with_test_connector(connector: Box<TestConnector>) -> Result<Self, ClientError> {
+        let mut io = Self::with_roots(rustls::RootCertStore::empty())?;
+        io.connector = Some(connector);
+        Ok(io)
+    }
+
+    async fn connect(&self, host: &str, port: u16) -> io::Result<TcpStream> {
+        #[cfg(test)]
+        if let Some(connector) = &self.connector {
+            return connector(host, port).await;
+        }
+        connect(host, port).await
     }
 
     /// Drives the future on the caller's OS thread in the private runtime's context.
@@ -363,7 +388,7 @@ impl ObjectIo {
             .unwrap_or(host);
         phase.store(Phase::Connect as u8, Ordering::Relaxed);
         // DNS and every address attempt share one bound in the private runtime entered by run().
-        let socket = timeout(bounds.connect, connect(host, port))
+        let socket = timeout(bounds.connect, self.connect(host, port))
             .await
             .map_err(|_| deadline_failure(Phase::Connect))?
             .map_err(ClientError::Connect)?;

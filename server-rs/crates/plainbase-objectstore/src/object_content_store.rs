@@ -13,7 +13,9 @@ use std::{fmt, fs};
 
 use arc_swap::ArcSwapOption;
 use indexmap::IndexSet;
-use plainbase_domain::content::{ContentEntry, ContentStat, ScanResult, StoreRead, TreePath};
+use plainbase_domain::content::{
+    CasResult, ContentEntry, ContentStat, ScanResult, StoreRead, TreePath,
+};
 use plainbase_domain::kt;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::root::{
@@ -30,8 +32,22 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Cancelled, ClientError, FetchedObject, Listing, MirrorListedEntry, MirrorState,
     MirrorWriteError, ObjectBucketLister, ObjectGeneration, ObjectHistoryBundleStore, ObjectIo,
-    ObjectListError, ObjectMirrorFiles, ObjectStoreClient, ObjectStoreException,
+    ObjectListError, ObjectMirrorFiles, ObjectStoreClient, ObjectStoreException, PutCondition,
+    PutOutcome,
 };
+
+const MARKDOWN: &str = "text/markdown";
+
+enum CasComparison {
+    Ready(FetchedObject),
+    Finished(CasResult),
+}
+
+enum CasAuthorityRead<T> {
+    Found(T),
+    Deleted,
+    Failed(CasResult),
+}
 
 /// Large recovery transfers need more time than page operations. Keep a finite whole-request
 /// deadline so a hung endpoint cannot block boot forever, and retain the ordinary connect bound.
@@ -408,6 +424,276 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         self.client.close();
     }
 
+    /// Replaces the bucket object only if its bytes match the base hash and its ETag still matches.
+    /// Callers retain the dirty mark when the bucket may have accepted the write.
+    pub fn compare_and_swap_write(
+        &self,
+        path: &TreePath,
+        base_hash: &str,
+        bytes: &[u8],
+        hasher: &dyn Fn(&[u8]) -> String,
+    ) -> CasResult {
+        let key = self.key_of(path);
+        let FetchedObject {
+            bytes: current,
+            etag,
+        } = match self.resolve_cas_comparison(path, &key) {
+            CasComparison::Ready(comparison) => comparison,
+            CasComparison::Finished(outcome) => return outcome,
+        };
+        let current_hash = hasher(&current);
+        if current_hash != base_hash {
+            return CasResult::Mismatch {
+                current_bytes: Some(current),
+                current_hash: Some(current_hash),
+            };
+        }
+
+        // Keep the conditional request outside the apply lock. Content writes have deadlines
+        // and no cancellation input, and nothing in the Rust server interrupts threads.
+        tracing::info!("CAS-writing content object: {path} ({} bytes)", bytes.len());
+        let condition = PutCondition::IfMatch { etag: etag.clone() };
+        match self.io.run(
+            self.client
+                .put(&key, bytes, condition, Some(MARKDOWN), None),
+        ) {
+            Ok(PutOutcome::Stored(stored)) => {
+                self.finish_cas_write(path, bytes, stored.etag, hasher)
+            }
+            Ok(PutOutcome::PreconditionFailed { .. }) => {
+                // Both provider conflict statuses can mean another writer won. Read its bytes.
+                self.read_back_after_precondition(path, &key, hasher)
+            }
+            Err(failure) if failure.is_definitive_pre_send() => {
+                // No request bytes were sent, so the PUT could not have landed and needs no readback.
+                CasResult::unreadable(failure.to_string())
+            }
+            Err(failure) => self.disambiguate_cas(path, &key, bytes, hasher, &etag, &failure),
+        }
+    }
+
+    fn resolve_cas_comparison(&self, path: &TreePath, key: &str) -> CasComparison {
+        if let Some(etag) = self.state.etag_of(path) {
+            match self.mirror.read(path) {
+                Ok(Some(bytes)) => return CasComparison::Ready(FetchedObject { bytes, etag }),
+                Ok(None) => (),
+                Err(failure) => tracing::warn!(
+                    error = ?failure,
+                    "mirror read of '{path}' failed ({failure}); reading the bucket authority instead"
+                ),
+            }
+            // An ETag over a missing or unreadable derived file is no evidence of bucket absence.
+            self.state.invalidate(path);
+        }
+        match self.io.run(self.client.get(key, None)) {
+            Ok(Some(fetched)) => {
+                // Even if healing fails, the comparison can safely use the bucket's bytes.
+                self.heal_mirror(path, &fetched);
+                CasComparison::Ready(fetched)
+            }
+            Ok(None) => CasComparison::Finished(CasResult::Deleted),
+            // Without comparison bytes from either source, a PUT would be blind.
+            Err(failure) => CasComparison::Finished(CasResult::unreadable(failure.to_string())),
+        }
+    }
+
+    /// Resolves the bucket key from a tree path, preserving the mirror's raw names.
+    /// Fresh paths use the NFC spelling from the tree path.
+    fn key_of(&self, path: &TreePath) -> String {
+        let mut relative = self.mirror.resolve_repo_relative_path(path);
+        relative.insert_str(0, &self.key_prefix);
+        relative
+    }
+
+    /// Applies a confirmed bucket write to the mirror. On failure, returns the durable-write
+    /// cause after invalidating the ETag and immediately trying to reconcile that key.
+    #[must_use = "a confirmed write whose mirror apply failed must retain the dirty mark"]
+    fn apply_confirmed_write(&self, path: &TreePath, bytes: &[u8], etag: String) -> Option<String> {
+        let failure = {
+            let _apply = self
+                .apply_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let result = Self::retry_mirror_write(|| self.mirror.write_mirror(path, bytes));
+            if result.is_ok() {
+                self.state.record_confirmed(path.clone(), etag);
+            } else {
+                // An ETag for bytes the mirror never wrote could let a stale save overwrite the bucket.
+                self.state.invalidate(path);
+            }
+            self.state.persist();
+            result.err()?
+        };
+        let cause = format!("durable_but_unmirrored: {failure}");
+        tracing::error!(
+            error = ?failure,
+            "{cause} - '{path}' landed at the bucket but the mirror write failed; reconciling now"
+        );
+        // Release the apply lock before fetching. Recovery should not wait for the next poll.
+        self.reconcile_key(path);
+        Some(cause)
+    }
+
+    fn reconcile_key(&self, path: &TreePath) {
+        match self.io.run(self.client.get(&self.key_of(path), None)) {
+            Ok(Some(fetched)) => self.heal_mirror(path, &fetched),
+            Ok(None) => (),
+            Err(failure) => tracing::warn!(
+                error = ?failure,
+                "single-key reconcile GET of '{path}' failed ({failure}); the poll will retry"
+            ),
+        }
+    }
+
+    /// Heals the mirror and its ETag from bytes fetched from the bucket.
+    /// A failed heal invalidates the ETag and leaves the caller free to use the fetched bytes.
+    fn heal_mirror(&self, path: &TreePath, fetched: &FetchedObject) {
+        let _apply = self
+            .apply_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match Self::retry_mirror_write(|| self.mirror.write_mirror(path, &fetched.bytes)) {
+            Ok(()) => self
+                .state
+                .record_confirmed(path.clone(), fetched.etag.clone()),
+            Err(failure) => {
+                self.state.invalidate(path);
+                tracing::warn!(
+                    error = ?failure,
+                    "mirror_heal_failed: '{path}' could not be healed from the bucket ({failure})"
+                );
+            }
+        }
+        self.state.persist();
+    }
+
+    fn read_back_after_precondition(
+        &self,
+        path: &TreePath,
+        key: &str,
+        hasher: &dyn Fn(&[u8]) -> String,
+    ) -> CasResult {
+        match self.io.run(self.client.get(key, None)) {
+            Ok(Some(fetched)) => self.cas_mismatch_from_bucket(path, fetched, hasher),
+            Ok(None) => CasResult::Deleted,
+            // A failed read cannot change the fact that the precondition refused the write.
+            Err(failure) => CasResult::unreadable(failure.to_string()),
+        }
+    }
+
+    fn disambiguate_cas(
+        &self,
+        path: &TreePath,
+        key: &str,
+        bytes: &[u8],
+        hasher: &dyn Fn(&[u8]) -> String,
+        prior_etag: &str,
+        failure: &ClientError,
+    ) -> CasResult {
+        match self.read_cas_authority(path, failure, self.client.head(key)) {
+            // The original ETag survived, so the write did not land.
+            CasAuthorityRead::Found(stat) if stat.etag == prior_etag => {
+                CasResult::unreadable(failure.to_string())
+            }
+            CasAuthorityRead::Found(_) => {
+                self.read_back_ambiguous_cas(path, key, bytes, hasher, failure)
+            }
+            CasAuthorityRead::Deleted => CasResult::Deleted,
+            CasAuthorityRead::Failed(outcome) => outcome,
+        }
+    }
+
+    fn read_back_ambiguous_cas(
+        &self,
+        path: &TreePath,
+        key: &str,
+        bytes: &[u8],
+        hasher: &dyn Fn(&[u8]) -> String,
+        failure: &ClientError,
+    ) -> CasResult {
+        match self.read_cas_authority(path, failure, self.client.get(key, None)) {
+            CasAuthorityRead::Found(fetched) if hasher(&fetched.bytes) == hasher(bytes) => {
+                // Our PUT reached the bucket. Still use the normal guarded mirror apply.
+                self.finish_cas_write(path, bytes, fetched.etag, hasher)
+            }
+            CasAuthorityRead::Found(fetched) => {
+                self.cas_mismatch_from_bucket(path, fetched, hasher)
+            }
+            CasAuthorityRead::Deleted => CasResult::Deleted,
+            CasAuthorityRead::Failed(outcome) => outcome,
+        }
+    }
+
+    fn read_cas_authority<T>(
+        &self,
+        path: &TreePath,
+        put_failure: &ClientError,
+        read: impl Future<Output = Result<Option<T>, ClientError>>,
+    ) -> CasAuthorityRead<T> {
+        match self.io.run(read) {
+            Ok(Some(value)) => CasAuthorityRead::Found(value),
+            Ok(None) => CasAuthorityRead::Deleted,
+            Err(read_failure) => CasAuthorityRead::Failed(Self::outcome_unknown(
+                path,
+                put_failure,
+                &read_failure,
+                |cause, target_mutated| CasResult::Unreadable {
+                    cause,
+                    target_mutated,
+                },
+            )),
+        }
+    }
+
+    fn cas_mismatch_from_bucket(
+        &self,
+        path: &TreePath,
+        fetched: FetchedObject,
+        hasher: &dyn Fn(&[u8]) -> String,
+    ) -> CasResult {
+        self.heal_mirror(path, &fetched);
+        CasResult::Mismatch {
+            current_hash: Some(hasher(&fetched.bytes)),
+            current_bytes: Some(fetched.bytes),
+        }
+    }
+
+    fn finish_cas_write(
+        &self,
+        path: &TreePath,
+        bytes: &[u8],
+        etag: String,
+        hasher: &dyn Fn(&[u8]) -> String,
+    ) -> CasResult {
+        match self.apply_confirmed_write(path, bytes, etag) {
+            None => CasResult::Written {
+                new_hash: hasher(bytes),
+            },
+            Some(cause) => CasResult::Unreadable {
+                cause,
+                target_mutated: true,
+            },
+        }
+    }
+
+    /// Builds a typed write failure when readback cannot determine whether a PUT landed.
+    fn outcome_unknown<T>(
+        path: &TreePath,
+        put_failure: &ClientError,
+        read_failure: &ClientError,
+        wrap: impl FnOnce(String, bool) -> T,
+    ) -> T {
+        let cause = format!("outcome_unknown: {read_failure}");
+        tracing::error!(
+            put_error = ?put_failure,
+            read_error = ?read_failure,
+            "{cause} - '{path}' PUT failed ({put_failure}) and the read-back also failed; \
+             mark retained, recovery is hydrate-then-reconcile"
+        );
+        // The write may already be durable, so the pipeline must retain its recovery mark.
+        wrap(cause, true)
+    }
+
     /// Materializes the bucket mirror while the caller holds the data directory lock at boot.
     /// The first LIST doubles as the credential and transport self-check. A failed check refuses
     /// boot, with no degraded boot or trust-all retry. Restore uses strict hydration so history
@@ -579,9 +865,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         }
     }
 
-    fn retry_mirror_write(
-        mut write: impl FnMut() -> Result<(), MirrorWriteError>,
-    ) -> Result<(), MirrorWriteError> {
+    fn retry_mirror_write<E>(mut write: impl FnMut() -> Result<(), E>) -> Result<(), E> {
         // Retry ordinary failures once. A panic must escape instead of looking like bad I/O.
         write().or_else(|_| write())
     }
@@ -938,7 +1222,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectManifestProvider for ObjectContentStor
 mod tests {
     use std::fs;
     use std::future::pending;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::time::Duration;
 
     use plainbase_domain::content::PercentCoding;
@@ -1151,23 +1435,27 @@ mod tests {
     }
 
     fn mirror_store() -> (tempfile::TempDir, ObjectContentStore<S3ObjectClient>) {
+        let io = Arc::new(ObjectIo::new().unwrap());
+        let config = S3ClientConfig::new(
+            "https://localhost".into(),
+            "us-east-1".into(),
+            "bucket".into(),
+            "test".into(),
+            "test".into(),
+        );
+        s3_mirror_store(io, config)
+    }
+
+    fn s3_mirror_store(
+        io: Arc<ObjectIo>,
+        config: S3ClientConfig,
+    ) -> (tempfile::TempDir, ObjectContentStore<S3ObjectClient>) {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("mirror");
         fs::create_dir(&root).unwrap();
         let mirror = Arc::new(LocalContentStore::new(root.clone()).unwrap());
         let state = Arc::new(MirrorState::new(temp.path().join("mirror-state.json")));
-        let io = Arc::new(ObjectIo::new().unwrap());
-        let client = S3ObjectClient::new(
-            S3ClientConfig::new(
-                "https://localhost".into(),
-                "us-east-1".into(),
-                "bucket".into(),
-                "test".into(),
-                "test".into(),
-            ),
-            Arc::clone(&io),
-        )
-        .unwrap();
+        let client = S3ObjectClient::new(config, Arc::clone(&io)).unwrap();
         let mut options = ObjectContentStoreOptions::new(
             root,
             RootBinding::new("https://localhost|bucket|"),
@@ -1181,6 +1469,63 @@ mod tests {
         });
         let store = ObjectContentStore::new(Arc::new(client), io, mirror, state, options).unwrap();
         (temp, store)
+    }
+
+    #[test]
+    fn cas_attempts_one_connection_when_connect_is_refused_or_never_completes() {
+        for stalls in [false, true] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let attempts = Arc::clone(&calls);
+            let io = ObjectIo::with_test_connector(Box::new(move |host, port| {
+                assert_eq!((host, port), ("localhost", 80));
+                attempts.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    if stalls {
+                        pending().await
+                    } else {
+                        Err(io::Error::new(
+                            io::ErrorKind::ConnectionRefused,
+                            "scripted connect refusal",
+                        ))
+                    }
+                })
+            }))
+            .unwrap();
+            let mut config = S3ClientConfig::new(
+                "http://localhost".into(),
+                "us-east-1".into(),
+                "bucket".into(),
+                "test".into(),
+                "test".into(),
+            );
+            config.connect_timeout_millis = 50;
+            config.request_timeout_millis = 5_000;
+            let (_temp, store) = s3_mirror_store(Arc::new(io), config);
+            let path = TreePath::require("page.md").unwrap();
+            store.mirror.write_mirror(&path, b"original").unwrap();
+            store.mirror.scan().unwrap();
+            store.state.record_confirmed(path.clone(), "\"old\"".into());
+            let hasher = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+
+            let result = store.compare_and_swap_write(&path, "original", b"replacement", &hasher);
+
+            let cause = if stalls {
+                "object connect timed out"
+            } else {
+                "scripted connect refusal"
+            };
+            assert_eq!(result, CasResult::unreadable(cause));
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "CAS must skip readback on pre-send failure"
+            );
+            assert_eq!(
+                store.read(&path).unwrap().as_deref(),
+                Some(b"original".as_slice())
+            );
+            assert_eq!(store.state.etag_of(&path).as_deref(), Some("\"old\""));
+        }
     }
 
     fn publish_list(store: &ObjectContentStore<S3ObjectClient>, entry: Option<(&str, &str)>) {
