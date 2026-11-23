@@ -518,6 +518,7 @@ mod tests {
     use std::time::Instant;
 
     const SHORT: Duration = Duration::from_millis(100);
+    const WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 
     fn temporary_directory() -> tempfile::TempDir {
         // Native streams emit canonical paths, including on macOS where the default temp parent is an alias.
@@ -595,12 +596,11 @@ mod tests {
         DiscussionId::require(&format!("01900000-0000-7000-8000-{value:012x}")).unwrap()
     }
     fn wait(condition: impl Fn() -> bool) {
-        let timeout = Duration::from_secs(30);
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + WAIT_TIMEOUT;
         while !condition() {
             assert!(
                 Instant::now() < deadline,
-                "condition did not become true within {timeout:?}"
+                "condition did not become true within {WAIT_TIMEOUT:?}"
             );
             thread::sleep(Duration::from_millis(10));
         }
@@ -1698,70 +1698,109 @@ mod tests {
     fn replacing_the_collection_keeps_only_its_current_watch_key() {
         let scope = Scope::new();
         scope.prepare();
-        let backends = Arc::new(Mutex::new(Vec::new()));
-        let seen = backends.clone();
+        let app = scope.root.path().join(".plainbase");
+        let collection = scope.collection();
+        let registrations = Arc::new(Mutex::new(Vec::new()));
+        let seen = registrations.clone();
         let watcher = scope.start_with(
             SHORT,
-            Arc::new(move |_, _, _| {
+            Arc::new(move |app, _, options| {
+                assert_eq!(options.mode, WatchMode::TwoLevels);
+                let collection = app.join("discussions");
+                let key = identity(&fs::symlink_metadata(&collection).map_err(RootStoreError::Io)?);
                 let backend = FakeBackend::new();
-                lock(&seen).push(backend.clone());
+                lock(&seen).push((app.to_owned(), collection, key, backend.clone()));
                 Ok(backend)
             }),
         );
+        let mut current_key = identity(&fs::symlink_metadata(&collection).unwrap());
         for index in 0..5 {
-            let held = scope
-                .root
-                .path()
-                .join(format!(".plainbase/discussions-held-{index}"));
-            fs::rename(scope.collection(), &held).unwrap();
-            fs::create_dir(scope.collection()).unwrap();
-            wait(|| lock(&backends).len() >= index + 2);
-            assert_eq!(
-                lock(&backends)
-                    .iter()
-                    .filter(|backend| !backend.closed.load(Ordering::Acquire))
-                    .count(),
-                1
-            );
+            let held = app.join(format!("discussions-held-{index}"));
+            fs::rename(&collection, &held).unwrap();
+            fs::create_dir(&collection).unwrap();
+            let replacement_key = identity(&fs::symlink_metadata(&collection).unwrap());
+            assert_ne!(replacement_key, current_key);
+            wait(|| lock(&registrations).len() >= index + 2);
+            let registered = lock(&registrations);
+            let active = registered
+                .iter()
+                .filter(|(_, _, _, backend)| !backend.closed.load(Ordering::Acquire))
+                .map(|(app, path, key, _)| (app, path, *key))
+                .collect::<Vec<_>>();
+            assert_eq!(active, vec![(&app, &collection, replacement_key)]);
+            drop(registered);
+            current_key = replacement_key;
             fs::remove_dir(held).unwrap();
         }
         watcher.close().unwrap();
         assert!(
-            lock(&backends)
+            lock(&registrations)
                 .iter()
-                .all(|backend| backend.closed.load(Ordering::Acquire))
+                .all(|(_, _, _, backend)| backend.closed.load(Ordering::Acquire))
         );
     }
 
     #[test]
     fn a_registration_ioexception_on_one_root_keeps_another_root_watched() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if rustix::process::geteuid().is_root() {
+            eprintln!("directory registration denial requires a non-root user");
+            return;
+        }
         let a = Scope::new();
         let b = Scope::new();
-        fs::create_dir(a.root.path().join(".plainbase")).unwrap();
-        b.prepare();
         let denied = a.root.path().join(".plainbase");
-        let watcher = DiscussionWatcher::start_with_backend_factory(
-            &[a.root.path().to_owned(), b.root.path().to_owned()],
-            a.sentinels.path(),
-            |root| {
-                if root == a.root.path() {
-                    a.sink.clone()
-                } else {
-                    b.sink.clone()
-                }
-            },
-            Duration::from_secs(5),
-            Arc::new(move |app, sentinel, options| {
-                if app == denied {
-                    Err(RootStoreError::Io(io::Error::from(
-                        io::ErrorKind::PermissionDenied,
-                    )))
-                } else {
-                    native_backend(app, sentinel, options)
-                }
+        fs::create_dir(&denied).unwrap();
+        b.prepare();
+        // FSEvents has one recursive stream. Its directory access is checked before stream creation.
+        #[cfg(target_os = "macos")]
+        fs::set_permissions(&denied, fs::Permissions::from_mode(0o300)).unwrap();
+        #[cfg(target_os = "linux")]
+        let denied_at_registration = denied.clone();
+        let mut watcher = None;
+        let logs = capture(|| {
+            watcher = Some(DiscussionWatcher::start_with_backend_factory(
+                &[a.root.path().to_owned(), b.root.path().to_owned()],
+                a.sentinels.path(),
+                |root| {
+                    if root == a.root.path() {
+                        a.sink.clone()
+                    } else {
+                        b.sink.clone()
+                    }
+                },
+                Duration::from_secs(60),
+                Arc::new(move |app, sentinel, options| {
+                    let backend = native_backend(app, sentinel, options)?;
+                    // Let the supervisor's access check and backend construction succeed. Deny the
+                    // inotify registration walk when it opens the directory for its first key.
+                    #[cfg(target_os = "linux")]
+                    if app == denied_at_registration {
+                        fs::set_permissions(app, fs::Permissions::from_mode(0o300))
+                            .map_err(RootStoreError::Io)?;
+                    }
+                    Ok(backend)
+                }),
+            ));
+        });
+        let attributes = fs::symlink_metadata(&denied);
+        let opened = fs::read_dir(&denied);
+        fs::set_permissions(&denied, fs::Permissions::from_mode(0o700)).unwrap();
+        let watcher = watcher.unwrap().unwrap();
+        assert!(attributes.unwrap().is_dir());
+        assert_eq!(opened.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        let failure = format!(
+            "discussion watcher could not inspect {}: {}",
+            denied.display(),
+            io::Error::from_raw_os_error(libc::EACCES)
+        );
+        assert!(
+            logs.iter().any(|(level, message)| {
+                *level == tracing::Level::WARN && message.contains(&failure)
             }),
-        )
-        .unwrap();
+            "{logs:?}"
+        );
         create(&b, &id(0x201));
         assert!(lock(&a.sink.discussions).is_empty());
         watcher.close().unwrap();
@@ -1811,10 +1850,36 @@ mod tests {
 
     #[test]
     fn the_first_registration_pass_signals_each_root_once() {
+        struct StartSink {
+            sink: Arc<RecordingSink>,
+            caller: thread::ThreadId,
+            start_signals: AtomicUsize,
+        }
+        impl DiscussionWatchSink for StartSink {
+            fn discussion_changed(&self, id: &DiscussionId) {
+                self.sink.discussion_changed(id);
+            }
+            fn collection_changed(&self) {
+                // Native events can arrive while the next root is registering.
+                if thread::current().id() == self.caller {
+                    self.start_signals.fetch_add(1, Ordering::Relaxed);
+                }
+                self.sink.collection_changed();
+            }
+        }
+
         let a = Scope::new();
         let b = Scope::new();
         a.prepare();
         b.prepare();
+        let caller = thread::current().id();
+        let [sink_a, sink_b] = [&a, &b].map(|scope| {
+            Arc::new(StartSink {
+                sink: scope.sink.clone(),
+                caller,
+                start_signals: AtomicUsize::new(0),
+            })
+        });
         let registered = Arc::new(Mutex::new(Vec::new()));
         let seen = registered.clone();
         let watcher = DiscussionWatcher::start_with_backend_factory(
@@ -1822,36 +1887,97 @@ mod tests {
             a.sentinels.path(),
             |root| {
                 if root == a.root.path() {
-                    a.sink.clone()
+                    sink_a.clone()
                 } else {
-                    b.sink.clone()
+                    sink_b.clone()
                 }
             },
             Duration::from_secs(60),
-            Arc::new(move |app, _, options| {
+            Arc::new(move |app, sentinel, options| {
                 assert_eq!(options.mode, WatchMode::TwoLevels);
-                lock(&seen).push(app.to_owned());
-                Ok(FakeBackend::new())
+                let backend = native_backend(app, sentinel, options)?;
+                lock(&seen).push((app.to_owned(), backend.clone()));
+                Ok(backend)
             }),
         )
         .unwrap();
-        assert_eq!(a.sink.collections.load(Ordering::Relaxed), 1);
-        assert_eq!(b.sink.collections.load(Ordering::Relaxed), 1);
+        assert_eq!(sink_a.start_signals.load(Ordering::Relaxed), 1);
+        assert_eq!(sink_b.start_signals.load(Ordering::Relaxed), 1);
         assert_eq!(
-            *lock(&registered),
+            lock(&registered)
+                .iter()
+                .map(|(app, backend)| (app.clone(), backend.directory_count()))
+                .collect::<Vec<_>>(),
             vec![
-                a.root.path().join(".plainbase"),
-                b.root.path().join(".plainbase")
+                (a.root.path().join(".plainbase"), 2),
+                (b.root.path().join(".plainbase"), 2),
             ]
         );
+        for scope in [&a, &b] {
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::fs::PermissionsExt;
+
+                // An attribute event named "discussions" comes from the app key, without replacing either key.
+                fs::set_permissions(scope.collection(), fs::Permissions::from_mode(0o700)).unwrap();
+                wait(|| scope.sink.collections.load(Ordering::Relaxed) >= 2);
+            }
+            // On Linux, only the collection key can report this child. On macOS it is covered by the app stream.
+            create(scope, &id(0x202));
+        }
         watcher.close().unwrap();
     }
 
     #[test]
     fn the_tick_fires_under_event_traffic_and_re_registers_a_replaced_plainbase() {
+        type Registration = (PathBuf, Identity);
+        struct TrafficTickSink {
+            sink: Arc<RecordingSink>,
+            registration: Arc<Mutex<Option<Registration>>>,
+            traffic_started: Arc<AtomicBool>,
+            ticks: mpsc::Sender<(bool, Option<Registration>)>,
+        }
+        impl DiscussionWatchSink for TrafficTickSink {
+            fn discussion_changed(&self, id: &DiscussionId) {
+                self.sink.discussion_changed(id);
+            }
+            fn collection_changed(&self) {
+                self.sink.collection_changed();
+                // A native overflow can also signal collection changes while the producer is running.
+                if thread::current().name() == Some(SUPERVISOR) {
+                    let registration = lock(&self.registration).clone();
+                    let _ = self
+                        .ticks
+                        .send((self.traffic_started.load(Ordering::Acquire), registration));
+                }
+            }
+        }
+
         let scope = Scope::new();
         scope.prepare();
-        let watcher = scope.start(SHORT);
+        let registration = Arc::new(Mutex::new(None));
+        let latest = registration.clone();
+        let traffic_started = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let sink = Arc::new(TrafficTickSink {
+            sink: scope.sink.clone(),
+            registration,
+            traffic_started: traffic_started.clone(),
+            ticks: tx,
+        });
+        let watcher = DiscussionWatcher::start_with_backend_factory(
+            &[scope.root.path().to_owned()],
+            scope.sentinels.path(),
+            |_| sink.clone(),
+            SHORT,
+            Arc::new(move |app, sentinel, options| {
+                let key = identity(&fs::symlink_metadata(app).map_err(RootStoreError::Io)?);
+                let backend = native_backend(app, sentinel, options)?;
+                *lock(&latest) = Some((app.to_owned(), key));
+                Ok(backend)
+            }),
+        )
+        .unwrap();
         let running = Arc::new(AtomicBool::new(true));
         let traffic_running = running.clone();
         let collection = scope.collection();
@@ -1859,28 +1985,44 @@ mod tests {
             let mut index = 0_u64;
             while traffic_running.load(Ordering::Relaxed) {
                 let path = collection.join(format!("noise-{index}"));
-                let _ = fs::create_dir(&path);
-                let _ = fs::remove_dir(path);
+                if fs::create_dir(&path).is_ok() {
+                    traffic_started.store(true, Ordering::Release);
+                    let _ = fs::remove_dir(path);
+                }
                 index = index.wrapping_add(1);
             }
         });
         // Always release traffic before assertions, including a failed deadline.
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while watcher.tick_count_for_test() == 0 && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
-        }
-        let tick_seen = watcher.tick_count_for_test() > 0;
+        let receive_tick = |matches: &dyn Fn(bool, Option<&Registration>) -> bool| {
+            let deadline = Instant::now() + WAIT_TIMEOUT;
+            while let Ok((traffic_started, registration)) =
+                rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                if matches(traffic_started, registration.as_ref()) {
+                    return true;
+                }
+            }
+            false
+        };
+        let tick_seen = receive_tick(&|traffic_started, _| traffic_started);
         running.store(false, Ordering::Relaxed);
         traffic.join().unwrap();
-        assert!(tick_seen);
+        assert!(
+            tick_seen,
+            "the periodic collection callback did not reach the sink during traffic"
+        );
         let app = scope.root.path().join(".plainbase");
         let old = identity(&fs::metadata(&app).unwrap());
         fs::rename(&app, scope.root.path().join(".plainbase-held")).unwrap();
         scope.prepare();
-        assert_ne!(old, identity(&fs::metadata(&app).unwrap()));
-        let ticks = watcher.tick_count_for_test();
-        wait(|| watcher.tick_count_for_test() >= ticks + 2);
+        let replacement = (app.clone(), identity(&fs::metadata(&app).unwrap()));
+        assert_ne!(old, replacement.1);
+        assert!(
+            receive_tick(&|_, registration| registration == Some(&replacement)),
+            "the tick did not register the replacement app directory {replacement:?}"
+        );
         create(&scope, &id(0x108));
+        watcher.close().unwrap();
     }
 
     #[test]
