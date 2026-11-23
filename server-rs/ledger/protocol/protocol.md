@@ -420,3 +420,9 @@ Folder.description and url remain present-null when no value exists.
 1.0E20, embedded through to_string. Changing it to to_value was observed red: 1e+20 replaced 1.0E20.
 A workspace-wide search found no production to_value or json! on a score-carrying DTO. The search
 shared-golden test now compares strings, so it also never converts a score-carrying DTO into Value.
+
+## Selected proposal golden suite
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| acceptance/ForeverApiGoldenSuite.kt | PB-PROPOSE-1: propose/get/list/reject + apply/rebase wire shapes are frozen (incl. status/operation vocabularies) | ported | Matches the 20-test floor with the original eight response snapshots (`protocol/protocol.md:43`, `protocol/protocol.md:44`, `protocol/protocol.md:45`, `protocol/protocol.md:46`, `protocol/protocol.md:47`, `protocol/protocol.md:52`, `protocol/protocol.md:53`, `protocol/protocol.md:58`), ten error snapshots (`protocol/protocol.md:48`, `protocol/protocol.md:49`, `protocol/protocol.md:50`, `protocol/protocol.md:51`, `protocol/protocol.md:54`, `protocol/protocol.md:55`, `protocol/protocol.md:56`, `protocol/protocol.md:57`, `protocol/protocol.md:59`, `protocol/protocol.md:60`), and two vocabulary tests (`protocol/protocol.md:61`, `protocol/protocol.md:62`). |
