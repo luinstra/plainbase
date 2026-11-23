@@ -6,15 +6,17 @@ use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use indexmap::IndexSet;
-use plainbase_domain::content::{Nfc, ScanResult, TreePath};
+use indexmap::{IndexMap, IndexSet, map::Entry as MapEntry};
+use plainbase_domain::content::{Nfc, RawByteOrder, ScanResult, TreePath};
 use plainbase_domain::kt;
+use plainbase_domain::repository::StoreError;
+use plainbase_domain::root::{BindingEpoch, BindingRef, RootBinding, RowsAtStart};
 use plainbase_domain::service::RootStoreError;
 use plainbase_fs::{
     FOLDER_META_NAME, FileAtomics, GlobPathError, IgnoreRules, LocalContentStore, close_file,
 };
 
-use crate::{MirrorKeyFunnel, ObjectStoreException};
+use crate::{ClientError, Listing, MirrorKeyFunnel, ObjectStoreException, S3WireKey};
 
 const APP_OWNED_PREFIX: &str = ".plainbase/";
 
@@ -257,6 +259,133 @@ impl<'a> ObjectMirrorFiles<'a> {
     }
 }
 
+/// Lists a complete generation for one configured bucket prefix and root binding.
+#[derive(Debug)]
+pub struct ObjectBucketLister<'a> {
+    key_prefix: &'a str,
+    binding: &'a RootBinding,
+    mirror_files: &'a ObjectMirrorFiles<'a>,
+}
+
+impl<'a> ObjectBucketLister<'a> {
+    /// Borrows the binding and the eligibility rules shared with mirror writes.
+    pub fn new(
+        key_prefix: &'a str,
+        binding: &'a RootBinding,
+        mirror_files: &'a ObjectMirrorFiles<'a>,
+    ) -> Self {
+        Self {
+            key_prefix,
+            binding,
+            mirror_files,
+        }
+    }
+
+    /// Reads the durable boundary once before requesting the first page.
+    /// Supply a single-page [`crate::ObjectStoreClient::list`] driven by the private I/O
+    /// runtime so the poller can cancel each page request. Only a complete LIST returns
+    /// a generation for the caller to publish.
+    pub fn list_generation(
+        &self,
+        rows_at_start: impl FnOnce() -> Result<RowsAtStart, StoreError>,
+        mut list_page: impl FnMut(&str, Option<&str>) -> Result<Listing, ClientError>,
+    ) -> Result<ObjectGeneration, ObjectListError> {
+        // A binding created during pagination cannot be retired on this generation's evidence.
+        // Keep the epoch from the same boundary so a later rebind invalidates that evidence.
+        let boundary = rows_at_start()?;
+        let mut listed = IndexMap::new();
+        let mut token = None;
+        loop {
+            let page = list_page(self.key_prefix, token.as_deref())?;
+            for wire in page.contents {
+                let raw = S3WireKey::decode(&wire.key).map_err(ClientError::from)?;
+                let Some(relative) = raw.strip_prefix(self.key_prefix) else {
+                    tracing::warn!("skipping bucket key outside the configured prefix: '{raw}'");
+                    continue;
+                };
+                let Some(path) = self.mirror_files.eligible_tree_path(relative)? else {
+                    continue;
+                };
+                // The path is NFC-normalized, but the raw UTF-8 spelling decides the winner
+                // and is retained for GET and mirror apply. Replacing the entry keeps its
+                // first-seen position, which determines fetch, apply and notification order.
+                let listed_entry = || MirrorListedEntry {
+                    raw_relative: relative.to_owned(),
+                    etag: wire.etag,
+                    declared_size: wire.size,
+                };
+                match listed.entry(path) {
+                    MapEntry::Vacant(slot) => {
+                        slot.insert(listed_entry());
+                    }
+                    MapEntry::Occupied(mut slot) => {
+                        let existing = &slot.get().raw_relative;
+                        let path = slot.key();
+                        if RawByteOrder::compare(relative, existing).is_lt() {
+                            tracing::warn!(
+                                "NFC key collision at '{path}': winner raw='{relative}', loser raw='{existing}'"
+                            );
+                            slot.insert(listed_entry());
+                        } else {
+                            tracing::warn!(
+                                "NFC key collision at '{path}': winner raw='{existing}', loser raw='{relative}'"
+                            );
+                        }
+                    }
+                }
+            }
+            if !page.is_truncated {
+                break;
+            }
+            token = page.next_continuation_token;
+        }
+        Ok(ObjectGeneration {
+            binding: self.binding.clone(),
+            listed,
+            rows_at_start: boundary.rows,
+            binding_epoch: boundary.binding_epoch,
+        })
+    }
+}
+
+/// A failed boundary read or LIST, with the original failure available to poll and boot.
+#[derive(Debug, thiserror::Error)]
+pub enum ObjectListError {
+    /// The durable rows or epoch could not be read.
+    #[error(transparent)]
+    Rows(#[from] StoreError),
+    /// The request, response parsing, or wire key decoding failed.
+    #[error(transparent)]
+    Client(#[from] ClientError),
+    /// The decoded key could not be interpreted as a host path.
+    #[error(transparent)]
+    InvalidPath(#[from] GlobPathError),
+}
+
+/// A selected raw bucket spelling, its opaque ETag, and its advisory LIST size.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MirrorListedEntry {
+    /// The decoded spelling relative to the configured prefix, used for GET and mirror apply.
+    pub raw_relative: String,
+    /// The provider's opaque ETag for the chosen spelling.
+    pub etag: String,
+    /// Byte count declared by LIST, absent when the provider omits it.
+    pub declared_size: Option<i64>,
+}
+
+/// The completed LIST and the durable binding boundary captured before it began.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectGeneration {
+    /// The root binding that this LIST observed.
+    pub binding: RootBinding,
+    /// Eligible NFC paths in first-seen provider order, with their winning raw entries.
+    pub listed: IndexMap<TreePath, MirrorListedEntry>,
+    /// Durable bindings observed before the first LIST request.
+    pub rows_at_start: IndexSet<BindingRef>,
+    /// The binding epoch from the same boundary as the rows.
+    pub binding_epoch: BindingEpoch,
+}
+
 fn remove_stale_nfc_siblings_targeted(target: &Path) -> io::Result<()> {
     let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
         return Ok(());
@@ -376,7 +505,12 @@ fn path_io(path: &Path, destination: Option<&Path>, error: io::Error) -> io::Err
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mirror_state::tests::Warnings;
+    use crate::{Entry, Phase};
+    use plainbase_domain::page::PageId;
     use plainbase_fs::RealFileAtomics;
+    use std::cell::{Cell, RefCell};
+    use std::iter::once;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
     use std::path::PathBuf;
@@ -412,6 +546,249 @@ mod tests {
             &IgnoreRules::default(),
             atomics,
         ));
+    }
+
+    fn listed_entry(key: &str, etag: &str, size: Option<i64>) -> Entry {
+        Entry {
+            key: key.to_owned(),
+            etag: etag.to_owned(),
+            size,
+        }
+    }
+
+    fn list_page(contents: impl IntoIterator<Item = Entry>, next: Option<&str>) -> Listing {
+        Listing {
+            contents: contents.into_iter().collect(),
+            is_truncated: next.is_some(),
+            next_continuation_token: next.map(str::to_owned),
+        }
+    }
+
+    fn empty_rows() -> Result<RowsAtStart, StoreError> {
+        Ok(RowsAtStart {
+            rows: IndexSet::new(),
+            binding_epoch: BindingEpoch::new(0),
+        })
+    }
+
+    #[test]
+    fn later_page_failure_returns_the_typed_error_and_no_generation() {
+        with_mirror(&RealFileAtomics, |files| {
+            let binding = RootBinding::new("endpoint|bucket|prefix/");
+            let lister = ObjectBucketLister::new("prefix/", &binding, &files);
+            let calls = Cell::new(0);
+            let failure = lister
+                .list_generation(empty_rows, |prefix, token| {
+                    assert_eq!(prefix, "prefix/");
+                    calls.set(calls.get() + 1);
+                    match token {
+                        None => Ok(list_page(
+                            once(listed_entry("prefix%2Ffirst.md", "first", Some(5))),
+                            Some("next+/="),
+                        )),
+                        Some("next+/=") => Err(ClientError::Timeout(Phase::Body)),
+                        other => panic!("unexpected continuation token {other:?}"),
+                    }
+                })
+                .unwrap_err();
+            assert!(matches!(
+                failure,
+                ObjectListError::Client(ClientError::Timeout(Phase::Body))
+            ));
+            assert_eq!(calls.get(), 2);
+        });
+    }
+
+    #[test]
+    fn stops_on_an_untruncated_page_with_a_continuation_token() {
+        with_mirror(&RealFileAtomics, |files| {
+            let binding = RootBinding::new("endpoint|bucket|prefix/");
+            let lister = ObjectBucketLister::new("prefix/", &binding, &files);
+            let mut calls = 0;
+            let mut next = Some("unused".to_owned());
+            lister
+                .list_generation(empty_rows, |_, _| {
+                    calls += 1;
+                    Ok(Listing {
+                        contents: Vec::new(),
+                        is_truncated: false,
+                        next_continuation_token: next.take(),
+                    })
+                })
+                .unwrap();
+            assert_eq!(calls, 1);
+        });
+    }
+
+    #[test]
+    fn captures_rows_and_epoch_once_before_the_first_page() {
+        with_mirror(&RealFileAtomics, |files| {
+            let binding = RootBinding::new("endpoint|bucket|prefix/");
+            let lister = ObjectBucketLister::new("prefix/", &binding, &files);
+            let id = PageId::require("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a").unwrap();
+            let existing = BindingRef {
+                path: TreePath::require("before.md").unwrap(),
+                id,
+            };
+            let current = RefCell::new(RowsAtStart {
+                rows: once(existing.clone()).collect(),
+                binding_epoch: BindingEpoch::new(7),
+            });
+            let captures = Cell::new(0);
+            let generation = lister
+                .list_generation(
+                    || {
+                        captures.set(captures.get() + 1);
+                        Ok(current.borrow().clone())
+                    },
+                    |_, token| {
+                        assert_eq!(captures.get(), 1);
+                        match token {
+                            None => {
+                                let mut current = current.borrow_mut();
+                                current.rows.insert(BindingRef {
+                                    path: TreePath::require("racing-create.md").unwrap(),
+                                    id: PageId::require("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5b")
+                                        .unwrap(),
+                                });
+                                current.binding_epoch = BindingEpoch::new(8);
+                                Ok(list_page([], Some("next")))
+                            }
+                            Some("next") => Ok(list_page([], None)),
+                            other => panic!("unexpected continuation token {other:?}"),
+                        }
+                    },
+                )
+                .unwrap();
+            assert_eq!(generation.binding, binding);
+            assert_eq!(generation.binding_epoch, BindingEpoch::new(7));
+            assert_eq!(generation.rows_at_start.len(), 1);
+            assert_eq!(generation.rows_at_start.first(), Some(&existing));
+            assert_eq!(captures.get(), 1);
+            assert_eq!(current.borrow().rows.len(), 2);
+            assert_eq!(current.borrow().binding_epoch, BindingEpoch::new(8));
+            assert!(generation.listed.is_empty());
+        });
+    }
+
+    #[test]
+    fn keeps_first_path_order_across_pages_and_selects_the_smallest_raw_nfc_spelling() {
+        with_mirror(&RealFileAtomics, |files| {
+            let binding = RootBinding::new("endpoint|bucket|prefix/");
+            let lister = ObjectBucketLister::new("prefix/", &binding, &files);
+            let generation = lister
+                .list_generation(empty_rows, |_, token| match token {
+                    None => Ok(list_page(
+                        once(listed_entry("prefix%2Fz.md", "z", Some(9)))
+                            .chain(once(listed_entry("prefix%2F%C3%A9.md", "nfc", Some(8))))
+                            .chain(once(listed_entry("prefix%2Fa.md", "a", None))),
+                        Some("next"),
+                    )),
+                    Some("next") => Ok(list_page(
+                        once(listed_entry("prefix%2Fe%CC%81.md", "\"nfd\"", Some(0)))
+                            .chain(once(listed_entry("prefix%2F%C3%A9.md", "loser", None)))
+                            .chain(once(listed_entry("prefix%2Fe%CC%81.md", "duplicate", None)))
+                            .chain(once(listed_entry("prefix2%2Foutside.md", "outside", None)))
+                            .chain(once(listed_entry(
+                                "prefix%2F.plainbase%2Fhidden.md",
+                                "hidden",
+                                None,
+                            )))
+                            .chain(once(listed_entry("prefix%2Fm.md", "m", None))),
+                        None,
+                    )),
+                    other => panic!("unexpected continuation token {other:?}"),
+                })
+                .unwrap();
+            let listed = generation.listed;
+            assert_eq!(listed.len(), 4);
+            let mut keys = listed.keys().map(TreePath::value);
+            assert_eq!(keys.next().as_deref(), Some("z.md"));
+            assert_eq!(keys.next().as_deref(), Some("é.md"));
+            assert_eq!(keys.next().as_deref(), Some("a.md"));
+            assert_eq!(keys.next().as_deref(), Some("m.md"));
+            let (_, winner) = listed.get_index(1).unwrap();
+            assert_eq!(winner.raw_relative, "e\u{301}.md");
+            assert_eq!(winner.etag, "\"nfd\"");
+            assert_eq!(winner.declared_size, Some(0));
+            assert_eq!(listed.get_index(2).unwrap().1.declared_size, None);
+        });
+    }
+
+    #[test]
+    fn warns_when_listing_skips_an_outside_key_or_resolves_an_nfc_collision() {
+        with_mirror(&RealFileAtomics, |files| {
+            let binding = RootBinding::new("endpoint|bucket|prefix/");
+            let lister = ObjectBucketLister::new("prefix/", &binding, &files);
+            let warnings = Warnings::default();
+            warnings.capture(|| {
+                lister
+                    .list_generation(empty_rows, |_, _| {
+                        Ok(list_page(
+                            [
+                                listed_entry("prefix%2F%C3%A9.md", "first", None),
+                                listed_entry("prefix%2Fe%CC%81.md", "second", None),
+                                listed_entry("prefix%2Fo%CC%88.md", "third", None),
+                                listed_entry("prefix%2F%C3%B6.md", "fourth", None),
+                                listed_entry("prefix2%2Foutside.md", "outside", None),
+                            ],
+                            None,
+                        ))
+                    })
+                    .unwrap();
+            });
+            assert_eq!(
+                *warnings.0.lock().unwrap(),
+                [
+                    "NFC key collision at 'é.md': winner raw='e\u{301}.md', loser raw='é.md'",
+                    "NFC key collision at 'ö.md': winner raw='o\u{308}.md', loser raw='ö.md'",
+                    "skipping bucket key outside the configured prefix: 'prefix2/outside.md'",
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn boundary_failure_prevents_any_list_request() {
+        with_mirror(&RealFileAtomics, |files| {
+            let binding = RootBinding::new("endpoint|bucket|prefix/");
+            let lister = ObjectBucketLister::new("prefix/", &binding, &files);
+            let failure = lister
+                .list_generation(
+                    || Err(StoreError::new("epoch read failed")),
+                    |_, _| panic!("LIST must wait for the boundary"),
+                )
+                .unwrap_err();
+            assert!(matches!(failure, ObjectListError::Rows(_)));
+            assert_eq!(failure.to_string(), "epoch read failed");
+        });
+    }
+
+    #[test]
+    fn malformed_wire_key_and_invalid_host_path_keep_their_distinct_failures() {
+        with_mirror(&RealFileAtomics, |files| {
+            let binding = RootBinding::new("endpoint|bucket|prefix/");
+            let lister = ObjectBucketLister::new("prefix/", &binding, &files);
+            let fail = |key| {
+                lister
+                    .list_generation(empty_rows, |_, token| {
+                        assert_eq!(token, None, "a bad key must stop pagination");
+                        Ok(list_page(
+                            once(listed_entry(key, "unused", None)),
+                            Some("next"),
+                        ))
+                    })
+                    .unwrap_err()
+            };
+            assert!(matches!(
+                fail("prefix%2Fbad%2"),
+                ObjectListError::Client(ClientError::ObjectStore(_))
+            ));
+            assert!(matches!(
+                fail("prefix%2Fbad%00.md"),
+                ObjectListError::InvalidPath(GlobPathError::Nul { .. })
+            ));
+        });
     }
 
     fn mirror_temps(dir: &Path) -> Vec<PathBuf> {

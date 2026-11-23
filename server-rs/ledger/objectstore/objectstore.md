@@ -415,3 +415,21 @@ its own scan so its liveness and generation-completeness checks apply to the loc
 | none (Rust-only) | mirror-state temp close failure | `mirror_state::tests::persist_warns_on_close_failure_and_keeps_disk_and_memory_generations` | failed close logs the persist warning, preserves prior disk bytes and the new in-memory etag, and removes the temp. When close fails inside `createTempFile`, the JVM leaves a hidden temp file and Rust removes it under the owner's clean-output ruling. |
 | none (Rust-only) | streamed download close failure and body error precedence | `s3_object_client::tests::streamed_download_reports_close_failure_before_checking_length`; `s3_object_client::tests::streamed_download_closes_after_body_failure_and_returns_the_body_error` | a failed close returns Transport before the length check and leaves downloaded bytes on disk. A failed body still closes, retains its own error, and leaves partial bytes for caller cleanup |
 | none (Rust-only) | raw mirror temp close failure | `object_mirror_support::tests::temp_close_failure_preserves_the_target_and_cleans_up` | injected creation and write close failures return typed IO before publication and leave the previous target with no stray temp. When close fails inside `createTempFile`, the JVM leaves a hidden temp file and Rust removes it under the owner's clean-output ruling. |
+
+## Complete bucket listing
+
+`ObjectMirrorSupport.kt:199-259` has no assigned Kotlin test declarations or assertion gaps.
+The lister preserves row, client and invalid-path errors for the poll catch
+(`ObjectContentStore.kt:548-554`, warning and retry on the next cycle with no mutation) and the
+hydrate catch (`:664-666`, operator-facing boot refusal with cause). Poll and hydrate callers supply the client's
+single-page list, whose parser refuses a truncated page without a token, and can cancel each page request by driving one page at a time.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | later-page LIST failure | `object_mirror_support::tests::later_page_failure_returns_the_typed_error_and_no_generation` | page one has an eligible key and a continuation token, page two returns a typed body timeout. Returning partial success failed with that key in an Ok generation (exit 101). The mutation was removed by editing |
+| none (Rust-only) | pre-LIST durable boundary | `object_mirror_support::tests::captures_rows_and_epoch_once_before_the_first_page` | both pages see one completed capture. The first request adds a binding and advances the epoch, but the complete empty LIST keeps the original binding, row and epoch |
+| none (Rust-only) | NFC winner and LIST order | `object_mirror_support::tests::keeps_first_path_order_across_pages_and_selects_the_smallest_raw_nfc_spelling` | the second page replaces the first NFC spelling with the smaller raw spelling in place. A larger spelling and an exact duplicate leave that winner's ETag and advisory size intact. Out-of-prefix and app-owned entries are skipped |
+| none (Rust-only) | durable boundary read failure | `object_mirror_support::tests::boundary_failure_prevents_any_list_request` | a typed repository failure stops before the first request and retains its message |
+| none (Rust-only) | key decode and path errors | `object_mirror_support::tests::malformed_wire_key_and_invalid_host_path_keep_their_distinct_failures` | malformed percent encoding retains the object-store response error, and a decoded NUL retains the invalid-path error. Both stop before the next page |
+| none (Rust-only) | final LIST page with a continuation token | `object_mirror_support::tests::stops_on_an_untruncated_page_with_a_continuation_token` | the lister requests exactly one page when the response is untruncated and still carries a token |
+| none (Rust-only) | LIST warnings for out-of-prefix keys and NFC collisions | `object_mirror_support::tests::warns_when_listing_skips_an_outside_key_or_resolves_an_nfc_collision` | the warning names the skipped key and both collision warnings identify the raw winner and loser, whether the winner is new or already listed |

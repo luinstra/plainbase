@@ -335,7 +335,7 @@ impl MirrorState {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::Value;
     use tracing::field::{Field, Visit};
@@ -630,10 +630,10 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct Warnings(Arc<Mutex<Vec<String>>>);
+    pub(crate) struct Warnings(pub(crate) Arc<Mutex<Vec<String>>>);
 
     impl Warnings {
-        fn capture(&self, operation: impl FnOnce()) {
+        pub(crate) fn capture(&self, operation: impl FnOnce()) {
             // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
             let _interest_guard = tracing::Dispatch::new(self.clone());
             tracing::subscriber::with_default(self.clone(), operation);
