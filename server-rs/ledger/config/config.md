@@ -165,7 +165,7 @@ ported; its JVM corpus and Rust-only coverage are described in the managed roots
 | ThemeSelectionConfigTest.kt | an empty theme block is silently bundled | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | ThemeSelectionConfigTest.kt | an unknown theme sibling is silently ignored | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | ThemeSelectionConfigTest.kt | null $mode is rejected without affecting the other mode | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
-| ThemeSelectionConfigTest.kt | $type light is rejected without string coercion | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported. Reject non-string values with their TOML type names under the plain-TOML ruling. |
+| ThemeSelectionConfigTest.kt | $type light is rejected without string coercion | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported. Reject non-string values with their TOML type names. TOML reports `5` as `INTEGER`, where the JVM reported `NUMBER`. See the closing note in [Plain TOML value types](#plain-toml-value-types). |
 | ThemeSelectionConfigTest.kt | $label light is rejected as blank | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | ThemeSelectionConfigTest.kt | $label light is rejected as an invalid leaf | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | ThemeSelectionConfigTest.kt | invalid dark is rejected without affecting the other mode | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
@@ -497,7 +497,7 @@ is `tests/fixtures/config-decoder/jvm.tsv`. The sibling `corrections.tsv` record
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | none (Rust-only) | JVM oracle count and coverage | `config_input_catalog::oracle::decoder::tests::oracle_loads_every_case_category` | Loads all cases with unique IDs, all covered categories, and both sources present for precedence cases. |
-| none (Rust-only) | JVM typed getter outcomes | not applicable | Removed with the JVM getter coercions: the plain-TOML ruling (owner, 2026-11-23) reads native TOML types only, so a quoted integer is a type mismatch, pinned by the plain-type rows at the end of this file. |
+| none (Rust-only) | JVM typed getter outcomes | not applicable | Removed with the JVM getter coercions. The plain-TOML ruling (owner, 2026-11-23) reads native TOML types only, so a quoted integer is a type mismatch, as checked in [Plain TOML value types](#plain-toml-value-types). |
 | none (Rust-only) | TOML-only date and time values | not applicable | The removed test checked the four `reject-datetime` corrections and their JVM `toml-types` text witnesses. The `cfg-types-jvm.tsv` table is retained. Plain-TOML date and time mismatches are covered by the wrong-type test below. |
 | none (Rust-only) | HOCON null without a TOML spelling | `config_input_catalog::oracle::decoder::tests::explicit_hocon_null_has_no_toml_literal` | Checks JVM null and missing results, plus TOML syntax refusal for bare null, an absent key, and quoted null as ordinary text. |
 | none (Rust-only) | TOML folder label validation order | `config_input_catalog::oracle::decoder::tests::toml_label_order_correction_preserves_first_invalid_entry` | Checks TOML tree order for two invalid labels and the different first error from HOCON. The correction identifies the required first refusal by the decoder. |
@@ -533,7 +533,7 @@ The full-loader declarations in `ConfigLoadingCompatibilityNativeTest.kt` remain
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | none (Rust-only) | JVM lookup types, values and refusal order | `config_decoder::tests::typed_getters_match_every_jvm_getter_row` | The 15 rows cover presence, missing values, and null. Bare HOCON null is a TOML syntax error. |
-| none (Rust-only) | TOML-only date and time refusals | not applicable | Removed with the date and time corrections: under the plain-TOML ruling (owner, 2026-11-23) every typed read refuses a value of another TOML type, which the plain-type rows at the end of this file pin. |
+| none (Rust-only) | TOML-only date and time refusals | not applicable | Removed with the date and time corrections. Under the plain-TOML ruling (owner, 2026-11-23) every typed read refuses a value of another TOML type, as checked in [Plain TOML value types](#plain-toml-value-types). |
 | none (Rust-only) | JVM direct input selection and paired refusals | `config_decoder::tests::input_selection_matches_jvm_shadowing_and_error_precedence` | Exercises 15 decoder rows directly for file fallback, lazy and eager reads, invalid path precedence, and environment boolean and list selection. Checks the environment long passed to the downstream port-width validator separately. By the plain-TOML ruling, `early-file-error-beats-later-env` expects `plainbase.toml: 1: auth.insecureHttp has type STRING rather than BOOLEAN` in place of the JVM's `auth.insecureHttp must be one of 1/0/true/false, got 'invalid-file-bool'`. |
 | none (Rust-only) | Effective values, paths, ignored presence and themes | `config_decoder::tests::effective_records_keep_selection_path_bases_ignored_presence_and_theme_rejections` | Checks catalog order, HOME-derived and relative paths, source retention when values equal defaults, ignored-input presence, required environment names, MCP list order, and theme recording. The retired local switch produces no record. |
 | none (Rust-only) | Explicit state, root leaves, origins and policies | `config_decoder::tests::explicit_state_and_registered_roots_keep_rank_source_and_policy_order` | Registers roots out of order, then verifies catalog leaf order, file and candidate origin, declared primary status, relative DATA_DIR, and ordered policies. |
@@ -588,3 +588,40 @@ The decoder checks narrower file integer ranges.
 | none (Rust-only) | Quoted decimal refusal at both widths | `config_decoder::tests::quoted_file_wide_integer_is_refused_as_port`, `config_decoder::tests::quoted_file_integers_are_refused_as_asset_sizes` | A quoted 4294967296 is a string type error for the 32-bit port. Quoted 8080 and 4294967296 are string type errors for the 64-bit asset size. |
 
 By the plain-TOML ruling, file type refusals use TOML names such as `INTEGER` and `FLOAT` where the JVM used `NUMBER`.
+
+## Scalar decoder selection and refusals
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | Theme table and null syntax | `config_decoder::tests::theme_requires_a_table_and_toml_has_no_explicit_null` | Missing theme uses bundled defaults. A scalar parent is rejected with its TOML type. TOML syntax refuses explicit null at either level, so the JVM's null rejection cannot arise from a parsed document. |
+| none (Rust-only) | Theme leaf types and rejection order | `config_decoder::tests::theme_leaves_report_plain_toml_types_in_light_then_dark_order` | A dark-first document emits light then dark rejections, naming INTEGER and FLOAT under the plain-TOML note above. |
+| none (Rust-only) | Blank and reserved theme names | `config_decoder::tests::theme_checks_blank_and_override_before_general_leaf_validation` | JVM whitespace and a case-folded reserved override name yield their specific reasons in light-then-dark order. |
+| none (Rust-only) | Theme leaf syntax and independent selection | `config_decoder::tests::theme_keeps_a_valid_leaf_alongside_a_rejected_leaf` | A space-padded leaf is rejected without trimming. The other mode still selects its valid leaf. |
+| none (Rust-only) | Content directory source | `config_decoder::tests::content_directory_source_uses_presence_and_environment_precedence` | An empty environment or file value still counts as present. |
+| none (Rust-only) | Git author selection and defaults | `config_decoder::tests::git_selects_environment_then_file_and_preserves_enabled`, `config_decoder::tests::git_defaults_keep_automatic_detection_and_default_author` | An empty environment author shadows an invalid file author. The email falls back to the file. The separately resolved enabled flag and bundled author defaults are preserved. |
+| none (Rust-only) | Local storage ignored settings and credentials | `config_decoder::tests::local_storage_reports_ignored_keys_in_order_and_only_records_credential_presence` | Uses environment and file presence without decoding invalid values. Lists ignored keys in catalog order and records both credential sources outside that list. |
+| none (Rust-only) | Quoted object poll interval | `config_decoder::tests::storage_rejects_a_quoted_poll_seconds` | Object selection refuses a quoted decimal with the exact TOML string-type diagnostic. |
+| none (Rust-only) | Paired invalid object settings | `config_decoder::tests::storage_prefers_the_environment_refusal_when_both_path_style_values_are_invalid`, `config_decoder::tests::storage_prefers_the_environment_refusal_when_both_poll_values_are_invalid` | The environment refusal wins for malformed booleans and integers, including nonpositive environment intervals. Valid environment values skip the invalid file values. |
+| none (Rust-only) | Unknown storage backend | `config_decoder::tests::storage_refuses_unknown_backend_with_its_original_message` | Preserves the backend parser's typed refusal and text. |
+| none (Rust-only) | Endpoint required, absolute, and secure | `config_decoder::tests::object_storage_requires_an_absolute_endpoint_and_explicit_plaintext_consent` | Checks the exact missing, invalid, and insecure endpoint refusals, and HTTP with explicit consent. |
+| none (Rust-only) | Bucket and credentials | `config_decoder::tests::object_storage_requires_a_nonblank_bucket_and_environment_credentials` | Tests the exact refusals in validation order. Blank values fail and credential-shaped file entries cannot supply secrets. |
+| none (Rust-only) | Object prefix grammar and defaults | `config_decoder::tests::object_storage_validates_prefix_without_normalizing_its_spelling` | Checks the exact bad-prefix refusal before a later invalid region, preserves the original spelling of valid prefixes, checks object defaults, and checks credential redaction. |
+| none (Rust-only) | CIDR and glob validation | `config_decoder::tests::cidr_validation_preserves_order_and_reports_the_first_bad_literal`, `config_decoder::tests::glob_validation_returns_original_patterns_and_first_domain_refusal` | Returns the original ordered values for valid inputs and preserves the first invalid entry's typed refusal and text. |
+| none (Rust-only) | Environment port width | `config_decoder::tests::environment_port_narrows_only_inside_signed_32_bit_range` | Accepts both signed 32-bit bounds and reports the exact refusal just beyond each bound. |
+
+The quoted-integer mutation accepted `storage.object.pollSeconds = "30"` and failed
+`storage_rejects_a_quoted_poll_seconds` at the `WrongType` assertion. Restored strict typed reads by editing.
+
+In Kotlin, `ConfigLoader.loadForCommand` catches the argument refusals from scalar decoding
+(`ConfigLoader.kt:430-443`) and writes the command name followed by the refusal message. The Rust
+scalar helpers return `DecoderInputError` through the same reporting boundary once full decoding is wired.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | JVM theme decoder outcomes | `config_decoder::tests::theme_selection_matches_jvm_oracle` | Checks all ten frozen JVM theme rows, including ordered rejections and selected leaves. Explicit null is a TOML syntax error at either level. The numeric sibling reports `FLOAT` per the closing note in [Plain TOML value types](#plain-toml-value-types). |
+| none (Rust-only) | Object region precedence | `config_decoder::tests::object_storage_selects_region_from_environment_then_file` | Checks a non-default region from either source and which wins when both are present. |
+| none (Rust-only) | Object endpoint precedence | `config_decoder::tests::object_storage_prefers_environment_endpoint` | The environment endpoint wins when the file also specifies an endpoint. |
+| none (Rust-only) | Object prefix precedence | `config_decoder::tests::object_storage_prefers_environment_prefix` | The environment prefix wins when the file also specifies a prefix. |
+| none (Rust-only) | Absolute endpoint check before HTTPS | `config_decoder::tests::object_storage_checks_absolute_endpoint_before_https` | A relative environment endpoint reports the absolute URL refusal with insecure HTTP disabled. |
+| none (Rust-only) | Missing endpoint before missing bucket | `config_decoder::tests::object_storage_reports_missing_endpoint_before_missing_bucket` | The endpoint refusal wins when both required settings are absent. |
+| none (Rust-only) | JVM credential blankness | `config_decoder::tests::object_storage_rejects_jvm_blank_credentials` | A single U+001C is blank under the JVM rule and yields the missing credentials refusal for either credential. |

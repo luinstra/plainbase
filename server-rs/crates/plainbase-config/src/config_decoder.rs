@@ -5,18 +5,287 @@ use std::path::{Path, PathBuf};
 
 use indexmap::{IndexMap, IndexSet};
 use plainbase_domain::{
+    content::TreePath,
     kt,
     root::{HistoryMode, Root, RootBackend, RootName},
+    service::{CommitGlob, CommitGlobError},
+    theming::{ThemeLeaf, ThemeSelection},
 };
 
 use crate::config_boot_inspector::path_text;
+use crate::net::RemoteAddress;
 use crate::{
     ConfigInput, ConfigInputCatalog, ConfigInputProvenance, ConfigInputRecord,
-    ConfigInputRecordError, ConfigRootProvenance, ConfigValuePolicy, IgnoredInputReason,
-    InputPathBase, InputSource, InputValue, InputVerification, PlainbaseConfig, ResolvedStatePaths,
-    RootField, RootLeaf, RootPolicy, Setting, StatePathSource, StatePathsError, StorageBackend,
-    TomlNode, TomlTable, TomlTree, TomlValue, invocation_path, resolve_state_paths,
+    ConfigInputRecordError, ConfigRootProvenance, ConfigSource, ConfigValuePolicy, GitConfig,
+    IgnoredInputReason, InputPathBase, InputSource, InputValue, InputVerification,
+    MISSING_S3_CREDENTIALS_MESSAGE, PlainbaseConfig, ResolvedStatePaths, RootField, RootLeaf,
+    RootPolicy, Setting, StatePathSource, StatePathsError, StorageBackend, StorageBackendError,
+    StorageConfig, ThemeConfig, ThemeKeyRejection, ThemeRejectionReason, TomlNode, TomlTable,
+    TomlTree, TomlValue, invocation_path, resolve_state_paths,
 };
+
+/// The full decode calls this to select the file's themes and retain rejected keys for diagnostics.
+pub fn parse_theme(inputs: &mut DecoderInputs<'_>) -> Result<ThemeConfig, DecoderInputError> {
+    let mut config = ThemeConfig::default();
+    if !inputs.theme_present(Setting::Theme)? {
+        return Ok(config);
+    }
+    // TOML has no explicit null, so a present theme value always has a concrete type.
+    let key = file_path(Setting::Theme)?;
+    let parent = inputs
+        .file()
+        .node(key)
+        .ok_or(DecoderInputError::RequiredValue)?;
+    if !matches!(parent.value(), TomlValue::Table(_)) {
+        config.rejections.push(ThemeKeyRejection {
+            key: key.to_owned(),
+            reason: ThemeRejectionReason::NotABlock,
+            value_type: Some(file_type(parent.value()).to_owned()),
+        });
+        return Ok(config);
+    }
+
+    // Diagnostics follow light then dark even when the file declares dark first.
+    config.selection = ThemeSelection {
+        light: theme_leaf(inputs, Setting::ThemeLight, &mut config.rejections)?,
+        dark: theme_leaf(inputs, Setting::ThemeDark, &mut config.rejections)?,
+    };
+    Ok(config)
+}
+
+fn theme_leaf(
+    inputs: &mut DecoderInputs<'_>,
+    setting: Setting,
+    rejections: &mut Vec<ThemeKeyRejection>,
+) -> Result<Option<ThemeLeaf>, DecoderInputError> {
+    if !inputs.theme_present(setting)? {
+        return Ok(None);
+    }
+    let key = file_path(setting)?;
+    let value = inputs
+        .file()
+        .node(key)
+        .ok_or(DecoderInputError::RequiredValue)?
+        .value();
+    let (reason, value_type) = match value {
+        // The JVM server's blank check includes whitespace that Rust's does not.
+        TomlValue::String(raw) if kt::is_blank(raw) => (ThemeRejectionReason::Blank, None),
+        // Report the reserved override name before general leaf validation rejects it.
+        TomlValue::String(raw) if ThemeLeaf::names_override(raw) => {
+            (ThemeRejectionReason::OverrideName, None)
+        }
+        TomlValue::String(raw) => {
+            if let Some(leaf) = ThemeLeaf::of(raw) {
+                return Ok(Some(leaf));
+            }
+            (ThemeRejectionReason::NotALeaf, None)
+        }
+        value => (
+            ThemeRejectionReason::NotAString,
+            Some(file_type(value).to_owned()),
+        ),
+    };
+    rejections.push(ThemeKeyRejection {
+        key: key.to_owned(),
+        reason,
+        value_type,
+    });
+    Ok(None)
+}
+
+/// The full decode calls this to report the source of the selected content directory.
+pub fn content_dir_source(env_value: Option<&str>, file_value: Option<&str>) -> ConfigSource {
+    if env_value.is_some() {
+        ConfigSource::Env
+    } else if file_value.is_some() {
+        ConfigSource::File
+    } else {
+        ConfigSource::Default
+    }
+}
+
+/// The full decode calls this to assemble Git settings from the resolved enabled flag and author inputs.
+pub fn build_git(
+    inputs: &mut DecoderInputs<'_>,
+    enabled: Option<bool>,
+) -> Result<GitConfig, DecoderInputError> {
+    use Setting::{GitAuthorEmail, GitAuthorName};
+
+    Ok(GitConfig {
+        enabled,
+        author_name: inputs
+            .pick(
+                GitAuthorName,
+                inputs.env(GitAuthorName),
+                |inputs| inputs.string(GitAuthorName),
+                PlainbaseConfig::DEFAULT_GIT_AUTHOR_NAME,
+            )?
+            .to_owned(),
+        author_email: inputs
+            .pick(
+                GitAuthorEmail,
+                inputs.env(GitAuthorEmail),
+                |inputs| inputs.string(GitAuthorEmail),
+                PlainbaseConfig::DEFAULT_GIT_AUTHOR_EMAIL,
+            )?
+            .to_owned(),
+    })
+}
+
+/// The full decode calls this to select storage and refuse invalid object settings at boot.
+pub fn build_storage(
+    inputs: &mut DecoderInputs<'_>,
+    insecure_http: bool,
+) -> Result<StorageConfig, DecoderInputError> {
+    use Setting::{
+        S3AccessKeyId, S3Bucket, S3Endpoint, S3PathStyle, S3PollSeconds, S3Prefix, S3Region,
+        S3SecretAccessKey, StorageBackend as Backend,
+    };
+
+    let backend = StorageBackend::parse(inputs.pick(
+        Backend,
+        inputs.env(Backend).map(Some),
+        |inputs| inputs.string(Backend).map(|value| value.map(Some)),
+        None,
+    )?)?;
+    if backend == StorageBackend::Local {
+        // Local storage reports ignored key names in setting order without decoding their values.
+        let ignored_object_keys = [
+            S3Endpoint,
+            S3Bucket,
+            S3Region,
+            S3Prefix,
+            S3PathStyle,
+            S3PollSeconds,
+        ]
+        .into_iter()
+        .filter_map(|setting| match inputs.record_presence(setting) {
+            InputSource::Environment => setting.env_name(),
+            InputSource::OperatorFile => setting.file_path(),
+            _ => None,
+        })
+        .map(str::to_owned)
+        .collect();
+        // Credentials contribute only to provenance, outside the list of ignored settings.
+        inputs.record_presence(S3AccessKeyId);
+        inputs.record_presence(S3SecretAccessKey);
+        return Ok(StorageConfig {
+            backend,
+            ignored_object_keys,
+            ..StorageConfig::default()
+        });
+    }
+
+    let endpoint = inputs
+        .pick(
+            S3Endpoint,
+            inputs.env(S3Endpoint).map(Some),
+            |inputs| inputs.string(S3Endpoint).map(|value| value.map(Some)),
+            None,
+        )?
+        .ok_or(DecoderInputError::MissingObjectEndpoint)?;
+    if !ConfigValuePolicy::is_absolute_http_url(endpoint) {
+        return Err(DecoderInputError::InvalidObjectEndpoint(
+            endpoint.to_owned(),
+        ));
+    }
+    if !insecure_http && !ConfigValuePolicy::is_https_url(endpoint) {
+        return Err(DecoderInputError::InsecureObjectEndpoint(
+            endpoint.to_owned(),
+        ));
+    }
+    // The JVM server's blank predicate governs both the bucket and the credentials.
+    let bucket = inputs.pick(
+        S3Bucket,
+        inputs.env(S3Bucket),
+        |inputs| inputs.string(S3Bucket),
+        "",
+    )?;
+    if kt::is_blank(bucket) {
+        return Err(DecoderInputError::MissingObjectBucket);
+    }
+    // Credentials are environment-only. Record their source without entering a file getter.
+    let access_key_id = inputs.pick(S3AccessKeyId, inputs.env(S3AccessKeyId), |_| Ok(None), "")?;
+    let secret_access_key = inputs.pick(
+        S3SecretAccessKey,
+        inputs.env(S3SecretAccessKey),
+        |_| Ok(None),
+        "",
+    )?;
+    if kt::is_blank(access_key_id) || kt::is_blank(secret_access_key) {
+        return Err(DecoderInputError::MissingObjectCredentials);
+    }
+    let prefix = inputs.pick(
+        S3Prefix,
+        inputs.env(S3Prefix),
+        |inputs| inputs.string(S3Prefix),
+        "",
+    )?;
+    if !prefix.is_empty() {
+        require_tree_path_prefix(prefix)?;
+    }
+    Ok(StorageConfig {
+        backend,
+        endpoint: Some(endpoint.to_owned()),
+        bucket: Some(bucket.to_owned()),
+        region: inputs
+            .pick(
+                S3Region,
+                inputs.env(S3Region),
+                |inputs| inputs.string(S3Region),
+                PlainbaseConfig::DEFAULT_S3_REGION,
+            )?
+            .to_owned(),
+        prefix: prefix.to_owned(),
+        path_style: inputs.pick(
+            S3PathStyle,
+            inputs.bool(S3PathStyle)?,
+            |inputs| inputs.file_bool(S3PathStyle),
+            true,
+        )?,
+        poll_seconds: inputs
+            .positive_size(S3PollSeconds, PlainbaseConfig::DEFAULT_S3_POLL_SECONDS)?,
+        access_key_id: Some(access_key_id.to_owned()),
+        secret_access_key: Some(secret_access_key.to_owned()),
+        ignored_object_keys: Vec::new(),
+    })
+}
+
+/// The full decode calls this through storage selection to validate a nonempty object key prefix.
+pub fn require_tree_path_prefix(prefix: &str) -> Result<(), DecoderInputError> {
+    // TreePath validates the shape. Object keys still use the operator's original spelling.
+    TreePath::of(prefix)
+        .map(|_| ())
+        .ok_or_else(|| DecoderInputError::InvalidObjectPrefix(prefix.to_owned()))
+}
+
+/// The full decode calls this to reject the first invalid trusted-proxy CIDR without resolving hostnames.
+pub fn require_parseable_cidrs(cidrs: Vec<String>) -> Result<Vec<String>, DecoderInputError> {
+    if let Some(cidr) = cidrs
+        .iter()
+        .find(|cidr| !RemoteAddress::is_parseable_cidr(cidr))
+    {
+        return Err(DecoderInputError::InvalidTrustedProxyCidr(cidr.to_owned()));
+    }
+    Ok(cidrs)
+}
+
+/// The full decode calls this to validate globs in input order before they can authorize any writes.
+pub fn require_parseable_globs(globs: Vec<String>) -> Result<Vec<String>, DecoderInputError> {
+    for glob in &globs {
+        // Parsing only checks the grammar here. The declaring root is attached when building its policy.
+        CommitGlob::parse(glob, RootName::PRIMARY)?;
+    }
+    Ok(globs)
+}
+
+/// The full decode calls this to narrow the environment port without wrapping out-of-range input.
+pub fn to_int_in_range(value: i64, key: &str) -> Result<i32, DecoderInputError> {
+    i32::try_from(value).map_err(|_| DecoderInputError::IntOutOfRange {
+        key: key.to_owned(),
+        value,
+    })
+}
 
 /// Parsed operator and managed inputs, with the origin to record for managed roots.
 #[derive(Debug)]
@@ -627,6 +896,44 @@ pub enum DecoderInputError {
     /// An environment boolean must use one of the four supported tokens.
     #[error("{label} must be one of 1/0/true/false, got '{raw}'")]
     InvalidBoolean { label: String, raw: String },
+    /// The selected storage backend name is unknown.
+    #[error(transparent)]
+    StorageBackend(#[from] StorageBackendError),
+    /// Object storage requires an endpoint.
+    #[error(
+        "storage.object.endpoint is required when storage.backend=object (the R2/S3 endpoint URL)"
+    )]
+    MissingObjectEndpoint,
+    /// The endpoint must be an absolute HTTP(S) URL.
+    #[error("storage.object.endpoint is not an absolute http(s) URL: '{0}'")]
+    InvalidObjectEndpoint(String),
+    /// Sending credentials over plaintext requires the explicit insecure HTTP setting.
+    #[error(
+        "storage.object.endpoint must be https to protect S3 credentials in transit: '{0}' (set PLAINBASE_INSECURE_HTTP=1 to knowingly send credentials over plaintext)"
+    )]
+    InsecureObjectEndpoint(String),
+    /// Object storage requires a nonblank bucket.
+    #[error("storage.object.bucket is required when storage.backend=object")]
+    MissingObjectBucket,
+    /// Both environment credentials must be present and nonblank.
+    #[error("{MISSING_S3_CREDENTIALS_MESSAGE}")]
+    MissingObjectCredentials,
+    /// A nonempty object prefix must be a valid content-relative path.
+    #[error(
+        "storage.object.prefix is not a valid key prefix: '{0}' (a relative /-joined path, no . or .. segments)"
+    )]
+    InvalidObjectPrefix(String),
+    /// Trusted proxy entries must be numeric IPv4 or IPv6 networks.
+    #[error(
+        "PLAINBASE_TRUSTED_PROXY contains an unparseable CIDR: '{0}' (expected a.b.c.d/n or IPv6/n)"
+    )]
+    InvalidTrustedProxyCidr(String),
+    /// A declared direct-commit glob is malformed.
+    #[error(transparent)]
+    CommitGlob(#[from] CommitGlobError),
+    /// The selected environment value does not fit in a signed 32-bit integer.
+    #[error("{key} out of range, got '{value}'")]
+    IntOutOfRange { key: String, value: i64 },
     /// Path selection retains its argument versus invalid-path diagnostics.
     #[error(transparent)]
     Path(#[from] StatePathsError),
@@ -798,10 +1105,7 @@ mod tests {
 
     use super::*;
     use crate::config_input_catalog::oracle::decoder::{self, Case, Operation, Value};
-    use crate::{
-        RootsConfig, RootsOrigin, ThemeKeyRejection, ThemeRejectionReason, TomlParseError,
-    };
-    use plainbase_domain::theming::ThemeLeaf;
+    use crate::{RootsConfig, RootsOrigin, TomlParseError};
 
     const ORACLE_ORIGIN: &str = "plainbase.toml";
     const LOOKUP_INPUTS: &str = include_str!(concat!(
@@ -815,6 +1119,618 @@ mod tests {
 
     fn parse(text: &str) -> Result<TomlTree, TomlParseError> {
         TomlTree::parse(Path::new(ORACLE_ORIGIN), text.as_bytes())
+    }
+
+    fn decode_theme(toml: &str) -> ThemeConfig {
+        let tree = parse(toml).unwrap();
+        let env = IndexMap::new();
+        let mut inputs = DecoderInputs::new(&env, &tree, Path::new("/invocation"));
+        parse_theme(&mut inputs).unwrap()
+    }
+
+    #[test]
+    fn theme_requires_a_table_and_toml_has_no_explicit_null() {
+        assert_eq!(decode_theme(""), ThemeConfig::default());
+        let config = decode_theme("theme = 12");
+        assert_eq!(config.selection, ThemeSelection::BUNDLED);
+        assert_eq!(
+            config.rejections,
+            [ThemeKeyRejection {
+                key: "theme".to_owned(),
+                reason: ThemeRejectionReason::NotABlock,
+                value_type: Some("INTEGER".to_owned()),
+            }]
+        );
+        assert!(matches!(
+            parse("theme = null"),
+            Err(TomlParseError::Syntax { .. })
+        ));
+        assert!(matches!(
+            parse("theme.light = null"),
+            Err(TomlParseError::Syntax { .. })
+        ));
+    }
+
+    #[test]
+    fn theme_leaves_report_plain_toml_types_in_light_then_dark_order() {
+        let config = decode_theme("theme.dark = 1.25\ntheme.light = 12");
+        assert_eq!(config.selection, ThemeSelection::BUNDLED);
+        assert_eq!(config.rejections.len(), 2);
+        let light = &config.rejections[0];
+        assert_eq!(light.key, "theme.light");
+        assert_eq!(light.reason, ThemeRejectionReason::NotAString);
+        assert_eq!(light.value_type.as_deref(), Some("INTEGER"));
+        let dark = &config.rejections[1];
+        assert_eq!(dark.key, "theme.dark");
+        assert_eq!(dark.reason, ThemeRejectionReason::NotAString);
+        assert_eq!(dark.value_type.as_deref(), Some("FLOAT"));
+    }
+
+    #[test]
+    fn theme_checks_blank_and_override_before_general_leaf_validation() {
+        let config = decode_theme(
+            r#"theme.dark = "themes/Cuſtom.css"
+theme.light = "\u001c\u00a0""#,
+        );
+        assert_eq!(config.selection, ThemeSelection::BUNDLED);
+        assert_eq!(config.rejections.len(), 2);
+        let light = &config.rejections[0];
+        assert_eq!(light.key, "theme.light");
+        assert_eq!(light.reason, ThemeRejectionReason::Blank);
+        assert_eq!(light.value_type, None);
+        let dark = &config.rejections[1];
+        assert_eq!(dark.key, "theme.dark");
+        assert_eq!(dark.reason, ThemeRejectionReason::OverrideName);
+        assert_eq!(dark.value_type, None);
+    }
+
+    #[test]
+    fn theme_keeps_a_valid_leaf_alongside_a_rejected_leaf() {
+        let config = decode_theme(
+            r#"theme.light = " paper.css "
+theme.dark = "themes/night.yml""#,
+        );
+        assert_eq!(config.selection.light, None);
+        assert_eq!(
+            config.selection.dark.as_ref().map(ThemeLeaf::value),
+            Some("themes/night.yml")
+        );
+        assert_eq!(
+            config.rejections,
+            [ThemeKeyRejection {
+                key: "theme.light".to_owned(),
+                reason: ThemeRejectionReason::NotALeaf,
+                value_type: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn theme_selection_matches_jvm_oracle() {
+        use decoder::ValueType;
+
+        let cases: Vec<_> = decoder::cases()
+            .into_iter()
+            .filter(|case| case.category == "theme")
+            .collect();
+        assert_eq!(cases.len(), 10);
+        for case in cases {
+            let id = case.id;
+            assert_eq!(case.operation, Operation::Decode, "{id}");
+            let Ok(Value::Theme {
+                light,
+                dark,
+                mut rejections,
+            }) = case.expected
+            else {
+                panic!("{id}: expected a JVM theme result");
+            };
+
+            let toml = match case.hocon.as_str() {
+                "theme = [paper.css]" => "theme = ['paper.css']",
+                "theme { light = paper.css, dark = themes/tinted.yml }" => {
+                    "theme = { light = 'paper.css', dark = 'themes/tinted.yml' }"
+                }
+                r#"theme { dark = themes/CuStOm.css, light = "\u001c\u00a0" }"# => {
+                    r#"theme = { dark = 'themes/CuStOm.css', light = "\u001c\u00a0" }"#
+                }
+                r#"theme { light = ../paper.css, dark = " paper.css " }"# => {
+                    r#"theme = { light = '../paper.css', dark = " paper.css " }"#
+                }
+                "theme { light = custom.css, dark = {} }" => {
+                    "theme = { light = 'custom.css', dark = {} }"
+                }
+                r#"theme { light = style.CSS, dark = "style.css\n" }"# => {
+                    r#"theme = { light = 'style.CSS', dark = "style.css\n" }"#
+                }
+                hocon => hocon,
+            };
+            let mut toml = toml.replacen("theme {", "theme = {", 1);
+            if let Some(null) = rejections
+                .iter()
+                .find(|rejection| rejection.reason == ThemeRejectionReason::Null)
+            {
+                assert!(
+                    matches!(parse(&toml), Err(TomlParseError::Syntax { .. })),
+                    "{id}: explicit null must fail TOML parsing"
+                );
+                if null.path == "theme" {
+                    continue;
+                }
+                assert_eq!(null.path, "theme.light", "{id}");
+                // Omit the null leaf after checking the refusal so the numeric sibling is checked too.
+                toml = toml.replacen("light = null, ", "", 1);
+                rejections.retain(|rejection| rejection.reason != ThemeRejectionReason::Null);
+            }
+
+            let tree = parse(&toml).unwrap_or_else(|error| panic!("{id}: {error}"));
+            let env = IndexMap::new();
+            let mut inputs = DecoderInputs::new(&env, &tree, Path::new("/invocation"));
+            let config = parse_theme(&mut inputs).unwrap_or_else(|error| panic!("{id}: {error}"));
+            assert_eq!(
+                (
+                    config.selection.light.as_ref().map(ThemeLeaf::value),
+                    config.selection.dark.as_ref().map(ThemeLeaf::value),
+                ),
+                (light.as_deref(), dark.as_deref()),
+                "{id}"
+            );
+            let expected: Vec<_> = rejections
+                .into_iter()
+                .map(|rejection| ThemeKeyRejection {
+                    key: rejection.path,
+                    reason: rejection.reason,
+                    value_type: rejection.value_type.map(|value_type| {
+                        match value_type {
+                            ValueType::Boolean => "BOOLEAN",
+                            ValueType::List => "LIST",
+                            // The JVM calls 2024.10 NUMBER. TOML parses it as a float.
+                            ValueType::Number => "FLOAT",
+                            ValueType::Object => "OBJECT",
+                            ValueType::String => "STRING",
+                            ValueType::Null => panic!("{id}: null must fail TOML parsing"),
+                        }
+                        .to_owned()
+                    }),
+                })
+                .collect();
+            assert_eq!(config.rejections, expected, "{id}");
+        }
+    }
+
+    #[test]
+    fn content_directory_source_uses_presence_and_environment_precedence() {
+        assert_eq!(
+            content_dir_source(Some(""), Some("file")),
+            ConfigSource::Env
+        );
+        assert_eq!(content_dir_source(None, Some("")), ConfigSource::File);
+        assert_eq!(content_dir_source(None, None), ConfigSource::Default);
+    }
+
+    #[test]
+    fn git_selects_environment_then_file_and_preserves_enabled() {
+        let tree = parse("git.authorName = []\ngit.authorEmail = 'file@example.test'").unwrap();
+        let env = IndexMap::from([("PLAINBASE_GIT_AUTHOR_NAME".to_owned(), String::new())]);
+        let mut inputs = DecoderInputs::new(&env, &tree, Path::new("/invocation"));
+        let git = build_git(&mut inputs, Some(false)).unwrap();
+        assert_eq!(git.enabled, Some(false));
+        assert_eq!(git.author_name, "");
+        assert_eq!(git.author_email, "file@example.test");
+        assert_eq!(
+            inputs.selected[&Setting::GitAuthorName],
+            InputSource::Environment
+        );
+        assert_eq!(
+            inputs.selected[&Setting::GitAuthorEmail],
+            InputSource::OperatorFile
+        );
+    }
+
+    #[test]
+    fn git_defaults_keep_automatic_detection_and_default_author() {
+        let tree = parse("").unwrap();
+        let env = IndexMap::new();
+        let mut inputs = DecoderInputs::new(&env, &tree, Path::new("/invocation"));
+        assert_eq!(build_git(&mut inputs, None).unwrap(), GitConfig::default());
+    }
+
+    #[test]
+    fn local_storage_reports_ignored_keys_in_order_and_only_records_credential_presence() {
+        let tree = parse(
+            "storage.object.pollSeconds = '30'\nstorage.object.bucket = []\nstorage.object.endpoint = []",
+        )
+        .unwrap();
+        let env = IndexMap::from([
+            ("PLAINBASE_S3_ENDPOINT".to_owned(), "not a URL".to_owned()),
+            (
+                "PLAINBASE_S3_PATH_STYLE".to_owned(),
+                "not a boolean".to_owned(),
+            ),
+            (
+                "PLAINBASE_S3_ACCESS_KEY_ID".to_owned(),
+                "access-marker".to_owned(),
+            ),
+            (
+                "PLAINBASE_S3_SECRET_ACCESS_KEY".to_owned(),
+                "secret-marker".to_owned(),
+            ),
+        ]);
+        let mut inputs = DecoderInputs::new(&env, &tree, Path::new("/invocation"));
+        let storage = build_storage(&mut inputs, false).unwrap();
+        assert_eq!(
+            storage,
+            StorageConfig {
+                ignored_object_keys: vec![
+                    "PLAINBASE_S3_ENDPOINT".to_owned(),
+                    "storage.object.bucket".to_owned(),
+                    "PLAINBASE_S3_PATH_STYLE".to_owned(),
+                    "storage.object.pollSeconds".to_owned(),
+                ],
+                ..StorageConfig::default()
+            }
+        );
+        assert_eq!(
+            inputs.selected[&Setting::S3Endpoint],
+            InputSource::Environment
+        );
+        assert_eq!(
+            inputs.selected[&Setting::S3PollSeconds],
+            InputSource::OperatorFile
+        );
+        assert_eq!(inputs.selected[&Setting::S3Region], InputSource::Default);
+        assert_eq!(
+            inputs.selected[&Setting::S3AccessKeyId],
+            InputSource::Environment
+        );
+        assert_eq!(
+            inputs.selected[&Setting::S3SecretAccessKey],
+            InputSource::Environment
+        );
+    }
+
+    fn object_environment() -> IndexMap<String, String> {
+        IndexMap::from([
+            ("PLAINBASE_STORAGE_BACKEND".to_owned(), "object".to_owned()),
+            (
+                "PLAINBASE_S3_ENDPOINT".to_owned(),
+                "https://objects.example.test".to_owned(),
+            ),
+            ("PLAINBASE_S3_BUCKET".to_owned(), "docs".to_owned()),
+            (
+                "PLAINBASE_S3_ACCESS_KEY_ID".to_owned(),
+                "access-marker".to_owned(),
+            ),
+            (
+                "PLAINBASE_S3_SECRET_ACCESS_KEY".to_owned(),
+                "secret-marker".to_owned(),
+            ),
+        ])
+    }
+
+    fn decode_storage(
+        toml: &str,
+        env: &IndexMap<String, String>,
+        insecure_http: bool,
+    ) -> Result<StorageConfig, DecoderInputError> {
+        let tree = parse(toml).unwrap();
+        let mut inputs = DecoderInputs::new(env, &tree, Path::new("/invocation"));
+        build_storage(&mut inputs, insecure_http)
+    }
+
+    #[test]
+    fn object_storage_selects_region_from_environment_then_file() {
+        let mut env = object_environment();
+        env.insert("PLAINBASE_S3_REGION".to_owned(), "env-region".to_owned());
+        let file = "storage.object.region = 'file-region'";
+        assert_eq!(
+            decode_storage("", &env, false).unwrap().region,
+            "env-region"
+        );
+        assert_eq!(
+            decode_storage(file, &env, false).unwrap().region,
+            "env-region"
+        );
+        env.shift_remove("PLAINBASE_S3_REGION");
+        assert_eq!(
+            decode_storage(file, &env, false).unwrap().region,
+            "file-region"
+        );
+    }
+
+    #[test]
+    fn object_storage_prefers_environment_endpoint() {
+        let env = object_environment();
+        let file = "storage.object.endpoint = 'https://file-objects.example.test'";
+        let storage = decode_storage(file, &env, false).unwrap();
+        assert_eq!(
+            storage.endpoint.as_deref(),
+            Some("https://objects.example.test")
+        );
+    }
+
+    #[test]
+    fn object_storage_prefers_environment_prefix() {
+        let mut env = object_environment();
+        env.insert("PLAINBASE_S3_PREFIX".to_owned(), "env/docs".to_owned());
+        let file = "storage.object.prefix = 'file/docs'";
+        assert_eq!(
+            decode_storage(file, &env, false).unwrap().prefix,
+            "env/docs"
+        );
+    }
+
+    #[test]
+    fn object_storage_checks_absolute_endpoint_before_https() {
+        let mut env = object_environment();
+        env.insert(
+            "PLAINBASE_S3_ENDPOINT".to_owned(),
+            "objects/path".to_owned(),
+        );
+        let error = decode_storage("", &env, false).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "storage.object.endpoint is not an absolute http(s) URL: 'objects/path'"
+        );
+    }
+
+    #[test]
+    fn object_storage_reports_missing_endpoint_before_missing_bucket() {
+        let mut env = object_environment();
+        env.shift_remove("PLAINBASE_S3_ENDPOINT");
+        env.shift_remove("PLAINBASE_S3_BUCKET");
+        let error = decode_storage("", &env, false).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "storage.object.endpoint is required when storage.backend=object (the R2/S3 endpoint URL)"
+        );
+    }
+
+    #[test]
+    fn object_storage_rejects_jvm_blank_credentials() {
+        for name in [
+            "PLAINBASE_S3_ACCESS_KEY_ID",
+            "PLAINBASE_S3_SECRET_ACCESS_KEY",
+        ] {
+            let mut env = object_environment();
+            env.insert(name.to_owned(), "\u{001c}".to_owned());
+            let error = decode_storage("", &env, false).expect_err(name);
+            assert!(matches!(error, DecoderInputError::MissingObjectCredentials));
+            assert_eq!(error.to_string(), MISSING_S3_CREDENTIALS_MESSAGE, "{name}");
+        }
+    }
+
+    #[test]
+    fn storage_rejects_a_quoted_poll_seconds() {
+        let result = decode_storage(
+            r#"storage.object.pollSeconds = "30""#,
+            &object_environment(),
+            false,
+        );
+        assert_wrong_file_type(
+            result,
+            "plainbase.toml: 1: storage.object.pollSeconds has type STRING rather than INTEGER",
+        );
+    }
+
+    #[test]
+    fn storage_prefers_the_environment_refusal_when_both_path_style_values_are_invalid() {
+        let mut env = object_environment();
+        env.insert("PLAINBASE_S3_PATH_STYLE".to_owned(), "maybe".to_owned());
+        let file = "storage.object.pathStyle = []";
+        let error = decode_storage(file, &env, false).unwrap_err();
+        assert!(matches!(error, DecoderInputError::InvalidBoolean { .. }));
+        assert_eq!(
+            error.to_string(),
+            "PLAINBASE_S3_PATH_STYLE must be one of 1/0/true/false, got 'maybe'"
+        );
+        env.insert("PLAINBASE_S3_PATH_STYLE".to_owned(), "false".to_owned());
+        assert!(!decode_storage(file, &env, false).unwrap().path_style);
+        env.shift_remove("PLAINBASE_S3_PATH_STYLE");
+        assert_wrong_file_type(
+            decode_storage(file, &env, false),
+            "plainbase.toml: 1: storage.object.pathStyle has type LIST rather than BOOLEAN",
+        );
+    }
+
+    #[test]
+    fn storage_prefers_the_environment_refusal_when_both_poll_values_are_invalid() {
+        let mut env = object_environment();
+        env.insert("PLAINBASE_S3_POLL_SECONDS".to_owned(), "bogus".to_owned());
+        let file = "storage.object.pollSeconds = '30'";
+        let error = decode_storage(file, &env, false).unwrap_err();
+        assert!(matches!(
+            error,
+            DecoderInputError::EnvironmentInteger { .. }
+        ));
+        assert_eq!(
+            error.to_string(),
+            "PLAINBASE_S3_POLL_SECONDS must be an integer, got 'bogus'"
+        );
+        env.insert("PLAINBASE_S3_POLL_SECONDS".to_owned(), "0".to_owned());
+        let error = decode_storage(file, &env, false).unwrap_err();
+        assert!(matches!(error, DecoderInputError::NonpositiveSize { .. }));
+        assert_eq!(
+            error.to_string(),
+            "PLAINBASE_S3_POLL_SECONDS must be a positive integer, got '0'"
+        );
+        env.insert("PLAINBASE_S3_POLL_SECONDS".to_owned(), "30".to_owned());
+        assert_eq!(decode_storage(file, &env, false).unwrap().poll_seconds, 30);
+    }
+
+    #[test]
+    fn storage_refuses_unknown_backend_with_its_original_message() {
+        let error =
+            decode_storage("storage.backend = 'archive'", &IndexMap::new(), false).unwrap_err();
+        assert!(matches!(error, DecoderInputError::StorageBackend(_)));
+        assert_eq!(
+            error.to_string(),
+            "Unknown storage.backend 'archive' - legal values: local, object"
+        );
+    }
+
+    #[test]
+    fn object_storage_requires_an_absolute_endpoint_and_explicit_plaintext_consent() {
+        let mut env = object_environment();
+        env.shift_remove("PLAINBASE_S3_ENDPOINT");
+        let error = decode_storage("", &env, false).unwrap_err();
+        assert!(matches!(error, DecoderInputError::MissingObjectEndpoint));
+        assert_eq!(
+            error.to_string(),
+            "storage.object.endpoint is required when storage.backend=object (the R2/S3 endpoint URL)"
+        );
+        let error =
+            decode_storage("storage.object.endpoint = 'objects/path'", &env, true).unwrap_err();
+        assert!(matches!(error, DecoderInputError::InvalidObjectEndpoint(_)));
+        assert_eq!(
+            error.to_string(),
+            "storage.object.endpoint is not an absolute http(s) URL: 'objects/path'"
+        );
+        let file = "storage.object.endpoint = 'http://objects.example.test'";
+        let error = decode_storage(file, &env, false).unwrap_err();
+        assert!(matches!(
+            error,
+            DecoderInputError::InsecureObjectEndpoint(_)
+        ));
+        assert_eq!(
+            error.to_string(),
+            concat!(
+                "storage.object.endpoint must be https to protect S3 credentials in transit: 'http://objects.example.test' ",
+                "(set PLAINBASE_INSECURE_HTTP=1 to knowingly send credentials over plaintext)"
+            )
+        );
+        assert_eq!(
+            decode_storage(file, &env, true)
+                .unwrap()
+                .endpoint
+                .as_deref(),
+            Some("http://objects.example.test")
+        );
+    }
+
+    #[test]
+    fn object_storage_requires_a_nonblank_bucket_and_environment_credentials() {
+        let mut env = object_environment();
+        env.insert("PLAINBASE_S3_BUCKET".to_owned(), "\u{001c}".to_owned());
+        env.shift_remove("PLAINBASE_S3_ACCESS_KEY_ID");
+        let file = r#"
+storage.object.bucket = "file-bucket"
+storage.object.accessKeyId = "file-access-marker"
+storage.object.secretAccessKey = "file-secret-marker"
+storage.object.prefix = "../invalid"
+"#;
+        let error = decode_storage(file, &env, false).unwrap_err();
+        assert!(matches!(error, DecoderInputError::MissingObjectBucket));
+        assert_eq!(
+            error.to_string(),
+            "storage.object.bucket is required when storage.backend=object"
+        );
+        env.shift_remove("PLAINBASE_S3_BUCKET");
+        let error = decode_storage(file, &env, false).unwrap_err();
+        assert!(matches!(error, DecoderInputError::MissingObjectCredentials));
+        assert_eq!(error.to_string(), MISSING_S3_CREDENTIALS_MESSAGE);
+        assert!(!format!("{error:?} {error}").contains("-marker"));
+
+        env.insert(
+            "PLAINBASE_S3_ACCESS_KEY_ID".to_owned(),
+            "access-marker".to_owned(),
+        );
+        env.insert(
+            "PLAINBASE_S3_SECRET_ACCESS_KEY".to_owned(),
+            "\u{00a0}".to_owned(),
+        );
+        let error = decode_storage(file, &env, false).unwrap_err();
+        assert!(matches!(error, DecoderInputError::MissingObjectCredentials));
+        assert_eq!(error.to_string(), MISSING_S3_CREDENTIALS_MESSAGE);
+    }
+
+    #[test]
+    fn object_storage_validates_prefix_without_normalizing_its_spelling() {
+        let env = object_environment();
+        let error = decode_storage(
+            "storage.object.prefix = 'docs/../pages'\nstorage.object.region = []",
+            &env,
+            false,
+        )
+        .unwrap_err();
+        assert!(matches!(error, DecoderInputError::InvalidObjectPrefix(_)));
+        assert_eq!(
+            error.to_string(),
+            "storage.object.prefix is not a valid key prefix: 'docs/../pages' (a relative /-joined path, no . or .. segments)"
+        );
+        let storage =
+            decode_storage("storage.object.prefix = 'cafe\u{0301}/pages'", &env, false).unwrap();
+        assert_eq!(storage.prefix, "cafe\u{0301}/pages");
+        assert_eq!(storage.region, PlainbaseConfig::DEFAULT_S3_REGION);
+        assert_eq!(
+            storage.poll_seconds,
+            PlainbaseConfig::DEFAULT_S3_POLL_SECONDS
+        );
+        assert!(storage.path_style);
+        assert_eq!(storage.access_key_id.as_deref(), Some("access-marker"));
+        assert_eq!(storage.secret_access_key.as_deref(), Some("secret-marker"));
+        assert!(!format!("{storage:?}").contains("-marker"));
+        assert_eq!(decode_storage("", &env, false).unwrap().prefix, "");
+    }
+
+    #[test]
+    fn cidr_validation_preserves_order_and_reports_the_first_bad_literal() {
+        let cidrs = vec!["::1/128".to_owned(), "127.0.0.0/8".to_owned()];
+        assert_eq!(require_parseable_cidrs(cidrs.clone()).unwrap(), cidrs);
+        let mut invalid = cidrs;
+        invalid.push("localhost/8".to_owned());
+        invalid.push("127.0.0.0/99".to_owned());
+        let error = require_parseable_cidrs(invalid).unwrap_err();
+        assert!(matches!(
+            error,
+            DecoderInputError::InvalidTrustedProxyCidr(_)
+        ));
+        assert_eq!(
+            error.to_string(),
+            "PLAINBASE_TRUSTED_PROXY contains an unparseable CIDR: 'localhost/8' (expected a.b.c.d/n or IPv6/n)"
+        );
+    }
+
+    #[test]
+    fn glob_validation_returns_original_patterns_and_first_domain_refusal() {
+        let globs = vec!["/pages/**/".to_owned(), "cafe\u{0301}/*".to_owned()];
+        assert_eq!(require_parseable_globs(globs.clone()).unwrap(), globs);
+        let mut invalid = globs;
+        invalid.push("pages/../*".to_owned());
+        invalid.push("".to_owned());
+        let error = require_parseable_globs(invalid).unwrap_err();
+        assert!(matches!(
+            error,
+            DecoderInputError::CommitGlob(CommitGlobError::DotSegment(_))
+        ));
+        assert_eq!(
+            error.to_string(),
+            "agentDirectCommit glob must not contain a '.' or '..' segment: 'pages/../*'"
+        );
+    }
+
+    #[test]
+    fn environment_port_narrows_only_inside_signed_32_bit_range() {
+        assert_eq!(
+            to_int_in_range(i64::from(i32::MIN), "PLAINBASE_PORT").unwrap(),
+            i32::MIN
+        );
+        assert_eq!(
+            to_int_in_range(i64::from(i32::MAX), "PLAINBASE_PORT").unwrap(),
+            i32::MAX
+        );
+        let error = to_int_in_range(2_147_483_648, "PLAINBASE_PORT").unwrap_err();
+        assert!(matches!(error, DecoderInputError::IntOutOfRange { .. }));
+        assert_eq!(
+            error.to_string(),
+            "PLAINBASE_PORT out of range, got '2147483648'"
+        );
+        let error = to_int_in_range(-2_147_483_649, "PLAINBASE_PORT").unwrap_err();
+        assert!(matches!(error, DecoderInputError::IntOutOfRange { .. }));
+        assert_eq!(
+            error.to_string(),
+            "PLAINBASE_PORT out of range, got '-2147483649'"
+        );
     }
 
     #[test]
