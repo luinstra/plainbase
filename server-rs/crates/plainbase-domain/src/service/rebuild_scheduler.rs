@@ -166,8 +166,8 @@ impl RebuildScheduler {
     }
 
     /// The fire time of the pending rebuild: debounce-quiet, but never later than the cap after the first event.
-    // An event must be pending: `schedule` records one before arming, and `on_alarm` checks for one.
     fn deadline(state: &SchedulerState) -> i64 {
+        // Every caller holds the state lock and has just recorded or checked a pending event.
         let first = state.first_event_at.expect("Required value was null.");
         // Deadline addition wraps, as the JVM server's signed 64-bit arithmetic does.
         state
@@ -229,6 +229,7 @@ fn current_time_millis() -> i64 {
         .now()
         .unix_timestamp_nanos()
         .div_euclid(1_000_000);
+    // Every representable OffsetDateTime fits in i64 Unix milliseconds.
     i64::try_from(millis).expect("the wall clock fits a Long of milliseconds")
 }
 

@@ -51,8 +51,7 @@ impl DiscussionPageResolver {
 
     /// Resolves `page_id` (with `page_path` as the fallback) in `root` against `snapshot`.
     ///
-    /// A root outside the discussion scope panics with Kotlin's message: that is a caller bug. An id map failure is
-    /// `Internal`, never `Orphaned`.
+    /// Scope refusals and id map failures reach the request catch-all as `Internal`.
     pub fn resolve(
         &self,
         root: &RootName,
@@ -60,11 +59,9 @@ impl DiscussionPageResolver {
         page_path: Option<&TreePath>,
         snapshot: &PageIndex,
     ) -> Result<DiscussionPageResolution, ServiceError> {
-        // A root outside discussion scope is a caller bug. The shared sync state lets discussion reads refuse
-        // it first; the read projection has no catch. HTTP answers its catch-all 500, and MCP answers `internal`.
-        if let Err(failure) = self.sync.current(root) {
-            panic!("{failure}");
-        }
+        self.sync
+            .current(root)
+            .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
         if !self.availability.current().is_available(root) {
             return Ok(DiscussionPageResolution::Unavailable);
         }
@@ -110,8 +107,6 @@ impl DiscussionPageResolver {
 
 #[cfg(test)]
 mod tests {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     use indexmap::{IndexMap, IndexSet};
 
     use super::*;
@@ -121,7 +116,6 @@ mod tests {
     use crate::repository::{IdMapRepository, Supersession};
     use crate::root::UnavailableCause;
     use crate::service::absence_classifier::tests::MemIdMap;
-    use crate::service::support::panic_text;
 
     // The in-crate resolver tests use `MemIdMap` and the availability holder. The testkit limbo test
     // uses the shared app DB to exercise binding retirement.
@@ -290,13 +284,31 @@ mod tests {
         let resolver = resolver(available(), Arc::new(MemIdMap::default()), test_policies());
         let snapshot = snapshot(Vec::new());
 
-        let failure = catch_unwind(AssertUnwindSafe(|| {
-            resolver.resolve(&archive, page_id(9), None, &snapshot)
-        }))
-        .expect_err("an out-of-scope root must panic");
+        let failure = resolver
+            .resolve(&archive, page_id(9), None, &snapshot)
+            .unwrap_err();
+        assert_eq!(failure.to_string(), "not a discussion root: archive");
+    }
+
+    #[test]
+    fn an_unscoped_page_resolution_preserves_the_typed_scope_refusal() {
+        use crate::service::DiscussionSyncStateError;
+
+        let archive = RootName::require("archive").unwrap();
+        let resolver = resolver(
+            available(),
+            Arc::new(MemIdMap::failing("id map must not run")),
+            test_policies(),
+        );
+        let failure = resolver
+            .resolve(&archive, page_id(9), None, &snapshot(Vec::new()))
+            .unwrap_err();
+        let ServiceError::Internal(cause) = failure else {
+            panic!("expected an internal error");
+        };
         assert_eq!(
-            panic_text(failure.as_ref(), "non-text payload"),
-            "not a discussion root: archive"
+            cause.downcast_ref::<DiscussionSyncStateError>(),
+            Some(&DiscussionSyncStateError::NotADiscussionRoot(archive))
         );
     }
 

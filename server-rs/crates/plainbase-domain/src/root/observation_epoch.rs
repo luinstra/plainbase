@@ -98,8 +98,8 @@ pub struct EpochConfirmation {
 
 impl EpochConfirmation {
     fn new(observation_id: ObservationId, gone: IndexSet<BindingRef>) -> Self {
-        // The only caller, `confirm_from_scan`, returns `None` when nothing is gone. This private constructor
-        // therefore guards an internal invariant, using the same message as the JVM server's empty-set check.
+        // The only caller checks the local set for emptiness before passing ownership here.
+        // No other thread can change the set between that check and this one.
         assert!(
             !gone.is_empty(),
             "an epoch confirmation that names nothing gone confirms nothing"

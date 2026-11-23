@@ -16,11 +16,12 @@ use indexmap::{IndexMap, IndexSet};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::discussion::{
     ApplicableUpdate, BootTombstone, COLLECTION_DIR, CachedMatch, CollectionVisit, Comment,
-    CommentRecord, DiscussionCodec, DiscussionId, DiscussionIndex, DiscussionPersistenceFailure,
-    DiscussionRecord, DiscussionRecordFields, DiscussionRow, DiscussionRowData, DiscussionRows,
-    DiscussionStatus, DiscussionStore, EntriesRead, EntryListing, EntryName, EntryPath, EntryPut,
-    EntryRow, EntryVersion, FrontmatterExtras, RESERVED_COLLECTION_ROOT, RowReadError, RowUpdate,
-    RowWriterBody, Stamp, StoreWrite, Tombstone, Upsert,
+    CommentRecord, DiscussionCodec, DiscussionCountError, DiscussionId, DiscussionIndex,
+    DiscussionPersistenceFailure, DiscussionRecord, DiscussionRecordFields, DiscussionRow,
+    DiscussionRowData, DiscussionRows, DiscussionStatus, DiscussionStore, EntriesRead,
+    EntryListing, EntryName, EntryPath, EntryPut, EntryRow, EntryVersion, FrontmatterExtras,
+    RESERVED_COLLECTION_ROOT, RowReadError, RowUpdate, RowWriterBody, Stamp, StoreWrite, Tombstone,
+    Upsert,
 };
 use plainbase_domain::history::{
     Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
@@ -248,7 +249,7 @@ fn one_unreadable_discussion_is_isolated_as_failed() {
     });
 
     assert_eq!(
-        world.reads.facts(&world.root, &id, None),
+        world.reads.facts(&world.root, &id, None).unwrap(),
         DiscussionFacts::Unknown
     );
     let listed: IndexMap<_, _> = world
@@ -392,7 +393,7 @@ fn strict_recovery_re_reads_every_id_and_never_trusts_stamps() {
     assert_eq!(full_reads.load(Relaxed), 2);
     assert_eq!(row(&world, &id).state, "failed");
     assert_eq!(
-        world.reads.facts(&world.root, &id, None),
+        world.reads.facts(&world.root, &id, None).unwrap(),
         DiscussionFacts::Unknown
     );
     assert!(!world.sync.is_unsynced(&world.root).unwrap());
@@ -729,6 +730,9 @@ fn a_page_count_database_error_marks_the_root_unsynced_until_reparse_recovers() 
         .index
         .page_discussion_count(&world.root, world.page.page_id)
         .unwrap_err();
+    let DiscussionCountError::Read(failure) = failure else {
+        panic!("expected a discussion read failure, got {failure:?}");
+    };
     assert_eq!(failure.root, world.root);
     assert!(failure.source().is_some());
     assert!(world.sync.is_unsynced(&world.root).unwrap());
@@ -971,7 +975,7 @@ fn a_failed_row_heals_on_the_next_tick() {
     world.alarm.run_next(Some(0)).unwrap();
     assert_eq!(row(&world, &id).state, "ok");
     assert!(matches!(
-        world.reads.facts(&world.root, &id, None),
+        world.reads.facts(&world.root, &id, None).unwrap(),
         DiscussionFacts::Known { state, .. } if state == "ok"
     ));
     executor.close();

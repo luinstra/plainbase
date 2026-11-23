@@ -113,7 +113,7 @@ fn slug_collision_raw_byte_order_winner_owns_the_path_loser_is_id_only_with_a_pe
             assert_eq!(snapshot.by_url_path().get(&rooted("a-b")), Some(winner));
             assert_eq!(
                 snapshot.view(&RootName::PRIMARY).page_url(&loser.path),
-                format!("/p/docs/{}", loser.id)
+                Some(format!("/p/docs/{}", loser.id))
             );
 
             let collisions: Vec<_> = harness

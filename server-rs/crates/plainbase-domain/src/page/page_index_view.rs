@@ -19,8 +19,8 @@ pub trait PageIndexView: Send + Sync {
     fn kind_of(&self, path: &TreePath) -> Option<EntryKind>;
 
     /// The page's canonical emitted URL: a `/{root}/...` path URL (root-qualified), or a `/p/{root}/{id}`
-    /// permalink for a path-space collision loser. `page` MUST be a known page path (the caller resolved it first).
-    fn page_url(&self, page: &TreePath) -> String;
+    /// permalink for a path-space collision loser. Returns `None` if the path is not a page in this view.
+    fn page_url(&self, page: &TreePath) -> Option<String>;
 
     /// The asset's emitted URL: `/assets/{root}/{content-root-relative-path}`, NFC, RFC 3986 percent-encoded. The
     /// root slug is URL-safe by construction and never encoded. `asset` MUST be a known asset path.
@@ -74,8 +74,8 @@ mod tests {
             None
         }
 
-        fn page_url(&self, page: &TreePath) -> String {
-            format!("/docs/{}", page.value())
+        fn page_url(&self, _page: &TreePath) -> Option<String> {
+            None
         }
 
         fn asset_url(&self, asset: &TreePath) -> String {

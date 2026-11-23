@@ -363,13 +363,11 @@ impl WritePipeline {
                 Ok(WriteOutcome::Unreadable { cause })
             }
             CreateResult::Created { new_hash } => self.create_and_index(intent, new_hash),
-            // ParentMissing is produced ONLY by `ContentStore::write_asset_exclusive` (asset writes); the page create
-            // path uses `create_exclusive`, which creates parents and never returns it. Unreachable here.
-            // This caller bug reaches the HTTP catch-all 500, or proposal application's recovery,
-            // which contains every failure.
-            CreateResult::ParentMissing => {
-                panic!("createExclusive never returns ParentMissing; it is asset-write-only (W3b)")
-            }
+            // The store result type permits this asset-only outcome. Preserve the journal for recovery
+            // as with other unexpected store failures, and let the request catch-all report it.
+            CreateResult::ParentMissing => Err(ServiceError::Internal(
+                "createExclusive never returns ParentMissing; it is asset-write-only (W3b)".into(),
+            )),
         }
     }
 
@@ -506,8 +504,7 @@ impl WritePipeline {
             slug_override.unwrap_or_else(|| name.strip_suffix(".md").unwrap_or(name)),
             HeadingSlugger::PAGE_FALLBACK,
         );
-        // Only an invalid segment can fail resolution. A slug has no `/`, NUL or dot segment and is never
-        // empty, so it always forms a valid child path.
+        // The slugger excludes `/`, NUL and dots, and the fixed `page` fallback is a valid segment.
         let page_url =
             TreePath::child_of(prefix, &page_slug).unwrap_or_else(|error| panic!("{error}"));
         let probe = RootedPath {
@@ -894,8 +891,7 @@ fn walk_folder_urls(folder_path: Option<&TreePath>, section: &RootSection) -> Fo
     };
     let mut prefix: Option<TreePath> = None;
     for taken in 1..=folder_path.segments().len() {
-        // Take whole path segments, not string units. Leading segments of a valid path rejoin into a
-        // valid path, so path validation cannot fail here.
+        // A nonempty prefix of the validated path's whole segments is itself a valid path.
         let ancestor = TreePath::require(&folder_path.segments()[..taken].join("/"))
             .unwrap_or_else(|error| panic!("{error}"));
         if indexed_folder_paths.contains(&ancestor) {
@@ -905,7 +901,7 @@ fn walk_folder_urls(folder_path: Option<&TreePath>, section: &RootSection) -> Fo
             }
         } else {
             let segment = HeadingSlugger::slugify(ancestor.name(), HeadingSlugger::FOLDER_FALLBACK);
-            // A slug is always a valid child-path segment.
+            // The slugger excludes `/`, NUL and dots, and the fixed `folder` fallback is a valid segment.
             let url = TreePath::child_of(prefix.as_ref(), &segment)
                 .unwrap_or_else(|error| panic!("{error}"));
             if folder_url_owner
@@ -2562,26 +2558,22 @@ mod tests {
         assert_eq!(world.journal.rows(), [mark]);
     }
 
-    // `ParentMissing` from page creation is a bug; preserve the JVM server's error text.
     #[test]
-    fn parent_missing_from_a_page_create_is_a_bug() {
+    fn parent_missing_from_a_page_create_returns_internal_and_keeps_the_mark() {
         let world = World::new();
         *world.disk.create.lock().unwrap() = Some(Ok(CreateResult::ParentMissing));
         let pipeline = world.pipeline(Hook::quiet());
-
-        let payload = panic::catch_unwind(AssertUnwindSafe(|| {
-            pipeline.create(
-                &create_grant_for_tests(),
-                &new_page("new.md", Y, doc(&format!("id: {Y}"), "New")),
-            )
-        }))
-        .expect_err("ParentMissing must panic");
+        let bytes = doc(&format!("id: {Y}"), "New");
 
         assert_eq!(
-            panic_text(payload),
+            internal_text(pipeline.create(
+                &create_grant_for_tests(),
+                &new_page("new.md", Y, bytes.clone()),
+            )),
             "createExclusive never returns ParentMissing; it is asset-write-only (W3b)"
         );
-        // The monitor recovers from the poison, as a Kotlin monitor is released by a throw.
+        assert_eq!(world.journal.rows(), [row(Y, "new.md", &hash(&bytes))]);
+        assert!(world.disk.bytes("new.md").is_none());
         assert!(
             pipeline
                 .create(

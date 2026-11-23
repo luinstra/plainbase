@@ -6,16 +6,25 @@ use super::{EntryError, HeadingPath, ReanchorPage};
 #[derive(Debug)]
 pub struct SourceLines;
 
+/// The offset was past the end of the source bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("Failed requirement.")]
+pub struct SourceLineOffsetError;
+
 impl SourceLines {
     // A byte scan where CR, LF and CRLF each end one line; nothing here uses `str::lines`.
     // Kotlin's `'\r'.code.toByte()` is a signed byte with the same bits, compared only for equality.
     const CR: u8 = b'\r';
     const LF: u8 = b'\n';
 
-    pub fn line_of(raw: &[u8], offset: usize) -> i64 {
-        // QuoteCapture passes a start below end <= raw.len(); Placement passes raw.len() itself.
-        // An out-of-bounds offset is a caller bug; the JVM server's argument error is also unhandled.
-        assert!(offset <= raw.len(), "Failed requirement.");
+    pub fn line_of(raw: &[u8], offset: usize) -> Result<i64, SourceLineOffsetError> {
+        if offset > raw.len() {
+            return Err(SourceLineOffsetError);
+        }
+        Ok(Self::line_at_bounded_offset(raw, offset))
+    }
+
+    fn line_at_bounded_offset(raw: &[u8], offset: usize) -> i64 {
         let mut line = 1;
         let mut index = 0;
         while index < offset {
@@ -43,7 +52,7 @@ impl SourceLines {
     }
 
     pub fn line_count(raw: &[u8]) -> i64 {
-        let count = Self::line_of(raw, raw.len());
+        let count = Self::line_at_bounded_offset(raw, raw.len());
         let ends_with_terminator = raw.last() == Some(&Self::CR) || raw.last() == Some(&Self::LF);
         1.max(count - i64::from(ends_with_terminator))
     }
@@ -215,12 +224,19 @@ mod tests {
     }
 
     #[test]
+    fn out_of_bounds_source_line_offset_returns_error() {
+        let error = SourceLines::line_of(b"a", 2).unwrap_err();
+        assert_eq!(error, SourceLineOffsetError);
+        assert_eq!(error.to_string(), "Failed requirement.");
+    }
+
+    #[test]
     fn line_numbers_follow_the_eol_grammar() {
-        assert_eq!(SourceLines::line_of(b"a\r\nb", 3), 2);
-        assert_eq!(SourceLines::line_of(b"a\rb", 2), 2);
-        assert_eq!(SourceLines::line_of(b"a\nb", 2), 2);
-        assert_eq!(SourceLines::line_of(b"a\r\nb", 2), 1);
-        assert_eq!(SourceLines::line_of(&[0xEF, 0xBB, 0xBF, b'a'], 3), 1);
+        assert_eq!(SourceLines::line_of(b"a\r\nb", 3), Ok(2));
+        assert_eq!(SourceLines::line_of(b"a\rb", 2), Ok(2));
+        assert_eq!(SourceLines::line_of(b"a\nb", 2), Ok(2));
+        assert_eq!(SourceLines::line_of(b"a\r\nb", 2), Ok(1));
+        assert_eq!(SourceLines::line_of(&[0xEF, 0xBB, 0xBF, b'a'], 3), Ok(1));
         assert_eq!(SourceLines::line_count(&[]), 1);
         assert_eq!(SourceLines::line_count(b"a\n"), 1);
         assert_eq!(SourceLines::line_count(b"a\nb"), 2);

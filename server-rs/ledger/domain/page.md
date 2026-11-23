@@ -259,11 +259,16 @@ Kotlin `PageIndex` run on the same inputs (a JVM oracle over `server/build/class
 order, self excluded), `page_index::kind_of_prefers_page_then_asset_then_directory_and_the_rescue_keeps_each_entry`,
 `page_index::urls_percent_encode_the_url_path_under_the_root`, `page_index::by_url_path_skips_losers_and_keeps_page_order`,
 `page_index::an_unknown_root_gets_an_empty_section_under_its_name_and_the_primary_rooted_empty_view`,
-`page_index::page_url_on_a_non_page_path_panics_with_the_kotlin_message`,
-`page_index::the_empty_view_page_url_panics_with_the_kotlin_message`,
 `page_index::construction_refusals_keep_the_kotlin_order_and_messages`,
 `page_index::a_duplicate_url_path_is_refused_before_a_duplicate_id`. Pinning the shared-instance rule read from the source
 (`IndexBuilder.kt:168` compares with `===`): `page_index::empty_is_one_shared_snapshot_and_a_new_empty_index_is_another`.
 The `PageIndex` halves of builder tests, with those tests' inputs, are named in the table:
 `page_index::identical_url_paths_in_two_roots_emit_distinct_root_qualified_urls`,
 `page_index::the_lowercase_rescue_is_scoped_per_root`, `page_index::a_collision_loser_is_id_only_and_links_to_its_permalink`.
+
+## Optional page URL lookup
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | | `page_index::tests::non_page_path_page_url_returns_none` | A path registered only as an asset has no page URL. |
+| none (Rust-only) | | `page_index::tests::empty_view_page_url_returns_none` | An empty view for an unknown root has no page URL. |

@@ -81,7 +81,7 @@ fn a_precompute_stores_the_hash_of_the_marker_it_matched() {
         .add_quote(101, page, "first distinct quote", None)
         .unwrap();
     let mut old_marker = marker(&world, &id);
-    let decoded = DiscussionCodec::decode_discussion(&old_marker.take());
+    let decoded = DiscussionCodec::decode_discussion(&old_marker.take().unwrap());
     let Decoded::Ok(record) = decoded else {
         panic!("expected a decoded marker, got {decoded:?}");
     };

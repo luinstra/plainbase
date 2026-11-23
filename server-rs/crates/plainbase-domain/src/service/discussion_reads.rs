@@ -12,9 +12,9 @@ use crate::content::TreePath;
 use crate::discussion::{
     Accumulator, Anchor, CollectionVisit, Comment, CommentId, CommentRecord, DiscussionAssembly,
     DiscussionId, DiscussionRead, DiscussionReadUnreadable, DiscussionRow, DiscussionRowData,
-    DiscussionRows, DiscussionStore, EntriesRead, EntryListing, EntryName, IdentityDigest,
-    PageAttachment, PageAttachmentError, Present, RawEntry, RowDerivation, RowReadError, RowUpdate,
-    Stored, UnreadableReason, discussion_limit,
+    DiscussionRows, DiscussionStore, EntriesRead, EntryBytesConsumed, EntryListing, EntryName,
+    IdentityDigest, PageAttachment, PageAttachmentError, Present, RawEntry, RowDerivation,
+    RowReadError, RowUpdate, Stored, UnreadableReason, discussion_limit,
 };
 use crate::page::{IndexedPage, PageId, PageIndex};
 use crate::root::{RootAvailability, RootName, RootedPageId};
@@ -104,6 +104,12 @@ impl From<RootStoreError> for ReadFailure {
     }
 }
 
+impl From<EntryBytesConsumed> for ReadFailure {
+    fn from(failure: EntryBytesConsumed) -> Self {
+        Self::Store(failure.into())
+    }
+}
+
 impl From<RootUnavailable> for ReadFailure {
     fn from(unavailable: RootUnavailable) -> Self {
         Self::Unavailable(unavailable)
@@ -167,45 +173,49 @@ impl DiscussionReads {
         }
     }
 
-    /// Kotlin defaults `comment` to null; callers pass `None`.
+    /// Returns the facts for a discussion in a root that supports discussions.
+    /// Kotlin defaults `comment` to null. Callers pass `None` for that default.
     pub fn facts(
         &self,
         root: &RootName,
         id: &DiscussionId,
         comment: Option<&CommentId>,
-    ) -> DiscussionFacts {
-        match self.claim(root, id, comment) {
+    ) -> Result<DiscussionFacts, ServiceError> {
+        Ok(match self.claim(root, id, comment)? {
             DiscussionClaim::Present(facts) => facts,
             DiscussionClaim::Absent => DiscussionFacts::Missing,
             DiscussionClaim::Unknown => DiscussionFacts::Unknown,
-        }
+        })
     }
 
-    /// Kotlin defaults `comment` to null; callers pass `None`.
+    /// Refuses roots outside the discussion scope before querying rows or reading files.
+    /// Kotlin defaults `comment` to null. Callers pass `None` for that default.
     pub fn claim(
         &self,
         root: &RootName,
         id: &DiscussionId,
         comment: Option<&CommentId>,
-    ) -> DiscussionClaim {
-        in_scope(self.sync.current(root));
-        if !in_scope(self.sync.is_unsynced(root)) {
+    ) -> Result<DiscussionClaim, ServiceError> {
+        if !self.sync.is_unsynced(root).map_err(scope_refusal)? {
             match self.indexed_claim(root, id, comment) {
-                Ok(claim) => return claim,
+                Ok(claim) => return Ok(claim),
                 // Persistence failures and stored-id decode failures mark the root unsynced with their text, then fall back
                 // to files. The rows port exposes only RowReadError, so it cannot report RootUnavailable. Every such error
                 // has a message; the JVM server's fallback "discussion facts query failed" is unnecessary here.
-                Err(failure) => in_scope(self.sync.enter(root, &failure.to_string())),
+                Err(failure) => self
+                    .sync
+                    .enter(root, &failure.to_string())
+                    .map_err(scope_refusal)?,
             }
         }
         if !self.available(root) {
-            return DiscussionClaim::Unknown;
+            return Ok(DiscussionClaim::Unknown);
         }
-        match self.files_claim(root, id, comment) {
+        Ok(match self.files_claim(root, id, comment) {
             Ok(claim) => claim,
             // Root loss, I/O failures and other store errors all leave the claim unknown.
             Err(_) => DiscussionClaim::Unknown,
-        }
+        })
     }
 
     fn indexed_claim(
@@ -261,7 +271,7 @@ impl DiscussionReads {
                 &mut read,
                 &|it| Some(&it.id) == comment,
                 &mut |_| {},
-            )))
+            )?))
         })?;
         Ok(match assembled {
             None | Some(DiscussionRead::Failed { .. }) => DiscussionClaim::Unknown,
@@ -309,9 +319,9 @@ impl DiscussionReads {
     ) -> Result<PagedDiscussionSummaries, ServiceError> {
         let file_limit = discussion_limit(limit, Self::PAGE_LIMIT)
             .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
-        in_scope(self.sync.current(root));
+        self.sync.current(root).map_err(scope_refusal)?;
         self.require_available(root)?;
-        if !in_scope(self.sync.is_unsynced(root))
+        if !self.sync.is_unsynced(root).map_err(scope_refusal)?
             && let Some(paged) = self.page_rows(root, page, snapshot, after, limit)?
         {
             return Ok(paged);
@@ -332,9 +342,9 @@ impl DiscussionReads {
     ) -> Result<PagedDiscussionSummaries, ServiceError> {
         let limit = discussion_limit(limit, Self::ROOT_LIMIT)
             .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
-        in_scope(self.sync.current(root));
+        self.sync.current(root).map_err(scope_refusal)?;
         self.require_available(root)?;
-        if !in_scope(self.sync.is_unsynced(root))
+        if !self.sync.is_unsynced(root).map_err(scope_refusal)?
             && let Some(paged) = self.root_rows(root, after, limit, accepts)?
         {
             return Ok(paged);
@@ -353,7 +363,7 @@ impl DiscussionReads {
     ) -> Result<DetailPage, ServiceError> {
         let limit = discussion_limit(limit, Self::DETAIL_LIMIT)
             .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
-        in_scope(self.sync.current(root));
+        self.sync.current(root).map_err(scope_refusal)?;
         self.require_available(root)?;
         detail_result(root, || self.detail_body(root, id, after_comment, limit))
     }
@@ -467,7 +477,7 @@ impl DiscussionReads {
                     &mut entries,
                     &|it| window.contains(it),
                     &mut |_| {},
-                );
+                )?;
                 (Some(assembled), None)
             }
         } else {
@@ -545,7 +555,7 @@ impl DiscussionReads {
         };
         let mut accumulator = Accumulator::new(id.clone(), &retain, &mut on_comment);
         for entry in marker_entries {
-            accumulator.accept(entry);
+            accumulator.accept(entry)?;
         }
         for name in &listing.comments {
             let entry_name = EntryName::Comment(name.clone());
@@ -555,7 +565,7 @@ impl DiscussionReads {
                 return Ok((None, None));
             };
             for entry in entries {
-                accumulator.accept(entry);
+                accumulator.accept(entry)?;
             }
         }
         let assembled = accumulator.finish();
@@ -678,7 +688,9 @@ impl DiscussionReads {
             }
             EntriesRead::Absent => Ok(None),
             EntriesRead::TooMany(_) | EntriesRead::Present { .. } => {
-                Ok(Some(RowDerivation::derive(id, &mut marker).update))
+                let derived = RowDerivation::derive(id, &mut marker)
+                    .map_err(|failure| rethrow_lifted(root, failure.into()))?;
+                Ok(Some(derived.update))
             }
         }
     }
@@ -847,7 +859,7 @@ impl DiscussionReads {
         id: &DiscussionId,
     ) -> Result<Option<DiscussionSummary>, RootUnavailable> {
         let summary = self.full_reads.with_full_read(root, id, |mut read| {
-            let derived = RowDerivation::derive(id, &mut read);
+            let derived = RowDerivation::derive(id, &mut read)?;
             Ok::<_, RootStoreError>(match derived.update {
                 RowUpdate::Delete => None,
                 RowUpdate::Unknown { cause } => Some(failed_summary(id, cause)),
@@ -934,13 +946,14 @@ fn rethrow_lifted(root: &RootName, failure: ReadFailure) -> ReadFailure {
     }
 }
 
-/// A sync-state answer for a root that must be in the scope.
-// An out-of-scope root is a programming error. The initial current call checks it before any read; the
-// guarded facade and routes let the panic reach the HTTP catch-all 500 or MCP internal response. Keep the
-// refusal message. Later is_unsynced and enter calls cannot refuse: the scope is fixed and current already
-// accepted the same root.
+// These calls use a root already checked against the immutable scope.
 fn in_scope<T>(answer: Result<T, DiscussionSyncStateError>) -> T {
     answer.unwrap_or_else(|refused| panic!("{refused}"))
+}
+
+// The initial scope check sits outside the read-failure handling, so it reaches the request catch-all.
+fn scope_refusal(refusal: DiscussionSyncStateError) -> ServiceError {
+    ServiceError::Internal(Box::new(refusal))
 }
 
 fn comment_entry(comment: &CommentId) -> EntryName {
@@ -1135,6 +1148,7 @@ fn comment_times(comment: &CommentRecord) -> impl Iterator<Item = i64> {
 
 /// Kotlin `Instant.toEpochMilliseconds()`: floored, so an instant before 1970 rounds down.
 fn epoch_millis(instant: OffsetDateTime) -> i64 {
+    // The date range of `OffsetDateTime` fits in signed 64-bit milliseconds, including the largest supported years.
     i64::try_from(instant.unix_timestamp_nanos().div_euclid(1_000_000))
         .expect("the time crate's year range fits in i64 milliseconds")
 }
@@ -1947,7 +1961,10 @@ mod tests {
         let world = world(rows, FakeStore::default(), false);
 
         assert_eq!(
-            world.reads.facts(&root(), &id, Some(&comment_id())),
+            world
+                .reads
+                .facts(&root(), &id, Some(&comment_id()))
+                .unwrap(),
             known(
                 "ok",
                 Some(page_id(1)),
@@ -1957,7 +1974,7 @@ mod tests {
             )
         );
         assert_eq!(
-            world.reads.facts(&root(), &id, None),
+            world.reads.facts(&root(), &id, None).unwrap(),
             known(
                 "ok",
                 Some(page_id(1)),
@@ -1967,15 +1984,15 @@ mod tests {
             )
         );
         assert_eq!(
-            world.reads.claim(&root(), &discussion(2), None),
+            world.reads.claim(&root(), &discussion(2), None).unwrap(),
             DiscussionClaim::Present(DiscussionFacts::Unknown)
         );
         assert_eq!(
-            world.reads.claim(&root(), &discussion(3), None),
+            world.reads.claim(&root(), &discussion(3), None).unwrap(),
             DiscussionClaim::Absent
         );
         assert_eq!(
-            world.reads.facts(&root(), &discussion(3), None),
+            world.reads.facts(&root(), &discussion(3), None).unwrap(),
             DiscussionFacts::Missing
         );
         assert_eq!(world.store.reads.load(Count::SeqCst), 0);
@@ -1996,7 +2013,10 @@ mod tests {
                 false,
             );
 
-            let facts = world.reads.facts(&root(), &id, Some(&comment_id()));
+            let facts = world
+                .reads
+                .facts(&root(), &id, Some(&comment_id()))
+                .unwrap();
 
             assert_eq!(
                 facts,
@@ -2045,38 +2065,38 @@ mod tests {
         };
         let world = world(FakeRows::default(), store, true);
 
-        let incomplete_facts = world.reads.facts(&root(), &incomplete, None);
+        let incomplete_facts = world.reads.facts(&root(), &incomplete, None).unwrap();
         assert_eq!(
             incomplete_facts,
             known("incomplete", None, None, None, None)
         );
         assert_eq!(
-            world.reads.claim(&root(), &incomplete, None),
+            world.reads.claim(&root(), &incomplete, None).unwrap(),
             DiscussionClaim::Present(incomplete_facts)
         );
-        let unreadable_facts = world.reads.facts(&root(), &unreadable, None);
+        let unreadable_facts = world.reads.facts(&root(), &unreadable, None).unwrap();
         assert_eq!(
             unreadable_facts,
             known("unreadable", None, None, None, None)
         );
         assert_eq!(
-            world.reads.claim(&root(), &unreadable, None),
+            world.reads.claim(&root(), &unreadable, None).unwrap(),
             DiscussionClaim::Present(unreadable_facts)
         );
         assert_eq!(
-            world.reads.facts(&root(), &failed, None),
+            world.reads.facts(&root(), &failed, None).unwrap(),
             DiscussionFacts::Unknown
         );
         assert_eq!(
-            world.reads.facts(&root(), &symlinked, None),
+            world.reads.facts(&root(), &symlinked, None).unwrap(),
             DiscussionFacts::Unknown
         );
         assert_eq!(
-            world.reads.claim(&root(), &failed, None),
+            world.reads.claim(&root(), &failed, None).unwrap(),
             DiscussionClaim::Unknown
         );
         assert_eq!(
-            world.reads.claim(&root(), &symlinked, None),
+            world.reads.claim(&root(), &symlinked, None).unwrap(),
             DiscussionClaim::Unknown
         );
         assert_eq!(world.rows.reads.load(Count::SeqCst), 0);
@@ -2099,7 +2119,7 @@ mod tests {
             let world = world(FakeRows::default(), store, true);
 
             assert_eq!(
-                world.reads.claim(&root(), &id, None),
+                world.reads.claim(&root(), &id, None).unwrap(),
                 DiscussionClaim::Unknown
             );
             assert_eq!(world.store.reads.load(Count::SeqCst), 1);
@@ -2115,7 +2135,7 @@ mod tests {
             .mark_unavailable(&root(), UnavailableCause::Vanished);
 
         assert_eq!(
-            world.reads.facts(&root(), &discussion(1), None),
+            world.reads.facts(&root(), &discussion(1), None).unwrap(),
             DiscussionFacts::Unknown
         );
         assert!(is_lost(&root_list(
@@ -2146,7 +2166,8 @@ mod tests {
         let id = discussion(1);
         let store = FakeStore::with([readable(&id, page_id(1), "guide.md")]);
         let mut read = store.read(&root(), &id, None).unwrap();
-        let RowUpdate::Upsert(upsert) = RowDerivation::derive(&id, &mut read).update else {
+        let RowUpdate::Upsert(upsert) = RowDerivation::derive(&id, &mut read).unwrap().update
+        else {
             panic!("a readable discussion derives an upsert");
         };
         let comment_row = upsert
@@ -2168,13 +2189,22 @@ mod tests {
         };
         let world = world(rows, store, false);
 
-        let synced = world.reads.facts(&root(), &id, Some(&comment_id()));
+        let synced = world
+            .reads
+            .facts(&root(), &id, Some(&comment_id()))
+            .unwrap();
         world.sync.enter(&root(), "force files arm").unwrap();
-        let unsynced = world.reads.facts(&root(), &id, Some(&comment_id()));
+        let unsynced = world
+            .reads
+            .facts(&root(), &id, Some(&comment_id()))
+            .unwrap();
 
         assert_eq!(synced, unsynced);
         assert_eq!(
-            world.reads.claim(&root(), &id, Some(&comment_id())),
+            world
+                .reads
+                .claim(&root(), &id, Some(&comment_id()))
+                .unwrap(),
             DiscussionClaim::Present(synced)
         );
     }
@@ -3226,11 +3256,80 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "not a discussion root: archive")]
-    fn a_root_outside_the_scope_panics_with_the_kotlin_message() {
+    fn unscoped_facts_return_the_scope_error_before_reading() {
         let world = world(FakeRows::default(), FakeStore::default(), false);
-        let _ = world
+        let archive = RootName::require("archive").unwrap();
+        let failure = world
             .reads
-            .claim(&RootName::require("archive").unwrap(), &discussion(1), None);
+            .facts(&archive, &discussion(1), None)
+            .unwrap_err();
+        assert_eq!(failure.to_string(), "not a discussion root: archive");
+        assert_scope_refusal(failure, archive);
+        assert_eq!(world.rows.reads.load(Count::SeqCst), 0);
+        assert_eq!(world.store.reads.load(Count::SeqCst), 0);
+    }
+
+    #[test]
+    fn an_unscoped_claim_returns_the_scope_error_before_reading() {
+        let world = world(FakeRows::default(), FakeStore::default(), false);
+        let archive = RootName::require("archive").unwrap();
+        let failure = world
+            .reads
+            .claim(&archive, &discussion(1), None)
+            .unwrap_err();
+        assert_eq!(failure.to_string(), "not a discussion root: archive");
+        assert_scope_refusal(failure, archive);
+        assert_eq!(world.rows.reads.load(Count::SeqCst), 0);
+        assert_eq!(world.store.reads.load(Count::SeqCst), 0);
+    }
+
+    #[test]
+    fn an_unscoped_detail_returns_the_scope_error_before_the_read_catch() {
+        let world = world(FakeRows::default(), FakeStore::default(), false);
+        let archive = RootName::require("archive").unwrap();
+        let failure = world
+            .reads
+            .detail(&archive, &discussion(1), None, 1)
+            .unwrap_err();
+        assert_scope_refusal(failure, archive);
+    }
+
+    #[test]
+    fn an_unscoped_root_list_returns_the_scope_error() {
+        let world = world(FakeRows::default(), FakeStore::default(), false);
+        let archive = RootName::require("archive").unwrap();
+        let failure = world
+            .reads
+            .root_discussions(&archive, None, 1, &mut |_| Ok(true))
+            .unwrap_err();
+        assert_scope_refusal(failure, archive);
+    }
+
+    #[test]
+    fn an_unscoped_page_list_returns_the_scope_error() {
+        let world = world(FakeRows::default(), FakeStore::default(), false);
+        let archive = RootName::require("archive").unwrap();
+        let page = guide();
+        let failure = world
+            .reads
+            .page_discussions(
+                &archive,
+                &page,
+                &snapshot(std::slice::from_ref(&page)),
+                None,
+                1,
+            )
+            .unwrap_err();
+        assert_scope_refusal(failure, archive);
+    }
+
+    fn assert_scope_refusal(failure: ServiceError, root: RootName) {
+        let ServiceError::Internal(cause) = failure else {
+            panic!("expected an internal error");
+        };
+        assert_eq!(
+            cause.downcast_ref::<DiscussionSyncStateError>(),
+            Some(&DiscussionSyncStateError::NotADiscussionRoot(root))
+        );
     }
 }

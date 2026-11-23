@@ -168,8 +168,8 @@ impl PageIndexView for FixtureIndex {
     fn kind_of(&self, path: &TreePath) -> Option<EntryKind> {
         self.kinds.get(&path.value()).copied()
     }
-    fn page_url(&self, path: &TreePath) -> String {
-        self.urls[&path.value()].clone()
+    fn page_url(&self, path: &TreePath) -> Option<String> {
+        self.urls.get(&path.value()).cloned()
     }
     fn asset_url(&self, path: &TreePath) -> String {
         format!("/assets/docs/{}", PercentCoding::encode_path(&path.value()))
@@ -1027,8 +1027,8 @@ fn nested_images_render_on_a_small_stack_in_bounded_time() {
         fn kind_of(&self, _: &TreePath) -> Option<EntryKind> {
             None
         }
-        fn page_url(&self, _: &TreePath) -> String {
-            String::new()
+        fn page_url(&self, _: &TreePath) -> Option<String> {
+            None
         }
         fn asset_url(&self, _: &TreePath) -> String {
             String::new()

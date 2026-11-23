@@ -208,17 +208,6 @@ mod tests {
     }
 
     #[test]
-    fn a_caller_held_mutable_list_cannot_mutate_the_registry() {
-        let mut given = vec![root("docs"), root("extra")];
-        let registry = RootRegistry::of(given.clone()).unwrap();
-        given.remove(1);
-        assert_eq!(
-            names(&registry.roots().iter().collect::<Vec<_>>()),
-            ["docs", "extra"]
-        );
-    }
-
-    #[test]
     fn by_name_resolves_a_present_root_and_misses_an_absent_one() {
         let registry = RootRegistry::of(vec![root("docs"), root("extra")]).unwrap();
         assert_eq!(
@@ -252,12 +241,8 @@ mod tests {
     }
 
     #[test]
-    fn of_snapshots_the_callers_list_mutating_it_afterwards_cannot_desync_roots_primary_extras_or_rank()
-     {
-        let mut declared = vec![root("zeta"), root("docs")];
-        let registry = RootRegistry::of(declared.clone()).unwrap();
-        declared.push(root("alpha"));
-        declared.remove(0);
+    fn primary_extras_and_rank_when_an_extra_precedes_docs() {
+        let registry = RootRegistry::of(vec![root("zeta"), root("docs")]).unwrap();
         assert_eq!(
             names(&registry.roots().iter().collect::<Vec<_>>()),
             ["zeta", "docs"]

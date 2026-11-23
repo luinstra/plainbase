@@ -313,10 +313,10 @@ impl TintedSchemes {
             fallback,
         } in &Self::MAPPING
         {
-            // Validation guarantees every slot or its configured fallback exists; invariant failures
-            // retain the JVM server's messages.
             let hex = palette.get(*slot).unwrap_or_else(|| {
+                // Base16 slots are required in both systems. Every mapping outside Base16 has a fixed fallback.
                 let fallback = fallback.expect("Required value was null.");
+                // Every fixed fallback is a Base16 slot, which validation requires in both systems.
                 palette
                     .get(fallback)
                     .unwrap_or_else(|| panic!("Key {fallback} is missing in the map."))
@@ -390,7 +390,7 @@ impl TintedSchemes {
     }
 
     fn known_value_failure(entries: &IndexMap<String, Value>) -> Option<TintedFailure> {
-        // Parsing makes `system` a scalar, and the required-key check guarantees it exists.
+        // The parser accepts only scalar text for `system`, and the sole caller checks that it exists.
         let system = Self::text_entry(entries, "system").expect("Required value was null.");
         let variant = Self::text_entry(entries, "variant");
         let declared_slug = Self::text_entry(entries, "slug");
@@ -443,7 +443,7 @@ impl TintedSchemes {
             return Some(Self::failure(TintedRule::SlotUnexpected, Some(value.line)));
         }
         if expected.iter().any(|slot| !palette.contains_key(*slot)) {
-            // The required-key check guarantees a palette header for the missing-slot error's line number.
+            // The sole caller checks that a palette header exists before checking its slots.
             let header = entries
                 .get("palette")
                 .unwrap_or_else(|| panic!("Key palette is missing in the map."));
@@ -579,6 +579,7 @@ impl TintedSchemes {
     // Whole-input Kotlin matches use \A and \z. Java dot excludes all five line
     // terminators; ASCII ranges stay ASCII. The entry lookaheads are checked after capture.
     fn entry_key<'a>(line: &'a str, pattern: &Regex) -> Option<&'a str> {
+        // Both callers use fixed patterns in which every match includes capture group 1.
         let entry = pattern.captures(line)?;
         let after = &line[entry.get(0)?.end()..];
         (after.starts_with(' ')
@@ -591,12 +592,14 @@ impl TintedSchemes {
 
     fn top_entry(line: &str) -> Option<&str> {
         static TOP_ENTRY: LazyLock<Regex> = LazyLock::new(|| {
+            // The pattern is a literal that the top-entry regex test compiles.
             Regex::new(r"\A([A-Za-z][A-Za-z0-9_-]{0,1023}):").expect("topEntry regex")
         });
         Self::entry_key(line, &TOP_ENTRY)
     }
 
     fn palette_entry(line: &str) -> Option<&str> {
+        // The pattern is a literal that the palette-entry regex test compiles.
         static PALETTE_ENTRY: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"\A  ([A-Za-z0-9_-]+):").expect("paletteEntry regex"));
         Self::entry_key(line, &PALETTE_ENTRY)
@@ -604,6 +607,7 @@ impl TintedSchemes {
 
     fn quoted(text: &str) -> Option<&str> {
         static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
+            // The pattern is a literal that the quoted-scalar regex test compiles.
             Regex::new(r#"\A"([^"\\]*)"(?:[ \t]+#[^\n\r\x{0085}\x{2028}\x{2029}]*|[ \t]*)\z"#)
                 .expect("quoted regex")
         });
@@ -612,6 +616,7 @@ impl TintedSchemes {
 
     fn is_trail(text: &str) -> bool {
         static TRAIL: LazyLock<Regex> = LazyLock::new(|| {
+            // The pattern is a literal that the trailing-comment regex test compiles.
             Regex::new(r"\A(?:[ \t]+#[^\n\r\x{0085}\x{2028}\x{2029}]*|[ \t]*)\z")
                 .expect("trail regex")
         });
@@ -620,12 +625,14 @@ impl TintedSchemes {
 
     fn is_empty(text: &str) -> bool {
         static EMPTY: LazyLock<Regex> = LazyLock::new(|| {
+            // The pattern is a literal that the empty-value regex test compiles.
             Regex::new(r"\A[ \t]*(?:#[^\n\r\x{0085}\x{2028}\x{2029}]*)?\z").expect("empty regex")
         });
         EMPTY.is_match(text)
     }
 
     fn is_canonical_hex(text: &str) -> bool {
+        // The pattern is a literal that the canonical-hex regex test compiles.
         static CANONICAL_HEX: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"\A#[0-9a-fA-F]{6}\z").expect("canonicalHex regex"));
         CANONICAL_HEX.is_match(text)
@@ -633,6 +640,7 @@ impl TintedSchemes {
 
     fn is_builder_hex(text: &str) -> bool {
         static BUILDER_HEX: LazyLock<Regex> = LazyLock::new(|| {
+            // The pattern is a literal that the builder-hex regex test compiles.
             Regex::new(r"\A#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})\z").expect("builderHex regex")
         });
         BUILDER_HEX.is_match(text)

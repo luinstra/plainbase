@@ -45,7 +45,8 @@ pub trait TransactionRunner: Send + Sync {
 impl dyn TransactionRunner + '_ {
     /// Runs `body` inside one transaction and returns its result. `Ok` commits, early outcome returns included. `Err`
     /// rolls the whole transaction back and is returned unchanged. A begin, commit or rollback failure becomes `E`
-    /// through `From<StoreError>`, and a failed rollback replaces the body's error.
+    /// through `From<StoreError>`, and a failed rollback replaces the body's error. A runner that reports success
+    /// without calling the body also returns a store error.
     pub fn in_transaction<T, E: From<StoreError>>(
         &self,
         body: impl FnOnce(&dyn UnitOfWork) -> Result<T, E>,
@@ -64,7 +65,10 @@ impl dyn TransactionRunner + '_ {
             // body's throwable (seen in its bytecode), so when the rollback also fails, a duplicate username reaches
             // the caller as the store failure (a 500), not as `DuplicateUsername`. This arm keeps that.
             (_, Err(failure)) => Err(failure.into()),
-            (None, Ok(())) => panic!("TransactionRunner::run returned without calling its body"),
+            (None, Ok(())) => Err(StoreError::new(
+                "TransactionRunner::run returned without calling its body",
+            )
+            .into()),
         }
     }
 }
@@ -174,6 +178,9 @@ mod tests {
             if self.fail == Some("begin") {
                 return Err(StoreError::new("database is locked"));
             }
+            if self.fail == Some("missing body") {
+                return Ok(());
+            }
             let commit = body(&self.scope);
             self.decisions.lock().unwrap().push(commit);
             match self.fail {
@@ -226,6 +233,18 @@ mod tests {
         });
         assert_eq!(result, Err(Failure::Store("database is locked".into())));
         assert!(!called);
+    }
+
+    #[test]
+    fn a_runner_that_skips_its_body_returns_a_store_error() {
+        let stub = runner(Some("missing body"), Arc::default());
+        let tx: &dyn TransactionRunner = &stub;
+        assert_eq!(
+            tx.in_transaction(|_| Ok::<_, Failure>(7)),
+            Err(Failure::Store(
+                "TransactionRunner::run returned without calling its body".into()
+            ))
+        );
     }
 
     #[test]

@@ -18,10 +18,10 @@ Kotlin paths are relative to the repository root. Rust paths are inside `server-
 | server/src/test/kotlin/com/plainbase/domain/root/RootRegistryTest.kt | a root named main is required | root/root_registry.rs `a_root_named_main_is_required` | ported; the test name says `main`, the value checked is `docs`, as in Kotlin |
 | server/src/test/kotlin/com/plainbase/domain/root/RootRegistryTest.kt | duplicate names are rejected, naming the duplicates | root/root_registry.rs `duplicate_names_are_rejected_naming_the_duplicates` | ported |
 | server/src/test/kotlin/com/plainbase/domain/root/RootRegistryTest.kt | the given order is preserved verbatim and primary resolves | root/root_registry.rs `the_given_order_is_preserved_verbatim_and_primary_resolves` | ported |
-| server/src/test/kotlin/com/plainbase/domain/root/RootRegistryTest.kt | a caller-held mutable list cannot mutate the registry | root/root_registry.rs `a_caller_held_mutable_list_cannot_mutate_the_registry` | ported; the Rust `Vec` is moved in, so the test passes a clone and mutates the original |
+| server/src/test/kotlin/com/plainbase/domain/root/RootRegistryTest.kt | a caller-held mutable list cannot mutate the registry | not applicable | `RootRegistry::of` takes the list by value. The caller holds no alias to mutate after the call, so the Kotlin property cannot be expressed. |
 | server/src/test/kotlin/com/plainbase/domain/root/RootRegistryTest.kt | byName resolves a present root and misses an absent one | root/root_registry.rs `by_name_resolves_a_present_root_and_misses_an_absent_one` | ported |
 | server/src/test/kotlin/com/plainbase/domain/root/RootRegistryTest.kt | extras is a partition of roots in D7 order, never a reordering - primary keeps its declared rank | root/root_registry.rs `extras_is_a_partition_of_roots_in_d7_order_never_a_reordering_primary_keeps_its_declared_rank` | ported; `rank` is `Option<usize>`, so `Some(1)` where Kotlin has `1` |
-| server/src/test/kotlin/com/plainbase/domain/root/RootRegistryTest.kt | of() snapshots the caller's list: mutating it afterwards cannot desync roots, primary, extras or rank | root/root_registry.rs `of_snapshots_the_callers_list_mutating_it_afterwards_cannot_desync_roots_primary_extras_or_rank` | ported |
+| server/src/test/kotlin/com/plainbase/domain/root/RootRegistryTest.kt | of() snapshots the caller's list: mutating it afterwards cannot desync roots, primary, extras or rank | not applicable | `RootRegistry::of` takes the list by value. The caller holds no alias to mutate after the call, so the Kotlin property cannot be expressed. |
 | server/src/test/kotlin/com/plainbase/domain/root/ReservedSegmentsTest.kt | the product prefixes are reserved, and so are their stems | root/reserved_segments.rs `the_product_prefixes_are_reserved_and_so_are_their_stems` | ported |
 | server/src/test/kotlin/com/plainbase/domain/root/ReservedSegmentsTest.kt | a name that merely STARTS with a stem is not reserved - the prefix rule needs the hyphen | root/reserved_segments.rs `a_name_that_merely_starts_with_a_stem_is_not_reserved_the_prefix_rule_needs_the_hyphen` | ported |
 | server/src/test/kotlin/com/plainbase/domain/root/ReservedSegmentsTest.kt | every letter-v-plus-digits spelling is reserved, so an API version can never want a taken segment | root/reserved_segments.rs `every_letter_v_plus_digits_spelling_is_reserved_so_an_api_version_can_never_want_a_taken_segment` | ported |
@@ -161,14 +161,26 @@ Kotlin paths are relative to the repository root. Rust paths are inside `server-
   `CliBootGateArchitectureTest` :45 are source scans counting declarations (not applicable); `IndexRuntimeFactoryTest`
   :126, `RestHarness`, `MultiRootRestHarness`, `AuthRouteHarness`, `GuardedApplicationFactoryTest`,
   `IndexBuilderCheckpointTest` and the Koin wiring tests build one as wiring for another subject (left out).
-- Rust-only tests in `root/root_stores.rs`: `an_unregistered_root_panics_with_its_name` (the exact RootStores.kt:12 text)
-  and `a_registered_root_answers_its_store_and_a_local_root_no_manifests`.
+- Rust-only test in `root/root_stores.rs`: `a_registered_root_answers_its_store_and_a_local_root_no_manifests`.
+  The missing-store case is recorded in the regression row below.
 - Shape: Kotlin finds the manifest source with an `as? ObjectManifestProvider` cast; Rust takes it as a second field
-  (`RootStoreEntry::manifests`), filled by the composition root. `find` is the non-panicking lookup the write path's two
-  `runCatching { stores[root] }` sites need (WritePipeline.kt:477, :492). The hybrid adapter exposes
+  (`RootStoreEntry::manifests`), filled by the composition root. `find` returns an optional store, so an unregistered
+  root is absent. The write pipeline's lookup also returns an optional store. The hybrid adapter exposes
   its real manifest source through `ObjectManifestProvider`. Application root wiring still needs a test.
 
 ObservationEpoch comment verification: the holder comment already explains why an atomic map update alone
 would not close the race. `live_epoch` loads Open before querying the repository token; `scanned` passes
 that Open to `confirm_from_scan`, which publishes it again. A CAS retry based on that earlier Open needs
 a fresh repository call. The obsolete claim about avoiding repository calls or logs is absent.
+
+## Root store lookup regression
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | | `root_stores::tests::an_unregistered_root_returns_a_store_lookup_error` | A missing store is a typed root store failure carrying the original root-specific message. |
+
+## Root registry order
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | | `root_registry::tests::primary_extras_and_rank_when_an_extra_precedes_docs` | Given `zeta` before `docs`, the registry keeps that order, selects `docs` as primary, lists `zeta` as the only extra, and gives `docs` rank 1. |

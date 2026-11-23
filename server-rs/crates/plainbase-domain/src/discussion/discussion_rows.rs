@@ -240,30 +240,56 @@ pub enum RowReadError {
     Decode(Box<dyn Error + Send + Sync>),
 }
 
+/// The rows adapter reported a successful write without invoking the body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RowBodyNotRun {
+    #[error("DiscussionRows::write returned without calling its body")]
+    Write,
+    #[error("DiscussionRows::try_write reported a run without calling its body")]
+    TryWrite,
+}
+
+/// A lock or body failure, or an adapter that failed to run the body.
+#[derive(Debug, thiserror::Error)]
+pub enum RowWriteError<E> {
+    #[error(transparent)]
+    Failed(E),
+    #[error(transparent)]
+    BodyNotRun(#[from] RowBodyNotRun),
+}
+
 impl dyn DiscussionRows + '_ {
-    /// Kotlin `writing`: runs `block` under the write lock and returns its result. A failure of the lock call itself
-    /// becomes `E` through `From<DiscussionPersistenceFailure>`.
+    /// Runs `block` under the write lock. A lock failure becomes `RowWriteError::Failed(E)`
+    /// through `From<DiscussionPersistenceFailure>`. A successful write that skips the block
+    /// returns `RowWriteError::BodyNotRun`.
     pub fn writing<T, E: From<DiscussionPersistenceFailure>>(
         &self,
         block: impl FnOnce(&mut dyn DiscussionRowWriter) -> Result<T, E>,
-    ) -> Result<T, E> {
+    ) -> Result<T, RowWriteError<E>> {
         let mut outcome = None;
-        self.write(Box::new(|writer| outcome = Some(block(writer))))?;
-        outcome.expect("DiscussionRows::write returned without calling its body")
+        self.write(Box::new(|writer| outcome = Some(block(writer))))
+            .map_err(|failure| RowWriteError::Failed(E::from(failure)))?;
+        outcome
+            .ok_or(RowBodyNotRun::Write)?
+            .map_err(RowWriteError::Failed)
     }
 
     /// Kotlin `tryWriting`: `Ok(None)` without running `block` when another writer holds the lock.
     pub fn try_writing<T, E: From<DiscussionPersistenceFailure>>(
         &self,
         block: impl FnOnce(&mut dyn DiscussionRowWriter) -> Result<T, E>,
-    ) -> Result<Option<T>, E> {
+    ) -> Result<Option<T>, RowWriteError<E>> {
         let mut outcome = None;
-        if !self.try_write(Box::new(|writer| outcome = Some(block(writer))))? {
+        if !self
+            .try_write(Box::new(|writer| outcome = Some(block(writer))))
+            .map_err(|failure| RowWriteError::Failed(E::from(failure)))?
+        {
             return Ok(None);
         }
         outcome
-            .expect("DiscussionRows::try_write reported a run without calling its body")
+            .ok_or(RowBodyNotRun::TryWrite)?
             .map(Some)
+            .map_err(RowWriteError::Failed)
     }
 }
 
@@ -345,11 +371,14 @@ mod tests {
     struct LockedRows {
         writer: Mutex<Recorded>,
         busy: bool,
+        skip_body: bool,
     }
 
     impl DiscussionRows for LockedRows {
         fn write(&self, body: RowWriterBody<'_>) -> Result<(), DiscussionPersistenceFailure> {
-            body(&mut *self.writer.lock().unwrap());
+            if !self.skip_body {
+                body(&mut *self.writer.lock().unwrap());
+            }
             Ok(())
         }
 
@@ -422,35 +451,75 @@ mod tests {
 
     // Not in the Kotlin suite.
     #[test]
+    fn write_success_without_running_the_body_returns_error() {
+        let rows: &dyn DiscussionRows = &LockedRows {
+            writer: Mutex::default(),
+            busy: false,
+            skip_body: true,
+        };
+        let error = rows
+            .writing(|_| Ok::<_, DiscussionPersistenceFailure>(()))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            RowWriteError::BodyNotRun(RowBodyNotRun::Write)
+        ));
+        assert_eq!(
+            error.to_string(),
+            "DiscussionRows::write returned without calling its body"
+        );
+    }
+
+    #[test]
+    fn try_write_success_without_running_the_body_returns_error() {
+        let rows: &dyn DiscussionRows = &LockedRows {
+            writer: Mutex::default(),
+            busy: false,
+            skip_body: true,
+        };
+        let error = rows
+            .try_writing(|_| Ok::<_, DiscussionPersistenceFailure>(()))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            RowWriteError::BodyNotRun(RowBodyNotRun::TryWrite)
+        ));
+        assert_eq!(
+            error.to_string(),
+            "DiscussionRows::try_write reported a run without calling its body"
+        );
+    }
+
+    #[test]
     fn writing_returns_the_body_result_and_try_writing_skips_a_busy_lock() {
         let free = LockedRows {
             writer: Mutex::new(Recorded::default()),
             busy: false,
+            skip_body: false,
         };
         let rows: &dyn DiscussionRows = &free;
         // `RowReadError` stands for any caller error that a persistence failure converts into.
-        let written: Result<usize, RowReadError> = rows.writing(|writer| {
+        let written = rows.writing(|writer| {
             writer.truncate()?;
-            Ok(7)
+            Ok::<_, RowReadError>(7)
         });
         assert_eq!(written.unwrap(), 7);
-        let tried: Result<Option<&str>, RowReadError> = rows.try_writing(|writer| {
+        let tried = rows.try_writing(|writer| {
             writer.truncate()?;
-            Ok("ran")
+            Ok::<_, RowReadError>("ran")
         });
         assert_eq!(tried.unwrap(), Some("ran"));
-        let failed: Result<(), RowReadError> =
-            rows.writing(|_| Err(RowReadError::Decode("body failure".into())));
+        let failed = rows.writing(|_| Err::<(), _>(RowReadError::Decode("body failure".into())));
         assert_eq!(failed.unwrap_err().to_string(), "body failure");
         assert_eq!(free.writer.lock().unwrap().truncated, 2);
 
         let held = LockedRows {
             writer: Mutex::new(Recorded::default()),
             busy: true,
+            skip_body: false,
         };
         let rows: &dyn DiscussionRows = &held;
-        let skipped: Result<Option<()>, DiscussionPersistenceFailure> =
-            rows.try_writing(|writer| writer.truncate());
+        let skipped = rows.try_writing(|writer| writer.truncate());
         assert_eq!(skipped.unwrap(), None);
         assert_eq!(held.writer.lock().unwrap().truncated, 0);
     }

@@ -29,21 +29,14 @@ impl HistoryProviders {
     }
 
     /// Primary provider used by primary-only consumers.
-    pub fn primary(&self) -> &Arc<dyn HistoryProvider> {
+    pub fn primary(&self) -> Result<&Arc<dyn HistoryProvider>, MissingHistoryProvider> {
         self.get(&RootName::PRIMARY)
     }
 
-    // The registry wires its primary and every extra root into this map. Guarded history and diff reads check
-    // availability first, rejecting detached roots; git-enabled reads use a resolved page's root. A missing
-    // provider is therefore a wiring failure. The JVM server maps it to a 500 INTERNAL_ERROR for reads,
-    // WrittenButUnindexed for live-write hooks, or a logged failure with a retained dirty row during
-    // reconciliation. This lookup panics with the JVM server's failure message.
-    pub fn get(&self, root: &RootName) -> &Arc<dyn HistoryProvider> {
-        self.try_get(root).unwrap_or_else(|error| panic!("{error}"))
-    }
-
     /// Returns the provider for a registered root or reports the wiring failure.
-    pub fn try_get(
+    /// Kotlin maps a missing provider to HTTP 500 for reads, `WrittenButUnindexed` for live-write
+    /// hooks, and a logged failure that leaves the dirty row in place during reconciliation.
+    pub fn get(
         &self,
         root: &RootName,
     ) -> Result<&Arc<dyn HistoryProvider>, MissingHistoryProvider> {
@@ -134,27 +127,21 @@ mod tests {
         let provider = silent();
         let providers =
             HistoryProviders::new(IndexMap::from([(RootName::PRIMARY, Arc::clone(&provider))]));
-        assert!(Arc::ptr_eq(providers.primary(), &provider));
-        assert!(Arc::ptr_eq(providers.get(&RootName::PRIMARY), &provider));
+        assert!(Arc::ptr_eq(providers.primary().unwrap(), &provider));
+        assert!(Arc::ptr_eq(
+            providers.get(&RootName::PRIMARY).unwrap(),
+            &provider
+        ));
     }
 
     #[test]
-    #[should_panic(
-        expected = "no history provider for root 'notes': a per-root lookup ran on an unregistered root"
-    )]
-    fn a_lookup_on_an_unregistered_root_panics_with_the_kotlin_message() {
+    fn unregistered_history_lookup_returns_error() {
         let providers = HistoryProviders::new(IndexMap::from([(RootName::PRIMARY, silent())]));
         let notes = RootName::require("notes").unwrap();
-        let _ = providers.get(&notes);
-    }
-
-    #[test]
-    fn a_fallible_lookup_on_an_unregistered_root_returns_the_kotlin_message() {
-        let providers = HistoryProviders::new(IndexMap::from([(RootName::PRIMARY, silent())]));
-        let notes = RootName::require("notes").unwrap();
-        let Err(error) = providers.try_get(&notes) else {
+        let Err(error) = providers.get(&notes) else {
             panic!("unregistered root returned a history provider");
         };
+        assert_eq!(error.0, notes);
         assert_eq!(
             error.to_string(),
             "no history provider for root 'notes': a per-root lookup ran on an unregistered root"

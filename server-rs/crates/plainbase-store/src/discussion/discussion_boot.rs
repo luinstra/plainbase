@@ -10,7 +10,8 @@ use std::time::Duration;
 use plainbase_domain::content::{TreePath, TreePathError};
 use plainbase_domain::discussion::{
     BootTombstone, COLLECTION_DIR, CollectionVisit, DiscussionId, DiscussionPersistenceFailure,
-    DiscussionRows, DiscussionStore, EntriesRead, RESERVED_COLLECTION_ROOT, StoreWrite,
+    DiscussionRows, DiscussionStore, EntriesRead, RESERVED_COLLECTION_ROOT, RowBodyNotRun,
+    RowWriteError, StoreWrite,
 };
 use plainbase_domain::history::{
     CommitIdentity, CommitOutcome, HistoryChange, HistoryError, HistoryProvider, HistoryProviders,
@@ -45,6 +46,8 @@ impl fmt::Debug for DiscussionBoot {
 pub enum DiscussionBootError {
     #[error(transparent)]
     Persistence(#[from] DiscussionPersistenceFailure),
+    #[error(transparent)]
+    RowBody(#[from] RowBodyNotRun),
     #[error(transparent)]
     Sync(#[from] DiscussionSyncStateError),
     #[error(transparent)]
@@ -137,7 +140,13 @@ impl DiscussionBoot {
     /// A failed truncate aborts startup. Failures in a root are contained by marking that root unsynced.
     pub fn run(&self, inputs: &DiscussionBootInputs<'_>) -> Result<(), DiscussionBootError> {
         // Removed and disabled roots can still have stale rows, even when there is no enabled root to visit.
-        inputs.rows.writing(|writer| writer.truncate())?;
+        inputs
+            .rows
+            .writing(|writer| writer.truncate())
+            .map_err(|failure| match failure {
+                RowWriteError::Failed(failure) => DiscussionBootError::from(failure),
+                RowWriteError::BodyNotRun(failure) => DiscussionBootError::from(failure),
+            })?;
         for root in inputs
             .registry
             .roots()
@@ -192,7 +201,7 @@ impl DiscussionBoot {
             inputs.clock.now(),
             Duration::from_secs(24 * 60 * 60),
         )?;
-        let history = inputs.histories.try_get(root)?;
+        let history = inputs.histories.get(root)?;
         if history.enabled() {
             self.restore_tombstones(root, history.as_ref(), &tombstones)?;
             self.reconcile_puts(root, history.as_ref(), inputs.sync)?;
@@ -330,7 +339,7 @@ impl DiscussionBoot {
                             if !entry.complete {
                                 continue;
                             }
-                            let bytes = entry.take();
+                            let bytes = entry.take().map_err(RootStoreError::from)?;
                             let Some(object_id) = history.blob_id(&bytes) else {
                                 continue;
                             };

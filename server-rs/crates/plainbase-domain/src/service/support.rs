@@ -24,6 +24,8 @@ pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[track_caller]
 pub(crate) fn missing_key(key: impl Display) -> ! {
+    // The absence and folder passes look up keys from the same lists used to build their maps.
+    // The reparse executor checks the task or recovery slot before running it and never removes it.
     panic!("Key {key} is missing in the map.")
 }
 

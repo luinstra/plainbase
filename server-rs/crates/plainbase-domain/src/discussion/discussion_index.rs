@@ -5,18 +5,25 @@ use std::error::Error;
 use super::{DiscussionId, EntriesRead};
 use crate::page::PageId;
 use crate::root::RootName;
-use crate::service::{DiscussionReadFailed, RootStoreError};
+use crate::service::{DiscussionReadFailed, DiscussionSyncStateError, RootStoreError};
+
+/// `Scope` reaches the request catch-all (HTTP 500 or MCP internal error).
+/// `Read` reaches the HTTP 503 `content_unreadable` path.
+#[derive(Debug, thiserror::Error)]
+pub enum DiscussionCountError {
+    #[error(transparent)]
+    Scope(#[from] DiscussionSyncStateError),
+    #[error(transparent)]
+    Read(#[from] DiscussionReadFailed),
+}
 
 /// Rebuildable read and publication seam for discussions; the files remain authoritative.
 pub trait DiscussionIndex: Send + Sync {
-    // SyncedDiscussionIndex reports DiscussionReadFailed; a root outside the sync scope is a programming
-    // error. The writer and guarded facade propagate read failures to REST's 503 content_unreadable and
-    // MCP's CONTENT_UNREADABLE. Keep that distinction in the error type.
     fn page_discussion_count(
         &self,
         root: &RootName,
         page_id: PageId,
-    ) -> Result<i32, DiscussionReadFailed>;
+    ) -> Result<i32, DiscussionCountError>;
 
     /// Derives the row from `read` and writes it; `marker_changed` drops the cached anchor match.
     // Publication can fail on persistence, an Unknown read, stamp IO, root unavailability or sync scope.

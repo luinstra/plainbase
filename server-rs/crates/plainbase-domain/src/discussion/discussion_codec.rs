@@ -743,8 +743,9 @@ fn parse_lines(lines: &[&str], document_keys: &[&str]) -> LineResult {
         }
     }
     let leading_text = leading.unwrap_or_default();
-    // This offset stays in memory. FrontmatterExtras expects the leading text's byte length; the JVM
-    // server uses a UTF-16 length for the same internal split.
+    // This offset stays in memory. FrontmatterExtras uses the leading text's byte length, while
+    // the JVM server uses its UTF-16 length for the same split.
+    // The byte length of the leading string remains a character boundary after appending trailing text.
     let leading_length = leading_text.len();
     let extras = FrontmatterExtras::new(leading_text + &trailing, leading_length)
         .expect("the leading text is a prefix of the extras content");
@@ -920,6 +921,7 @@ fn parse_quoted(text: &str) -> Option<String> {
                 index += 2;
             }
             _ => {
+                // The loop checks for remaining bytes and advances only over whole characters or ASCII escapes.
                 let character = text[index..]
                     .chars()
                     .next()
@@ -1302,9 +1304,8 @@ fn any_present(keys: &[&str], values: &Values) -> bool {
     keys.iter().any(|key| values.contains_key(*key))
 }
 
-/// Kotlin's `values.getValue(key) as String`. Every caller has checked the key is present, and a known string key only
-/// ever holds a string, so a failure is a bug.
 fn string<'a>(values: &'a Values, key: &str) -> &'a str {
+    // Callers check the required keys or the entire optional group. The parser rejects other kinds for these keys.
     str_value(values, key).unwrap_or_else(|| panic!("Key {key} is missing in the map."))
 }
 
@@ -1357,6 +1358,7 @@ fn unreadable(error: DecodeError) -> Unreadable {
 // Only the head pattern searches a prefix, matching the JVM server's regex behavior.
 
 fn match_page_id_peek(line: &str) -> Option<&str> {
+    // Only this fixed UUID pattern is compiled. File text is matched after compilation.
     static PAGE_ID_PEEK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"\Apage_id: "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"\z"#,
@@ -1370,6 +1372,7 @@ fn match_page_id_peek(line: &str) -> Option<&str> {
 }
 
 fn matches_time_pattern(value: &str) -> bool {
+    // Only this fixed timestamp pattern is compiled. File text is matched after compilation.
     static TIME: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z\z")
             .expect("timePattern regex")
@@ -1378,22 +1381,25 @@ fn matches_time_pattern(value: &str) -> bool {
 }
 
 fn matches_integer(text: &str) -> bool {
+    // Only this fixed integer pattern is compiled. File text is matched after compilation.
     static INTEGER: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\A(?:0|[1-9][0-9]{0,9})\z").expect("integerPattern regex"));
     INTEGER.is_match(text)
 }
 
 fn head_key(line: &str) -> Option<&str> {
+    // Only this fixed key pattern is compiled. File text is matched after compilation.
     static HEAD: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\A([a-z_]+):").expect("headPattern regex"));
     HEAD.captures(line)?.get(1).map(|value| value.as_str())
 }
 
-// The captured level is one ASCII digit from 1 to 6.
 fn match_heading(raw: &str) -> Option<(i32, &str)> {
+    // Only this fixed heading pattern is compiled. File text is matched after compilation.
     static HEADING: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?s)\A([1-6]) (.*)\z").expect("headingPattern regex"));
     let heading = HEADING.captures(raw)?;
+    // The first group captures one ASCII digit from 1 to 6, which fits in i32.
     Some((
         heading
             .get(1)?
@@ -1405,6 +1411,7 @@ fn match_heading(raw: &str) -> Option<(i32, &str)> {
 }
 
 fn is_comment_hash(text: &str) -> bool {
+    // Only this fixed object ID pattern is compiled. File text is matched after compilation.
     static COMMENT_HASH: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z").expect("commentHashPattern regex")
     });
@@ -1412,6 +1419,7 @@ fn is_comment_hash(text: &str) -> bool {
 }
 
 fn is_sha256(text: &str) -> bool {
+    // Only this fixed digest pattern is compiled. File text is matched after compilation.
     static SHA256: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\Asha256:[0-9a-f]{64}\z").expect("sha256Pattern regex"));
     SHA256.is_match(text)

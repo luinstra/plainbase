@@ -216,7 +216,7 @@ impl QuoteCapture {
             byte_start: start as i64,
             byte_end: end as i64,
             body_start: body_start as i64,
-            line: SourceLines::line_of(raw, start),
+            line: SourceLines::line_of(raw, start).map_err(|_| QuoteCaptureError::Range)?,
             selection,
             heading_path: HeadingPath::capture(headings, start)?,
         })

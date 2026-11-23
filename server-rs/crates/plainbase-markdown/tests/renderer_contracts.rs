@@ -104,16 +104,21 @@ impl PageIndexView for Index {
             })
     }
 
-    fn page_url(&self, path: &TreePath) -> String {
+    fn page_url(&self, path: &TreePath) -> Option<String> {
+        let path = path.value();
         self.0
             .iter()
-            .find(|row| row[0] == path.value())
-            .expect("renderer asks for a known page")[2]
-            .clone()
+            .find(|row| row[0] == path && row[1] == "page")
+            .map(|row| row[2].clone())
     }
 
     fn asset_url(&self, path: &TreePath) -> String {
-        self.page_url(path)
+        let path = path.value();
+        self.0
+            .iter()
+            .find(|row| row[0] == path && row[1] == "asset")
+            .expect("renderer asks for a known asset")[2]
+            .clone()
     }
 
     fn case_insensitive_matches(&self, path: &TreePath) -> Vec<TreePath> {

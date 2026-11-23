@@ -2,7 +2,8 @@
 
 use super::{
     Comment, CommentRecord, Decoded, DiscussionCodec, DiscussionId, DiscussionRecord, EntriesRead,
-    EntryName, EntryVersion, MARKER_NAME, RawEntry, Unreadable, UnreadableReason,
+    EntryBytesConsumed, EntryName, EntryVersion, MARKER_NAME, RawEntry, Unreadable,
+    UnreadableReason,
 };
 use crate::kt;
 use crate::page::{FrontmatterBlock, PageId};
@@ -52,26 +53,29 @@ impl DiscussionAssembly {
         read: &mut EntriesRead,
         retain: &dyn Fn(&Comment) -> bool,
         on_comment: &mut dyn FnMut(&Stored<CommentRecord>),
-    ) -> DiscussionRead {
+    ) -> Result<DiscussionRead, EntryBytesConsumed> {
         match read {
-            EntriesRead::Absent => DiscussionRead::Absent,
-            EntriesRead::Failed { cause } => DiscussionRead::Failed {
+            EntriesRead::Absent => Ok(DiscussionRead::Absent),
+            EntriesRead::Failed { cause } => Ok(DiscussionRead::Failed {
                 cause: cause.clone(),
-            },
-            EntriesRead::Symlinked(symlinked) => unreadable(
+            }),
+            EntriesRead::Symlinked(symlinked) => Ok(unreadable(
                 UnreadableReason::Symlink,
                 symlinked.entry.clone(),
                 None,
                 None,
-            ),
+            )),
             EntriesRead::TooMany(too_many) => Self::too_many(id, too_many.marker.as_mut()),
             EntriesRead::Present { entries, .. } => Self::present(id, entries, retain, on_comment),
         }
     }
 
-    fn too_many(id: &DiscussionId, marker: Option<&mut RawEntry>) -> DiscussionRead {
-        let page_id = marker.and_then(|marker| {
-            let marker_bytes = marker.take();
+    fn too_many(
+        id: &DiscussionId,
+        marker: Option<&mut RawEntry>,
+    ) -> Result<DiscussionRead, EntryBytesConsumed> {
+        let page_id = if let Some(marker) = marker {
+            let marker_bytes = marker.take()?;
             let detection = FrontmatterBlock::detect(&marker_bytes);
             match DiscussionCodec::decode_discussion_detected(&marker_bytes, detection) {
                 Decoded::Ok(record) => Some(record.fields().page.page_id),
@@ -79,13 +83,15 @@ impl DiscussionAssembly {
                     DiscussionCodec::peek_page_id_detected(&marker_bytes, detection)
                 }
             }
-        });
-        unreadable(
+        } else {
+            None
+        };
+        Ok(unreadable(
             UnreadableReason::TooManyComments,
             format!("{}/", id.value()),
             page_id,
             None,
-        )
+        ))
     }
 
     fn present(
@@ -93,16 +99,16 @@ impl DiscussionAssembly {
         raw_entries: &mut [RawEntry],
         retain: &dyn Fn(&Comment) -> bool,
         on_comment: &mut dyn FnMut(&Stored<CommentRecord>),
-    ) -> DiscussionRead {
+    ) -> Result<DiscussionRead, EntryBytesConsumed> {
         let mut accumulator = Accumulator::new(id.clone(), retain, on_comment);
         // Kotlin's `sortedBy` orders a new list and leaves the caller's in place, so this sorts references.
         let mut sorted: Vec<&mut RawEntry> = raw_entries.iter_mut().collect();
         // Entry names are ASCII (the fixed marker name or a rendered UUID), so string order is also UTF-16 order.
         sorted.sort_by_cached_key(|entry| entry.name.file_name());
         for entry in sorted {
-            accumulator.accept(entry);
+            accumulator.accept(entry)?;
         }
-        accumulator.finish()
+        Ok(accumulator.finish())
     }
 }
 
@@ -149,14 +155,14 @@ impl<'a> Accumulator<'a> {
         }
     }
 
-    pub fn accept(&mut self, entry: &mut RawEntry) {
+    pub fn accept(&mut self, entry: &mut RawEntry) -> Result<(), EntryBytesConsumed> {
         if entry.name == EntryName::Marker {
             self.marker_present = true;
         }
         if let EntryName::Comment(comment) = &entry.name {
             self.comment_names.push(comment.file_name());
         }
-        let bytes = entry.take();
+        let bytes = entry.take()?;
         let incomplete = (!entry.complete).then(|| Unreadable {
             reason: UnreadableReason::BadValue,
             detail: entry
@@ -216,6 +222,7 @@ impl<'a> Accumulator<'a> {
                 }
             }
         }
+        Ok(())
     }
 
     fn unreadable(&mut self, name: &EntryName, failure: Unreadable) {
@@ -296,7 +303,6 @@ fn unreadable(
 
 #[cfg(test)]
 mod tests {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use time::{Date, Month, OffsetDateTime};
 
@@ -417,7 +423,7 @@ mod tests {
 
     /// `assemble` with Kotlin's default `retain` and `on_comment`.
     fn assemble(id: &DiscussionId, read: &mut EntriesRead) -> DiscussionRead {
-        DiscussionAssembly::assemble(id, read, &|_| true, &mut |_| {})
+        DiscussionAssembly::assemble(id, read, &|_| true, &mut |_| {}).unwrap()
     }
 
     fn ok_files(read: DiscussionRead) -> DiscussionFiles {
@@ -441,15 +447,9 @@ mod tests {
         }
     }
 
-    /// Kotlin `shouldThrow<IllegalStateException> { entry.take() }`: the second take is the `checkNotNull` panic.
+    /// Matches Kotlin's `shouldThrow<IllegalStateException> { entry.take() }` after the first take.
     fn assert_taken(entry: &mut RawEntry) {
-        let failure = catch_unwind(AssertUnwindSafe(|| entry.take()))
-            .expect_err("a taken entry must refuse a second take");
-        let message = failure
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| failure.downcast_ref::<&str>().copied());
-        assert_eq!(message, Some("entry bytes were already consumed"));
+        assert_eq!(entry.take(), Err(EntryBytesConsumed));
     }
 
     #[test]
@@ -508,8 +508,10 @@ mod tests {
         let mut on_comment =
             |_: &Stored<CommentRecord>| panic!("a malformed comment must not reach the callback");
         let mut accumulator = Accumulator::new(other_id, &|_| true, &mut on_comment);
-        accumulator.accept(&mut raw(name.clone(), vec![0xff]));
-        accumulator.accept(&mut marker_entry());
+        accumulator
+            .accept(&mut raw(name.clone(), vec![0xff]))
+            .unwrap();
+        accumulator.accept(&mut marker_entry()).unwrap();
 
         let result = unreadable_of(accumulator.finish());
         assert_eq!(result.reason, UnreadableReason::BadValue);
@@ -627,15 +629,15 @@ mod tests {
         }));
         let mut read = present(entries, 3);
         let mut seen = Vec::new();
-        let result = ok_files(DiscussionAssembly::assemble(
-            &discussion_id(),
-            &mut read,
-            &|_| false,
-            &mut |stored| match &stored.name {
-                EntryName::Comment(comment) => seen.push(comment.id.clone()),
-                EntryName::Marker => panic!("only comments reach on_comment"),
-            },
-        ));
+        let result = ok_files(
+            DiscussionAssembly::assemble(&discussion_id(), &mut read, &|_| false, &mut |stored| {
+                match &stored.name {
+                    EntryName::Comment(comment) => seen.push(comment.id.clone()),
+                    EntryName::Marker => panic!("only comments reach on_comment"),
+                }
+            })
+            .unwrap(),
+        );
 
         assert_eq!(result.comments, Vec::new());
         assert_eq!(seen, ids);
@@ -648,7 +650,8 @@ mod tests {
         );
         let mut read = present(vec![bad_comment], 1);
         assert_eq!(
-            DiscussionAssembly::assemble(&incomplete_id, &mut read, &|_| false, &mut |_| {}),
+            DiscussionAssembly::assemble(&incomplete_id, &mut read, &|_| false, &mut |_| {})
+                .unwrap(),
             DiscussionRead::Incomplete {
                 comment_names: vec![comment_name(comment_id()).file_name()]
             }

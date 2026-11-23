@@ -94,7 +94,7 @@ impl AnchorMatches {
         page_rows: &[DiscussionRow],
         bytes: impl FnOnce() -> Result<PageBytes, ServiceError>,
     ) -> Result<Vec<DiscussionAnchorMatch>, ServiceError> {
-        in_scope(self.sync.current(root));
+        self.sync.current(root).map_err(scope_refusal)?;
         let mut result = Vec::with_capacity(page_rows.len());
         let mut misses = Vec::new();
         for row in page_rows {
@@ -110,7 +110,7 @@ impl AnchorMatches {
                 }),
                 Some("quote") => {
                     // Asked per row: a cache failure on an earlier row makes the later ones skip the cache.
-                    let cached = if in_scope(self.sync.is_unsynced(root)) {
+                    let cached = if self.sync.is_unsynced(root).map_err(scope_refusal)? {
                         None
                     } else {
                         match self.rows.cached(root, &row.id) {
@@ -119,7 +119,9 @@ impl AnchorMatches {
                             // Persistence errors always have a message, so the JVM fallback
                             // "discussion anchor cache query failed" is unreachable here.
                             Err(failure) => {
-                                in_scope(self.sync.enter(root, &failure.to_string()));
+                                self.sync
+                                    .enter(root, &failure.to_string())
+                                    .map_err(scope_refusal)?;
                                 None
                             }
                         }
@@ -176,7 +178,9 @@ impl AnchorMatches {
                     root.value(),
                     row.id.value()
                 );
-                in_scope(self.sync.enter(root, &failure.to_string()));
+                self.sync
+                    .enter(root, &failure.to_string())
+                    .map_err(scope_refusal)?;
             }
             result.push(DiscussionAnchorMatch {
                 page_id,
@@ -205,12 +209,8 @@ impl AnchorMatches {
                     return Err(DiscussionReadFailed::new(root.clone(), failure.to_string()).into());
                 }
             };
-            Ok::<_, ServiceError>(DiscussionAssembly::assemble(
-                id,
-                &mut read,
-                &|_| false,
-                &mut |_| {},
-            ))
+            DiscussionAssembly::assemble(id, &mut read, &|_| false, &mut |_| {})
+                .map_err(|failure| ServiceError::Internal(Box::new(failure)))
         })?;
         match assembled {
             DiscussionRead::Ok { files } => Ok(Some(files.marker)),
@@ -237,12 +237,9 @@ fn marker_unavailable(root: &RootName, id: &DiscussionId) -> ServiceError {
     .into()
 }
 
-/// A sync-state answer for a root that must be in the scope.
-// The initial scope check is outside read-error handling. A refusal marks a bug: the discussion read projection
-// and guarded facade let it reach HTTP as a catch-all 500 or MCP as `internal`, like a panic with this message.
-// Later sync calls cannot refuse the same root because the scope never changes.
-fn in_scope<T>(answer: Result<T, DiscussionSyncStateError>) -> T {
-    answer.unwrap_or_else(|refused| panic!("{refused}"))
+// Scope refusals reach the request catch-all, including when reporting a cache failure.
+fn scope_refusal(refusal: DiscussionSyncStateError) -> ServiceError {
+    ServiceError::Internal(Box::new(refusal))
 }
 
 // DiscussionAnchorMatchesTest builds its world over the real adapters `DiscussionDb`, `JdbcDiscussionRows` and
@@ -605,25 +602,45 @@ pub(super) mod tests {
 
     // ---- ported by name ----
 
-    // Compare the whole refusal message, as the JVM test does, rather than a `should_panic` substring.
+    // Compare the complete refusal message.
     #[test]
     fn a_non_scope_root_is_refused_by_the_anchor_matcher() {
         let world = World::new(FakeRows::default(), Arc::new(FakeStore::unused()));
         let matches = world.matches();
-        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            matches.for_page(
+        let refused = matches
+            .for_page(
                 &RootName::require("archive").unwrap(),
                 page(),
                 "hash",
                 &[],
                 || panic!("a non-scope root should be rejected before reading page bytes"),
             )
-        }))
-        .unwrap_err();
+            .unwrap_err();
+        assert_eq!(refused.to_string(), "not a discussion root: archive");
+    }
+
+    #[test]
+    fn an_unscoped_anchor_lookup_preserves_the_typed_scope_refusal() {
+        let world = World::new(FakeRows::default(), Arc::new(FakeStore::unused()));
+        let root = RootName::require("archive").unwrap();
+        let mut row = quote_row(&discussion_id(4));
+        row.root = root.clone();
+        let mut read_page = false;
+        let failure = world
+            .matches()
+            .for_page(&root, page(), "hash", &[row], || {
+                read_page = true;
+                Ok(page_bytes(b""))
+            })
+            .unwrap_err();
+        let ServiceError::Internal(cause) = failure else {
+            panic!("expected an internal error");
+        };
         assert_eq!(
-            refused.downcast_ref::<String>().map(String::as_str),
-            Some("not a discussion root: archive")
+            cause.downcast_ref::<DiscussionSyncStateError>(),
+            Some(&DiscussionSyncStateError::NotADiscussionRoot(root))
         );
+        assert!(!read_page);
     }
 
     #[test]

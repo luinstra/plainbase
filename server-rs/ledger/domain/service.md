@@ -232,7 +232,7 @@ Test names are verbatim, except that an em dash in a Kotlin name is written as a
 | domain/service/DiscussionAnchorMatchesTest.kt | a cache read failure enters unsynced and still serves the file backed match | plainbase-testkit `discussion_anchor::a_cache_read_failure_enters_unsynced_and_still_serves_the_file_backed_match` | Renames the real anchor_match table and still gets Exact(2, 7) from the file while the root goes unsynced. |
 | domain/service/DiscussionAnchorMatchesTest.kt | a cache store failure still serves the computed match | plainbase-testkit `discussion_anchor::a_cache_store_failure_still_serves_the_computed_match` | A failed try_write leaves the exact computed match available, marks the root unsynced and emits a WARN containing `discussion match cache write failed`. |
 | domain/service/DiscussionAnchorMatchesTest.kt | a non scope root is refused by the anchor matcher | `anchor_matches::tests::a_non_scope_root_is_refused_by_the_anchor_matcher` | ported in round 7 (Round 7 discussion internals). Asserts the message `not a discussion root: archive`, which is `DiscussionSyncState`'s, raised by the `current` call at AnchorMatches.kt:46 before any page read. The message half is `discussion_sync_state::tests::a_root_outside_the_scope_is_refused_by_every_call` |
-| domain/service/DiscussionPageResolverTest.kt | a non scope root is refused | `discussion_page_resolver::tests::a_non_scope_root_is_refused` | Same assertion as `domain/service.md:2853`: resolving `archive` against the same scope and empty snapshot panics with the exact message `not a discussion root: archive`. |
+| domain/service/DiscussionPageResolverTest.kt | a non scope root is refused | `discussion_page_resolver::tests::a_non_scope_root_is_refused` | Resolving `archive` against the same scope and empty snapshot returns the exact message `not a discussion root: archive`. |
 | frameworks/discussion/DiscussionReadsTest.kt | projection callback failures do not mark a synced root unsynced or retry file reads | `plainbase-testkit/tests/discussion_reads.rs::projection_callback_failures_do_not_mark_a_synced_root_unsynced_or_retry_file_reads` | A typed callback failure with the original message propagates while the root stays synced and the store reads zero entries. The related in-domain case, `discussion_reads::tests::an_accepts_failure_returns_unchanged_without_entering_unsynced_or_reading_files`, also covers callback failure from file fallback. |
 | frameworks/discussion/DiscussionReadsTest.kt | a rows query failure still enters file fallback | `plainbase-testkit/tests/discussion_reads.rs::a_rows_query_failure_still_enters_file_fallback` | Renaming the derived SQLite table fails the actual rows query. The intact file supplies the expected discussion ID, and the root becomes unsynced. The related in-domain case, `discussion_reads::tests::a_root_rows_failure_enters_unsynced_with_its_text_and_lists_from_the_files`, also checks the retained failure text. |
 | frameworks/discussion/DiscussionReparseInterleavingTest.kt | one unreadable discussion is isolated as failed | plainbase-testkit/tests/discussion_reparse_interleaving.rs `one_unreadable_discussion_is_isolated_as_failed` | Injects a permission error on one id only. Checks unknown facts, failed and healthy list states, both page counts, the retained attachment, Synced(0), and one ERROR naming the root and id. |
@@ -850,9 +850,9 @@ Rust-only tests in `link_checker::tests`, no Kotlin counterpart:
   (percent-encoded and `/` headings), a bare `#`, a fragment after the first of two `#`, asset and external fragments
   ignored, case-sensitive fragments, and a same-id page in another root. Seen red with the memo keyed by bare page id.
 - `every_broken_reason_passes_through_with_its_wire_value`.
-- `a_page_outcome_outside_the_snapshot_panics_even_without_a_fragment`: the target is looked up before the fragment is
-  read. Seen red with the lookup skipped for a fragment-less URL.
-- `a_page_outcome_resolves_within_the_source_pages_root`.
+- `a_page_outcome_outside_the_snapshot_returns_internal_error_even_without_a_fragment` asserts `ServiceError::Internal`
+  and the missing-target message for a fragmentless link to `ghost.md`.
+- `a_page_outcome_in_another_root_returns_internal_error` asserts `ServiceError::Internal` and the missing-target message when `b.md#top` exists only in another root.
 
 Differential (not a test in the tree): the Rust checker against the compiled Kotlin `LinkChecker` over 20000 generated
 snapshots (1-3 roots, the same ids and paths across roots, collision losers, headings with `/`, `#`, `%`, spaces,
@@ -1473,8 +1473,6 @@ under a mutation of the line they guard. The `DiscussionFullReadsTest` ports `fu
 - `synced_discussion_index::tests::an_unsynced_count_is_refused_before_any_row_or_store_call`
 - `synced_discussion_index::tests::a_synced_count_answers_from_the_rows`
 - `synced_discussion_index::tests::a_page_count_failure_enters_unsynced_with_its_text_and_keeps_the_cause`
-- `synced_discussion_index::tests::a_root_outside_the_scope_panics_the_page_count`: the `is_unsynced` refusal panics with
-  Kotlin's message
 - `synced_discussion_index::tests::a_failed_read_is_an_error_with_its_cause_and_publishes_nothing`
 - `synced_discussion_index::tests::a_root_outside_the_scope_is_refused_by_publish_before_the_write`
 - `synced_discussion_index::tests::publish_reads_after_the_stamp_under_the_write_lock_and_the_full_read_permit`: the
@@ -1488,6 +1486,8 @@ under a mutation of the line they guard. The `DiscussionFullReadsTest` ports `fu
   `apply` failure and a failed lock call
 - `synced_discussion_index::tests::publish_failed_stores_the_text_of_the_publish_failure`: D3 rule 8
 - `synced_discussion_index::tests::publish_failed_swallows_a_scope_refusal_and_a_panicking_callback`
+
+The out-of-scope page-count panic control was replaced by a typed-error regression at the end of this file.
 
 ## Round 6 U1a
 
@@ -1660,10 +1660,10 @@ tests red when the kept failure was dropped), the hazard 2 order (three red when
 - `discussion_reads::tests::a_discussion_read_failure_lifts_to_failed`: D3 rule 4
 - `discussion_reads::tests::a_read_failure_converts_to_its_service_error_variant`: D3 rule 4
 - `discussion_reads::tests::rethrow_lifted_keeps_the_lifted_failures_and_wraps_the_rest_with_their_text`
-- `discussion_reads::tests::a_page_limit_above_page_limit_panics_with_the_kotlin_require_message`
-- `discussion_reads::tests::a_root_limit_of_zero_panics_with_the_kotlin_require_message`
-- `discussion_reads::tests::a_detail_limit_above_detail_limit_panics_with_the_kotlin_require_message`
-- `discussion_reads::tests::a_root_outside_the_scope_panics_with_the_kotlin_message`
+- `discussion_reads::tests::a_page_limit_above_page_limit_returns_internal_error` asserts `ServiceError::Internal` with "Failed requirement." for a page list limit above its maximum.
+- `discussion_reads::tests::a_root_limit_of_zero_returns_internal_error` asserts `ServiceError::Internal` with "Failed requirement." for a root list limit of zero.
+- `discussion_reads::tests::a_detail_limit_above_detail_limit_returns_internal_error` asserts `ServiceError::Internal` with "Failed requirement." for a detail limit above its maximum.
+- The unscoped `facts` and `claim` checks are recorded in the typed request failure rows below.
 
 ## Round 6 U5
 
@@ -2794,7 +2794,7 @@ or a rule read from the Kotlin source:
   `a_root_loss_from_the_create_clears_the_mark_and_fails`: the catch-by-type arms :106-115 and :200-208
 - `write_pipeline::tests::a_missing_page_is_unverified_while_the_index_binds_it_and_page_deleted_otherwise`: :119-131
 - `write_pipeline::tests::a_write_to_a_root_without_a_store_fails_and_leaves_its_mark`: :105 with an unregistered root
-- `write_pipeline::tests::parent_missing_from_a_page_create_is_a_bug`: :228
+- The page-create parent-missing panic control was replaced by a typed-error regression at the end of this file.
 - `write_pipeline::tests::a_create_whose_url_another_page_owns_is_a_slug_conflict_and_writes_nothing`,
   `a_new_folder_whose_url_an_indexed_folder_owns_is_a_slug_conflict` and `only_a_live_alias_blocks_a_create`: :286-348
 - `write_pipeline::tests::the_status_arms_keep_their_rows_without_reading_them` and
@@ -3129,7 +3129,7 @@ with fakes and different inputs.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
-| domain/service/DiscussionAnchorMatchesTest.kt | a non scope root is refused by the anchor matcher | `anchor_matches::tests::a_non_scope_root_is_refused_by_the_anchor_matcher` | ported. The anchor world's adapters are built but never called before the refusal, so fakes stand in. Kotlin's IllegalArgumentException is a panic with the same message (no caller catches it; `in_scope` in `anchor_matches.rs`) |
+| domain/service/DiscussionAnchorMatchesTest.kt | a non scope root is refused by the anchor matcher | `anchor_matches::tests::a_non_scope_root_is_refused_by_the_anchor_matcher` | Ported over fakes. The entry point returns the same scope refusal message before calling the adapters. |
 | domain/service/DiscussionAnchorMatchesTest.kt | a failed marker read in a match throws | `anchor_matches::tests::a_failed_marker_read_in_a_match_throws` | ported. The row is the one publish derives for a quote marker; the store answers `EntriesRead.Failed("marker failed")` as the Kotlin override does, and the real rows hold no cached match, as the fake's do. Same message |
 | domain/service/DiscussionAnchorMatchesTest.kt | absent incomplete and unreadable marker reads are omitted | `anchor_matches::tests::absent_incomplete_and_unreadable_marker_reads_are_omitted` | ported, the same three store answers (`Absent`, an empty `Present`, `Symlinked("comment.md")`) over the same derived row |
 | domain/service/DiscussionAnchorMatchesTest.kt | a computed match carries actual bytes hash rather than the stale index hash | plainbase-testkit `discussion_anchor::a_computed_match_carries_actual_bytes_hash_rather_than_the_stale_index_hash` | Returns a moved match and the hash of the supplied bytes, then reuses the match from SQLite under that hash without rereading the page. In-crate witness over fakes: `anchor_matches::tests::a_miss_carries_the_hash_of_the_bytes_it_read_and_the_next_call_hits_the_cache`. |
@@ -3464,3 +3464,22 @@ These tests validate domain decisions with fakes. They establish no future store
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | nativeTest acceptance/Phase1AcceptanceNativeTest.kt | renderer determinism inside the image - warm renderer matches a fresh one on every fixture page | `index_frontmatter::link_gate_inside_the_image_zero_broken_links_except_the_pinned_manifest_set` | Shares the link-gate rebuild. Reads all 41 published pages through the same scanned `LocalContentStore` and compares warm and fresh HTML on the published primary-root view. |
+
+## Discussion scope error regressions
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | | `anchor_matches::tests::an_unscoped_anchor_lookup_preserves_the_typed_scope_refusal` | The anchor matcher returns the scope error as the cause of the request failure before reading page bytes. |
+| none (Rust-only) | | `discussion_page_resolver::tests::an_unscoped_page_resolution_preserves_the_typed_scope_refusal` | The resolver returns the scope error as the cause of the request failure before reading the id map. |
+| none (Rust-only) | | `discussion_reads::tests::an_unscoped_detail_returns_the_scope_error_before_the_read_catch` | A scope refusal reaches the request catch-all before detail can translate read failures. |
+| none (Rust-only) | | `discussion_reads::tests::an_unscoped_root_list_returns_the_scope_error` | Root listing returns the scope refusal as the cause of its request failure. |
+| none (Rust-only) | | `discussion_reads::tests::an_unscoped_page_list_returns_the_scope_error` | Page listing returns the scope refusal as the cause of its request failure. |
+
+## Typed request failure regressions
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | | `synced_discussion_index::tests::an_unscoped_page_count_returns_the_scope_refusal_before_reading_rows` | An unscoped root returns the typed refusal through the request catch-all before reading rows. |
+| none (Rust-only) | | `write_pipeline::tests::parent_missing_from_a_page_create_returns_internal_and_keeps_the_mark` | An adapter returning the asset-only result for page creation yields the catch-all error with the original message and retains the write-ahead mark. |
+| none (Rust-only) | | `discussion_reads::tests::unscoped_facts_return_the_scope_error_before_reading` | Facts returns the typed scope refusal with its original message before reading rows or files. |
+| none (Rust-only) | | `discussion_reads::tests::an_unscoped_claim_returns_the_scope_error_before_reading` | Claim returns the typed scope refusal with its original message before reading rows or files. |

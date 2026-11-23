@@ -135,9 +135,9 @@ fn writer_uses_fixed_page_bytes_ids_clock_and_real_store_hooks() {
     let scans = Arc::new(Mutex::new(Vec::new()));
     let read_events = reads.clone();
     let scan_events = scans.clone();
-    let mut page_bytes = b"# Another revision\n".to_vec();
+    let page_bytes = b"# Another revision\n".to_vec();
     let world = DiscussionWorld::with_options(DiscussionWorldOptions {
-        page_bytes: page_bytes.clone(),
+        page_bytes,
         read_entry_bytes: Some(Box::new(move |path, cap| {
             read_events.lock().unwrap().push((path.to_owned(), cap));
             let mut bytes = Vec::new();
@@ -150,7 +150,6 @@ fn writer_uses_fixed_page_bytes_ids_clock_and_real_store_hooks() {
         })),
     })
     .unwrap();
-    page_bytes.clear();
     let id = start(&world);
     assert_eq!(id, DiscussionWorld::discussion_id(1).unwrap());
     assert!(

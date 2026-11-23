@@ -46,6 +46,7 @@ impl TreePath {
 
     /// The final segment (the file or directory name).
     pub fn name(&self) -> &str {
+        // The segments are private, and every constructor keeps at least one.
         self.segments
             .last()
             .expect("a TreePath always has at least one segment")

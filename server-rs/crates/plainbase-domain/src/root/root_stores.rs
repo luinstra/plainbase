@@ -6,6 +6,7 @@ use indexmap::IndexMap;
 
 use crate::content::ContentStore;
 use crate::root::{ObjectManifestProvider, RootName};
+use crate::service::RootStoreError;
 
 /// One root's content store, and its object manifest source when the root is object-backed.
 ///
@@ -36,19 +37,11 @@ impl RootStores {
         Self { by_root }
     }
 
-    /// Missing roots indicate a wiring error and retain the root name in the failure.
-    ///
-    /// # Panics
-    /// When `root` has no store.
-    // The write pipeline's fallible lookups use `find`. Guarded application, REST and discussion request wiring
-    // also calls `get`; a wiring-bug miss must reach the edge's catch-all 500, as the JVM server's validation
-    // exception does. Boot and CLI callers fail startup or the command: reindex logs and exits 1, adopt propagates it.
-    // The registry-built map and resolved/available root guards prevent misses in correctly wired request paths;
-    // Discussion wiring reads only after finding a page in that root's snapshot.
-    pub fn get(&self, root: &RootName) -> &Arc<dyn ContentStore> {
-        self.find(root).unwrap_or_else(|| {
-            panic!(
-                "no store for root '{root}': a per-root lookup ran on an unregistered root - resolve PageRootResolver.statusOf first"
+    /// A missing store is a wiring error that carries the requested root name.
+    pub fn get(&self, root: &RootName) -> Result<&Arc<dyn ContentStore>, RootStoreError> {
+        self.find(root).ok_or_else(|| {
+            RootStoreError::Other(
+                format!("no store for root '{root}': a per-root lookup ran on an unregistered root - resolve PageRootResolver.statusOf first").into(),
             )
         })
     }
@@ -72,7 +65,6 @@ mod tests {
         WatchCallbacks, WatchHandle,
     };
     use crate::principal::EditGrant;
-    use crate::service::RootStoreError;
 
     /// A store no test reads: RootStores only holds and hands it back.
     struct Unread;
@@ -149,22 +141,26 @@ mod tests {
         )]))
     }
 
-    // A missing-store failure must name the root.
     #[test]
-    #[should_panic(
-        expected = "no store for root 'extra': a per-root lookup ran on an unregistered root - resolve PageRootResolver.statusOf first"
-    )]
-    fn an_unregistered_root_panics_with_its_name() {
-        local(docs()).get(&RootName::require("extra").unwrap());
+    fn an_unregistered_root_returns_a_store_lookup_error() {
+        let stores = local(docs());
+        let extra = RootName::require("extra").unwrap();
+        let Err(failure @ RootStoreError::Other(_)) = stores.get(&extra) else {
+            panic!("expected a store lookup error");
+        };
+        assert_eq!(
+            failure.to_string(),
+            "no store for root 'extra': a per-root lookup ran on an unregistered root - resolve PageRootResolver.statusOf first"
+        );
     }
 
-    // A registered root answers its store; `find` answers `None` where `get` would panic, and
+    // A registered root answers its store; `find` answers `None` for an unregistered root, and
     // a local root has no manifest source.
     #[test]
     fn a_registered_root_answers_its_store_and_a_local_root_no_manifests() {
         let stores = local(docs());
         assert!(stores.find(&docs()).is_some());
-        let _ = stores.get(&docs());
+        assert!(stores.get(&docs()).is_ok());
         assert!(stores.find(&RootName::require("extra").unwrap()).is_none());
         assert!(stores.manifests_or_none(&docs()).is_none());
         assert!(

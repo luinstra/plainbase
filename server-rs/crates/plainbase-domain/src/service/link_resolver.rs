@@ -109,10 +109,8 @@ impl<'a> LinkResolver<'a> {
         if trailing_slash {
             self.resolve_directory(Some(path), fragment)
         } else if name.ends_with(".md") {
-            match self.index.kind_of(path) {
-                Some(EntryKind::Page) => self.page_outcome(path, fragment),
-                _ => self.rescue(&[path]),
-            }
+            self.page_outcome(path, fragment)
+                .unwrap_or_else(|| self.rescue(&[path]))
         } else if self.index.kind_of(path) == Some(EntryKind::Directory) {
             self.resolve_directory(Some(path), fragment)
         } else if !name.contains('.') {
@@ -131,11 +129,12 @@ impl<'a> LinkResolver<'a> {
         raw_query: Option<&str>,
         context: LinkContext,
     ) -> LinkOutcome {
-        // Kotlin's `childOf` throws only on an invalid segment, and a valid segment plus `.md` is still one.
+        // The name comes from a validated TreePath. Appending `.md` cannot introduce a separator,
+        // NUL, an empty segment, or a dot segment.
         let as_md = TreePath::child_of(path.parent().as_ref(), &format!("{}.md", path.name()))
             .expect("a valid segment with `.md` appended is a valid segment");
-        if self.index.kind_of(&as_md) == Some(EntryKind::Page) {
-            self.page_outcome(&as_md, fragment)
+        if let Some(outcome) = self.page_outcome(&as_md, fragment) {
+            outcome
         } else if self.index.kind_of(path) == Some(EntryKind::Asset) {
             self.asset_outcome(path, fragment, raw_query, context)
         } else {
@@ -148,12 +147,11 @@ impl<'a> LinkResolver<'a> {
         DIRECTORY_INDEX_NAMES
             .iter()
             .map(|name| {
+                // Both names are valid single-segment literals, and the parent is already validated.
                 TreePath::child_of(dir, name).expect("the directory index names are valid segments")
             })
-            .find(|candidate| self.index.kind_of(candidate) == Some(EntryKind::Page))
-            .map_or(broken(BrokenReason::Missing), |candidate| {
-                self.page_outcome(&candidate, fragment)
-            })
+            .find_map(|candidate| self.page_outcome(&candidate, fragment))
+            .unwrap_or_else(|| broken(BrokenReason::Missing))
     }
 
     /// Case-insensitive rescue scan (broken-link classification only, never resolves).
@@ -177,12 +175,12 @@ impl<'a> LinkResolver<'a> {
 
     /// Builds a resolved-page outcome, appending the (already re-encoded) fragment if present. A page target's
     /// `?query` is discarded.
-    fn page_outcome(&self, page: &TreePath, fragment: Option<&str>) -> LinkOutcome {
-        let base = self.index.page_url(page);
-        LinkOutcome::Page {
+    fn page_outcome(&self, page: &TreePath, fragment: Option<&str>) -> Option<LinkOutcome> {
+        let base = self.index.page_url(page)?;
+        Some(LinkOutcome::Page {
             page: page.clone(),
             url: append_fragment(base, fragment),
-        }
+        })
     }
 
     /// Builds a resolved-asset outcome. A `?query` is PRESERVED for assets and emitted RAW: it was never decoded,
@@ -363,11 +361,8 @@ mod tests {
             self.kinds.get(&path.value()).copied()
         }
 
-        fn page_url(&self, page: &TreePath) -> String {
-            self.page_urls
-                .get(&page.value())
-                .cloned()
-                .unwrap_or_else(|| panic!("pageUrl called on a non-page path: {}", page.value()))
+        fn page_url(&self, page: &TreePath) -> Option<String> {
+            self.page_urls.get(&page.value()).cloned()
         }
 
         fn asset_url(&self, asset: &TreePath) -> String {
@@ -834,8 +829,8 @@ mod tests {
             self.0.get(path.value().as_str()).copied()
         }
 
-        fn page_url(&self, page: &TreePath) -> String {
-            format!("P:{}", page.value())
+        fn page_url(&self, page: &TreePath) -> Option<String> {
+            (self.kind_of(page) == Some(EntryKind::Page)).then(|| format!("P:{}", page.value()))
         }
 
         fn asset_url(&self, asset: &TreePath) -> String {

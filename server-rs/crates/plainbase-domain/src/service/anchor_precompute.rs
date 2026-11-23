@@ -12,7 +12,7 @@ use crate::content::{ContentRead, ContentStore};
 use crate::discussion::{
     DiscussionAssembly, DiscussionId, DiscussionPersistenceFailure, DiscussionRead, DiscussionRow,
     DiscussionRows, DiscussionStore, EntryName, PageAttachment, PageBytes, Reanchor, RowReadError,
-    UnreadableReason, effective_anchor,
+    RowWriteError, UnreadableReason, effective_anchor,
 };
 use crate::page::{IndexedPage, PageIndex};
 use crate::root::{RootAvailability, RootName, RootedPageId, RootedPath};
@@ -177,7 +177,7 @@ impl From<crate::discussion::PageAttachmentError> for PrecomputeFailure {
 }
 
 const PAGE_BATCH_SIZE: i32 = 200;
-// Keeps each batch inside the limits `PageAttachment::rows` accepts.
+// Check the literal batch size at compile time against the limits `PageAttachment::rows` accepts.
 const _: () = assert!(1 <= PAGE_BATCH_SIZE && PAGE_BATCH_SIZE <= 200);
 const RETRY_BASE_MILLIS: i64 = 1_000;
 const RETRY_CAP_MILLIS: i64 = 300_000;
@@ -351,7 +351,7 @@ impl AnchorPrecompute {
             }
             // Store the failure's own display text, always "discussion persistence failed"; no fallback is needed.
             Err(PrecomputeFailure::Persistence(failure)) => {
-                // The run started for a scope root, so `enter` cannot refuse it.
+                // Every work selector checks membership in this same immutable scope before returning `Work`.
                 if let Err(refused) = self.ports.sync.enter(&work.key.root, &failure.to_string()) {
                     panic!("{refused}");
                 }
@@ -615,12 +615,9 @@ impl AnchorPrecompute {
     ) -> Result<(), PrecomputeFailure> {
         let assembled = self.ports.full_reads.with_narrowed(|| {
             let only = IndexSet::from([EntryName::Marker]);
-            self.ports
-                .discussions
-                .read(root, &row.id, Some(&only))
-                .map(|mut read| {
-                    DiscussionAssembly::assemble(&row.id, &mut read, &|_| false, &mut |_| {})
-                })
+            let mut read = self.ports.discussions.read(root, &row.id, Some(&only))?;
+            DiscussionAssembly::assemble(&row.id, &mut read, &|_| false, &mut |_| {})
+                .map_err(|failure| PrecomputeFailure::Other(Box::new(failure)))
         })?;
         let marker = match assembled {
             DiscussionRead::Ok { files } => files.marker,
@@ -652,9 +649,15 @@ impl AnchorPrecompute {
         if !self.still_current(root, page) {
             return Ok(());
         }
-        self.ports.rows.writing(|writer| {
-            writer.store_match(root, &row.id, &marker.version.token, bytes.hash(), &matched)
-        })?;
+        self.ports
+            .rows
+            .writing(|writer| {
+                writer.store_match(root, &row.id, &marker.version.token, bytes.hash(), &matched)
+            })
+            .map_err(|failure| match failure {
+                RowWriteError::Failed(failure) => PrecomputeFailure::Persistence(failure),
+                RowWriteError::BodyNotRun(failure) => PrecomputeFailure::Other(Box::new(failure)),
+            })?;
         Ok(())
     }
 

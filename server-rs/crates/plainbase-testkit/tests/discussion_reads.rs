@@ -153,7 +153,7 @@ fn a_ninth_narrowed_facts_read_waits_until_a_raw_marker_is_consumed() {
         assert_eq!(calls_while_held, 8);
         for task in tasks {
             assert!(matches!(
-                task.join().unwrap(),
+                task.join().unwrap().unwrap(),
                 DiscussionFacts::Known { state, .. } if state == "ok"
             ));
         }
@@ -378,7 +378,8 @@ fn degraded_root_filter_advances_after_200_nonmatching_files_without_skipping_a_
         panic!("expected a marker, got {marker:?}");
     };
     assert_eq!(entries.len(), 1);
-    let Decoded::Ok(template) = DiscussionCodec::decode_discussion(&entries[0].take()) else {
+    let Decoded::Ok(template) = DiscussionCodec::decode_discussion(&entries[0].take().unwrap())
+    else {
         panic!("the real writer should produce a decodable marker");
     };
     for number in 2..=250 {
@@ -1132,7 +1133,7 @@ fn read_entry(world: &DiscussionWorld, id: &DiscussionId, name: EntryName) -> Ve
         panic!("expected the stored entry, got {read:?}");
     };
     assert_eq!(entries.len(), 1);
-    entries[0].take()
+    entries[0].take().unwrap()
 }
 
 fn read_comment(world: &DiscussionWorld, id: &DiscussionId, name: EntryName) -> CommentRecord {

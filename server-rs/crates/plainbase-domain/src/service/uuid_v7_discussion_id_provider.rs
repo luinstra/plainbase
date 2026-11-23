@@ -7,15 +7,14 @@ use crate::service::DiscussionIdProvider;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UuidV7DiscussionIdProvider;
 
-// The generator supplies valid UUIDv7 values with the RFC variant; conversion checks the version
-// and variant without parsing text, so rejection is unreachable. Keep the JVM server's diagnostic
-// if the invariant breaks. The discussion writer does not catch this failure.
 impl DiscussionIdProvider for UuidV7DiscussionIdProvider {
     fn next_discussion(&self) -> DiscussionId {
+        // The UUIDv7 constructor sets the version and RFC variant bits independently of the clock and entropy.
         DiscussionId::from_uuid(uuid_generate_v7()).unwrap_or_else(|failure| panic!("{failure}"))
     }
 
     fn next_comment(&self) -> CommentId {
+        // The UUIDv7 constructor sets the version and RFC variant bits independently of the clock and entropy.
         CommentId::from_uuid(uuid_generate_v7()).unwrap_or_else(|failure| panic!("{failure}"))
     }
 }

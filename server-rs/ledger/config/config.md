@@ -100,7 +100,7 @@ ported; its JVM corpus and Rust-only coverage are described in the managed roots
 | RootsConfigTest.kt | object-mode synthesis carries the bucket descriptor and falls back to contentDir for the local seams | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | RootsConfigTest.kt | mainContentRoot equals contentDir for local synthesis and roots.main.path for an explicit block | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
 | RootsConfigTest.kt | copy(storage = object) keeps the stale synthesized main but mainContentRoot still equals contentDir | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
-| RootsConfigTest.kt | of() snapshots the caller's list: mutating it afterwards cannot desync list, primary or extras | `roots_config::tests::of_snapshots_the_callers_list_mutating_it_afterwards_cannot_desync_list_primary_or_extras` | ported with the same inputs and assertions |
+| RootsConfigTest.kt | of() snapshots the caller's list: mutating it afterwards cannot desync list, primary or extras | not applicable | `RootsConfig::of` takes the list by value. The caller holds no alias to mutate after the call, so the Kotlin property cannot be expressed. |
 | RootsConfigTest.kt | a directly-constructed RootsConfig with no main is refused at construction, not at first access | `roots_config::tests::a_directly_constructed_roots_config_with_no_main_is_refused_at_construction_not_at_first_access` | ported with the same inputs and assertions |
 | RootsConfigTest.kt | a directly-constructed RootsConfig with a reserved name is refused too - the parser is not the only door | `roots_config::tests::a_directly_constructed_roots_config_with_a_reserved_name_is_refused_too_the_parser_is_not_the_only_door` | ported with the same inputs and assertions |
 | RootsConfigTest.kt | discussion configuration is default-on and independent for each root | deferred | round 3: ConfigLoader/ConfigDecoder or ConfigBootInspector is unported; no replacement fixtures substituted |
@@ -567,3 +567,9 @@ failure pending a decision on which value to keep. [Typesafe Config 1.4.9 source
 | --- | --- | --- | --- |
 | frameworks/config/LocalProvisionCandidateTest.kt | candidate seam retains literal screening denying includes substitutions and malformed Unicode | not applicable | The provision candidate seam refused includes, substitutions, and malformed Unicode. The desktop ruling drops enrollment, held admission, launch baselines, and the local provisioning and migration workflow (designs/desktop-model.md:51-53). |
 | frameworks/config/LocalProvisionCandidateTest.kt | candidate selection retains legacy inspection before invalid input decoding | not applicable | Provision candidate selection checked for legacy state before decoding invalid input. The desktop ruling drops enrollment, held admission, launch baselines, and the local provisioning and migration workflow (designs/desktop-model.md:51-53). |
+
+## Primary root selection
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | | `roots_config::tests::primary_selects_docs_when_an_extra_precedes_it` | Given an extra declared before `docs`, the primary accessor selects `docs`. |

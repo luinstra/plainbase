@@ -10,7 +10,7 @@ use indexmap::{IndexMap, IndexSet};
 
 use super::rebuild_scheduler::panic_message;
 use super::support::source_chain;
-use crate::discussion::{DiscussionId, DiscussionWatchSink};
+use crate::discussion::{DiscussionId, DiscussionWatchSink, RowWriteError};
 use crate::root::{RootAvailability, RootName};
 use crate::service::{
     Alarm, AlarmAction, DiscussionReparser, DiscussionSyncState, DiscussionSyncStateError,
@@ -852,9 +852,18 @@ impl DiscussionReparseExecutor {
         match self.ports.reparser.reparse_root(root, true)? {
             ReparseRootResult::Complete { .. } => {
                 (self.ports.before_clear)(root);
-                *cleared = self.ports.reparser.with_rows_write(|_| {
-                    self.ports.sync.clear_if(root, generation).map_err(refused)
-                })?;
+                *cleared = self
+                    .ports
+                    .reparser
+                    .with_rows_write(|_| {
+                        self.ports.sync.clear_if(root, generation).map_err(refused)
+                    })
+                    .map_err(|failure| match failure {
+                        RowWriteError::Failed(failure) => failure,
+                        RowWriteError::BodyNotRun(failure) => {
+                            ServiceError::Internal(Box::new(failure))
+                        }
+                    })?;
                 if *cleared {
                     (self.ports.after_clear)(root);
                     self.schedule_pending_ones(root);
@@ -927,13 +936,12 @@ impl DiscussionReparseExecutor {
         self.ports.availability.current().is_available(root)
     }
 
-    // Every root passed `require_root` or came from the fixed scope. A refusal therefore marks a bug,
-    // reported by a panic carrying the refusal message.
     fn is_unsynced(&self, root: &RootName) -> bool {
         matches!(self.sync_state(root), RootSync::Unsynced { .. })
     }
 
     fn sync_state(&self, root: &RootName) -> RootSync {
+        // Startup iterates the immutable scope. Queued work uses only roots already checked against that scope.
         self.ports
             .sync
             .current(root)
@@ -942,6 +950,7 @@ impl DiscussionReparseExecutor {
 
     /// `sync.enter` in a catch arm. Its callback is this executor's `schedule_recovery`, so it runs without the lock.
     fn enter(&self, root: &RootName, cause: &str) {
+        // Every work item reaching these catch arms already has a root in this immutable scope.
         if let Err(refused) = self.ports.sync.enter(root, cause) {
             panic!("{refused}");
         }
@@ -977,11 +986,10 @@ struct ReparseSink {
     root: RootName,
 }
 
-// `sink_for` checked the root and the scope never changes, so the refusal Kotlin's `requireRoot` would throw here is
-// unreachable; it panics with its message, which the watcher contains (DiscussionWatchSink's doc).
 impl DiscussionWatchSink for ReparseSink {
     // Called from the discussion watcher worker thread; the executor is `Sync`.
     fn discussion_changed(&self, id: &DiscussionId) {
+        // Only `sink_for` builds this sink, after checking this same root against the immutable scope.
         if let Err(refused) = self.executor.discussion_changed(&self.root, id) {
             panic!("{refused}");
         }
@@ -989,6 +997,7 @@ impl DiscussionWatchSink for ReparseSink {
 
     // Called from the discussion watcher worker thread; the executor is `Sync`.
     fn collection_changed(&self) {
+        // The sink retains the root checked against the immutable scope at construction.
         if let Err(refused) = self.executor.collection_changed(&self.root) {
             panic!("{refused}");
         }
@@ -1028,7 +1037,8 @@ fn is_due(due_at: i64, now: i64) -> bool {
 fn nano_time() -> i64 {
     static ORIGIN: OnceLock<Instant> = OnceLock::new();
     let elapsed = ORIGIN.get_or_init(Instant::now).elapsed().as_nanos();
-    i64::try_from(elapsed).expect("a Long of nanoseconds lasts 292 years")
+    // The monotonic clock reaches this limit only after about 292 years of uptime.
+    i64::try_from(elapsed).unwrap_or(i64::MAX)
 }
 
 // These tests exercise re-parse flows with in-crate fakes instead of the JVM tests' real discussion adapters.

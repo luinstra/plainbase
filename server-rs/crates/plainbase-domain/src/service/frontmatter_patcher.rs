@@ -93,9 +93,11 @@ const YAML_1_1_EXTRA_BREAKS: [char; 3] = ['\u{0085}', '\u{2028}', '\u{2029}'];
 
 // The id-line match consumes the whole input; Java dot excludes five line terminators.
 static ID_KEY_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    // The pattern is a fixed literal compiled by the id-key regex test.
     Regex::new(r"\Aid[ \t]*:[^\n\r\x{0085}\x{2028}\x{2029}]*\z").expect("ID_KEY_LINE regex")
 });
 static ID_VALUE_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    // The pattern is a fixed literal compiled by the id-value regex test.
     Regex::new(r"\Aid[ \t]*:([ \t][^\n\r\x{0085}\x{2028}\x{2029}]*)?\z")
         .expect("ID_VALUE_LINE regex")
 });

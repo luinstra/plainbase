@@ -4,8 +4,8 @@ use time::OffsetDateTime;
 
 use super::{
     Anchor, CommentRecord, DiscussionAssembly, DiscussionFiles, DiscussionId, DiscussionRead,
-    DiscussionRowData, EntriesRead, EntryName, EntryRowData, EntryVersion, IdentityDigest,
-    RowUpdate, Stored, Upsert,
+    DiscussionRowData, EntriesRead, EntryBytesConsumed, EntryName, EntryRowData, EntryVersion,
+    IdentityDigest, RowUpdate, Stored, Upsert,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -21,7 +21,10 @@ pub struct RowDerivation;
 impl RowDerivation {
     const MAX_PAGE_PATH_BYTES: usize = 4_096;
 
-    pub fn derive(id: &DiscussionId, read: &mut EntriesRead) -> DerivedDiscussionRow {
+    pub fn derive(
+        id: &DiscussionId,
+        read: &mut EntriesRead,
+    ) -> Result<DerivedDiscussionRow, EntryBytesConsumed> {
         let comment_count = match read {
             EntriesRead::Present { comment_count, .. } => *comment_count,
             EntriesRead::TooMany(too_many) => too_many.count,
@@ -30,7 +33,7 @@ impl RowDerivation {
         let mut comments = CommentFold::default();
         let assembled = DiscussionAssembly::assemble(id, read, &|_| false, &mut |stored| {
             comments.accept(stored)
-        });
+        })?;
         let update = match assembled {
             DiscussionRead::Absent => RowUpdate::Delete,
             DiscussionRead::Failed { cause } => RowUpdate::Unknown { cause },
@@ -50,10 +53,10 @@ impl RowDerivation {
                 RowUpdate::Upsert(Box::new(Self::derive_ok(&files, comments, comment_count)))
             }
         };
-        DerivedDiscussionRow {
+        Ok(DerivedDiscussionRow {
             update,
             comment_count,
-        }
+        })
     }
 
     fn derive_ok(files: &DiscussionFiles, comments: CommentFold, comment_count: i32) -> Upsert {
@@ -157,6 +160,7 @@ fn entry(name: &EntryName, version: &EntryVersion, author_key: String) -> EntryR
 
 /// Kotlin `Instant.toEpochMilliseconds()`: floored, so an instant before 1970 rounds down.
 fn to_epoch_milliseconds(instant: OffsetDateTime) -> i64 {
+    // Even the largest year supported by OffsetDateTime fits in i64 after conversion to milliseconds.
     i64::try_from(instant.unix_timestamp_nanos().div_euclid(1_000_000))
         .expect("the time crate's year range fits in i64 milliseconds")
 }
@@ -443,7 +447,11 @@ mod tests {
                 ],
                 1,
             );
-            let result = upsert(RowDerivation::derive(&discussion_id(), &mut read).update);
+            let result = upsert(
+                RowDerivation::derive(&discussion_id(), &mut read)
+                    .unwrap()
+                    .update,
+            );
 
             assert_eq!(result.row.updated, Some(millis(latest)));
         }
@@ -476,7 +484,11 @@ mod tests {
         }
 
         let mut read = present(entries, i32::try_from(comments.len()).unwrap());
-        let result = upsert(RowDerivation::derive(&discussion_id(), &mut read).update);
+        let result = upsert(
+            RowDerivation::derive(&discussion_id(), &mut read)
+                .unwrap()
+                .update,
+        );
 
         assert_eq!(
             result.row.comment_count,
@@ -496,7 +508,9 @@ mod tests {
             cause: "disk fault".to_owned(),
         };
         assert_eq!(
-            RowDerivation::derive(&discussion_id(), &mut read).update,
+            RowDerivation::derive(&discussion_id(), &mut read)
+                .unwrap()
+                .update,
             RowUpdate::Unknown {
                 cause: "disk fault".to_owned()
             }
@@ -511,7 +525,11 @@ mod tests {
         .replace("status: \"open\"", "status: \"closed\"")
         .into_bytes();
         let mut read = present(vec![raw(EntryName::Marker, bytes)], 0);
-        let update = upsert(RowDerivation::derive(&discussion_id(), &mut read).update);
+        let update = upsert(
+            RowDerivation::derive(&discussion_id(), &mut read)
+                .unwrap()
+                .update,
+        );
 
         assert_eq!(update.row.state, "unreadable");
         assert_eq!(
@@ -527,7 +545,11 @@ mod tests {
             count: 1_001,
             marker: Some(marker_entry(&record(marker_fields()))),
         });
-        let update = upsert(RowDerivation::derive(&discussion_id(), &mut read).update);
+        let update = upsert(
+            RowDerivation::derive(&discussion_id(), &mut read)
+                .unwrap()
+                .update,
+        );
 
         assert_eq!(update.row.state, "unreadable");
         assert_eq!(
@@ -553,7 +575,11 @@ mod tests {
             ],
             1,
         );
-        let update = upsert(RowDerivation::derive(&discussion_id(), &mut read).update);
+        let update = upsert(
+            RowDerivation::derive(&discussion_id(), &mut read)
+                .unwrap()
+                .update,
+        );
 
         assert_eq!(
             update.row.reason,
@@ -593,7 +619,11 @@ mod tests {
             ..comment_record()
         };
         let mut read = present(vec![marker_entry(&marker), comment_entry(&comment)], 1);
-        let update = upsert(RowDerivation::derive(&discussion_id(), &mut read).update);
+        let update = upsert(
+            RowDerivation::derive(&discussion_id(), &mut read)
+                .unwrap()
+                .update,
+        );
 
         assert_eq!(update.row.page_path, None);
         assert_eq!(
@@ -677,7 +707,7 @@ mod tests {
             )],
             0,
         );
-        let row = upsert(RowDerivation::derive(&id, &mut read).update).row;
+        let row = upsert(RowDerivation::derive(&id, &mut read).unwrap().update).row;
 
         assert_eq!(row.starter_label, Some("é".repeat(128)));
         assert_eq!(row.quote_preview, Some("😀".repeat(64)));

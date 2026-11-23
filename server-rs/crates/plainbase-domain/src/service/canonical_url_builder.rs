@@ -289,8 +289,7 @@ fn url_path(
 
 /// The proper ancestor directories of `path`, root-first.
 fn ancestors_of(path: &TreePath) -> Vec<TreePath> {
-    // Every prefix of valid path segments is itself valid; validation cannot fail here.
-    // Keep the JVM server's diagnostic if that invariant breaks.
+    // The range yields only nonempty prefixes of the segments already validated by `TreePath`.
     (1..path.segments().len())
         .map(|it| {
             TreePath::require(&path.segments()[..it].join("/"))
@@ -299,11 +298,8 @@ fn ancestors_of(path: &TreePath) -> Vec<TreePath> {
         .collect()
 }
 
-/// Kotlin's `TreePath.require` over `/`-joined slugs.
-// Slugs are never empty because of the fallback. Slugification keeps only letters, marks, decimal
-// digits, `-` and `_`; canonical decomposition and final NFC add no `.`, `/` or NUL. No segment can
-// be `.` or `..`, so validation cannot fail. A reachable failure would need an `Err`: the source
-// reader or index builder would propagate it to the rebuild scheduler, which logs and keeps serving.
+// Every caller joins at least one slug. Slugification removes `.`, `/` and NUL and substitutes a fixed
+// nonempty fallback for an empty result. Normalization cannot reintroduce any of those characters.
 fn require_slug_path(joined: &str) -> TreePath {
     TreePath::require(joined).unwrap_or_else(|error| panic!("{error}"))
 }

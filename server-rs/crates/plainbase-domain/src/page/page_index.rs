@@ -177,6 +177,7 @@ impl PageIndex {
     // it from a fresh PageIndex::new(Vec::new()) snapshot.
     pub fn empty() -> Arc<PageIndex> {
         static EMPTY: LazyLock<Arc<PageIndex>> = LazyLock::new(|| {
+            // With no sections or pages, there are no duplicates or misplaced pages to reject.
             Arc::new(PageIndex::new(Vec::new()).expect("an empty snapshot has nothing to refuse"))
         });
         Arc::clone(&EMPTY)
@@ -321,15 +322,10 @@ impl PageIndexView for SectionView {
         }
     }
 
-    fn page_url(&self, page: &TreePath) -> String {
-        // A non-page path is a caller bug. The JVM server throws a catchable argument error with this
-        // message, even for a view's root; this implementation currently panics without containing it.
-        let indexed = self
-            .by_path
-            .get(page)
-            .unwrap_or_else(|| panic!("pageUrl called on a non-page path: {}", page.value()));
+    fn page_url(&self, page: &TreePath) -> Option<String> {
+        let indexed = self.by_path.get(page)?;
         // A collision loser is excluded from path space; rendered links emit its permalink.
-        indexed.url().unwrap_or_else(|| indexed.permalink())
+        Some(indexed.url().unwrap_or_else(|| indexed.permalink()))
     }
 
     fn asset_url(&self, asset: &TreePath) -> String {
@@ -654,7 +650,7 @@ mod tests {
         );
         assert_eq!(
             index.view(&docs).page_url(&loser.path),
-            format!("/p/docs/{}", loser.id.value())
+            Some(format!("/p/docs/{}", loser.id.value()))
         );
 
         let setup = &index.by_path()[&rooted_path(&docs, "docs/setup.md")];
@@ -813,10 +809,13 @@ mod tests {
         );
         let view = index.view(&docs);
         assert_eq!(
-            view.page_url(&path("caf\u{00E9} notes/a b.md")),
-            "/docs/caf%C3%A9%20notes/a%20b"
+            view.page_url(&path("caf\u{00E9} notes/a b.md")).as_deref(),
+            Some("/docs/caf%C3%A9%20notes/a%20b")
         );
-        assert_eq!(view.page_url(&path("loser.md")), format!("/p/docs/{Y}"));
+        assert_eq!(
+            view.page_url(&path("loser.md")),
+            Some(format!("/p/docs/{Y}"))
+        );
         let assets: &[(&str, &str, &str)] = &[
             (
                 "diagrams/flow.mmd",
@@ -932,20 +931,21 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "pageUrl called on a non-page path: x/GUIDE.md")]
-    fn page_url_on_a_non_page_path_panics_with_the_kotlin_message() {
+    fn non_page_path_page_url_returns_none() {
         let docs = RootName::PRIMARY;
         let index =
             PageIndex::new(vec![section_with(&docs, Vec::new(), &[], &["x/GUIDE.md"])]).unwrap();
-        index.view(&docs).page_url(&path("x/GUIDE.md"));
+        assert_eq!(index.view(&docs).page_url(&path("x/GUIDE.md")), None);
     }
 
     #[test]
-    #[should_panic(expected = "pageUrl called on a non-page path: loser.md")]
-    fn the_empty_view_page_url_panics_with_the_kotlin_message() {
-        PageIndex::empty()
-            .view(&root("ghost"))
-            .page_url(&path("loser.md"));
+    fn empty_view_page_url_returns_none() {
+        assert_eq!(
+            PageIndex::empty()
+                .view(&root("ghost"))
+                .page_url(&path("loser.md")),
+            None
+        );
     }
 
     #[test]

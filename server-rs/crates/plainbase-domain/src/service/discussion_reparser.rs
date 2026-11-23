@@ -10,7 +10,7 @@ use super::support::source_chain;
 use crate::discussion::{
     ApplicableUpdate, CollectionVisit, DiscussionId, DiscussionPersistenceFailure,
     DiscussionRowWriter, DiscussionRows, DiscussionStore, EntriesRead, RowDerivation, RowReadError,
-    RowUpdate, Stamp,
+    RowUpdate, RowWriteError, Stamp,
 };
 use crate::root::RootName;
 use crate::service::{DiscussionFullReads, RootStoreError, RootUnavailable, ServiceError};
@@ -70,6 +70,15 @@ impl From<RowReadError> for ReparseFailure {
             RowReadError::Persistence(failure) => Self::Persistence(failure),
             // A stored value that no longer parses is Kotlin's IllegalArgumentException, outside the SQL wrappers.
             decode @ RowReadError::Decode(_) => Self::Other(Box::new(decode)),
+        }
+    }
+}
+
+impl From<RowWriteError<ReparseFailure>> for ReparseFailure {
+    fn from(failure: RowWriteError<ReparseFailure>) -> Self {
+        match failure {
+            RowWriteError::Failed(failure) => failure,
+            RowWriteError::BodyNotRun(failure) => Self::Other(Box::new(failure)),
         }
     }
 }
@@ -154,7 +163,7 @@ impl DiscussionReparser {
     pub fn with_rows_write<T, E: From<DiscussionPersistenceFailure>>(
         &self,
         block: impl FnOnce(&mut dyn DiscussionRowWriter) -> Result<T, E>,
-    ) -> Result<T, E> {
+    ) -> Result<T, RowWriteError<E>> {
         self.rows.writing(block)
     }
 
@@ -194,6 +203,7 @@ impl DiscussionReparser {
         match self
             .rows
             .writing(|writer| self.reparse_locked(root, id, writer))
+            .map_err(ReparseFailure::from)
         {
             Ok(outcome) => Ok(outcome),
             // Preserve root loss and persistence failures as errors.
@@ -359,7 +369,9 @@ impl DiscussionReparser {
                 } else {
                     None
                 };
-                Ok::<_, ReparseFailure>((stamp, RowDerivation::derive(id, &mut read)))
+                let derived = RowDerivation::derive(id, &mut read)
+                    .map_err(|failure| ReparseFailure::Other(Box::new(failure)))?;
+                Ok::<_, ReparseFailure>((stamp, derived))
             })?;
             let update = derived.update;
             let applicable = match ApplicableUpdate::try_from(&update) {
@@ -452,7 +464,9 @@ mod tests {
     }
 
     fn incomplete_update() -> RowUpdate {
-        RowDerivation::derive(&discussion_id(1), &mut empty_read()).update
+        RowDerivation::derive(&discussion_id(1), &mut empty_read())
+            .unwrap()
+            .update
     }
 
     type StampAnswer =
@@ -1240,7 +1254,7 @@ mod tests {
             Arc::new(FakeRows::default()),
             Arc::new(ScriptedStore::new()),
         );
-        let held: Result<bool, DiscussionPersistenceFailure> =
+        let held: Result<bool, RowWriteError<DiscussionPersistenceFailure>> =
             reparser(&rows, &store).with_rows_write(|_| Ok(rows.held_by_current_thread()));
         assert!(held.unwrap());
 
@@ -1248,7 +1262,7 @@ mod tests {
             fail_write: true,
             ..FakeRows::default()
         });
-        let failed: Result<(), DiscussionPersistenceFailure> =
+        let failed: Result<(), RowWriteError<DiscussionPersistenceFailure>> =
             reparser(&failing, &store).with_rows_write(|_| Ok(()));
         assert_eq!(failed.unwrap_err().to_string(), PERSISTENCE_TEXT);
     }

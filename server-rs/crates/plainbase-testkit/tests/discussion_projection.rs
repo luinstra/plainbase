@@ -618,7 +618,7 @@ fn start_quoted(world: &DiscussionWorld, page: &PageRef) -> DiscussionId {
     };
     assert_eq!(entries.len(), 1);
     let raw = &mut entries[0];
-    let Decoded::Ok(marker) = DiscussionCodec::decode_discussion(&raw.take()) else {
+    let Decoded::Ok(marker) = DiscussionCodec::decode_discussion(&raw.take().unwrap()) else {
         panic!("started discussion has an unreadable marker");
     };
     let mut fields = marker.fields().clone();

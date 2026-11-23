@@ -8,7 +8,9 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::discussion::{DiscussionPersistenceFailure, IdentityDigest, RowReadError};
+use crate::discussion::{
+    DiscussionCountError, DiscussionPersistenceFailure, IdentityDigest, RowReadError,
+};
 use crate::history::HistoryError;
 use crate::kt::Clock;
 use crate::principal::{
@@ -816,6 +818,15 @@ impl From<HistoryError> for ServiceError {
 impl From<DiscussionPersistenceFailure> for ServiceError {
     fn from(failure: DiscussionPersistenceFailure) -> Self {
         Self::Internal(Box::new(failure))
+    }
+}
+
+impl From<DiscussionCountError> for ServiceError {
+    fn from(failure: DiscussionCountError) -> Self {
+        match failure {
+            DiscussionCountError::Scope(refusal) => Self::Internal(Box::new(refusal)),
+            DiscussionCountError::Read(failure) => Self::DiscussionReadFailed(failure),
+        }
     }
 }
 

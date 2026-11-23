@@ -18,12 +18,13 @@ use plainbase_domain::content::{ContentRead, TreePath};
 use plainbase_domain::discussion::{
     Actor, Anchor, AnchorSelection, ApplicableUpdate, Author, AuthorKind, BootTombstone,
     CollectionVisit, Comment, CommentId, CommentRecord, Decoded, DiscussionAssembly,
-    DiscussionCodec, DiscussionId, DiscussionIndex, DiscussionPersistenceFailure, DiscussionRead,
-    DiscussionRecord, DiscussionRecordFields, DiscussionRowData, DiscussionRows, DiscussionStatus,
-    DiscussionStore, EntriesRead, Entry as HeadingEntry, EntryListing, EntryName, EntryPath,
-    EntryPut, EntryVersion, Failed, FrontmatterExtras, HeadingPath, MAX_MARKER_BYTES, PageRef,
-    Quote, QuoteCapture, QuoteCaptureFields, RawEntry, Refused, RowUpdate, Stamp, StoreWrite,
-    Symlinked, Tombstone, TooMany, Upsert,
+    DiscussionCodec, DiscussionCountError, DiscussionId, DiscussionIndex,
+    DiscussionPersistenceFailure, DiscussionRead, DiscussionRecord, DiscussionRecordFields,
+    DiscussionRowData, DiscussionRows, DiscussionStatus, DiscussionStore, EntriesRead,
+    Entry as HeadingEntry, EntryListing, EntryName, EntryPath, EntryPut, EntryVersion, Failed,
+    FrontmatterExtras, HeadingPath, MAX_MARKER_BYTES, PageRef, Quote, QuoteCapture,
+    QuoteCaptureFields, RawEntry, Refused, RowUpdate, Stamp, StoreWrite, Symlinked, Tombstone,
+    TooMany, Upsert,
 };
 use plainbase_domain::history::{
     Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
@@ -35,10 +36,9 @@ use plainbase_domain::repository::{Role, RoleRepository};
 use plainbase_domain::root::{RootName, UnavailableCause};
 use plainbase_domain::service::{
     AddComment, ContentWriteMonitor, DiscussionAction, DiscussionCommand, DiscussionFacts,
-    DiscussionIdProvider, DiscussionReadFailed, DiscussionWriteOutcome, DiscussionWriter,
-    DiscussionWriterPorts, EditComment, PolicyService, PurgeComment, Reattach, ReliedOn,
-    RetractComment, RootStoreError, RootSync, RootUnavailable, RootedResource, ServiceError,
-    SetStatus, Start,
+    DiscussionIdProvider, DiscussionWriteOutcome, DiscussionWriter, DiscussionWriterPorts,
+    EditComment, PolicyService, PurgeComment, Reattach, ReliedOn, RetractComment, RootStoreError,
+    RootSync, RootUnavailable, RootedResource, ServiceError, SetStatus, Start,
 };
 use plainbase_fs::close_file;
 use plainbase_git::NoOpHistoryProvider;
@@ -315,6 +315,7 @@ impl WriterFixture {
             .find(|entry| entry.name == *name)
             .unwrap()
             .take()
+            .unwrap()
     }
 
     fn comment_bytes(&self, author: Author) -> Vec<u8> {
@@ -557,7 +558,8 @@ fn start_and_comment_mint_comment_ids_from_the_provider() {
         };
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, name);
-        let Decoded::Ok(value) = DiscussionCodec::decode_comment(&entries[0].take()) else {
+        let Decoded::Ok(value) = DiscussionCodec::decode_comment(&entries[0].take().unwrap())
+        else {
             panic!("expected a readable comment");
         };
         assert_eq!(value.author, author());
@@ -1224,7 +1226,7 @@ impl DiscussionIndex for IndexProbe {
         &self,
         root: &RootName,
         page_id: PageId,
-    ) -> Result<i32, DiscussionReadFailed> {
+    ) -> Result<i32, DiscussionCountError> {
         self.counts.observe(|| {
             // This probe forces an unexpected failure at the count call, independent of SQLite.
             assert!(!self.fail_count, "count failed");
@@ -1257,13 +1259,13 @@ impl DiscussionIndex for IndexProbe {
 }
 
 fn assemble(id: &DiscussionId, entries: &mut EntriesRead) -> DiscussionRead {
-    DiscussionAssembly::assemble(id, entries, &|_| true, &mut |_| {})
+    DiscussionAssembly::assemble(id, entries, &|_| true, &mut |_| {}).unwrap()
 }
 
 fn copy_for_assembly(entries: &mut EntriesRead) -> EntriesRead {
     // Assembly consumes entry bytes. Keep the real SQLite publisher's input intact.
     fn copy_entry(entry: &mut RawEntry) -> RawEntry {
-        let bytes = entry.take();
+        let bytes = entry.take().unwrap();
         let copy = RawEntry::new(
             entry.name.clone(),
             bytes.clone(),

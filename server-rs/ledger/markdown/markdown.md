@@ -127,16 +127,16 @@ supplemental tests. The abandoned differential, classifiers and snapshot machine
 `minimized_differences_keep_exact_values_trees_and_owners` exercised the abandoned flexmark differential and its minimized-difference snapshots, which have no counterpart under contract-only parity.
 The abandoned worktree and branch were not modified.
 
-Deleted internal tests, with reasons:
-- `link_collection_matches_the_jvm_visitor_and_restores_tree_identity`: no mutable source tree or visitor exists.
-- `cached_link_text_matches_direct_collection_on_the_fixture_corpus_without_changing_the_tree` and
-  `cached_nested_image_link_text_matches_the_jvm_and_restores_the_tree`: shared event text replaces the cache and restoration seam.
-- `inherited_source_tree_departures_are_pinned_to_their_owner` and
-  `corrected_source_tree_text_matches_the_jvm_page_projection`: retired source-tree emulation and its oracle fields.
-- `source_tree_field`: helper for those deleted oracle projections, not a standalone contract.
-- `link_source_ranges_obey_the_same_i32_limit_as_block_ranges`: retired private resolve seam; one checked range method
-  now checks UTF-8 boundaries and i32 bounds for both blocks and link occurrences, and page admission disables all
-  ranges when the source exceeds i32::MAX.
+Coverage after replacing the mutable source tree with the event writer:
+- JVM visitor and tree restoration comparison: `renderer_contracts_hold_for_controls_fixed_seed_and_arbitrary_bytes` checks that rendered links and images match reported outcomes in order. Tree restoration is not applicable because the writer consumes events.
+- Cached versus direct link text: not applicable. A single event pass replaced the cache, separate collector, and tree restoration.
+- Cached nested-image text: `image_alt_swallows_child_links_and_reports_outer_links_in_start_order` checks one outer image report,
+  its exact alt text, and link order for a badge link wrapping an image.
+- Inherited departures and corrected source-tree projections: not applicable. The old emulation and its oracle fields were removed.
+- Source-tree field projection: not applicable. It was a helper for the removed oracle, with no assertions of its own.
+- Exact i32 boundary for link and block ranges: deferred. The synthetic-offset resolver seam is gone, and the public
+  renderer would need input near the 2 GiB limit to exercise that boundary. The event writer uses one checked offset
+  calculation for blocks and broken-link occurrences, and disables ranges when the source length exceeds the limit.
 - The other old source-tree, callout-adapter and HTML-writer unit tests exercise deleted internals.
   Their Kotlin-observable assertions are represented in the renderer table above; redundant tree identity,
   emulation snapshots and frozen non-contract markup have no surviving production counterpart.

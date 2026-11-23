@@ -507,7 +507,7 @@ impl DiscussionWriter {
         if comment.value.retraction.is_some() {
             return Ok(refused(409, "comment_retracted"));
         }
-        // `load` retains target bytes whenever the read had them; missing bytes indicate a caller bug.
+        // The comment above can only come from an entry with this name. `load` saves its bytes before assembly.
         let prior_bytes =
             prior_bytes.expect("the narrowed read did not retain the target comment's bytes");
         let bytes = encode_comment_record(&rewrite(&comment.value, self.now()?))?;
@@ -560,7 +560,7 @@ impl DiscussionWriter {
         if command.target == DiscussionStatus::Open && status == DiscussionStatus::Open {
             return Ok(refused(409, "already_open"));
         }
-        // `load` retains target bytes whenever the read had them.
+        // A ready read contains a decoded marker, so `load` already saved bytes from a marker entry.
         let prior_bytes =
             prior_bytes.expect("the narrowed read did not retain the target marker's bytes");
         let next = record(DiscussionRecordFields {
@@ -614,7 +614,7 @@ impl DiscussionWriter {
         if (self.hasher)(&page_bytes) != command.anchor.content_hash {
             return Ok(refused(409, "page_changed"));
         }
-        // `load` retains target bytes whenever the read had them.
+        // A ready read contains a decoded marker, and the saved bytes come from that same read.
         let prior_bytes =
             prior_bytes.expect("the narrowed read did not retain the target marker's bytes");
         let next = record(DiscussionRecordFields {
@@ -698,11 +698,11 @@ impl DiscussionWriter {
         else {
             return Ok(refused(404, "discussion_not_found"));
         };
-        marker.take();
+        marker.take().map_err(RootStoreError::from)?;
         let Some(target) = entries.iter_mut().find(|entry| entry.name == name) else {
             return Ok(refused(404, "comment_not_found"));
         };
-        target.take();
+        target.take().map_err(RootStoreError::from)?;
         let mutation = Mutation {
             id: id.clone(),
             comment_id: Some(command.comment_id.clone()),
@@ -739,7 +739,7 @@ impl DiscussionWriter {
             comment_count,
         } = &mut read
         else {
-            return Ok(loaded_read(root, id, assemble(id, &mut read), 0, None));
+            return Ok(loaded_read(root, id, assemble(id, &mut read)?, 0, None));
         };
         let comment_count = *comment_count;
         // Rebuild only the first matching entry, even if a later entry has the same name. Its position
@@ -748,7 +748,7 @@ impl DiscussionWriter {
             .and_then(|name| entries.iter().position(|entry| &entry.name == name))
             .map(|at| {
                 let undo_entry = &mut entries[at];
-                let bytes = undo_entry.take();
+                let bytes = undo_entry.take()?;
                 *undo_entry = RawEntry::new(
                     undo_entry.name.clone(),
                     bytes.clone(),
@@ -756,12 +756,14 @@ impl DiscussionWriter {
                     undo_entry.complete,
                     undo_entry.failure_detail.clone(),
                 );
-                bytes
-            });
+                Ok::<_, crate::discussion::EntryBytesConsumed>(bytes)
+            })
+            .transpose()
+            .map_err(RootStoreError::from)?;
         Ok(loaded_read(
             root,
             id,
-            assemble(id, &mut read),
+            assemble(id, &mut read)?,
             comment_count,
             prior_bytes,
         ))
@@ -1093,8 +1095,13 @@ fn loaded_read(
 }
 
 /// Kotlin's `DiscussionAssembly.assemble(id, read)`, keeping every comment.
-fn assemble(id: &DiscussionId, read: &mut EntriesRead) -> DiscussionRead {
-    DiscussionAssembly::assemble(id, read, &|_| true, &mut |_| {})
+fn assemble(id: &DiscussionId, read: &mut EntriesRead) -> Result<DiscussionRead, RootStoreError> {
+    Ok(DiscussionAssembly::assemble(
+        id,
+        read,
+        &|_| true,
+        &mut |_| {},
+    )?)
 }
 
 fn check_relied(
@@ -1130,7 +1137,7 @@ fn page_failure(
             reason: UnavailableCause::Vanished,
         }
         .into()),
-        // Callers pass every arm except `Bytes`; reaching it indicates a caller bug.
+        // Both callers take ownership of `Bytes` in their match and pass only its other variants here.
         ContentRead::Bytes(_) => panic!("page bytes were read twice"),
     }
 }
@@ -1182,7 +1189,8 @@ fn put(id: &DiscussionId, name: &EntryName, bytes: &[u8]) -> HistoryChange {
 }
 
 fn entry_path(id: &DiscussionId, name: &EntryName) -> TreePath {
-    // A canonical id and an entry file name always form a valid path.
+    // The IDs render as UUIDs. `EntryName` renders a fixed marker name or a UUID-based comment name.
+    // Each rendered segment and the two literal directory names are valid path segments.
     TreePath::require(&format!(
         ".plainbase/discussions/{}/{}",
         id.value(),
@@ -1271,7 +1279,7 @@ mod tests {
 
     use super::*;
     use crate::discussion::{
-        Actor, AnchorSelection, AuthorKind, BootTombstone, CollectionVisit,
+        Actor, AnchorSelection, AuthorKind, BootTombstone, CollectionVisit, DiscussionCountError,
         DiscussionReadUnreadable, Entry, EntryListing, Failed, HeadingPath, QuoteCapture,
         QuoteCaptureFields, Refused, Stamp, Symlinked, TooMany, UnreadableReason,
     };
@@ -1679,12 +1687,11 @@ mod tests {
             &self,
             root: &RootName,
             page_id: PageId,
-        ) -> Result<i32, crate::service::DiscussionReadFailed> {
+        ) -> Result<i32, DiscussionCountError> {
             if self.count_fails.load(Ordering::SeqCst) {
-                return Err(crate::service::DiscussionReadFailed::new(
-                    root.clone(),
-                    "unsynced",
-                ));
+                return Err(
+                    crate::service::DiscussionReadFailed::new(root.clone(), "unsynced").into(),
+                );
             }
             let active = self.active_counts.fetch_add(1, Ordering::SeqCst) + 1;
             self.max_counts.fetch_max(active, Ordering::SeqCst);
@@ -1713,7 +1720,7 @@ mod tests {
             marker_changed: bool,
             read: &mut dyn FnMut() -> Result<EntriesRead, RootStoreError>,
         ) -> Result<(), RootStoreError> {
-            let assembled = assemble(id, &mut read()?);
+            let assembled = assemble(id, &mut read()?)?;
             let fault = *self.fault.lock().unwrap();
             match fault {
                 Some(PublishFault::Fails) => {

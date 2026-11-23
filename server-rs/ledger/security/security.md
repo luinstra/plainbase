@@ -130,7 +130,7 @@ Rust-only controls (inline goldens are generated from the actual Kotlin classes 
 - `validation_rejects_changed_mac_and_every_wrong_decoded_length`: digest tampering, lengths on either side of 48,
   and fresh nonces.
 - `decoder_preserves_kotlin_blank_alphabet_padding_and_trailing_bits_rules`: URL-safe ABSENT decoding and blank input.
-- `empty_key_fails_only_when_kotlin_would_initialize_hmac`: JDK rejects empty HMAC keys at use, not construction.
+- `empty_key_is_rejected_at_construction` asserts `ProxyCsrfError` with "Empty key" from `ProxyCsrf::new` given an empty key.
 
 The native Kotlin test's GraalVM reflection rationale is platform-specific. Rust executes the same hashing assertions
 directly; it does not reproduce the JVM closed-world provider machinery. SecureRandom's entropy stream is not copied;

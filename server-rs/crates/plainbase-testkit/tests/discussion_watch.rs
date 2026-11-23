@@ -292,7 +292,7 @@ fn a_malformed_file_becomes_unreadable() -> TestResult {
         ))
     );
     assert_eq!(
-        world.reads.facts(&world.root, &id, None),
+        world.reads.facts(&world.root, &id, None).unwrap(),
         DiscussionFacts::Known {
             state: "unreadable".to_owned(),
             page_id: Some(world.page.page_id),
@@ -319,7 +319,7 @@ fn incomplete_is_listed_on_the_root_and_never_on_the_page() -> TestResult {
     assert_eq!(rows[0].id, incomplete);
     assert_eq!(rows[0].state, "incomplete");
     assert_eq!(
-        world.reads.facts(&world.root, &incomplete, None),
+        world.reads.facts(&world.root, &incomplete, None).unwrap(),
         DiscussionFacts::Known {
             state: "incomplete".to_owned(),
             page_id: None,
@@ -583,7 +583,7 @@ fn assert_fresh_reads(
     assert_eq!(root_row.comment_count, count);
     assert_eq!(root_row.status.as_deref(), Some(status.wire()));
     assert_eq!(
-        world.reads.facts(&world.root, id, None),
+        world.reads.facts(&world.root, id, None).unwrap(),
         DiscussionFacts::Known {
             state: "ok".to_owned(),
             page_id: Some(world.page.page_id),

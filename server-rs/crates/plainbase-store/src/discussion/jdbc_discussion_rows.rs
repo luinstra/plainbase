@@ -553,7 +553,7 @@ mod tests {
     fn writing<T>(
         rows: &JdbcDiscussionRows,
         block: impl FnOnce(&mut dyn DiscussionRowWriter) -> Result<T, DiscussionPersistenceFailure>,
-    ) -> Result<T, DiscussionPersistenceFailure> {
+    ) -> Result<T, plainbase_domain::discussion::RowWriteError<DiscussionPersistenceFailure>> {
         let rows: &dyn DiscussionRows = rows;
         rows.writing(block)
     }
@@ -1704,7 +1704,7 @@ mod tests {
             )],
             comment_count: 0,
         };
-        let update = RowDerivation::derive(&id(1), &mut read).update;
+        let update = RowDerivation::derive(&id(1), &mut read).unwrap().update;
         assert!(matches!(update, RowUpdate::Upsert(_)));
         let fixture = Fixture::new();
         {
@@ -1812,7 +1812,7 @@ mod tests {
             ],
             comment_count: 1,
         };
-        let update = RowDerivation::derive(&id(1), &mut read).update;
+        let update = RowDerivation::derive(&id(1), &mut read).unwrap().update;
         let RowUpdate::Upsert(upsert) = &update else {
             panic!("expected upsert")
         };

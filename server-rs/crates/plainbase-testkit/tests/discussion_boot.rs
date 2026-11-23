@@ -434,7 +434,9 @@ fn a_symlinked_collection_is_unsynced_across_delete_and_restart() {
             Err(ServiceError::DiscussionReadFailed(_))
         ));
         assert_eq!(
-            reads.facts(&world.root, &discussion_id(0x40), None),
+            reads
+                .facts(&world.root, &discussion_id(0x40), None)
+                .unwrap(),
             DiscussionFacts::Unknown
         );
         if restart == 0 {
@@ -472,7 +474,7 @@ fn an_unreadable_discussion_at_boot_is_failed_and_the_root_is_synced() {
     );
     assert_synced(&boot, &world.root);
     assert_eq!(
-        boot.reads().facts(&world.root, &id, None),
+        boot.reads().facts(&world.root, &id, None).unwrap(),
         DiscussionFacts::Unknown
     );
 }
@@ -573,7 +575,10 @@ fn assert_unavailable_reads(boot: &BootWorld<'_>, id: &DiscussionId) {
         reads.detail(root, id, None, 50),
         Err(ServiceError::RootUnavailable(_))
     ));
-    assert_eq!(reads.facts(root, id, None), DiscussionFacts::Unknown);
+    assert_eq!(
+        reads.facts(root, id, None).unwrap(),
+        DiscussionFacts::Unknown
+    );
 }
 
 #[test]

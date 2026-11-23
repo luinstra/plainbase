@@ -5,14 +5,14 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
 use crate::discussion::{
-    ApplicableUpdate, DiscussionId, DiscussionIndex, DiscussionPersistenceFailure, DiscussionRows,
-    DiscussionStore, EntriesRead, RowDerivation,
+    ApplicableUpdate, DiscussionCountError, DiscussionId, DiscussionIndex,
+    DiscussionPersistenceFailure, DiscussionRows, DiscussionStore, EntriesRead, RowDerivation,
+    RowWriteError,
 };
 use crate::page::PageId;
 use crate::root::RootName;
 use crate::service::{
-    DiscussionFullReads, DiscussionReadFailed, DiscussionSyncState, DiscussionSyncStateError,
-    RootStoreError,
+    DiscussionFullReads, DiscussionReadFailed, DiscussionSyncState, RootStoreError,
 };
 
 /// The discussion index over the discussions.db rows, trusted for a root only while that root is synced.
@@ -76,21 +76,24 @@ impl DiscussionIndex for SyncedDiscussionIndex {
         &self,
         root: &RootName,
         page_id: PageId,
-    ) -> Result<i32, DiscussionReadFailed> {
-        if in_scope(self.sync.is_unsynced(root)) {
+    ) -> Result<i32, DiscussionCountError> {
+        // Scope is checked before the row-count catch, so a refusal reaches the request catch-all.
+        if self.sync.is_unsynced(root)? {
             // The request edge maps this discussion read failure to 503 `content_unreadable`.
-            return Err(DiscussionReadFailed::new(root.clone(), "unsynced"));
+            return Err(DiscussionReadFailed::new(root.clone(), "unsynced").into());
         }
         // A row-count persistence failure becomes `DiscussionReadFailed`, handled as above. Adapter panics
         // are not caught here.
-        self.rows.page_count(root, page_id).map_err(|failure| {
-            // Kotlin falls back to "discussion row count failed" for a failure without a message; a persistence failure
-            // always has one.
-            let reason = failure.to_string();
-            // The root passed `is_unsynced` above, so it is in scope.
-            in_scope(self.sync.enter(root, &reason));
-            DiscussionReadFailed::with_cause(root.clone(), reason, failure)
-        })
+        match self.rows.page_count(root, page_id) {
+            Ok(count) => Ok(count),
+            Err(failure) => {
+                // Kotlin falls back to "discussion row count failed" when a failure has no message.
+                // A persistence failure always has a message.
+                let reason = failure.to_string();
+                self.sync.enter(root, &reason)?;
+                Err(DiscussionReadFailed::with_cause(root.clone(), reason, failure).into())
+            }
+        }
     }
 
     fn publish(
@@ -110,7 +113,7 @@ impl DiscussionIndex for SyncedDiscussionIndex {
             .writing(|writer| -> Result<(), PublishFailure> {
                 let stamp = self.store.stamp(root, id)?;
                 let derived = self.full_reads.with_permit(|| {
-                    read().map(|mut entries| RowDerivation::derive(id, &mut entries))
+                    Ok::<_, RootStoreError>(RowDerivation::derive(id, &mut read()?)?)
                 })?;
                 let update = ApplicableUpdate::try_from(&derived.update)
                     .map_err(|cause| PublishFailure::Unknown(cause.to_owned()))?;
@@ -119,11 +122,16 @@ impl DiscussionIndex for SyncedDiscussionIndex {
             })
             .map_err(|failure| match failure {
                 // Keep `Unavailable` distinct because the discussion writer propagates it.
-                PublishFailure::Store(failure) => failure,
-                PublishFailure::Rows(failure) => RootStoreError::Other(Box::new(failure)),
+                RowWriteError::Failed(PublishFailure::Store(failure)) => failure,
+                RowWriteError::Failed(PublishFailure::Rows(failure)) => {
+                    RootStoreError::Other(Box::new(failure))
+                }
                 // The discussion writer contains this failure through `publish_failed`.
                 // Preserve the derived update cause as the entire error text.
-                PublishFailure::Unknown(cause) => RootStoreError::Other(cause.into()),
+                RowWriteError::Failed(PublishFailure::Unknown(cause)) => {
+                    RootStoreError::Other(cause.into())
+                }
+                RowWriteError::BodyNotRun(failure) => RootStoreError::Other(Box::new(failure)),
             })
     }
 
@@ -137,13 +145,6 @@ impl DiscussionIndex for SyncedDiscussionIndex {
         // obscure the write result.
         let _ = panic::catch_unwind(AssertUnwindSafe(|| self.sync.enter(root, &cause)));
     }
-}
-
-/// A sync-state answer for a root that must be in the scope.
-// The initial scope refusal is outside read-error handling. The discussion writer, guarded facade and routes
-// let it reach HTTP as a catch-all 500 or MCP as `internal`, like a panic carrying this message. It marks a bug.
-fn in_scope<T>(answer: Result<T, DiscussionSyncStateError>) -> T {
-    answer.unwrap_or_else(|refused| panic!("{refused}"))
 }
 
 #[cfg(test)]
@@ -160,7 +161,7 @@ mod tests {
     };
     use crate::root::UnavailableCause;
     use crate::service::discussion_full_reads::tests::{FakeStore, full_permits_available};
-    use crate::service::{RootSync, RootUnavailable};
+    use crate::service::{DiscussionSyncStateError, RootSync, RootUnavailable, ServiceError};
 
     #[derive(Debug, Clone, PartialEq)]
     struct Applied {
@@ -389,7 +390,9 @@ mod tests {
 
         let failure = index.page_discussion_count(&root(), page_id()).unwrap_err();
 
-        assert_eq!(failure.reason, "unsynced");
+        assert!(
+            matches!(ServiceError::from(failure), ServiceError::DiscussionReadFailed(failure) if failure.reason == "unsynced")
+        );
         assert_eq!(store.full_reads.load(Ordering::SeqCst), 0);
         assert_eq!(rows.page_counts.load(Ordering::SeqCst), 0);
         assert_eq!(sync.is_unsynced(&root()), Ok(true));
@@ -424,6 +427,9 @@ mod tests {
         let failure = index(&rows, &store, &sync)
             .page_discussion_count(&root(), page_id())
             .unwrap_err();
+        let DiscussionCountError::Read(failure) = failure else {
+            panic!("expected a discussion read failure, got {failure:?}");
+        };
 
         assert_eq!(failure.root, root());
         assert_eq!(failure.reason, "discussion persistence failed");
@@ -449,14 +455,27 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "not a discussion root: archive")]
-    fn a_root_outside_the_scope_panics_the_page_count() {
+    fn an_unscoped_page_count_returns_the_scope_refusal_before_reading_rows() {
         let (rows, store, sync) = (
             Arc::new(FakeRows::default()),
             Arc::new(FakeStore::unused()),
             sync(),
         );
-        let _ = index(&rows, &store, &sync).page_discussion_count(&archive(), page_id());
+        let failure = index(&rows, &store, &sync)
+            .page_discussion_count(&archive(), page_id())
+            .unwrap_err();
+
+        assert_eq!(failure.to_string(), "not a discussion root: archive");
+        assert!(
+            matches!(failure, DiscussionCountError::Scope(DiscussionSyncStateError::NotADiscussionRoot(ref root))
+            if *root == archive())
+        );
+        assert!(
+            matches!(ServiceError::from(failure), ServiceError::Internal(cause)
+            if cause.downcast_ref::<DiscussionSyncStateError>()
+                == Some(&DiscussionSyncStateError::NotADiscussionRoot(archive())))
+        );
+        assert_eq!(rows.page_counts.load(Ordering::SeqCst), 0);
     }
 
     // DiscussionUnsyncedTest: a direct publish of a failed read throws without publish failed.

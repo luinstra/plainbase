@@ -99,6 +99,7 @@ pub fn lowercase(s: &str) -> String {
     let mut start = 0;
     for (at, _) in s.match_indices(CAPITAL_SIGMA) {
         out.push_str(&mapper.lowercase_to_string(&s[start..at], &LanguageIdentifier::UNKNOWN));
+        // The word slices partition this same string, and each capital sigma adds one decision.
         let is_final = finals.next().expect("one decision per capital sigma");
         out.push(if is_final { '\u{03C2}' } else { '\u{03C3}' });
         start = at + CAPITAL_SIGMA.len_utf8();
@@ -431,6 +432,7 @@ pub fn decode_to_string(bytes: &[u8]) -> String {
             }
             Err(error) => {
                 let (valid, bad) = rest.split_at(error.valid_up_to());
+                // `valid_up_to` is the byte length of the UTF-8 prefix already checked by `from_utf8`.
                 out.push_str(std::str::from_utf8(valid).expect("std validated this prefix"));
                 out.push('\u{FFFD}');
                 let skip = match bad {

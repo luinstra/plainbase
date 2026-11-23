@@ -36,8 +36,8 @@ the discussion writer and boot, the index builder, the routes). Their tests belo
 
 ## HistoryProviders
 
-`HistoryProviders` is ported as `history/history_providers.rs`. Its per-root lookup panics where Kotlin's `requireNotNull`
-throws, with the same message (hazard 11 comment in the file), and its fallible `try_get` returns that message as a typed `MissingHistoryProvider` error, which discussion boot records as the root's unsynced cause. The Koin rows are not applicable: Koin is replaced by a single
+`HistoryProviders` is ported as `history/history_providers.rs`. Its `get` returns a typed `MissingHistoryProvider` for an unregistered root
+with the message from Kotlin's `requireNotNull`. Discussion boot records it as the root's unsynced cause. The Koin rows are not applicable: Koin is replaced by a single
 composition root, which has no counterpart in this unit, and the Rust `primary()` is pinned below.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
@@ -55,7 +55,11 @@ and its assertions are on the forwarded sources. `frameworks/koin/DiscussionModu
 `frameworks/ktor/RestHarness.kt`, `frameworks/ktor/MultiRootRestHarness.kt` and `frameworks/ktor/AuthRouteHarness.kt` construct it
 as a fixture.
 
-Rust-only tests in this section (no Kotlin counterpart; the panic message is what the compiled Kotlin `HistoryProviders.get`
-throws for an unregistered `notes` root):
-`history_providers::tests::primary_is_the_provider_registered_under_the_primary_root`,
-`history_providers::tests::a_lookup_on_an_unregistered_root_panics_with_the_kotlin_message`, `history_providers::tests::a_fallible_lookup_on_an_unregistered_root_returns_the_kotlin_message`.
+Rust-only test in this section (no Kotlin counterpart):
+`history_providers::tests::primary_is_the_provider_registered_under_the_primary_root`.
+
+## Rust-only panic regression
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | | history/history_providers.rs `unregistered_history_lookup_returns_error` | An unregistered root returns the typed lookup error and the original message. |

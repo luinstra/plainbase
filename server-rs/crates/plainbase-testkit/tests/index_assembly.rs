@@ -21,9 +21,7 @@ use plainbase_domain::kt;
 use plainbase_domain::model::{
     DuplicateId, IdentityIssue, LinkOutcome, PathSlugCollision, RedirectConflict,
 };
-use plainbase_domain::page::{
-    EntryKind, Frontmatter, IndexedPage, PageId, PageIndex, PageIndexView,
-};
+use plainbase_domain::page::{Frontmatter, IndexedPage, PageId, PageIndex, PageIndexView};
 use plainbase_domain::principal::EditGrant;
 use plainbase_domain::render::{MarkdownRenderer, RenderedPage};
 use plainbase_domain::repository::{
@@ -921,11 +919,10 @@ fn should_carry_every_skipped_root_page_instance_while_publishing_the_readable_r
         let extra_a = a_path.path.clone();
         let extra_name = extra_name.clone();
         move |view| {
-            // Use membership to identify the root because page_url requires a known page.
-            let root = if view.kind_of(&primary) == Some(EntryKind::Page) {
+            let root = if view.page_url(&primary).is_some() {
                 RootName::PRIMARY
             } else {
-                assert_eq!(view.kind_of(&extra_a), Some(EntryKind::Page));
+                assert!(view.page_url(&extra_a).is_some());
                 extra_name.clone()
             };
             recording_renderer(view, root, &log)
@@ -1081,8 +1078,8 @@ fn should_render_each_root_from_its_url_complete_view_and_copy_the_single_render
                 1 => (extra_name.clone(), "/extra/extra-target", "/extra/a"),
                 _ => panic!("unexpected renderer factory call"),
             };
-            assert_eq!(view.page_url(&z_path), target_url);
-            assert_eq!(view.page_url(&a_path), page_url);
+            assert_eq!(view.page_url(&z_path).as_deref(), Some(target_url));
+            assert_eq!(view.page_url(&a_path).as_deref(), Some(page_url));
             recording_renderer(view, root, &log)
         }
     });

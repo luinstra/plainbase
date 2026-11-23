@@ -491,3 +491,9 @@ Differential (not a test in the tree): `replace_from` over the in-memory port ag
 over a recording `java.lang.reflect.Proxy` port, 5000 generated cases (prior rows in random order with null url paths,
 1-3 roots, ids shared across roots, retired sets mixing prior, snapshot and unknown keys), comparing the replaced rows in
 order and the `replace` count: 0 mismatches.
+
+## Transaction runner contract regressions
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | | `transaction_runner::tests::a_runner_that_skips_its_body_returns_a_store_error` | A runner reporting success without invoking its body returns a store error with the original message. |

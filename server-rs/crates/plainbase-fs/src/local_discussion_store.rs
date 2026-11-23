@@ -1306,7 +1306,8 @@ impl DiscussionStore for LocalDiscussionStore {
                 &directory.join(&tombstone.file_name),
                 tombstone.entry.name.clone(),
             ) {
-                Ok(mut entry) => Ok(entry.complete.then(|| entry.take())),
+                Ok(mut entry) if entry.complete => Ok(Some(entry.take()?)),
+                Ok(_) => Ok(None),
                 Err(EntryReadError::Symlink(_)) => Ok(None),
                 Err(EntryReadError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
                     Ok(None)
@@ -3654,7 +3655,7 @@ mod tests {
         );
         assert_tombstone_write(store.restore(&ROOT, &tombstone).unwrap());
         assert_eq!(
-            read_single_entry(&f.store, &entry).take(),
+            read_single_entry(&f.store, &entry).take().unwrap(),
             b"comment bytes\n"
         );
     }
@@ -4185,7 +4186,10 @@ mod tests {
         assert!(
             matches!(stale, StoreWrite::Mismatch { current } if current.as_ref() != Some(&initial.version))
         );
-        assert_eq!(read_single_entry(&f.store, &entry).take(), replacement);
+        assert_eq!(
+            read_single_entry(&f.store, &entry).take().unwrap(),
+            replacement
+        );
     }
 
     #[test]
@@ -4569,7 +4573,7 @@ mod tests {
         let prefix = &large[..MAX_COMMENT_BYTES + 1];
         let hex = base16ct::lower::encode_string(&Sha256::digest(prefix));
         assert_eq!(raw.version.token, format!("sha256:{hex}:{}", large.len()));
-        assert_eq!(raw.take(), prefix);
+        assert_eq!(raw.take().unwrap(), prefix);
         assert_eq!(reads.load(Ordering::Relaxed), 1);
 
         fs::write(path, COMMENT_BYTES).unwrap();
@@ -4602,7 +4606,8 @@ mod tests {
             });
         let mut read = store.read(&ROOT, &f.id, None).unwrap();
         assert!(matches!(read, EntriesRead::Present { .. }));
-        let assembled = DiscussionAssembly::assemble(&f.id, &mut read, &|_| true, &mut |_| {});
+        let assembled =
+            DiscussionAssembly::assemble(&f.id, &mut read, &|_| true, &mut |_| {}).unwrap();
         assert!(matches!(assembled, DiscussionRead::Unreadable(error)
             if error.detail.as_deref() == Some("entry exceeds its size cap")));
         assert_eq!(reads.load(Ordering::Relaxed), 2);
@@ -4888,7 +4893,7 @@ mod tests {
                 &|_| true,
                 &mut |_| {}
             ),
-            DiscussionRead::Incomplete { .. }
+            Ok(DiscussionRead::Incomplete { .. })
         ));
         assert_symlink(read(&marker_link), MARKER_NAME);
         assert_symlink(read(&comment_link), &name);

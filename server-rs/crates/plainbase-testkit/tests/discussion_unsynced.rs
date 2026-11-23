@@ -15,12 +15,12 @@ use plainbase_domain::content::TreePath;
 use plainbase_domain::discussion::{
     Actor, Anchor, AnchorMatch, ApplicableUpdate, Author, AuthorKind, BootTombstone,
     COLLECTION_DIR, CachedMatch, CollectionVisit, Comment, CommentId, CommentRecord,
-    DiscussionCodec, DiscussionId, DiscussionIndex, DiscussionPersistenceFailure, DiscussionRead,
-    DiscussionRecord, DiscussionRecordFields, DiscussionRow, DiscussionRowData,
-    DiscussionRowWriter, DiscussionRows, DiscussionStatus, DiscussionStore, EntriesRead,
-    EntryListing, EntryName, EntryPath, EntryPut, EntryRow, EntryVersion, FrontmatterExtras,
-    IdentityDigest, PageRef, RESERVED_COLLECTION_ROOT, RowReadError, RowUpdate, RowWriterBody,
-    Stamp, StoreWrite, Tombstone, Upsert,
+    DiscussionCodec, DiscussionCountError, DiscussionId, DiscussionIndex,
+    DiscussionPersistenceFailure, DiscussionRead, DiscussionRecord, DiscussionRecordFields,
+    DiscussionRow, DiscussionRowData, DiscussionRowWriter, DiscussionRows, DiscussionStatus,
+    DiscussionStore, EntriesRead, EntryListing, EntryName, EntryPath, EntryPut, EntryRow,
+    EntryVersion, FrontmatterExtras, IdentityDigest, PageRef, RESERVED_COLLECTION_ROOT,
+    RowReadError, RowUpdate, RowWriterBody, Stamp, StoreWrite, Tombstone, Upsert,
 };
 use plainbase_domain::page::{Frontmatter, IndexedPage, PageId, PageIndex, RootSection};
 use plainbase_domain::principal::{SubjectKey, discussion_grant_for_tests};
@@ -52,7 +52,7 @@ fn an_unsynced_page_discussion_count_is_refused_before_reading_marker_files() {
         .page_discussion_count(&world.root, world.page.page_id)
         .unwrap_err();
 
-    assert_eq!(failure.reason, "unsynced");
+    assert!(matches!(failure, DiscussionCountError::Read(failure) if failure.reason == "unsynced"));
     assert_eq!(store.full_reads.load(Ordering::Relaxed), 0);
     assert_eq!(store.selected_reads.load(Ordering::Relaxed), 0);
     assert_eq!(rows.page_counts.load(Ordering::Relaxed), 0);
@@ -95,6 +95,9 @@ fn a_page_count_database_failure_enters_unsynced_and_surfaces_as_a_discussion_re
         .index
         .page_discussion_count(&world.root, world.page.page_id)
         .unwrap_err();
+    let DiscussionCountError::Read(failure) = failure else {
+        panic!("expected a discussion read failure, got {failure:?}");
+    };
 
     assert_eq!(failure.root, world.root);
     let persistence = failure
@@ -227,7 +230,7 @@ fn an_unreadable_database_serves_facts_and_lists_from_the_files() {
     fail_discussion_reads(&world);
     assert!(!world.sync.is_unsynced(&world.root).unwrap());
 
-    let facts = world.reads.facts(&world.root, &id, Some(&comment));
+    let facts = world.reads.facts(&world.root, &id, Some(&comment)).unwrap();
     let listed = root_listing(&world);
     let page_listed = page_listing(&world);
 
@@ -272,11 +275,11 @@ fn facts_keep_known_degraded_states_and_reserve_unknown_for_failed_or_symlinked_
     world.sync.enter(&world.root, "force file facts").unwrap();
     let reads = reads_with_store(&world, store);
 
-    let incomplete = reads.facts(&world.root, &incomplete_id, None);
-    let unreadable = reads.facts(&world.root, &unreadable_id, None);
+    let incomplete = reads.facts(&world.root, &incomplete_id, None).unwrap();
+    let unreadable = reads.facts(&world.root, &unreadable_id, None).unwrap();
 
     assert_eq!(
-        reads.claim(&world.root, &incomplete_id, None),
+        reads.claim(&world.root, &incomplete_id, None).unwrap(),
         DiscussionClaim::Present(incomplete.clone())
     );
     assert!(matches!(
@@ -284,7 +287,7 @@ fn facts_keep_known_degraded_states_and_reserve_unknown_for_failed_or_symlinked_
         DiscussionFacts::Known { state, page_id: None, status: None, .. } if state == "incomplete"
     ));
     assert_eq!(
-        reads.claim(&world.root, &unreadable_id, None),
+        reads.claim(&world.root, &unreadable_id, None).unwrap(),
         DiscussionClaim::Present(unreadable.clone())
     );
     assert!(matches!(
@@ -293,11 +296,11 @@ fn facts_keep_known_degraded_states_and_reserve_unknown_for_failed_or_symlinked_
     ));
     for id in [failed_id, symlinked_id] {
         assert_eq!(
-            reads.facts(&world.root, &id, None),
+            reads.facts(&world.root, &id, None).unwrap(),
             DiscussionFacts::Unknown
         );
         assert_eq!(
-            reads.claim(&world.root, &id, None),
+            reads.claim(&world.root, &id, None).unwrap(),
             DiscussionClaim::Unknown
         );
     }
@@ -314,15 +317,15 @@ fn facts_return_the_same_digests_synced_and_unsynced() {
         })
         .unwrap();
     assert!(!world.sync.is_unsynced(&world.root).unwrap());
-    let synced = world.reads.facts(&world.root, &id, Some(&comment));
+    let synced = world.reads.facts(&world.root, &id, Some(&comment)).unwrap();
     world.sync.enter(&world.root, "force files arm").unwrap();
 
-    let unsynced = world.reads.facts(&world.root, &id, Some(&comment));
+    let unsynced = world.reads.facts(&world.root, &id, Some(&comment)).unwrap();
 
     assert!(matches!(synced, DiscussionFacts::Known { .. }));
     assert_eq!(synced, unsynced);
     assert_eq!(
-        world.reads.claim(&world.root, &id, Some(&comment)),
+        world.reads.claim(&world.root, &id, Some(&comment)).unwrap(),
         DiscussionClaim::Present(synced)
     );
 }
@@ -339,14 +342,14 @@ fn a_synced_symlink_row_retains_known_presence_while_file_fallback_cannot_establ
         })
         .unwrap();
 
-    let known = world.reads.claim(&world.root, &id, None);
+    let known = world.reads.claim(&world.root, &id, None).unwrap();
     assert!(matches!(
         known,
         DiscussionClaim::Present(DiscussionFacts::Known { state, .. }) if state == "unreadable"
     ));
     world.sync.enter(&world.root, "force fallback").unwrap();
     assert_eq!(
-        world.reads.claim(&world.root, &id, None),
+        world.reads.claim(&world.root, &id, None).unwrap(),
         DiscussionClaim::Unknown
     );
 }
@@ -617,7 +620,7 @@ fn an_unavailable_root_returns_unknown_facts_and_refuses_lists() {
         .mark_unavailable(&world.root, UnavailableCause::Vanished);
 
     assert_eq!(
-        world.reads.facts(&world.root, &id, None),
+        world.reads.facts(&world.root, &id, None).unwrap(),
         DiscussionFacts::Unknown
     );
     assert_vanished(&world, list_root(&world, &world.reads).unwrap_err());

@@ -166,6 +166,17 @@ pub struct RawEntry {
     pub failure_detail: Option<String>,
 }
 
+/// The bytes of a raw entry can only be taken once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("entry bytes were already consumed")]
+pub struct EntryBytesConsumed;
+
+impl From<EntryBytesConsumed> for RootStoreError {
+    fn from(error: EntryBytesConsumed) -> Self {
+        Self::Other(Box::new(error))
+    }
+}
+
 impl RawEntry {
     pub fn new(
         name: EntryName,
@@ -184,12 +195,30 @@ impl RawEntry {
     }
 
     /// Returns the bytes and drops this entry's hold on them.
-    // Kotlin's `checkNotNull` throws IllegalStateException on a second take. It marks a bug, so this panics
-    // with the same message.
-    pub fn take(&mut self) -> Vec<u8> {
-        self.bytes
-            .take()
-            .expect("entry bytes were already consumed")
+    pub fn take(&mut self) -> Result<Vec<u8>, EntryBytesConsumed> {
+        self.bytes.take().ok_or(EntryBytesConsumed)
+    }
+}
+
+#[cfg(test)]
+mod raw_entry_tests {
+    use super::*;
+
+    #[test]
+    fn taking_entry_bytes_twice_returns_error() {
+        let mut entry = RawEntry::new(
+            EntryName::Marker,
+            b"marker".to_vec(),
+            EntryVersion {
+                token: String::new(),
+            },
+            true,
+            None,
+        );
+        assert_eq!(entry.take().unwrap(), b"marker");
+        let error = entry.take().unwrap_err();
+        assert_eq!(error, EntryBytesConsumed);
+        assert_eq!(error.to_string(), "entry bytes were already consumed");
     }
 }
 

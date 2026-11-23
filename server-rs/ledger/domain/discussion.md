@@ -249,7 +249,7 @@ Other Rust-only tests:
 - `discussion_persistence_failure.rs`: `keeps_the_fixed_message_and_the_cause`.
 - `root/server_top_level.rs`: `segments_keep_the_kotlin_list_order`.
 - `anchor.rs`: `at_reports_the_jdk_malformed_input_length` (the `MalformedInputException` lengths, from JDK 25.0.2), `new_and_at_refuse_what_kotlin_requires` (one case per `init` and `at` rule).
-- `kmp_matcher.rs`: `generated_matches_agree_with_a_naive_matcher` and `generated_context_filtering_agrees_with_a_naive_per_occurrence_pass` add 1,000 fixed-seed proptest cases each, including arbitrary bytes and varying keep caps. The RNG-conformance test `kotlin_random_draws_the_kotlin_sequence` was removed with the RNG clone; the original domain cases are frozen above.
+- `kmp_matcher.rs`: `generated_matches_agree_with_a_naive_matcher` and `generated_context_filtering_agrees_with_a_naive_per_occurrence_pass` add 1,000 fixed-seed proptest cases each, including arbitrary bytes and varying keep caps. Kotlin RNG conformance is not applicable because the Rust copy of the generator was removed. The original Kotlin-generated domain cases are frozen above.
 - `anchor.rs`: `generated_context_clipping_keeps_whole_characters` adds 1,000 fixed-seed proptest cases over the original Unicode alphabet.
 - `identity_digest.rs`: `digests_match_the_kotlin_values` (digests from the compiled Kotlin `IdentityDigest.of`).
 - `discussion_layout.rs`: `entry_names_parse_the_marker_and_canonical_comment_ids_only`, `reserved_top_segments_match_the_jvm_case_folding` (the per-position BMP sets and samples from the compiled Kotlin `isReservedTopSegment`).
@@ -298,7 +298,7 @@ Rust-only tests in this unit. They pin branches that no Kotlin test reaches with
 - `a_row_attaches_by_path_only_when_its_page_id_is_missing_or_dead`: a null page id and a page id absent from the snapshot attach by path, a live other page's id does not, and a page-id match attaches on any path.
 - `a_limit_that_fills_mid_batch_returns_the_last_kept_id`: the call returns as soon as the limit fills inside a raw batch, so discussion 4 is never kept and `next` is discussion 3, not the raw batch's last id.
 - `a_store_failure_reaches_the_caller_as_err`: a store failure is returned, not panicked.
-- `a_limit_of_zero_panics_with_the_kotlin_require_message` and `a_limit_above_the_raw_batch_panics_with_the_kotlin_require_message`: the `require` at PageAttachment.kt:21 becomes a panic with Kotlin's message.
+- `a_limit_of_zero_returns_a_typed_error` and `a_limit_above_the_raw_batch_returns_a_typed_error` assert `PageAttachmentError::InvalidLimit` with the message "Failed requirement." for limits 0 and 201, respectively.
 
 Other Kotlin tests call `DiscussionReads.pageDiscussions`, which calls `PageAttachment.rows` only on a synced root (DiscussionReads.kt:160). `frameworks/discussion/DiscussionCancellationTest.kt` (116), `frameworks/discussion/DiscussionHeapProbeTest.kt` (166) and `frameworks/discussion/DiscussionWatchFreshnessTest.kt` (240) reach it on a synced root, but their assertions are about the service and the store (an interrupt stopping the read, heap use, the SQL's state filter keeping `incomplete` off the page), so they belong to those units. `server/src/test/kotlin/com/plainbase/domain/service/DiscussionUnsyncedTest.kt` (lines 202, 248, 421, 451-452, 482, 498, 521) and `DiscussionCancellationTest.kt` (69, 90) call it on a root that is already unsynced, so they never reach `PageAttachment`. Their rows are not added here.
 
@@ -326,3 +326,12 @@ stands in for the port, and an `AbsenceUnverified` from it reaches the caller as
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | none (Rust-only) | a matcher worker that stalls between passes is reaped | discussion/reanchor.rs `a_matcher_worker_that_stalls_between_passes_is_reaped` | The child announces completion of its first match and stalls before another pass. The parent observes the deadline, terminates the worker and verifies it has been reaped. |
+
+## Rust-only panic regressions
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | | discussion/placement.rs `out_of_bounds_source_line_offset_returns_error` | An oversized offset returns the argument error. |
+| none (Rust-only) | | discussion/discussion_rows.rs `write_success_without_running_the_body_returns_error` | A successful adapter return requires the write body to have run. |
+| none (Rust-only) | | discussion/discussion_rows.rs `try_write_success_without_running_the_body_returns_error` | A reported write run without a body result is an adapter error. |
+| none (Rust-only) | | discussion/discussion_store.rs `taking_entry_bytes_twice_returns_error` | A second take returns the consumed-entry error. |
