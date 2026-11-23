@@ -7,7 +7,6 @@ mod discussion;
 mod index;
 mod object_world;
 
-#[allow(unused_imports)]
 pub use absence::*;
 #[allow(unused_imports)]
 pub use discussion::*;
