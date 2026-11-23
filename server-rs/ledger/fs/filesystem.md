@@ -874,14 +874,12 @@ and canonical names. The Java fixture oracle checks exact framing for three stam
 
 The Rust-only test `local_discussion_store::tests::a_recent_or_future_child_stamp_is_racy_with_an_aged_directory` ages the parent to isolate the effect of recent and future child timestamps.
 
-Rust drops read handles and directory streams without reporting close errors, which has no observable effect on a client, operator or file for a local read-only descriptor.
+The discussion read and stamp paths drop read handles and directory streams without reporting close errors. `directory_has_entries` also drops its directory stream without reporting close errors during rollback and `cleanup_empty_id_directory`. Dropping these local read-only descriptors has no observable effect on a client, operator or file.
 
 ## Discussion watcher test deadlines
 
 The shared wait gives asynchronous conditions up to 30 seconds, including the permission child's tick sequence. This relaxes every fixed wait in `DiscussionWatcherTest.kt` (3 and 5 seconds) and the 5-second loops in `DiscussionWatcherNativeTest.kt`. None of those Kotlin time bounds separated an event from a tick.
 The overflow test sets a five-minute tick interval so the shared wait for both roots observes the overflow rescan.
-
-The discussion read and stamp paths drop read handles and directory streams without reporting close errors. `directory_has_entries` also drops its directory stream without reporting close errors during rollback and `cleanup_empty_id_directory`. Dropping these local read-only descriptors has no observable effect on a client, operator or file.
 
 ## Discussion creation
 
