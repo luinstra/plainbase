@@ -248,6 +248,57 @@ impl PasswordHasher for CountingPasswordHasher {
 }
 
 #[test]
+fn expired_bootstrap_token_is_rejected_before_hashing_without_writes_on_sqlite()
+-> Result<(), StoreError> {
+    let fixture = AppFixture::new()?;
+    let counter = Arc::new(CountingPasswordHasher {
+        delegate: argon2(),
+        hashes: AtomicUsize::new(0),
+    });
+    let setup = SetupService::new(SetupServicePorts {
+        password_hasher: Arc::clone(&counter) as Arc<dyn PasswordHasher>,
+        ..ports(&fixture.db, &sessions_over(&fixture.db))
+    });
+    let token = setup.mint_bootstrap_token()?;
+    fixture.db.autocommit::<_, StoreError>(|connection| {
+        let updated = connection
+            .execute(
+                "UPDATE setup_tokens SET expires_at = 0 WHERE token_hash = ?1",
+                [token.token_hash.as_slice()],
+            )
+            .map_err(|err| StoreError::caused_by(err.to_string(), err))?;
+        assert_eq!(updated, 1);
+        Ok(())
+    })?;
+    let tokens = SqlDelightSetupTokenRepository::new(Arc::clone(&fixture.db));
+    let stored = tokens.find_by_token_hash(&token.token_hash)?.unwrap();
+
+    assert_eq!(
+        setup.consume_bootstrap(&token.plaintext, "expired", &units("pw"))?,
+        BootstrapOutcome::TokenInvalid
+    );
+    assert_eq!(
+        counter.hashes.load(Ordering::SeqCst),
+        0,
+        "expired token was hashed"
+    );
+    let after = tokens.find_by_token_hash(&token.token_hash)?.unwrap();
+    assert_eq!(after.used_at, None);
+    assert_eq!(after.expires_at, stored.expires_at);
+    fixture.db.autocommit::<_, StoreError>(|connection| {
+        for table in ["users", "subject_role", "sessions"] {
+            let count: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .map_err(|err| StoreError::caused_by(err.to_string(), err))?;
+            assert_eq!(count, 0, "unexpected write to {table}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn the_argon2_hash_is_not_run_for_a_bogus_cross_purpose_token_but_is_for_a_valid_one_fix_e_on_sqlite()
 -> Result<(), StoreError> {
     let fixture = AppFixture::new()?;
