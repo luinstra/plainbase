@@ -124,9 +124,6 @@ mod tests {
 
     #[test]
     fn placement_walks_headings_only_on_the_changed_arm() {
-        // Ported in part: Kotlin also counts element reads through a custom `AbstractList` and expects 0 reads after
-        // the exact match and 10,000 after the changed one. A `Vec<Heading>` has no read hook, so those two checks
-        // are not expressible; the matches they accompany are checked below.
         let size = 10_000;
         let headings: Vec<Heading> = (0..size)
             .map(|index| match index {
@@ -155,7 +152,7 @@ mod tests {
         });
 
         assert_eq!(
-            Reanchor::r#match(&anchor, &ReanchorPage::of(raw, headings.clone())).unwrap(),
+            Reanchor::r#match(&anchor, &ReanchorPage::of(raw.clone(), headings.clone())).unwrap(),
             AnchorMatch::Exact {
                 range: MatchRange {
                     byte_start: start,
@@ -164,7 +161,8 @@ mod tests {
             }
         );
 
-        let changed_page = ReanchorPage::of(b"# A\n\n## Notes\n\nnew text\n".to_vec(), headings);
+        let changed = b"# A\n\n## Notes\n\nnew text\n".to_vec();
+        let changed_page = ReanchorPage::of(changed.clone(), headings.clone());
         assert_eq!(
             Reanchor::r#match(&anchor, &changed_page).unwrap(),
             AnchorMatch::Changed {
@@ -172,6 +170,38 @@ mod tests {
                     id: "notes".to_owned()
                 }
             }
+        );
+
+        // A heading with an invalid level makes a walk observable without a hook on every vector read.
+        let mut unwalkable = headings.clone();
+        unwalkable[0].level = 7;
+        assert_eq!(
+            Reanchor::r#match(&anchor, &ReanchorPage::of(raw.clone(), unwalkable.clone())).unwrap(),
+            AnchorMatch::Exact {
+                range: MatchRange {
+                    byte_start: start,
+                    byte_end: start + 5,
+                }
+            }
+        );
+        let shifted = [b"\n", raw.as_slice()].concat();
+        assert_eq!(
+            Reanchor::r#match(&anchor, &ReanchorPage::of(shifted, unwalkable)).unwrap(),
+            AnchorMatch::Moved {
+                range: MatchRange {
+                    byte_start: start + 1,
+                    byte_end: start + 6,
+                }
+            }
+        );
+
+        // Even after finding the target heading, the walk reads to the end to rule out duplicates.
+        let mut late_invalid = headings;
+        late_invalid[size - 3..].rotate_left(1);
+        late_invalid[size - 1].level = 7;
+        assert_eq!(
+            Reanchor::r#match(&anchor, &ReanchorPage::of(changed, late_invalid)),
+            Err(EntryError::Level)
         );
     }
 

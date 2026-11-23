@@ -288,6 +288,26 @@ fn absent_incomplete_and_unreadable_markers_do_not_block_later_rows_on_the_page(
 }
 
 #[test]
+fn a_discussions_db_match_cache_write_unsyncs_its_root() {
+    let world = guide("# Guide\n\ndatabase cache quote.\n");
+    let page = page(&world);
+    let id = world
+        .add_quote(144, page, "database cache quote", None)
+        .unwrap();
+    let alarm = Arc::new(ManualAlarm::default());
+    let rows = Arc::new(FailingWrite(world.rows.clone()));
+    let precompute = world.precompute(alarm.clone(), None, None, Some(rows));
+
+    precompute.reindexed(&world.root, page);
+    alarm.run_next(Some(0)).unwrap();
+
+    assert!(world.sync.is_unsynced(&world.root).unwrap());
+    assert!(cached(&world, &id).is_none());
+    assert_eq!(alarm.delays(), [0]);
+    world.close().unwrap();
+}
+
+#[test]
 fn a_failed_retry_alarm_leaves_the_page_eligible_again() {
     let world = guide("# Guide\n\nretry alarm quote.\n");
     let page = page(&world);
@@ -1055,5 +1075,81 @@ impl DiscussionRows for GuardedRows {
         id: &DiscussionId,
     ) -> Result<Option<CachedMatch>, DiscussionPersistenceFailure> {
         self.delegate.cached(root, id)
+    }
+}
+
+struct FailingWrite(Arc<JdbcDiscussionRows>);
+
+impl DiscussionRows for FailingWrite {
+    fn write(&self, _body: RowWriterBody<'_>) -> Result<(), DiscussionPersistenceFailure> {
+        Err(DiscussionPersistenceFailure::new(io::Error::other(
+            "fixture anchor cache failure",
+        )))
+    }
+
+    fn try_write(&self, body: RowWriterBody<'_>) -> Result<bool, DiscussionPersistenceFailure> {
+        self.0.try_write(body)
+    }
+
+    fn page_count(
+        &self,
+        root: &RootName,
+        page_id: PageId,
+    ) -> Result<i32, DiscussionPersistenceFailure> {
+        self.0.page_count(root, page_id)
+    }
+
+    fn row(
+        &self,
+        root: &RootName,
+        id: &DiscussionId,
+    ) -> Result<Option<DiscussionRow>, RowReadError> {
+        self.0.row(root, id)
+    }
+
+    fn entry(
+        &self,
+        root: &RootName,
+        id: &DiscussionId,
+        name: &EntryName,
+    ) -> Result<Option<EntryRow>, RowReadError> {
+        self.0.entry(root, id, name)
+    }
+
+    fn on_page_raw(
+        &self,
+        root: &RootName,
+        page_id: PageId,
+        path: &TreePath,
+        after: Option<&DiscussionId>,
+        limit: i32,
+    ) -> Result<Vec<DiscussionRow>, RowReadError> {
+        self.0.on_page_raw(root, page_id, path, after, limit)
+    }
+
+    fn ids(
+        &self,
+        root: &RootName,
+        after: Option<&DiscussionId>,
+        limit: i32,
+    ) -> Result<Vec<DiscussionId>, RowReadError> {
+        self.0.ids(root, after, limit)
+    }
+
+    fn rows_after(
+        &self,
+        root: &RootName,
+        after: Option<&DiscussionId>,
+        limit: i32,
+    ) -> Result<Vec<DiscussionRow>, RowReadError> {
+        self.0.rows_after(root, after, limit)
+    }
+
+    fn cached(
+        &self,
+        root: &RootName,
+        id: &DiscussionId,
+    ) -> Result<Option<CachedMatch>, DiscussionPersistenceFailure> {
+        self.0.cached(root, id)
     }
 }

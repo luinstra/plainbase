@@ -203,7 +203,8 @@ impl Reanchor {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
+    use std::path::Path;
+    use std::process::{Child, Command, ExitStatus, Stdio};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -685,8 +686,6 @@ mod tests {
         );
     }
 
-    // ReanchorPerfProbeTest.
-
     fn adversarial_capture(path: HeadingPath) -> QuoteCapture {
         QuoteCapture::new(QuoteCaptureFields {
             quote: format!("{}b", "a".repeat(16_383)),
@@ -702,52 +701,145 @@ mod tests {
         .unwrap()
     }
 
-    /// Runs `body` on its own thread and fails when it has not finished within `deadline_ms`, as Kotlin's daemon
-    /// thread join does. A Rust thread cannot be interrupted, so a late one is left to finish on its own.
-    fn run_with_deadline<T: Send + 'static>(
-        name: &str,
-        deadline_ms: u64,
-        body: impl FnOnce() -> T + Send + 'static,
-    ) -> T {
-        let (sender, receiver) = mpsc::channel();
-        thread::Builder::new()
-            .name(name.to_owned())
-            .spawn(move || {
-                let _ = sender.send(body());
-            })
-            .expect("spawn the deadline thread");
-        receiver
-            .recv_timeout(Duration::from_millis(deadline_ms))
-            .unwrap_or_else(|_| panic!("{name} did not finish within {deadline_ms} ms"))
+    // Rust has no thread interrupt. A child lets the deadline stop even a matcher stuck inside a pass.
+    fn run_probe(name: &str, deadline: Duration, stdout: Stdio, body: impl FnOnce(&Path)) -> bool {
+        const READY: &str = "PLAINBASE_REANCHOR_WORKER_READY";
+        if let Some(ready) = std::env::var_os(READY) {
+            body(Path::new(&ready));
+            return true;
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let ready = temp.path().join("ready");
+        let module = module_path!().split_once("::").unwrap().1;
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{module}::{name}"),
+                "--nocapture",
+                "--quiet",
+            ])
+            .env(READY, &ready)
+            .stdout(stdout)
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn the matcher worker");
+
+        // Allow setup separately so constructing the input doesn't consume the matching deadline.
+        let started = Instant::now();
+        while !ready.is_dir() {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("matcher worker exited before it was ready: {status}");
+            }
+            if started.elapsed() >= Duration::from_secs(5) {
+                stop_probe(&mut child);
+                panic!("matcher worker did not become ready");
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        match wait_for_probe(&mut child, deadline) {
+            Some(status) => {
+                assert!(status.success(), "matcher worker failed: {status}");
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn wait_for_probe(child: &mut Child, deadline: Duration) -> Option<ExitStatus> {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return Some(status);
+            }
+            let remaining = deadline.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                stop_probe(child);
+                return None;
+            }
+            thread::sleep(remaining.min(Duration::from_millis(5)));
+        }
+    }
+
+    fn stop_probe(child: &mut Child) {
+        // A worker can exit on its own as the deadline expires. Wait even if the kill races with exit.
+        let killed = child.kill();
+        let status = child.wait().expect("reap the matcher worker");
+        assert!(
+            killed.is_ok() || status.success(),
+            "stop the matcher worker: {killed:?}"
+        );
     }
 
     #[test]
     fn linear_matching_finishes_the_adversarial_quote_inside_its_deadline() {
-        let anchor = Anchor::Quote(Quote {
-            content_hash: zero_hash(),
-            commit: None,
-            capture: adversarial_capture(HeadingPath::EMPTY),
-        });
-        let page = page("a".repeat(1_048_576));
+        assert!(
+            run_probe(
+                "linear_matching_finishes_the_adversarial_quote_inside_its_deadline",
+                Duration::from_secs(5),
+                Stdio::null(),
+                |ready| {
+                    let anchor = Anchor::Quote(Quote {
+                        content_hash: zero_hash(),
+                        commit: None,
+                        capture: adversarial_capture(HeadingPath::EMPTY),
+                    });
+                    let page = page("a".repeat(1_048_576));
 
-        let result = run_with_deadline("reanchor-linear-check", 5_000, move || {
-            Reanchor::r#match(&anchor, &page).unwrap()
-        });
+                    std::fs::create_dir(ready).unwrap();
+                    assert_eq!(
+                        Reanchor::r#match(&anchor, &page).unwrap(),
+                        changed_at_line(1)
+                    );
+                },
+            ),
+            "reanchor-linear-check did not finish within 5000 ms"
+        );
+    }
 
-        assert_eq!(result, changed_at_line(1));
+    #[test]
+    fn a_matcher_worker_that_stalls_between_passes_is_reaped() {
+        let finished = run_probe(
+            "a_matcher_worker_that_stalls_between_passes_is_reaped",
+            Duration::from_millis(50),
+            Stdio::null(),
+            |ready| {
+                let anchor = quote_anchor_first("A quote", "quote");
+                assert!(matches!(
+                    match_quote(&anchor, &page("A quote")),
+                    AnchorMatch::Exact { .. }
+                ));
+                std::fs::create_dir(ready).unwrap();
+                // Outlast the deadline and still exit if the parent dies before stopping the worker.
+                thread::sleep(Duration::from_secs(30));
+            },
+        );
+        assert!(!finished);
     }
 
     /// The measurement reports 200 Discussions on an 8 MiB page. MEETS keeps re-anchoring on the read path.
     /// MISSES is valid evidence to add page-change pre-warming in a later slice. The owner also rules on pages larger
     /// than 1 MiB. The per-pass budget is `D x N / 1,048,576` milliseconds, or 1 ms per Discussion-MiB.
-    /// Reaching MEETS must not involve skipping the bare pass, special-casing the fixture, moving
-    /// per-Discussion work into `ReanchorPage`, or shrinking the workload.
+    /// Reaching MEETS must not involve replacing KMP, skipping the bare pass, special-casing the fixture,
+    /// moving per-Discussion work into `ReanchorPage`, or shrinking the workload.
     #[test]
     fn reanchor_probe_200_discussions_on_8_mib() {
         // Kotlin enables this test only when PLAINBASE_REANCHOR_PROBE is "1"; otherwise it does not run.
         if std::env::var("PLAINBASE_REANCHOR_PROBE").as_deref() != Ok("1") {
             return;
         }
+        assert!(
+            run_probe(
+                "reanchor_probe_200_discussions_on_8_mib",
+                Duration::from_secs(64),
+                Stdio::inherit(),
+                measure_reanchor_probe,
+            ),
+            "reanchor-probe did not finish within 64000 ms"
+        );
+    }
+
+    fn measure_reanchor_probe(ready: &Path) {
         let mut sections = Vec::new();
         let mut headings = Vec::new();
         for index in 0..256 {
@@ -782,23 +874,20 @@ mod tests {
             })
             .collect();
 
-        let (durations, last_pass_results) =
-            run_with_deadline("reanchor-probe", 64_000, move || {
-                let mut durations = Vec::new();
-                let mut last_pass_results = Vec::new();
-                for pass in 0..4 {
-                    let started = Instant::now();
-                    last_pass_results = discussions
-                        .iter()
-                        .map(|it| Reanchor::r#match(it, &page).unwrap())
-                        .collect();
-                    let elapsed = started.elapsed();
-                    if pass > 0 {
-                        durations.push(elapsed);
-                    }
-                }
-                (durations, last_pass_results)
-            });
+        let mut durations = Vec::new();
+        let mut last_pass_results = Vec::new();
+        std::fs::create_dir(ready).unwrap();
+        for pass in 0..4 {
+            let started = Instant::now();
+            last_pass_results = discussions
+                .iter()
+                .map(|it| Reanchor::r#match(it, &page).unwrap())
+                .collect();
+            let elapsed = started.elapsed();
+            if pass > 0 {
+                durations.push(elapsed);
+            }
+        }
 
         let expected = changed_at_line(1);
         assert_eq!(last_pass_results, vec![expected; 200]);

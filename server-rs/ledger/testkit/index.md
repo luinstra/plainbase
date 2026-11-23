@@ -21,3 +21,9 @@ The census assigns no Kotlin test declarations or witness gaps to the fixture. T
 | none (Rust-only) | manual alarm drive | `discussion_world::manual_alarm_keeps_order_and_allows_a_callback_to_rearm` | Checks insertion order, delay selection, empty selection, rearming from callbacks and retained delay history. |
 | none (Rust-only) | deterministic fixture teardown | `discussion_world::teardown_closes_the_database_and_clears_queued_work_before_removing_the_tree` | Retains adapter and executor handles across close, checks rejected reads and discarded alarms, and checks drop cleanup and isolation of a second private tree. |
 | none (Rust-only) | store-identity read permit | `discussion_world::reparser_shares_the_full_read_permit_only_for_the_world_store` | Checks the reparser shares the full read permit for the default store and an explicit reference to the same store, and not for a distinct store instance. Inverting the identity check left three permit owners where four were expected. |
+
+## Anchor precompute cache write failure
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| server/src/test/kotlin/com/plainbase/domain/service/AnchorPrecomputeTest.kt | a discussions db match cache write unsyncs its root | `index_precompute::a_discussions_db_match_cache_write_unsyncs_its_root` | A persistence failure at the blocking row writer marks the root unsynced, leaves the real cache empty and schedules only the initial zero-delay alarm. |

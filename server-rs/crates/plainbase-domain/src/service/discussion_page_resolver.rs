@@ -123,8 +123,8 @@ mod tests {
     use crate::service::absence_classifier::tests::MemIdMap;
     use crate::service::support::panic_text;
 
-    // The Kotlin resolver tests run on AbsenceWorld, which needs the SQLDelight stores. Five of the six need only an
-    // id map and the availability holder, so they run over `MemIdMap`. The sixth stays deferred (see the ledger).
+    // The in-crate resolver tests use `MemIdMap` and the availability holder. The testkit limbo test
+    // uses the shared app DB to exercise binding retirement.
 
     fn docs() -> RootName {
         RootName::require("docs").expect("valid root")
@@ -315,9 +315,8 @@ mod tests {
         assert_eq!(failure.to_string(), "id map unavailable");
     }
 
-    // The portable half of the deferred Kotlin test "an id map only rename is unavailable while its old binding is in
-    // limbo": the page is still bound at its old path but missing from the snapshot, so it is in limbo, not orphaned.
-    // The rest of that test (the proof that retires the binding) needs the shared app DB and stays deferred.
+    // This covers the assertions before retirement, when the old path is still bound and the page
+    // is missing from the snapshot. The testkit limbo test also checks the result after retirement.
     #[test]
     fn a_bound_page_missing_from_the_snapshot_is_unavailable_not_orphaned() {
         let id_map = Arc::new(MemIdMap::default());
