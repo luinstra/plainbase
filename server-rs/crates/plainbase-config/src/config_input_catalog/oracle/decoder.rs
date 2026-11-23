@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn oracle_loads_every_case_category() {
         let cases = cases();
-        assert_eq!(cases.len(), 158);
+        assert_eq!(cases.len(), 159);
         assert_eq!(
             cases
                 .iter()

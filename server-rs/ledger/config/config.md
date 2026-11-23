@@ -204,9 +204,9 @@ ported; its JVM corpus and Rust-only coverage are described in the managed roots
 | ConfigInputProvenanceTest.kt | ${row.setting} selects environment then file then default with exact normalized provenance | deferred | round 3: every record comes from ConfigLoader.observeFromEnvAndFile, which is unported; record sensitivity and required environment names are checked against the JVM dump by `config_input_provenance::tests` |
 | ConfigInputProvenanceTest.kt | default-equal selected environment inputs remain required | deferred | round 3: ConfigLoader.observeFromEnv is unported; the required-name rule (contributing environment settings, first-seen order) is checked against the JVM dump |
 | ConfigInputProvenanceTest.kt | ignored credentials and content authority do not become restart dependencies | deferred | round 3: ConfigLoader.observeFromEnv is unported; the ignored-reason exclusion and the secret-free Debug text are checked by `config_input_provenance::tests` |
-| ConfigInputProvenanceTest.kt | all-OFF history drops author dependencies while local AUTO retains them without inspecting git | deferred | round 3: ConfigLoader.observeFromEnvAndFile and the decoder's history rule are unported |
+| ConfigInputProvenanceTest.kt | all-OFF history drops author dependencies while local AUTO retains them without inspecting git | deferred | round 3: ConfigLoader.observeFromEnvAndFile is unported. The history rule is ported in `config_decoder.rs`. |
 | ConfigInputProvenanceTest.kt | default-normalized file values keep their selected origin and blank lists remain required | deferred | round 3: ConfigLoader.observeFromEnvAndFile is unported |
-| ConfigInputProvenanceTest.kt | content authority distinguishes synthesized primary managed extras declared primary and object storage | deferred | round 3: ConfigLoader.observeFromEnvAndFile and the decoder's ignored-reason rule are unported |
+| ConfigInputProvenanceTest.kt | content authority distinguishes synthesized primary managed extras declared primary and object storage | deferred | round 3: ConfigLoader.observeFromEnvAndFile is unported. The ignored-reason rule is ported in `config_decoder.rs`. |
 | ConfigInputProvenanceTest.kt | trust transport and bearer policy remain contributing in every auth mode while proxy identity does not | deferred | round 3: ConfigLoader.observeFromEnv is unported |
 | ConfigInputProvenanceTest.kt | history author membership follows every static primary and extra root mode | deferred | round 3: ConfigLoader.observeFromEnvAndFile is unported |
 | ConfigInputProvenanceTest.kt | root leaf policy theme families preserve normalized values source categories and root ranks | deferred | round 3: ConfigLoader.observeFromEnvAndFile and observeFromEnvAndCandidateRoots are unported; Labels and TextList equality are checked against the JVM dump |
@@ -487,8 +487,8 @@ and `leading_bom_does_not_count_toward_the_error_column`.
 ## JVM configuration decoder oracle
 
 The census assigns no Kotlin declaration to this work. The Java oracle compiles the existing Kotlin decoder
-against Typesafe Config 1.4.9 and records 158 synthetic cases with the `plainbase.conf` origin.
-The 102 getter cases include paired `getInt` and `getLong` reads of quoted JVM number spellings and
+against Typesafe Config 1.4.9 and records 159 synthetic cases with the `plainbase.conf` origin.
+The 103 getter cases include paired `getInt` and `getLong` reads of quoted JVM number spellings and
 unquoted TOML number spellings. The 56 full-decoder cases include file and environment precedence,
 the isolated refusal of an invalid `CONTENT_DIR`, theme values and rejections, and folder labels.
 The regeneration recipe is in `tests/fixtures/config-decoder/ConfigDecoderOracle.java`. Its unmodified output
@@ -523,3 +523,33 @@ by editing and regenerated the corpus.
 | OfflineLaunchConfigCliSmokeTest.kt | builtin offline smoke reports session transport failure and settles only its owned children | not applicable | The desktop ruling retires the reviewed launch smoke. The injected curl exit checks the shell wrapper's error message, exit status and child cleanup. |
 | OfflineLaunchConfigCliSmokeTest.kt | builtin offline smoke reports replay transport failure and settles only its owned children | not applicable | The desktop ruling retires the reviewed launch smoke. The injected curl exit checks the shell wrapper's error message, exit status and child cleanup. |
 | none (Rust-only) | leftover `local.enabled` follows the unknown-key rule | `config_input_catalog::tests::leftover_local_enabled_is_ignored_like_an_unknown_key` | Parses the two local keys in `unknown-local-keys.toml` and checks that neither is a known setting. Restoring the retired catalog entry fails on `local.enabled`. |
+
+## Decoder input selection and provenance
+
+The census and witness decisions assign no Kotlin declaration or assertion gap to this unit.
+The direct input tests use the frozen JVM oracle plus TOML equivalents where HOCON and TOML spell the same value differently.
+The full-loader declarations in `ConfigLoadingCompatibilityNativeTest.kt` remain with their census owner. `ConfigInputProvenanceTest.kt` stays with tests-config-inputs.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | JVM lookup types, values and refusal order | `config_decoder::tests::typed_getters_match_every_jvm_getter_row` | Checks 103 getter rows, including source number spelling, quoted conversion, integer bounds and list order. HOCON null has no TOML spelling. Native TOML integer overflow refuses the file at parse time, while the JVM long getter saturates. This outcome awaits the owner's ruling. Equivalent TOML floats also check wide-number saturation. The selected numeric getter refuses a bare leading plus, which HOCON refused at parse time. |
+| none (Rust-only) | TOML-only date and time refusals | `config_decoder::tests::toml_only_date_and_time_types_are_rejected_by_typed_reads` | Applies all four date/time corrections to every typed read. Confirms the null syntax correction. The label-order correction belongs to the root parser. |
+| none (Rust-only) | JVM direct input selection and paired refusals | `config_decoder::tests::input_selection_matches_jvm_shadowing_and_error_precedence` | Exercises 32 decoder rows directly, including file fallback, environment coercion, lazy and eager reads, and invalid path precedence. Checks the environment long passed to the downstream port-width validator separately. |
+| none (Rust-only) | Effective values, paths, ignored presence and themes | `config_decoder::tests::effective_records_keep_selection_path_bases_ignored_presence_and_theme_rejections` | Checks catalog order, HOME-derived and relative paths, source retention when values equal defaults, ignored-input presence, required environment names, MCP list order, and theme recording. The retired local switch produces no record. |
+| none (Rust-only) | Explicit state, root leaves, origins and policies | `config_decoder::tests::explicit_state_and_registered_roots_keep_rank_source_and_policy_order` | Registers roots out of order, then verifies catalog leaf order, file and candidate origin, declared primary status, relative DATA_DIR, and ordered policies. |
+| none (Rust-only) | Literal keys, missing nested leaf and numbered list order | `config_decoder::tests::literal_table_keys_and_numbered_list_members_follow_their_own_lookup_rules` | Checks a literal dotted key, a non-table ancestor, and the JVM's sparse numbered-list conversion with non-index keys discarded. |
+| none (Rust-only) | Object and proxy provenance redaction | `config_decoder::tests::object_and_proxy_records_project_only_safe_values`; `config_decoder::tests::endpoint_projection_keeps_only_jvm_service_origins` | Checks object-mode authority and that secrets record presence and only plain HTTP(S) service origins may be retained. |
+
+The eager fallback mutation failed `input_selection_matches_jvm_shadowing_and_error_precedence` on
+`env-port-shadows-invalid-file` with `plainbase.toml: 1: port has type LIST rather than NUMBER`.
+Restored lazy selection by editing.
+
+The Kotlin typed argument and configuration failures reach `ConfigLoader.loadForCommand` in
+`ConfigLoader.kt:430-443`, including through `Application.kt:135-138` and the root command's installed and
+candidate loads. The command prints its name followed by the failure message. Keep the Rust input and path
+failures typed until that boundary.
+
+Typesafe Config 1.4.9 accepts numbered objects as sparse lists. `DefaultTransformer.transform` parses
+keys with `Integer.parseInt(key, 10)`, skips negative and non-numeric keys, and sorts the values by index.
+Aliased keys overwrite in the JVM object's hash iteration order. The Rust lookup reports an aliased-index
+failure pending a decision on which value to keep. [Typesafe Config 1.4.9 source](https://github.com/lightbend/config/blob/v1.4.9/config/src/main/java/com/typesafe/config/impl/DefaultTransformer.java#L81-L120)

@@ -1,0 +1,10 @@
+# Case or shared HOCON token, equivalent TOML input or token
+string-native	value = "server.example"
+local-date-text	value = "2024-11-23"
+long-native-overflow	value = 9223372036854775808.0
+long-native-underflow	value = -9223372036854775809.0
+env-empty-host-shadows-file	host = "different.example"
+env-content-wins-valid-file	contentDir = "file"
+boolean-not-a-token	auth.insecureHttp = "yes"
+early-file-error-beats-later-env	auth.insecureHttp = "invalid-file-bool"
+, a, a]	, "a", "a"]

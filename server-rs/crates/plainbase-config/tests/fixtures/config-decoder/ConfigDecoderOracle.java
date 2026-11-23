@@ -198,6 +198,7 @@ public final class ConfigDecoderOracle {
         getter("list", "list-null-element", "getStringList", "[null]");
         getter("list", "list-object-element", "getStringList", "[{nested = 1}]");
         getter("list", "list-scalar", "getStringList", "\"server.example\"");
+        getter("spelling", "list-hex-spelling", "getStringList", "0x1");
         getter("boolean", "string-native-bool", "getString", "true");
         getter("boolean", "int-native-bool", "getInt", "false");
         getter("boolean", "long-native-bool", "getLong", "true");

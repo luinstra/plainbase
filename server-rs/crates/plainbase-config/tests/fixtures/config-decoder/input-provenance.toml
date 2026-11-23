@@ -1,0 +1,39 @@
+port = 8080
+contentDir = "./pages/../content"
+maxWriteBodyBytes = -1
+maxAssetBytes = 0
+local.enabled = true
+
+[auth]
+proxyIdentityHeader = "x-ignored-header"
+mcpAllowedHosts = ["first.example", "second.example", "first.example"]
+
+[git]
+authorName = "Plainbase"
+
+[storage.object]
+endpoint = { wrong = "type" }
+pollSeconds = ["ignored"]
+
+[theme]
+light = "themes/paper.css"
+dark = ["rejected"]
+
+[typed]
+"dot.key" = "literal"
+numbered = { "3" = 2024.10, "0" = true, note = "ignored", "-1" = "ignored" }
+blocked = false
+
+[typed.endpoints]
+safe = ["https://s3.example", "http://[::1]:9000/"]
+withheld = [
+  "https://private-user:password@s3.example/",
+  "https://s3.example/object",
+  "https://s3.example/?",
+  "https://s3.example/#",
+  "https://s3.example?x=1",
+  "https://s3.example#x",
+  "https://s3_example/",
+  "HTTPS://s3.example/",
+  "https://s3.example:invalid/",
+]
