@@ -820,7 +820,7 @@ The root resolver, reads and create are ported. Replace, purge and boot residue 
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
-| LocalDiscussionStoreTest.kt | an unknown root name is a programming error | deferred | Needs LocalDiscussionStore's `visit` operation. |
+| LocalDiscussionStoreTest.kt | an unknown root name is a programming error | local_discussion_store::tests::an_unknown_root_name_is_a_programming_error | Calls the real visit and checks the typed non-IO registration error and original message. |
 
 ## Close-error handling
 
