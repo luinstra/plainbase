@@ -14,7 +14,7 @@
 | frameworks/discussion/DiscussionWireGoldenTest.kt | orphaned and unavailable rows keep page identity without a live range | `discussion_projection::orphaned_and_unavailable_rows_keep_page_identity_without_a_live_range` | The snapshot is empty and both recorded page IDs are unbound. Binding the second recorded path to a third page ID makes that row unavailable by path while the first row is orphaned. Checks projected states, resolutions, page IDs, null ranges and statuses. |
 | frameworks/discussion/DiscussionWireGoldenTest.kt | fresh unselected symlink masks a synced ok detail row | `discussion_projection::fresh_unselected_symlink_masks_a_synced_ok_detail_row` | Adds a dangling link under an otherwise valid discussion. An actual detail read yields no comments, unreadable, and present-null status and anchor. |
 
-# Ledger for testkit/discussion
+## Real watcher freshness
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
