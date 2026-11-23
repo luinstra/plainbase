@@ -483,3 +483,26 @@ searches over line starts and UTF-8 continuation bytes to preserve one-based Uni
 instead (dropping the continuation-byte correction) failed `large_inline_array_keeps_the_last_unicode_column`,
 `preserves_origin_and_positions_across_crlf_and_unicode`, `invalid_utf8_keeps_the_original_byte_offset_and_redacts_input`
 and `leading_bom_does_not_count_toward_the_error_column`.
+
+## JVM configuration decoder oracle
+
+The census assigns no Kotlin declaration to this work. The Java oracle compiles the existing Kotlin decoder
+against Typesafe Config 1.4.9 and records 158 synthetic cases with the `plainbase.conf` origin.
+The 102 getter cases include paired `getInt` and `getLong` reads of quoted JVM number spellings and
+unquoted TOML number spellings. The 56 full-decoder cases include file and environment precedence,
+the isolated refusal of an invalid `CONTENT_DIR`, theme values and rejections, and folder labels.
+The regeneration recipe is in `tests/fixtures/config-decoder/ConfigDecoderOracle.java`. Its unmodified output
+is `tests/fixtures/config-decoder/jvm.tsv`. The sibling `corrections.tsv` records the TOML differences separately.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | JVM oracle count and coverage | `config_input_catalog::oracle::decoder::tests::oracle_loads_every_case_category` | Loads all cases with unique IDs, all covered categories, and both sources present for precedence cases. |
+| none (Rust-only) | JVM typed getter outcomes | `config_input_catalog::oracle::decoder::tests::each_successful_getter_has_its_declared_result_type`; `config_input_catalog::oracle::decoder::tests::get_int_coerces_quoted_numbers_and_refuses_nonnumeric_strings` | Checks successful getter result types and pins a quoted integer conversion and a nonnumeric refusal with exact exception class and message. |
+| none (Rust-only) | TOML-only date and time values | `config_input_catalog::oracle::decoder::tests::toml_date_and_time_corrections_cover_each_native_type` | Checks that all four TOML date and time forms parse as native types while the JVM witnesses are text. The correction specifies refusal by the decoder. |
+| none (Rust-only) | HOCON null without a TOML spelling | `config_input_catalog::oracle::decoder::tests::explicit_hocon_null_has_no_toml_literal` | Checks JVM null and missing results, plus TOML syntax refusal for bare null, an absent key, and quoted null as ordinary text. |
+| none (Rust-only) | TOML folder label validation order | `config_input_catalog::oracle::decoder::tests::toml_label_order_correction_preserves_first_invalid_entry` | Checks TOML tree order for two invalid labels and the different first error from HOCON. The correction identifies the required first refusal by the decoder. |
+
+Mutation executed: replacing the JVM `getInt` call with `getString` produced text for both quoted inputs.
+`get_int_coerces_quoted_numbers_and_refuses_nonnumeric_strings` failed with `Ok(Text("8080"))` and
+`Ok(Text("not-an-integer"))` in place of `Ok(Int(8080))` and the wrong-type error. Restored the typed getter
+by editing and regenerated the corpus.

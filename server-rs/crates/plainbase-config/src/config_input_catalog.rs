@@ -293,20 +293,23 @@ impl RootPolicy {
 
 #[cfg(test)]
 pub(crate) mod oracle {
+    pub mod decoder;
+
+    fn decode_hex(hex: &str) -> String {
+        let (pairs, remainder) = hex.as_bytes().as_chunks::<2>();
+        assert!(remainder.is_empty(), "odd length hex field");
+        let bytes = pairs
+            .iter()
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    fn optional_hex(hex: &str) -> Option<String> {
+        (hex != "-").then(|| decode_hex(hex))
+    }
+
     pub fn rows(kind: &str) -> Vec<(Option<String>, String)> {
-        fn decode(hex: &str) -> Option<String> {
-            if hex == "-" {
-                return None;
-            }
-            let bytes = hex
-                .as_bytes()
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-                .collect();
-            Some(String::from_utf8(bytes).unwrap())
-        }
         // Frozen output of CfgTypesOracle.java, Kotlin 2.4.20 on JDK 25.0.2.
         include_str!("../tests/fixtures/cfg-types-jvm.tsv")
             .split_terminator('\n')
@@ -314,8 +317,8 @@ pub(crate) mod oracle {
                 let mut columns = line.split('\t');
                 (columns.next()? == kind).then(|| {
                     (
-                        decode(columns.next().unwrap()),
-                        decode(columns.next().unwrap()).unwrap(),
+                        optional_hex(columns.next().unwrap()),
+                        optional_hex(columns.next().unwrap()).unwrap(),
                     )
                 })
             })
