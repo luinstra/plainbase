@@ -12,7 +12,7 @@ use crate::service::{
 /// The guarded PROPOSE and decision surface. Every method takes a [`Principal`], calls the matching `PolicyService`
 /// check first, mints the typed grant, and passes it into the grant-demanded `ProposalService` method.
 /// Kotlin's `GuardedProposalFacade` implements this trait. The Rust `plainbase_guard::GuardedProposalFacade`
-/// ports `propose`, `reject`, `list` and `get`.
+/// implements the whole trait.
 ///
 /// The gates, as Kotlin has them:
 /// - `propose` is gated by `check_edit` (an edit) or `check_create` (a create). An agent in PROPOSE or COMMIT mode is

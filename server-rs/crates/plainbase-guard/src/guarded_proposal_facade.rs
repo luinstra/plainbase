@@ -4,18 +4,24 @@ use std::{fmt, sync::Arc};
 
 use indexmap::IndexMap;
 use plainbase_domain::content::{ContentPathPolicy, DiagramAsset, allows_rooted_file};
+use plainbase_domain::history::CommitIdentity;
+use plainbase_domain::model::{Conflict, WriteOutcome};
 use plainbase_domain::page::ProposalId;
 use plainbase_domain::principal::Principal;
+use plainbase_domain::repository::{ProposalOperation, ProposalRow, ProposalStatus};
 use plainbase_domain::root::{
     RootAvailability, RootName, RootedPageId, RootedPath, UnavailableCause,
 };
 use plainbase_domain::service::{
-    AbsenceClassifier, AmbiguousPageId, Create, CurrentIndex, Edit, FrontmatterPatcher, IdProvider,
-    IdResolution, PageRootResolver, PatchResult, PolicyService, ProposalApprover,
-    ProposalAuthorLabeler, ProposalCommandResource, ProposalGuard, ProposalService,
-    ProposalSummaryView, ProposalView, ProposeCommand, ProposeOutcome, ProposedChange,
-    RejectOutcome, RootStatus, RootUnavailable, RootedResource, ServiceError, WriteClass,
+    AbsenceClassifier, Action, AmbiguousPageId, ApplyOutcome, Create, CreateIntent, CreateOutcome,
+    CurrentIndex, DenyReason, Edit, FrontmatterPatcher, IdProvider, IdResolution, MutatingFacade,
+    PageRootResolver, PatchResult, PolicyService, ProposalApprover, ProposalAuthorLabeler,
+    ProposalCommandResource, ProposalFacade, ProposalGuard, ProposalService, ProposalSummaryView,
+    ProposalView, ProposeCommand, ProposeOutcome, ProposedChange, RebaseOutcome, RejectOutcome,
+    RootStatus, RootUnavailable, RootedResource, SaveRequest, SaveResult, ServiceError, WriteClass,
+    WriteOrigin,
 };
+use plainbase_protocol::WriteConflictReason;
 
 const STANDALONE_DIAGRAM_MESSAGE: &str =
     "standalone Mermaid diagram document writes are unsupported";
@@ -24,6 +30,8 @@ const STANDALONE_DIAGRAM_MESSAGE: &str =
 pub struct GuardedProposalFacadePorts {
     pub policy: Arc<PolicyService>,
     pub proposals: Arc<ProposalService>,
+    /// Performs approved writes through the normal guarded save and create paths.
+    pub mutate: Arc<dyn MutatingFacade>,
     pub labeler: Arc<ProposalAuthorLabeler>,
     pub id_provider: Arc<dyn IdProvider>,
     /// Gives the facade its own snapshot source so it can gate and select an edit target using one snapshot.
@@ -63,18 +71,6 @@ impl GuardedProposalFacade {
         Self {
             ports,
             patcher: FrontmatterPatcher::default(),
-        }
-    }
-
-    /// Checks the matching write policy before resolving the durable author label.
-    pub fn propose(
-        &self,
-        principal: &Principal,
-        command: ProposeCommand,
-    ) -> Result<ProposeOutcome, ServiceError> {
-        match command {
-            ProposeCommand::Edit(command) => self.propose_edit(principal, command),
-            ProposeCommand::Create(command) => self.propose_create(principal, command),
         }
     }
 
@@ -213,8 +209,130 @@ impl GuardedProposalFacade {
         )
     }
 
-    /// Authorizes the reviewer before looking up the proposal or its eligibility.
-    pub fn reject(
+    fn require_available(&self, root: &RootName) -> Result<(), ServiceError> {
+        // Read status and cause from the same snapshot so they describe the same root state.
+        let snapshot = self.ports.availability.current();
+        let reason = match self.ports.resolver.status_of(root, &snapshot) {
+            RootStatus::Available => return Ok(()),
+            RootStatus::Detached => UnavailableCause::Detached,
+            RootStatus::Unavailable => {
+                snapshot
+                    .unavailable()
+                    .get(root)
+                    .ok_or_else(|| {
+                        ServiceError::Internal(
+                            format!("unavailable root '{}' has no recorded cause", root.value())
+                                .into(),
+                        )
+                    })?
+                    .cause
+            }
+        };
+        Err(RootUnavailable {
+            root: root.clone(),
+            reason,
+        }
+        .into())
+    }
+
+    // Missing policy hides a proposal without rewriting it. A restored root and policy can make
+    // it visible again.
+    #[must_use = "proposal eligibility must be checked before disclosure or a decision"]
+    fn allows_proposal(&self, row: &ProposalGuard) -> Result<bool, ServiceError> {
+        self.ports.resolver.proposal_eligible(row)
+    }
+
+    fn require_editable(
+        &self,
+        principal: &Principal,
+        root: &RootName,
+        resource: &str,
+    ) -> Result<(), ServiceError> {
+        // A root can become read-only after filing. Refuse before the claim can strand the row
+        // and before an outage can suggest that retrying will help. The write mints and audits
+        // its own grant, so an editable root needs no additional decision here.
+        if !self.ports.policy.editable(root) {
+            return Err(self.ports.policy.deny(
+                principal,
+                Action::Edit,
+                resource,
+                DenyReason::RootNotEditable,
+            ));
+        }
+        Ok(())
+    }
+
+    fn write_proposal(
+        &self,
+        principal: &Principal,
+        row: &ProposalRow,
+        author: &CommitIdentity,
+        committer: &CommitIdentity,
+    ) -> Result<WriteOutcome, ServiceError> {
+        // Reviewed content bypasses the direct PUT downgrade even when an agent approves in open
+        // mode. An approved create outside the agent's globs must reach the write pipeline.
+        match row.operation {
+            ProposalOperation::Edit => {
+                let page_id = row.page_id.ok_or_else(|| {
+                    ServiceError::Internal("an EDIT proposal must carry a page_id".into())
+                })?;
+                let base_hash = row.base_hash.as_ref().ok_or_else(|| {
+                    ServiceError::Internal("an EDIT proposal must carry a base_hash".into())
+                })?;
+                let result = self.ports.mutate.save(
+                    principal,
+                    SaveRequest {
+                        page_id,
+                        base_hash: base_hash.clone(),
+                        bytes: row.proposed_content.clone(),
+                        author: Some(author.clone()),
+                        committer: Some(committer.clone()),
+                        origin: WriteOrigin::ProposalApply,
+                        // The id follows an in-root move. The stored root pins the review to
+                        // that repository even if another root now owns the same id.
+                        expected_root: Some(row.root.clone()),
+                    },
+                )?;
+                save_write_outcome(result)
+            }
+            ProposalOperation::Create => {
+                let page_id = row.page_id.ok_or_else(|| {
+                    ServiceError::Internal(
+                        "a CREATE proposal must carry a page_id (minted at propose time)".into(),
+                    )
+                })?;
+                let result = self.ports.mutate.create(
+                    principal,
+                    CreateIntent {
+                        page_id,
+                        // No page exists yet from which to resolve a root or path.
+                        root: row.root.clone(),
+                        path: row.target_path.clone(),
+                        bytes: row.proposed_content.clone(),
+                        author: Some(author.clone()),
+                        committer: Some(committer.clone()),
+                    },
+                    WriteOrigin::ProposalApply,
+                )?;
+                create_write_outcome(result)
+            }
+        }
+    }
+}
+
+impl ProposalFacade for GuardedProposalFacade {
+    fn propose(
+        &self,
+        principal: &Principal,
+        command: ProposeCommand,
+    ) -> Result<ProposeOutcome, ServiceError> {
+        match command {
+            ProposeCommand::Edit(command) => self.propose_edit(principal, command),
+            ProposeCommand::Create(command) => self.propose_create(principal, command),
+        }
+    }
+
+    fn reject(
         &self,
         principal: &Principal,
         id: ProposalId,
@@ -240,42 +358,68 @@ impl GuardedProposalFacade {
         self.ports.proposals.reject(&grant, id, &approver, comment)
     }
 
-    fn require_available(&self, root: &RootName) -> Result<(), ServiceError> {
-        // Read status and its cause from one snapshot so an availability update cannot split them.
-        let snapshot = self.ports.availability.current();
-        let reason = match self.ports.resolver.status_of(root, &snapshot) {
-            RootStatus::Available => return Ok(()),
-            RootStatus::Detached => UnavailableCause::Detached,
-            RootStatus::Unavailable => {
-                snapshot
-                    .unavailable()
-                    .get(root)
-                    .ok_or_else(|| {
-                        ServiceError::Internal(
-                            format!("unavailable root '{}' has no recorded cause", root.value())
-                                .into(),
-                        )
-                    })?
-                    .cause
-            }
+    fn approve(&self, principal: &Principal, id: ProposalId) -> Result<ApplyOutcome, ServiceError> {
+        // Audit approval before looking up the row. Only the guarded write uses a content grant.
+        let resource = ProposalCommandResource::apply(id);
+        let grant = self.ports.policy.check_approve(principal, &resource)?;
+        let Some(row) = self.ports.proposals.guard_of(id)? else {
+            return Ok(ApplyOutcome::NotFound);
         };
-        Err(RootUnavailable {
-            root: root.clone(),
-            reason,
+        if !self.allows_proposal(&row)? {
+            return Ok(ApplyOutcome::NotFound);
         }
-        .into())
+        // A decided row needs no serving root. The service still owns the pending claim and
+        // handles a concurrent decision after this read.
+        if row.status != ProposalStatus::Pending {
+            return Ok(ApplyOutcome::NotPending);
+        }
+        self.require_editable(principal, &row.root, &resource)?;
+        // Claiming a row while its root is down could leave it stuck in APPLYING, so refuse first: the row stays as it is and
+        // can be decided once the root returns.
+        self.require_available(&row.root)?;
+        let author = self.ports.labeler.resolve(principal)?;
+        let approver = ProposalApprover {
+            issuer: author.issuer,
+            external_id: author.external_id,
+            label: author.label,
+        };
+        self.ports.proposals.apply(
+            &grant,
+            id,
+            &approver,
+            &|row: &ProposalRow, author: &CommitIdentity, committer: &CommitIdentity| {
+                self.write_proposal(principal, row, author, committer)
+            },
+        )
     }
 
-    /// Lists eligible proposals in repository order, with live drift information.
-    pub fn list(&self, principal: &Principal) -> Result<Vec<ProposalSummaryView>, ServiceError> {
+    fn rebase(&self, principal: &Principal, id: ProposalId) -> Result<RebaseOutcome, ServiceError> {
+        let grant = self
+            .ports
+            .policy
+            .check_approve(principal, &ProposalCommandResource::rebase(id))?;
+        let Some(row) = self.ports.proposals.guard_of(id)? else {
+            return Ok(RebaseOutcome::NotFound);
+        };
+        if !self.allows_proposal(&row)? {
+            return Ok(RebaseOutcome::NotFound);
+        }
+        if row.status != ProposalStatus::Conflicted {
+            return Ok(RebaseOutcome::NotConflicted);
+        }
+        // An outage must not turn a recoverable conflict into a terminal target-gone decision.
+        self.require_available(&row.root)?;
+        self.ports.proposals.rebase(&grant, id)
+    }
+
+    fn list(&self, principal: &Principal) -> Result<Vec<ProposalSummaryView>, ServiceError> {
         self.ports
             .policy
             .check_read(principal, ProposalCommandResource::LIST)?;
         self.ports.proposals.list(&|row| self.allows_proposal(row))
     }
 
-    /// Returns a proposal only after the read gate and its content-scope check pass.
-    pub fn get(
+    fn get(
         &self,
         principal: &Principal,
         id: ProposalId,
@@ -287,12 +431,40 @@ impl GuardedProposalFacade {
             .proposals
             .get(id, &|row| self.allows_proposal(row))
     }
+}
 
-    // Missing policy hides a proposal without rewriting it. A restored root and policy can make
-    // it visible again.
-    #[must_use = "proposal eligibility must be checked before disclosure or rejection"]
-    fn allows_proposal(&self, row: &ProposalGuard) -> Result<bool, ServiceError> {
-        self.ports.resolver.proposal_eligible(row)
+fn save_write_outcome(result: SaveResult) -> Result<WriteOutcome, ServiceError> {
+    match result {
+        SaveResult::Written(outcome) => Ok(outcome),
+        // A vanished page stays rebasable. An identity change is an unsupported rename.
+        SaveResult::PageNotFound => Ok(WriteOutcome::Conflict(Conflict {
+            reason: WriteConflictReason::PAGE_DELETED.to_owned(),
+            current_content: None,
+            current_hash: None,
+            current_path: None,
+        })),
+        SaveResult::IdMismatch => Ok(WriteOutcome::UnsupportedEdit { field: "id".into() }),
+        // A downgrade here violates the write origin contract. Return the error so the service
+        // can recover the APPLYING row before the unexpected failure reaches the transport.
+        SaveResult::DegradedToProposal { .. } | SaveResult::DegradeStaleBase => {
+            Err(ServiceError::Internal(
+                "a degrade is DIRECT_PUT-only; the apply path passes WriteOrigin.PROPOSAL_APPLY and never enters the agent decision"
+                    .into(),
+            ))
+        }
+    }
+}
+
+fn create_write_outcome(result: CreateOutcome) -> Result<WriteOutcome, ServiceError> {
+    match result {
+        CreateOutcome::DirectCreated(outcome) => Ok(outcome),
+        // Both refusals belong to the direct PUT downgrade, which a reviewed create bypasses.
+        CreateOutcome::DegradedToProposal { .. } | CreateOutcome::InvalidContent(_) => {
+            Err(ServiceError::Internal(
+                "a create degrade is DIRECT_PUT-only; the apply path passes WriteOrigin.PROPOSAL_APPLY"
+                    .into(),
+            ))
+        }
     }
 }
 
@@ -307,16 +479,16 @@ mod tests {
     };
     use plainbase_domain::kt::SystemClock;
     use plainbase_domain::page::{Frontmatter, IndexedPage, PageId, PageIndex, RootSection};
-    use plainbase_domain::principal::{EditGrant, Human};
+    use plainbase_domain::principal::{Agent, EditGrant, Human};
     use plainbase_domain::repository::{
-        AuditRepository, IdMapRepository, ProposalRepository, ProposalStatus, Supersession,
+        AuditRepository, IdMapRepository, ProposalRepository, Supersession,
     };
     use plainbase_domain::root::{
         HistoryMode, Root, RootBackend, RootRegistry, RootStoreEntry, RootStores,
     };
     use plainbase_domain::service::{
-        Action, CitationFactory, DenyReason, RootStoreError, UuidV7IdProvider,
-        UuidV7ProposalIdProvider,
+        AssetWriteOutcome, CitationFactory, ReindexResult, RootStoreError, UuidV7IdProvider,
+        UuidV7ProposalIdProvider, synthetic_email,
     };
     use plainbase_store::sqldelight::{
         AppDb, DatabaseFactory, SqlDelightApiTokenRepository, SqlDelightAuditRepository,
@@ -412,6 +584,58 @@ mod tests {
         mints: Arc<AtomicUsize>,
     }
 
+    type TestSave = dyn Fn(&Principal, SaveRequest) -> SaveResult + Send + Sync;
+    type TestCreate = dyn Fn(&Principal, CreateIntent, WriteOrigin) -> CreateOutcome + Send + Sync;
+
+    #[derive(Default)]
+    struct TestMutator {
+        save: Option<Box<TestSave>>,
+        create: Option<Box<TestCreate>>,
+    }
+
+    impl MutatingFacade for TestMutator {
+        fn save(
+            &self,
+            principal: &Principal,
+            request: SaveRequest,
+        ) -> Result<SaveResult, ServiceError> {
+            Ok(self.save.as_ref().expect("unexpected save")(
+                principal, request,
+            ))
+        }
+
+        fn create(
+            &self,
+            principal: &Principal,
+            intent: CreateIntent,
+            origin: WriteOrigin,
+        ) -> Result<CreateOutcome, ServiceError> {
+            Ok(self.create.as_ref().expect("unexpected create")(
+                principal, intent, origin,
+            ))
+        }
+
+        fn write_asset(
+            &self,
+            _: &Principal,
+            _: PageId,
+            _: &str,
+            _: &[u8],
+            _: &dyn Fn(&[u8]) -> String,
+            _: Option<&RootName>,
+        ) -> Result<AssetWriteOutcome, ServiceError> {
+            panic!("unexpected asset write")
+        }
+
+        fn rescan(&self, _: &Principal) -> Result<Arc<PageIndex>, ServiceError> {
+            panic!("unexpected rescan")
+        }
+
+        fn reindex(&self, _: &Principal) -> Result<ReindexResult, ServiceError> {
+            panic!("unexpected reindex")
+        }
+    }
+
     impl Fixture {
         fn new(enforced: bool) -> Self {
             let db = Arc::new(DatabaseFactory::create_in_memory_driver().unwrap());
@@ -502,6 +726,7 @@ mod tests {
             let facade = GuardedProposalFacade::new(GuardedProposalFacadePorts {
                 policy,
                 proposals,
+                mutate: Arc::new(TestMutator::default()),
                 labeler: Arc::new(ProposalAuthorLabeler::new(
                     tokens,
                     Arc::new(SqlDelightUserRepository::new(db)),
@@ -961,6 +1186,376 @@ mod tests {
                 .decision_comment
                 .as_deref(),
             Some("revise it")
+        );
+    }
+
+    #[test]
+    fn approve_preserves_the_pinned_edit_and_durable_reindex_warning() {
+        let mut f = Fixture::new(false);
+        f.bind(archive(), "guide.md");
+        f.bind(RootName::PRIMARY, "guide.md");
+        f.pages.store(Arc::new(
+            PageIndex::new(vec![section(archive(), "guide.md")]).unwrap(),
+        ));
+        let proposer = Principal::Human(Human {
+            issuer: "proxy".into(),
+            external_id: "writer".into(),
+        });
+        let id = created_id(
+            f.facade
+                .propose(&proposer, edit(Some(archive()), None))
+                .unwrap(),
+        );
+        let reviewer = Principal::Agent(Agent {
+            token_id: "pb_reviewer".into(),
+        });
+        let expected_principal = reviewer.clone();
+        f.facade.ports.mutate = Arc::new(TestMutator {
+            save: Some(Box::new(move |principal, request| {
+                assert_eq!(principal, &expected_principal);
+                assert_eq!(request.origin, WriteOrigin::ProposalApply);
+                assert_eq!(request.expected_root, Some(archive()));
+                assert_eq!(request.page_id, page_id());
+                assert_eq!(request.base_hash, CitationFactory.content_hash(BASE));
+                assert_eq!(request.bytes, b"# New body\n");
+                assert_eq!(
+                    request.author,
+                    Some(CommitIdentity {
+                        name: "writer".into(),
+                        email: synthetic_email("proxy", "writer"),
+                    })
+                );
+                assert_eq!(
+                    request.committer,
+                    Some(CommitIdentity {
+                        name: "pb_reviewer".into(),
+                        email: synthetic_email("agent", "pb_reviewer"),
+                    })
+                );
+                SaveResult::Written(WriteOutcome::WrittenButUnindexed {
+                    new_hash: CitationFactory.content_hash(&request.bytes),
+                    cause: RAW_IO_CAUSE.into(),
+                })
+            })),
+            ..TestMutator::default()
+        });
+        let facade: &dyn ProposalFacade = &f.facade;
+        let ApplyOutcome::Applied {
+            view,
+            new_hash,
+            commit,
+            reindex_deferred,
+        } = facade.approve(&reviewer, id).unwrap()
+        else {
+            panic!("approved edit did not apply");
+        };
+        let row = f.rows.find_by_id(id).unwrap().unwrap();
+        assert_eq!(row.status, ProposalStatus::Applied);
+        assert_eq!(row.status_reason.as_deref(), Some("reindex_deferred"));
+        assert_eq!(row.approver_issuer.as_deref(), Some("agent"));
+        assert_eq!(row.approver_external_id.as_deref(), Some("pb_reviewer"));
+        assert_eq!(row.applied_commit, None);
+        assert!(row.decided_at.is_some());
+        assert_eq!(new_hash, CitationFactory.content_hash(b"# New body\n"));
+        assert_eq!(commit, None);
+        assert!(reindex_deferred);
+        assert_eq!(view.row.status_reason.as_deref(), Some("reindex_deferred"));
+    }
+
+    #[test]
+    fn approve_passes_the_stored_create_and_keeps_the_commit() {
+        let mut f = Fixture::new(false);
+        let id = created_id(
+            f.facade
+                .propose(
+                    &ANON,
+                    ProposeCommand::Create(Create {
+                        root: archive(),
+                        target_path: tree_path("new.md"),
+                        proposed_content: b"# Approved bytes\r\n".to_vec(),
+                        rationale: "Review this addition".into(),
+                        page_id: Some(page_id()),
+                    }),
+                )
+                .unwrap(),
+        );
+        let reviewer = Principal::Agent(Agent {
+            token_id: "pb_reviewer".into(),
+        });
+        let expected_principal = reviewer.clone();
+        f.facade.ports.mutate = Arc::new(TestMutator {
+            create: Some(Box::new(move |principal, intent, origin| {
+                assert_eq!(principal, &expected_principal);
+                assert_eq!(origin, WriteOrigin::ProposalApply);
+                assert_eq!(intent.root, archive());
+                assert_eq!(intent.path, tree_path("new.md"));
+                assert_eq!(intent.page_id, page_id());
+                assert_eq!(intent.bytes, b"# Approved bytes\r\n");
+                assert_eq!(intent.author.unwrap().name, "anonymous");
+                assert_eq!(intent.committer.unwrap().name, "pb_reviewer");
+                CreateOutcome::DirectCreated(WriteOutcome::Written {
+                    new_hash: CitationFactory.content_hash(&intent.bytes),
+                    commit: Some("create-commit".into()),
+                })
+            })),
+            ..TestMutator::default()
+        });
+        let ApplyOutcome::Applied {
+            new_hash,
+            commit,
+            reindex_deferred,
+            ..
+        } = f.facade.approve(&reviewer, id).unwrap()
+        else {
+            panic!("approved create did not apply");
+        };
+        assert_eq!(
+            new_hash,
+            CitationFactory.content_hash(b"# Approved bytes\r\n")
+        );
+        assert_eq!(commit.as_deref(), Some("create-commit"));
+        assert!(!reindex_deferred);
+        let row = f.rows.find_by_id(id).unwrap().unwrap();
+        assert_eq!(row.status, ProposalStatus::Applied);
+        assert_eq!(row.applied_commit, commit);
+        assert_eq!(row.status_reason, None);
+    }
+
+    #[test]
+    fn decisions_authorize_before_disclosure_and_hide_ineligible_proposals() {
+        let mut f = Fixture::new(false);
+        let id = created_id(
+            f.facade
+                .propose(&ANON, create("new.md", b"# New\n", None))
+                .unwrap(),
+        );
+        let enforcing = Fixture::new(true);
+        let facade: &dyn ProposalFacade = &enforcing.facade;
+        assert!(
+            matches!(facade.approve(&ANON, id), Err(ServiceError::Denied(error))
+            if error.action == Action::Approve && error.resource == ProposalCommandResource::apply(id))
+        );
+        assert!(
+            matches!(facade.rebase(&ANON, id), Err(ServiceError::Denied(error))
+            if error.action == Action::Approve && error.resource == ProposalCommandResource::rebase(id))
+        );
+
+        f.facade.ports.resolver = Arc::new(PageRootResolver::new(
+            Arc::clone(&f.id_map),
+            Arc::clone(&f.registry),
+            IndexMap::new(),
+        ));
+        assert!(matches!(
+            f.facade.approve(&ANON, id).unwrap(),
+            ApplyOutcome::NotFound
+        ));
+        assert!(matches!(
+            f.facade.rebase(&ANON, id).unwrap(),
+            RebaseOutcome::NotFound
+        ));
+        assert_eq!(
+            f.rows.find_by_id(id).unwrap().unwrap().status,
+            ProposalStatus::Pending
+        );
+    }
+
+    #[test]
+    fn approval_checks_status_then_editability_then_availability_before_claiming() {
+        let f = Fixture::new(false);
+        let id = created_id(
+            f.facade
+                .propose(&ANON, create("new.md", b"# New\n", None))
+                .unwrap(),
+        );
+        f.facade
+            .ports
+            .availability
+            .mark_unavailable(&RootName::PRIMARY, UnavailableCause::WatcherFailed);
+        assert!(
+            matches!(f.facade.approve(&ANON, id), Err(ServiceError::RootUnavailable(error))
+            if error.root == RootName::PRIMARY && error.reason == UnavailableCause::WatcherFailed)
+        );
+        assert_eq!(
+            f.rows.find_by_id(id).unwrap().unwrap().status,
+            ProposalStatus::Pending
+        );
+        assert!(matches!(
+            f.facade.rebase(&ANON, id).unwrap(),
+            RebaseOutcome::NotConflicted
+        ));
+
+        let mut row = f.rows.find_by_id(id).unwrap().unwrap();
+        row.root = read_only();
+        row.id = ProposalId::require("0190a000-0000-4000-8000-000000000001").unwrap();
+        let id = row.id;
+        f.rows.insert(row).unwrap();
+        f.facade
+            .ports
+            .availability
+            .mark_unavailable(&read_only(), UnavailableCause::Vanished);
+        assert!(
+            matches!(f.facade.approve(&ANON, id), Err(ServiceError::Denied(error))
+            if error.action == Action::Edit && error.reason == DenyReason::RootNotEditable
+                && error.resource == ProposalCommandResource::apply(id))
+        );
+        assert_eq!(
+            f.rows.find_by_id(id).unwrap().unwrap().status,
+            ProposalStatus::Pending
+        );
+        let resource = ProposalCommandResource::apply(id);
+        let audit = f.audit.recent(10).unwrap();
+        let decisions: Vec<_> = audit
+            .iter()
+            .filter(|record| record.resource == resource)
+            .collect();
+        assert_eq!(decisions.len(), 2);
+        assert!(
+            decisions
+                .iter()
+                .any(|record| record.action == Action::Edit.name() && record.decision == "denied")
+        );
+        assert!(
+            decisions
+                .iter()
+                .any(|record| record.action == Action::Approve.name()
+                    && record.decision == "allowed")
+        );
+
+        assert!(matches!(
+            f.facade.reject(&ANON, id, None).unwrap(),
+            RejectOutcome::Rejected { .. }
+        ));
+        assert!(matches!(
+            f.facade.approve(&ANON, id).unwrap(),
+            ApplyOutcome::NotPending
+        ));
+        assert_eq!(
+            f.rows.find_by_id(id).unwrap().unwrap().status,
+            ProposalStatus::Rejected
+        );
+    }
+
+    #[test]
+    fn rebase_leaves_a_conflict_durably_intact_during_an_outage() {
+        let mut f = Fixture::new(false);
+        f.bind(archive(), "guide.md");
+        f.pages.store(Arc::new(
+            PageIndex::new(vec![section(archive(), "guide.md")]).unwrap(),
+        ));
+        let id = created_id(
+            f.facade
+                .propose(&ANON, edit(Some(archive()), None))
+                .unwrap(),
+        );
+        f.facade.ports.mutate = Arc::new(TestMutator {
+            save: Some(Box::new(|_, _| SaveResult::PageNotFound)),
+            ..TestMutator::default()
+        });
+        let ApplyOutcome::Conflicted {
+            view,
+            current_hash,
+            current_path,
+        } = f.facade.approve(&ANON, id).unwrap()
+        else {
+            panic!("missing edit target did not conflict");
+        };
+        assert_eq!(current_hash, None);
+        assert_eq!(current_path, None);
+        assert_eq!(view.row.status_reason.as_deref(), Some("page_deleted"));
+        let available = Arc::clone(&f.facade.ports.availability);
+        // Use a separate snapshot source to exercise the facade pre-guard without changing the service's reader.
+        f.facade.ports.availability = Arc::new(RootAvailability::new(Arc::new(SystemClock)));
+        f.facade
+            .ports
+            .availability
+            .mark_unavailable(&archive(), UnavailableCause::Vanished);
+        f.pages.store(PageIndex::empty());
+        assert!(
+            matches!(f.facade.rebase(&ANON, id), Err(ServiceError::RootUnavailable(error))
+            if error.root == archive() && error.reason == UnavailableCause::Vanished)
+        );
+        assert_eq!(
+            f.rows.find_by_id(id).unwrap().unwrap().status,
+            ProposalStatus::Conflicted
+        );
+
+        f.facade.ports.availability = available;
+        f.bind(archive(), "nested/guide.md");
+        f.pages.store(Arc::new(
+            PageIndex::new(vec![section(archive(), "nested/guide.md")]).unwrap(),
+        ));
+        let RebaseOutcome::Rebased { view } = f.facade.rebase(&ANON, id).unwrap() else {
+            panic!("proposal did not rebase after the root returned");
+        };
+        assert_eq!(view.row.status, ProposalStatus::Pending);
+        assert_eq!(view.row.target_path, tree_path("nested/guide.md"));
+        assert_eq!(
+            view.row.base_hash.as_deref(),
+            Some(CitationFactory.content_hash(BASE).as_str())
+        );
+        assert_eq!(view.row.proposed_content, b"# New body\n");
+        assert_eq!(view.row.status_reason, None);
+    }
+
+    #[test]
+    fn corrupt_create_returns_its_diagnostic_and_recovers_the_claim() {
+        let f = Fixture::new(false);
+        let id = created_id(
+            f.facade
+                .propose(&ANON, create("new.md", b"# New\n", None))
+                .unwrap(),
+        );
+        let mut row = f.rows.find_by_id(id).unwrap().unwrap();
+        row.id = ProposalId::require("0190a000-0000-4000-8000-000000000001").unwrap();
+        row.page_id = None;
+        let id = row.id;
+        f.rows.insert(row).unwrap();
+        assert!(
+            matches!(f.facade.approve(&ANON, id), Err(ServiceError::Internal(cause))
+            if cause.to_string() == "a CREATE proposal must carry a page_id (minted at propose time)")
+        );
+        assert_eq!(
+            f.rows.find_by_id(id).unwrap().unwrap().status,
+            ProposalStatus::Pending
+        );
+    }
+
+    #[test]
+    fn write_bridges_preserve_the_full_outcome_and_refuse_downgrades() {
+        let deferred = WriteOutcome::WrittenButUnindexed {
+            new_hash: CitationFactory.content_hash(BASE),
+            cause: RAW_IO_CAUSE.into(),
+        };
+        assert_eq!(
+            save_write_outcome(SaveResult::Written(deferred.clone())).unwrap(),
+            deferred
+        );
+        assert_eq!(
+            create_write_outcome(CreateOutcome::DirectCreated(deferred.clone())).unwrap(),
+            deferred
+        );
+        assert_eq!(
+            save_write_outcome(SaveResult::IdMismatch).unwrap(),
+            WriteOutcome::UnsupportedEdit { field: "id".into() }
+        );
+
+        let id = ProposalId::require("0190a000-0000-4000-8000-000000000001").unwrap();
+        let save_message = "a degrade is DIRECT_PUT-only; the apply path passes WriteOrigin.PROPOSAL_APPLY and never enters the agent decision";
+        let create_message =
+            "a create degrade is DIRECT_PUT-only; the apply path passes WriteOrigin.PROPOSAL_APPLY";
+        assert!(matches!(save_write_outcome(SaveResult::DegradeStaleBase),
+            Err(ServiceError::Internal(cause)) if cause.to_string() == save_message));
+        assert!(matches!(save_write_outcome(SaveResult::DegradedToProposal {
+            proposal_id: id, unified_diff: String::new(),
+        }), Err(ServiceError::Internal(cause)) if cause.to_string() == save_message));
+        assert!(
+            matches!(create_write_outcome(CreateOutcome::InvalidContent("unreachable".into())),
+            Err(ServiceError::Internal(cause)) if cause.to_string() == create_message)
+        );
+        assert!(
+            matches!(create_write_outcome(CreateOutcome::DegradedToProposal {
+            proposal_id: id, unified_diff: String::new(),
+        }), Err(ServiceError::Internal(cause)) if cause.to_string() == create_message)
         );
     }
 }

@@ -270,3 +270,23 @@ real policy and pipeline, and SQLite audit and recovery stores. Content, history
 catches are in `RouteSupport.kt:372-411`. Proposal application invokes create at `GuardedProposalFacade.kt:247-259` and
 passes failures through APPLYING recovery and rethrow at `ProposalService.kt:256-262`. The impossible create stale-base
 outcome and missing wiring reach the catch-all at `KtorServer.kt:605-614`.
+
+## GuardedProposalFacade.kt apply
+
+The census assigns no Kotlin tests or assertion gaps to this slice. These Rust-only tests use the real
+proposal service and SQLite repository, with an injected mutator and guarded base reader.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| GuardedProposalFacade.kt | Rust-only | `approve_preserves_the_pinned_edit_and_durable_reindex_warning` | The edit uses the stored root even with the same id bound elsewhere, passes through the exact bytes and both Git identities, and keeps the deferred-index warning and durable APPLIED reason. Collapsing `WrittenButUnindexed` into `Written` dropped the persisted reason. |
+| GuardedProposalFacade.kt | Rust-only | `approve_passes_the_stored_create_and_keeps_the_commit` | An agent approving in open mode sends the stored id, root, path, bytes, attribution and proposal-apply origin to guarded create. A clean success retains the hash and commit without a deferred-index warning. |
+| GuardedProposalFacade.kt | Rust-only | `decisions_authorize_before_disclosure_and_hide_ineligible_proposals` | Unauthorized approval and rebase use their distinct audit resources. Missing policy hides a stored row without changing its status. |
+| GuardedProposalFacade.kt | Rust-only | `approval_checks_status_then_editability_then_availability_before_claiming` | A pending proposal on an unavailable root stays pending. A read-only root gets the audited EDIT refusal ahead of its outage. A decided row returns its status even during the outage. |
+| GuardedProposalFacade.kt | Rust-only | `rebase_leaves_a_conflict_durably_intact_during_an_outage` | A missing edit maps to a rebasable conflict with null current fields. An outage blocks terminal target-gone stamping. Rebase after recovery refreshes the path and base hash while preserving proposed bytes. |
+| GuardedProposalFacade.kt | Rust-only | `corrupt_create_returns_its_diagnostic_and_recovers_the_claim` | A stored create without an id returns the original diagnostic and recovers the claimed row to PENDING. |
+| GuardedProposalFacade.kt | Rust-only | `write_bridges_preserve_the_full_outcome_and_refuse_downgrades` | Save and create preserve the entire deferred-index write outcome, including its cause. An id mismatch becomes an unsupported edit, and each impossible downgrade returns the matching diagnostic. |
+
+`ProposalRoutes.kt:163-226` maps approval and rebase outcomes. `RouteSupport.kt:372-456` catches
+the typed policy, availability and write failures. The Kotlin recovery at `ProposalService.kt:256-262`
+runs before an unexpected write failure reaches the catch-all in `KtorServer.kt:605-614`, which logs the
+diagnostic and sends the generic `internal_error` envelope.
