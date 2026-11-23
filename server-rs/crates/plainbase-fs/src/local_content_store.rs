@@ -628,6 +628,11 @@ impl LocalContentStore {
         self.resolve_on_disk(path, &self.current_snapshot())
     }
 
+    /// The same read-only create checks used by local writes and by a bucket-backed mirror.
+    pub fn gates(&self) -> &CreateGates {
+        &self.gates
+    }
+
     /// Git must stage retained raw names, otherwise its path and path-keyed citations can name a phantom file.
     /// Kept off the content-store port: staging Git paths over the served directory is a local-filesystem
     /// concern, so history wiring binds to this concrete adapter.

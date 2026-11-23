@@ -14,9 +14,10 @@ use std::{fmt, fs};
 use arc_swap::ArcSwapOption;
 use indexmap::IndexSet;
 use plainbase_domain::content::{
-    CasResult, ContentEntry, ContentStat, ScanResult, StoreRead, TreePath,
+    CasResult, ContentEntry, ContentStat, CreateResult, ScanResult, StoreRead, TreePath,
 };
 use plainbase_domain::kt;
+use plainbase_domain::principal::EditGrant;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::root::{
     BindingEpoch, ObjectManifest, ObjectManifestProvider, RootBinding, RowsAtStart,
@@ -33,7 +34,7 @@ use crate::{
     Cancelled, ClientError, FetchedObject, Listing, MirrorListedEntry, MirrorState,
     MirrorWriteError, ObjectBucketLister, ObjectGeneration, ObjectHistoryBundleStore, ObjectIo,
     ObjectListError, ObjectMirrorFiles, ObjectStoreClient, ObjectStoreException, PutCondition,
-    PutOutcome,
+    PutOutcome, Stored,
 };
 
 const MARKDOWN: &str = "text/markdown";
@@ -227,6 +228,11 @@ type MirrorProbe = Box<dyn Fn(&Path) -> bool + Send + Sync>;
 /// so a concurrent write or pending recovery keeps its bytes. Boot hydrates under the data
 /// directory lock, with the first LIST serving as the credential and TLS self-check. Construction
 /// leaves hydration explicit so a preview never creates the mirror.
+///
+/// Poll faults are transient and retried at the next tick, independent of mirror availability.
+/// Each poll lists the whole bucket, so there is no registration coverage to lose. Hydration
+/// deferrals are reported on the scan. Polling cannot witness a rebind between ticks and earns
+/// no observation epoch. Only a complete LIST under the binding latch can support absence.
 pub struct ObjectContentStore<C: ObjectStoreClient + ?Sized> {
     client: Arc<C>,
     // Writers already serialize on the pipeline monitor, so blocking the caller stalls one save at a time.
@@ -472,6 +478,93 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         }
     }
 
+    /// Creates a page if neither the mirror gates nor the bucket report an existing target.
+    pub fn create_exclusive(
+        &self,
+        path: &TreePath,
+        bytes: &[u8],
+        hasher: &dyn Fn(&[u8]) -> String,
+    ) -> CreateResult {
+        self.heal_pending_unmirrored(path);
+        let target = self.mirror.on_disk_target(path);
+        let gates = self.mirror.gates();
+        // The gates only inspect the mirror. A refusal sends no PUT and creates no directories.
+        if let Some(reason) = gates.rejection_reason(path, &target) {
+            tracing::warn!("Refusing create of '{path}': {reason}");
+            return CreateResult::Rejected { reason };
+        }
+        if gates.resolve_parent(path).occupied_by_file
+            || gates.nfc_equivalent_sibling_exists(&target)
+        {
+            return CreateResult::Exists { path: path.clone() };
+        }
+        tracing::info!("Creating content object: {path} ({} bytes)", bytes.len());
+        self.exclusive_put(path, bytes, hasher, Some(MARKDOWN))
+    }
+
+    /// Creates a binary asset in an existing mirror folder after edit authorization.
+    pub fn write_asset_exclusive(
+        &self,
+        _grant: &EditGrant,
+        path: &TreePath,
+        bytes: &[u8],
+        hasher: &dyn Fn(&[u8]) -> String,
+    ) -> CreateResult {
+        self.heal_pending_unmirrored(path);
+        let target = self.mirror.on_disk_target(path);
+        // A vanished folder is a missing upload target. Once the bucket has accepted the asset,
+        // mirror apply may recreate a folder lost in the meantime so the mirror can converge.
+        if !target.parent().is_some_and(Path::is_dir) {
+            tracing::warn!(
+                "Refusing asset write of '{path}': parent directory is absent or not a directory"
+            );
+            return CreateResult::ParentMissing;
+        }
+        let gates = self.mirror.gates();
+        if let Some(reason) = gates.rejection_reason(path, &target) {
+            tracing::warn!("Refusing asset write of '{path}': {reason}");
+            return CreateResult::Rejected { reason };
+        }
+        if gates.nfc_equivalent_sibling_exists(&target) {
+            return CreateResult::Exists { path: path.clone() };
+        }
+        tracing::info!("Writing asset object: {path} ({} bytes)", bytes.len());
+        // Arbitrary binary assets carry no Markdown content type.
+        self.exclusive_put(path, bytes, hasher, None)
+    }
+
+    /// Writes Markdown last-writer-wins, reporting a failed mirror apply even after bucket durability.
+    pub fn write(&self, path: &TreePath, bytes: &[u8]) -> Result<(), RootStoreError> {
+        let key = self.key_of(path);
+        self.audit_head(path, &key);
+        // Log intent before the PUT so an adopt run's intended writes are visible if it stops.
+        tracing::info!("Writing content object: {path} ({} bytes)", bytes.len());
+        let stored = self
+            .put_unconditional_with_retry(&key, bytes)
+            .map_err(|failure| {
+                // Preserve the IO class for callers that re-probe root availability after IO.
+                match failure {
+                    ClientError::Connect(error) | ClientError::Transport(error) => {
+                        RootStoreError::Io(error)
+                    }
+                    ClientError::Tls(_) => RootStoreError::Io(io::Error::other(failure)),
+                    ClientError::Timeout(_) => {
+                        RootStoreError::Io(io::Error::new(io::ErrorKind::TimedOut, failure))
+                    }
+                    other => RootStoreError::Other(Box::new(other)),
+                }
+            })?;
+        // The shared apply invalidates and persists before trying single-key recovery and returning.
+        if let Some(failure) = self.apply_confirmed_write(path, bytes, stored.etag) {
+            return Err(RootStoreError::Other(Box::new(ObjectStoreException::new(
+                format!(
+                    "write of '{path}' was durable at the bucket but the mirror write failed: {failure}"
+                ),
+            ))));
+        }
+        Ok(())
+    }
+
     fn resolve_cas_comparison(&self, path: &TreePath, key: &str) -> CasComparison {
         if let Some(etag) = self.state.etag_of(path) {
             match self.mirror.read(path) {
@@ -545,8 +638,31 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         }
     }
 
+    fn heal_pending_unmirrored(&self, path: &TreePath) {
+        // A recorded generation over a missing mirror is stale. Only that state needs a GET
+        // before the gates. A write-ahead dirty mark also exists on every clean pipeline create.
+        // If a durable write has no ETag entry, the exact-key conditional PUT finds it instead.
+        // Only an external writer can add an unseen NFC-equivalent raw key. Polling reconciles
+        // that spelling, and our dirty journal has no record of it.
+        if self.state.etag_of(path).is_none() {
+            return;
+        }
+        match self.mirror.read(path) {
+            Ok(Some(_)) => return,
+            Ok(None) => (),
+            // An unreadable derived file also needs healing. Do not let its read failure escape
+            // after the caller has marked the create dirty.
+            Err(failure) => tracing::warn!(
+                error = ?failure,
+                "mirror read of '{path}' failed during create pre-check ({failure}); healing from the bucket"
+            ),
+        }
+        self.reconcile_key(path);
+    }
+
     /// Heals the mirror and its ETag from bytes fetched from the bucket.
     /// A failed heal invalidates the ETag and leaves the caller free to use the fetched bytes.
+    /// A later poll, hydrate or write read-back can repair the mirror again.
     fn heal_mirror(&self, path: &TreePath, fetched: &FetchedObject) {
         let _apply = self
             .apply_lock
@@ -673,6 +789,152 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
                 cause,
                 target_mutated: true,
             },
+        }
+    }
+
+    fn exclusive_put(
+        &self,
+        path: &TreePath,
+        bytes: &[u8],
+        hasher: &dyn Fn(&[u8]) -> String,
+        content_type: Option<&str>,
+    ) -> CreateResult {
+        let key = self.key_of(path);
+        // The network calls use the deadline-bound runtime outside the apply lock. These writes
+        // take no cancellation input, and nothing in the Rust server interrupts threads.
+        match self.io.run(
+            self.client
+                .put(&key, bytes, PutCondition::IfAbsent, content_type, None),
+        ) {
+            Ok(PutOutcome::Stored(stored)) => self.finish_create(path, bytes, stored.etag, hasher),
+            Ok(PutOutcome::PreconditionFailed { .. }) => {
+                self.exists_after_refused_create(path, &key)
+            }
+            Err(failure) if failure.is_definitive_pre_send() => {
+                CreateResult::unreadable(failure.to_string())
+            }
+            Err(failure) => self.disambiguate_create(path, &key, bytes, hasher, &failure),
+        }
+    }
+
+    fn exists_after_refused_create(&self, path: &TreePath, key: &str) -> CreateResult {
+        // A writer may have won before the mirror saw the file. Heal that generation if needed
+        // and report the requested path, as the local create does.
+        if !self
+            .mirror
+            .gates()
+            .nfc_equivalent_sibling_exists(&self.mirror.on_disk_target(path))
+        {
+            match self.io.run(self.client.get(key, None)) {
+                Ok(Some(fetched)) => self.heal_mirror(path, &fetched),
+                Ok(None) => (),
+                Err(failure) => tracing::warn!(
+                    error = ?failure,
+                    "post-conflict GET-heal of '{path}' failed ({failure}); the poll will retry"
+                ),
+            }
+        }
+        CreateResult::Exists { path: path.clone() }
+    }
+
+    fn disambiguate_create(
+        &self,
+        path: &TreePath,
+        key: &str,
+        bytes: &[u8],
+        hasher: &dyn Fn(&[u8]) -> String,
+        failure: &ClientError,
+    ) -> CreateResult {
+        // Repeating a conditional PUT could misreport our own successful create as a conflict.
+        // Read the authority once to distinguish our generation from absence or a competing write.
+        match self.io.run(self.client.get(key, None)) {
+            Ok(Some(fetched)) if hasher(&fetched.bytes) == hasher(bytes) => {
+                self.finish_create(path, bytes, fetched.etag, hasher)
+            }
+            Ok(Some(fetched)) => {
+                self.heal_mirror(path, &fetched);
+                CreateResult::Exists { path: path.clone() }
+            }
+            // The bucket has no object, so nothing landed.
+            Ok(None) => CreateResult::unreadable(failure.to_string()),
+            Err(read_failure) => {
+                Self::outcome_unknown(path, failure, &read_failure, |cause, target_mutated| {
+                    CreateResult::Unreadable {
+                        cause,
+                        target_mutated,
+                    }
+                })
+            }
+        }
+    }
+
+    fn finish_create(
+        &self,
+        path: &TreePath,
+        bytes: &[u8],
+        etag: String,
+        hasher: &dyn Fn(&[u8]) -> String,
+    ) -> CreateResult {
+        match self.apply_confirmed_write(path, bytes, etag) {
+            None => CreateResult::Created {
+                new_hash: hasher(bytes),
+            },
+            Some(cause) => CreateResult::Unreadable {
+                cause,
+                target_mutated: true,
+            },
+        }
+    }
+
+    fn audit_head(&self, path: &TreePath, key: &str) {
+        // The HEAD is observational. Absence, a different ETag or a transport failure never gates
+        // the last-writer-wins PUT.
+        let prior = self.state.etag_of(path);
+        match self.io.run(self.client.head(key)) {
+            Ok(None) => tracing::debug!(
+                "write audit: '{path}' is absent at the bucket; proceeding (last-writer-wins)"
+            ),
+            Ok(Some(stat)) => {
+                if let Some(prior) = prior.filter(|etag| etag != &stat.etag) {
+                    tracing::warn!(
+                        "write audit: '{path}' drifted at the bucket (etag {} != recorded {prior}); proceeding (last-writer-wins)",
+                        stat.etag
+                    );
+                }
+            }
+            Err(failure) => tracing::debug!(
+                error = ?failure,
+                "write audit HEAD for '{path}' failed ({failure}); proceeding (the audit never gates)"
+            ),
+        }
+    }
+
+    fn put_unconditional_with_retry(&self, key: &str, bytes: &[u8]) -> Result<Stored, ClientError> {
+        // This path writes only pages. If it gains non-page callers, derive the type for their
+        // inputs instead of treating them as Markdown. Assets use the separate binary path.
+        let put = || match self.io.run(self.client.put(
+            key,
+            bytes,
+            PutCondition::None,
+            Some(MARKDOWN),
+            None,
+        ))? {
+            PutOutcome::Stored(stored) => Ok(stored),
+            PutOutcome::PreconditionFailed { status } => Err(ObjectStoreException::new(format!(
+                "unconditional PUT of '{key}' reported precondition status {status}"
+            ))
+            .into()),
+        };
+        match put() {
+            Ok(stored) => Ok(stored),
+            Err(failure) => {
+                tracing::warn!(
+                    error = ?failure,
+                    "unconditional PUT of '{key}' failed ({failure}); retrying once (idempotent)"
+                );
+                // Both attempts send the same bytes with no precondition.
+                put()
+            }
         }
     }
 

@@ -2,9 +2,11 @@
 
 pub mod support;
 
+use std::io;
 use std::sync::atomic::Ordering;
 
-use plainbase_domain::content::TreePath;
+use plainbase_domain::content::{CreateResult, TreePath};
+use plainbase_domain::service::{CitationFactory, RootStoreError};
 use support::hybrid_fixture::HybridFixture;
 
 #[test]
@@ -42,4 +44,40 @@ fn outage_reads_keep_serving_mirror_bytes_delegation_is_local_no_network_involve
             .collect::<Vec<_>>(),
         [&path]
     );
+}
+
+#[test]
+fn outage_create_exclusive_on_an_outage_unreadable_target_mutated_false() {
+    let hybrid = HybridFixture::default();
+    hybrid.fake.connect_refusal.store(true, Ordering::SeqCst);
+    let result =
+        hybrid
+            .store
+            .create_exclusive(&TreePath::require("new.md").unwrap(), b"x", &|bytes| {
+                CitationFactory.content_hash(bytes)
+            });
+    assert!(matches!(
+        result,
+        CreateResult::Unreadable {
+            target_mutated: false,
+            ..
+        }
+    ));
+    assert_eq!(hybrid.fake.put_count(), 1);
+    assert_eq!(hybrid.fake.get_count(), 0);
+}
+
+#[test]
+fn outage_write_retries_once_then_throws_the_port_contract_never_silently_swallowing_the_failure() {
+    let hybrid = HybridFixture::default();
+    hybrid.fake.connect_refusal.store(true, Ordering::SeqCst);
+    let error = hybrid
+        .store
+        .write(&TreePath::require("audit.md").unwrap(), b"x")
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        RootStoreError::Io(error) if error.kind() == io::ErrorKind::ConnectionRefused
+    ));
+    assert_eq!(hybrid.fake.put_count(), 2);
 }

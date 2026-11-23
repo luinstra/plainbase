@@ -30,7 +30,7 @@ struct Object {
 struct State {
     objects: IndexMap<String, Object>,
     head_calls: IndexMap<String, i32>,
-    fail_next_get_for: IndexSet<String>,
+    fail_next_get_for: IndexMap<String, ObjectStoreException>,
     ambiguous_before_apply: IndexSet<String>,
     ambiguous_after_apply: IndexSet<String>,
     page_size: Option<i32>,
@@ -189,7 +189,14 @@ impl FakeObjectStore {
 
     /// Fails one GET so a later hydration can fetch the omitted object.
     pub fn fail_next_get_for(&self, key: impl Into<String>) {
-        self.lock().fail_next_get_for.insert(key.into());
+        let key = key.into();
+        let failure = ObjectStoreException::new(format!("simulated one-shot GET failure: {key}"));
+        self.fail_next_get_with(key, failure);
+    }
+
+    /// Fails one GET with a caller-selected message so the adapter can be checked for propagation.
+    pub fn fail_next_get_with(&self, key: impl Into<String>, failure: ObjectStoreException) {
+        self.lock().fail_next_get_for.insert(key.into(), failure);
     }
 
     /// Forces pagination, making failures and writes between pages reachable.
@@ -307,11 +314,8 @@ impl ObjectStoreClient for FakeObjectStore {
             if let Some(hook) = hook {
                 hook(key);
             }
-            if self.lock().fail_next_get_for.shift_remove(key) {
-                return Err(ObjectStoreException::new(format!(
-                    "simulated one-shot GET failure: {key}"
-                ))
-                .into());
+            if let Some(failure) = self.lock().fail_next_get_for.shift_remove(key) {
+                return Err(failure.into());
             }
             self.fail_if_injected()?;
             Ok(self.lock().objects.get(key).map(|object| FetchedObject {

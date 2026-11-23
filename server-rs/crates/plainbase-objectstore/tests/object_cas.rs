@@ -1,12 +1,14 @@
 pub mod support;
 
 use std::fs;
+use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use plainbase_domain::content::{CasResult, TreePath};
+use plainbase_domain::content::{CasResult, ContentEntry, CreateResult, TreePath};
+use plainbase_domain::principal::grant_for_tests;
 use plainbase_domain::service::CitationFactory;
-use plainbase_fs::LocalContentStore;
+use plainbase_fs::{LocalContentStore, close_file};
 use plainbase_objectstore::MirrorState;
 use support::hybrid_fixture::{HybridFixture, HybridFixtureOptions};
 
@@ -16,6 +18,12 @@ fn hash(bytes: &[u8]) -> String {
 
 fn path(name: &str) -> TreePath {
     TreePath::require(name).unwrap()
+}
+
+fn created(bytes: &[u8]) -> CreateResult {
+    CreateResult::Created {
+        new_hash: hash(bytes),
+    }
 }
 
 fn written(bytes: &[u8]) -> CasResult {
@@ -43,15 +51,204 @@ fn assert_unreadable(result: CasResult, expected_cause: &str, expected_mutation:
     assert!(cause.contains(expected_cause), "{cause}");
 }
 
+fn oracle_pair(conflict_status: i32) -> (HybridFixture, tempfile::TempDir, LocalContentStore) {
+    let hybrid = HybridFixture::with_options(HybridFixtureOptions {
+        conflict_status,
+        ..HybridFixtureOptions::default()
+    });
+    let root = tempfile::tempdir().unwrap();
+    let oracle = LocalContentStore::new(root.path().to_path_buf()).unwrap();
+    (hybrid, root, oracle)
+}
+
+#[test]
+fn conflict_status_scan_read_list_membership_hybrid_a_bare_local_content_store_over_the_same_bytes()
+{
+    for conflict_status in [409, 412] {
+        let (hybrid, _root, oracle) = oracle_pair(conflict_status);
+        let path = path("guide.md");
+        let bytes = b"# Hello\n\nbody.\n";
+        assert_eq!(
+            hybrid.store.create_exclusive(&path, bytes, &hash),
+            created(bytes)
+        );
+        assert_eq!(
+            oracle.create_exclusive(&path, bytes, &hash).unwrap(),
+            created(bytes)
+        );
+
+        let hybrid_paths: Vec<_> = hybrid
+            .store
+            .scan()
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        let oracle_paths: Vec<_> = oracle
+            .scan()
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        assert_eq!(
+            hybrid_paths, oracle_paths,
+            "scan membership for provider {conflict_status}"
+        );
+        assert_eq!(oracle_paths.as_slice(), std::slice::from_ref(&path));
+        let observed = hybrid.store.read(&path).unwrap();
+        let expected = oracle.read(&path).unwrap();
+        assert_eq!(
+            observed, expected,
+            "read bytes for provider {conflict_status}"
+        );
+        assert_eq!(expected.as_deref(), Some(bytes.as_slice()));
+        let hybrid_entries = hybrid.store.list(None);
+        let oracle_entries = oracle.list(None);
+        let hybrid_paths: Vec<_> = hybrid_entries.iter().map(ContentEntry::path).collect();
+        let oracle_paths: Vec<_> = oracle_entries.iter().map(ContentEntry::path).collect();
+        assert_eq!(
+            hybrid_paths, oracle_paths,
+            "list membership for provider {conflict_status}"
+        );
+        assert_eq!(oracle_paths, [&path]);
+    }
+}
+
+#[test]
+fn conflict_status_create_exclusive_fresh_create_created_on_both_a_second_create_exists_path_on_both()
+ {
+    for conflict_status in [409, 412] {
+        let (hybrid, _root, oracle) = oracle_pair(conflict_status);
+        let path = path("fresh.md");
+        let bytes = b"# fresh\n";
+
+        let observed = hybrid.store.create_exclusive(&path, bytes, &hash);
+        let expected = oracle.create_exclusive(&path, bytes, &hash).unwrap();
+        assert_eq!(
+            observed, expected,
+            "fresh create for provider {conflict_status}"
+        );
+        assert_eq!(observed, created(bytes));
+
+        let observed = hybrid.store.create_exclusive(&path, b"different", &hash);
+        let expected = oracle.create_exclusive(&path, b"different", &hash).unwrap();
+        assert_eq!(
+            observed, expected,
+            "second create for provider {conflict_status}"
+        );
+        assert_eq!(observed, CreateResult::Exists { path });
+    }
+}
+
+#[test]
+fn conflict_status_create_exclusive_a_dot_prefixed_segment_is_rejected_identically_on_both() {
+    for conflict_status in [409, 412] {
+        let (hybrid, _root, oracle) = oracle_pair(conflict_status);
+        let path = path(".hidden/page.md");
+
+        let observed = hybrid.store.create_exclusive(&path, b"x", &hash);
+        let expected = oracle.create_exclusive(&path, b"x", &hash).unwrap();
+
+        assert_eq!(observed, expected, "provider {conflict_status}");
+        assert!(
+            matches!(observed, CreateResult::Rejected { .. }),
+            "{observed:?}"
+        );
+    }
+}
+
+#[test]
+fn conflict_status_create_exclusive_an_nfc_equivalent_sibling_already_reconciled_into_the_mirror_the_externally_minted_nfd_key_shape_is_exists_the_requested_path_on_both()
+ {
+    for conflict_status in [409, 412] {
+        let (hybrid, root, oracle) = oracle_pair(conflict_status);
+        for dir in [hybrid.mirror_root.as_path(), root.path()] {
+            // Write the raw name directly to reproduce a decomposed file left by reconciliation.
+            let mut file = fs::File::create(dir.join("cafe\u{0301}.md")).unwrap();
+            file.write_all(b"nfd body").unwrap();
+            close_file(file).unwrap();
+        }
+        hybrid.mirror.scan().unwrap();
+        oracle.scan().unwrap();
+        let path = path("caf\u{00e9}.md");
+
+        let observed = hybrid.store.create_exclusive(&path, b"new", &hash);
+        let expected = oracle.create_exclusive(&path, b"new", &hash).unwrap();
+
+        assert_eq!(observed, expected, "provider {conflict_status}");
+        assert_eq!(observed, CreateResult::Exists { path });
+    }
+}
+
+fn seed_cas_base(
+    hybrid: &HybridFixture,
+    oracle: &LocalContentStore,
+    path: &TreePath,
+    original: &[u8],
+) {
+    hybrid.seed_existing(path, original).unwrap();
+    assert_eq!(
+        oracle.create_exclusive(path, original, &hash).unwrap(),
+        created(original)
+    );
+    // CAS reads against the indexed snapshot, which the local create does not refresh.
+    oracle.scan().unwrap();
+}
+
+#[test]
+fn conflict_status_compare_and_swap_write_matching_base_hash_written_on_both_the_mirror_gains_the_new_bytes()
+ {
+    for conflict_status in [409, 412] {
+        let (hybrid, _root, oracle) = oracle_pair(conflict_status);
+        let path = path("cas.md");
+        let original = b"v1";
+        let updated = b"v2";
+        seed_cas_base(&hybrid, &oracle, &path, original);
+        let base_hash = hash(original);
+
+        let observed = hybrid
+            .store
+            .compare_and_swap_write(&path, &base_hash, updated, &hash);
+        let expected = oracle
+            .compare_and_swap_write(&path, &base_hash, updated, &hash)
+            .unwrap();
+
+        assert_eq!(observed, expected, "provider {conflict_status}");
+        assert_eq!(observed, written(updated));
+        let observed = hybrid.store.read(&path).unwrap();
+        assert_eq!(observed, oracle.read(&path).unwrap());
+        assert_eq!(observed.as_deref(), Some(updated.as_slice()));
+    }
+}
+
+#[test]
+fn conflict_status_compare_and_swap_write_a_stale_base_hash_mismatch_current_bytes_current_hash_on_both()
+ {
+    for conflict_status in [409, 412] {
+        let (hybrid, _root, oracle) = oracle_pair(conflict_status);
+        let path = path("stale.md");
+        let original = b"v1";
+        seed_cas_base(&hybrid, &oracle, &path, original);
+
+        let observed =
+            hybrid
+                .store
+                .compare_and_swap_write(&path, "not-the-real-hash", b"v2", &hash);
+        let expected = oracle
+            .compare_and_swap_write(&path, "not-the-real-hash", b"v2", &hash)
+            .unwrap();
+
+        assert_eq!(observed, expected, "provider {conflict_status}");
+        assert_eq!(observed, mismatch(original));
+    }
+}
+
 #[test]
 fn conflict_status_compare_and_swap_write_a_never_indexed_path_deleted_on_both() {
     for conflict_status in [409, 412] {
-        let hybrid = HybridFixture::with_options(HybridFixtureOptions {
-            conflict_status,
-            ..HybridFixtureOptions::default()
-        });
-        let root = tempfile::tempdir().unwrap();
-        let oracle = LocalContentStore::new(root.path().to_path_buf()).unwrap();
+        let (hybrid, _root, oracle) = oracle_pair(conflict_status);
         let path = path("never-existed.md");
 
         let observed = hybrid
@@ -66,6 +263,160 @@ fn conflict_status_compare_and_swap_write_a_never_indexed_path_deleted_on_both()
         assert_eq!(hybrid.fake.get_count(), 1);
         assert_eq!(hybrid.fake.put_count(), 0);
     }
+}
+
+#[test]
+fn conflict_status_compare_and_swap_write_over_a_mirror_state_cache_miss_invalidated_entry_still_resolves_the_oracle_via_the_map_absent_read_back_seam_h()
+ {
+    for conflict_status in [409, 412] {
+        let (hybrid, _root, oracle) = oracle_pair(conflict_status);
+        let path = path("healed.md");
+        let original = b"v1";
+        let updated = b"v2";
+        seed_cas_base(&hybrid, &oracle, &path, original);
+        assert!(hybrid.state.etag_of(&path).is_some());
+        hybrid.state.invalidate(&path);
+        let base_hash = hash(original);
+
+        let observed = hybrid
+            .store
+            .compare_and_swap_write(&path, &base_hash, updated, &hash);
+        let expected = oracle
+            .compare_and_swap_write(&path, &base_hash, updated, &hash)
+            .unwrap();
+
+        assert_eq!(observed, expected, "provider {conflict_status}");
+        assert_eq!(observed, written(updated));
+        assert_eq!(hybrid.fake.get_count(), 1);
+    }
+}
+
+fn asset_oracle(check: impl FnOnce(&HybridFixture, &LocalContentStore)) {
+    let (hybrid, _root, oracle) = oracle_pair(412);
+    let page = path("guides/index.md");
+    let body = b"# Guides\n";
+    // Asset writes require the parent directory to exist before the call.
+    hybrid.seed_existing(&page, body).unwrap();
+    assert_eq!(
+        oracle.create_exclusive(&page, body, &hash).unwrap(),
+        created(body)
+    );
+    oracle.scan().unwrap();
+    check(&hybrid, &oracle);
+}
+
+#[test]
+fn write_asset_exclusive_created_a_valid_asset_into_an_existing_folder_the_oracle_created_same_hash()
+ {
+    asset_oracle(|hybrid, oracle| {
+        let asset = path("guides/diagram.png");
+        let bytes = b"PNGDATA";
+        let grant = grant_for_tests();
+
+        let observed = hybrid
+            .store
+            .write_asset_exclusive(&grant, &asset, bytes, &hash);
+        let expected = oracle
+            .write_asset_exclusive(&grant, &asset, bytes, &hash)
+            .unwrap();
+
+        assert_eq!(observed, expected);
+        assert_eq!(observed, created(bytes));
+    });
+}
+
+#[test]
+fn write_asset_exclusive_exists_a_second_write_of_the_same_asset_the_oracle_exists_no_clobber() {
+    asset_oracle(|hybrid, oracle| {
+        let asset = path("guides/diagram.png");
+        let grant = grant_for_tests();
+        let first = b"first";
+        assert_eq!(
+            hybrid
+                .store
+                .write_asset_exclusive(&grant, &asset, first, &hash),
+            created(first)
+        );
+        assert_eq!(
+            oracle
+                .write_asset_exclusive(&grant, &asset, first, &hash)
+                .unwrap(),
+            created(first)
+        );
+
+        let observed = hybrid
+            .store
+            .write_asset_exclusive(&grant, &asset, b"second", &hash);
+        let expected = oracle
+            .write_asset_exclusive(&grant, &asset, b"second", &hash)
+            .unwrap();
+
+        assert_eq!(observed, expected);
+        assert_eq!(
+            observed,
+            CreateResult::Exists {
+                path: asset.clone()
+            }
+        );
+        hybrid.store.scan().unwrap();
+        oracle.scan().unwrap();
+        let key = hybrid.mirror.resolve_repo_relative_path(&asset);
+        assert_eq!(
+            hybrid.fake.current_bytes(&key).as_deref(),
+            Some(first.as_slice())
+        );
+        assert_eq!(
+            hybrid.store.read(&asset).unwrap().as_deref(),
+            Some(first.as_slice())
+        );
+        assert_eq!(
+            oracle.read(&asset).unwrap().as_deref(),
+            Some(first.as_slice())
+        );
+    });
+}
+
+#[test]
+fn write_asset_exclusive_parent_missing_an_asset_into_a_non_existent_folder_the_oracle_parent_missing()
+ {
+    asset_oracle(|hybrid, oracle| {
+        let asset = path("nope/orphan.png");
+        let grant = grant_for_tests();
+
+        let observed = hybrid
+            .store
+            .write_asset_exclusive(&grant, &asset, b"x", &hash);
+        let expected = oracle
+            .write_asset_exclusive(&grant, &asset, b"x", &hash)
+            .unwrap();
+
+        assert_eq!(observed, expected);
+        assert_eq!(observed, CreateResult::ParentMissing);
+    });
+}
+
+#[test]
+fn write_asset_exclusive_rejected_a_scan_skipped_dot_prefixed_asset_name_the_oracle_rejected() {
+    asset_oracle(|hybrid, oracle| {
+        let asset = path("guides/.hidden.png");
+        let grant = grant_for_tests();
+
+        let observed = hybrid
+            .store
+            .write_asset_exclusive(&grant, &asset, b"x", &hash);
+        let expected = oracle
+            .write_asset_exclusive(&grant, &asset, b"x", &hash)
+            .unwrap();
+
+        assert!(
+            matches!(observed, CreateResult::Rejected { .. }),
+            "{observed:?}"
+        );
+        assert!(
+            matches!(expected, CreateResult::Rejected { .. }),
+            "{expected:?}"
+        );
+    });
 }
 
 #[test]
