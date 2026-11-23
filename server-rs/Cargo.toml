@@ -79,6 +79,7 @@ tokio = { version = "=1.54.1", default-features = false, features = ["rt-multi-t
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
 tokio-util = "=0.7.20"
 toml_edit = { version = "=0.25.19", default-features = false, features = ["parse", "display"] }
+toml_parser = { version = "=1.1.5", default-features = false, features = ["alloc"] }
 tracing = "=0.1.44"
 unicase = "=2.10.0"
 # Compile-fail probes for the D10 capabilities (round 6 plan Q2): stable rustdoc does not check a doctest's error code.

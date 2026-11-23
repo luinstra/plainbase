@@ -17,6 +17,7 @@ ipnet.workspace = true
 rustix.workspace = true
 tempfile.workspace = true
 toml_edit.workspace = true
+toml_parser.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

@@ -424,3 +424,62 @@ Limits: the canonicalization-after-successful-access race is not forced, matchin
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | none (Rust-only) | temp write close failure | `managed_roots_file::tests::temp_close_failure_keeps_the_previous_roots_file_and_removes_the_temp` | the close error returns as I/O before fsync or promotion, preserving the previous roots.conf bytes and removing the temp. Dropping the descriptor returned success. When close fails inside `createTempFile`, the JVM leaves a `roots.conf.*.tmp` file and Rust removes it under the owner's clean-output ruling. |
+
+## Literal TOML tree
+
+The standalone parser replaces the HOCON parsing capability. The Kotlin managed-roots path wraps a `ConfigException`
+in its damaged-file refusal, and `ConfigLoader.loadForCommand` emits the command-prefixed message for parse failures.
+The Rust parser returns a typed failure for those callers. Syntax errors carry only the origin and position,
+because the parser's diagnostic and source excerpt can contain credentials.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | syntax diagnostics and formatting redaction | `config_loader::tests::malformed_secret_line_is_redacted`; `config_loader::tests::tree_and_nested_values_redact_keys_and_values` | Checks Display, Debug and error sources using a sentinel in malformed and valid input, including a quoted key. |
+| none (Rust-only) | literal values and document order | `config_loader::tests::strings_and_keys_are_literal_and_directives_are_syntax_errors`; `config_loader::tests::tables_keep_first_appearance_order_even_when_declared_explicitly_later`; `config_loader::tests::every_declaration_spelling_keeps_first_appearance_order`; `config_loader::tests::native_toml_types_and_array_order_are_preserved`; `config_loader::tests::empty_document_has_no_entries` | Preserves key and scalar types, array order and empty input. Entries keep their first appearance for a nested table declared explicitly later, a top-level table reopened after another, dotted keys, inline tables and array-of-tables members, and folder labels and dotted values are checked with their keys. Quoted references and an include-named key are ordinary values. Directive syntax is refused. |
+| none (Rust-only) | numeric spellings and redaction | `config_loader::tests::integer_spellings_survive_parsing`; `config_loader::tests::float_spellings_survive_parsing`; `config_loader::tests::numeric_spellings_are_redacted_in_formatting` | Checks the parsed numbers and their exact tokens at the document root, in arrays and in inline tables. Tree and error formatting keep numeric tokens private. |
+| none (Rust-only) | origin, Unicode and invalid UTF-8 positions | `config_loader::tests::preserves_origin_and_positions_across_crlf_and_unicode`; `config_loader::tests::invalid_utf8_keeps_the_original_byte_offset_and_redacts_input` | Checks the file, one-based line and Unicode column, and the zero-based byte offset. Checks both error formats and the error chain for invalid UTF-8, and the invalid UTF-8 error's exact Debug, so input bytes cannot leak as decimal numbers. |
+| none (Rust-only) | dotted key and BOM positions | `config_loader::tests::overlong_dotted_keys_report_the_offending_segment`; `config_loader::tests::leading_bom_does_not_count_toward_the_error_column` | Locates the 81st key segment when the tree parser supplies no span, in a key-value line, an inline table, an array-table header and a standard header, each after a previous key ended by `=`, by a `]` table header and by a `]]` array-table header. Excludes a leading BOM from the column while retaining its bytes in the offset. |
+| none (Rust-only) | path and I/O error rendering | `config_loader::tests::non_unicode_origin_uses_jvm_replacement_boundaries`; `config_loader::tests::spawn_error_leaves_the_os_error_to_the_source_chain` | Uses JVM replacement boundaries for non-UTF-8 paths and renders the OS error only through the source chain. |
+| none (Rust-only) | deeply nested TOML on a 512 KiB caller stack | `config_loader::tests::deep_toml_parses_or_returns_redacted_syntax_on_a_small_stack` | Parses and drops an 80-segment header and key holding 80 nested inline tables, each keyed by 80 segments: both limits `Document::parse` applies. Array-of-tables header chains, which add depth without nesting values, are not built. One more nested value, one more key segment, a late unterminated string, trailing junk and an unclosed table each return redacted `Syntax`. |
+| none (Rust-only) | Unicode columns in large one-line documents | `config_loader::tests::large_inline_array_keeps_the_last_unicode_column` | Checks the exact last position of a 100,000-item inline array with multibyte text before it. |
+| none (Rust-only) | malformed nesting before deep values | `config_loader::tests::malformed_inline_table_before_deep_arrays_returns_syntax`; `config_loader::tests::malformed_inline_table_before_very_deep_arrays_returns_syntax`; `config_loader::tests::malformed_inline_table_before_very_deep_inline_tables_returns_syntax` | A 30 KB and a 3 MB document, with an inline-table error on the first line and 10,000 or 1,000,000 open arrays on the second, return redacted `Syntax` at the first error. Without the syntax pre-pass both aborted the test binary on a stack overflow. An 8 MB document with 1,000,000 open inline tables on the second line returns the same error. |
+| none (Rust-only) | value nesting limit | `config_loader::tests::value_nesting_matches_the_parser_limit`; `config_loader::tests::very_deep_arrays_report_the_first_open_past_the_limit` | Arrays and inline tables nest 80 deep and are refused at the 81st open, the limit `Document::parse` applies. With no earlier error, 1,000,000 open arrays on one line return `Syntax` at the 81st open (byte 84, line 1, column 85). |
+
+Mutation executed: using the parser's default Display caused `malformed_secret_line_is_redacted` to fail on the
+sentinel. Replacing the parser error with its location restored the test.
+
+Mutations executed for the order, depth and redaction tests, each restored by editing: removing the first-appearance
+sort failed `every_declaration_spelling_keeps_first_appearance_order` (`[c, b]` for `[b, c]` after a top-level reopen)
+and `tables_keep_first_appearance_order_even_when_declared_explicitly_later`; letting the tree's drop recurse aborted
+`deep_toml_parses_or_returns_redacted_syntax_on_a_small_stack` on its 512 KiB thread; adding the input bytes to the
+invalid UTF-8 error failed `invalid_utf8_keeps_the_original_byte_offset_and_redacts_input` on its exact Debug. A
+separate test of nested dotted tables on the harness thread was removed: its result depended on the harness's stack,
+and the 512 KiB test covers its claim.
+
+Upstream limit: reopening a table makes `toml_edit` remove it from its parent's ordered map by shifting the entries
+after it, so N headers `[p.kI.x]` followed by `[p.k1]` to `[p.kN]` parse in quadratic time. The cost becomes
+noticeable only with tens of thousands of tables. An operator's configuration declares a few roots and settings, so this
+is recorded, not worked around.
+
+Integer and float nodes own the exact token bytes alongside the parsed number. The decoder can read the token through
+`TomlValue::numeric_spelling` when it applies Kotlin-compatible scalar rules. Rendering the parsed numbers in place
+of slicing the input failed both spelling tests. For example, `0x1` became `1`, `-0` became `0`, `2024.10` became
+`2024.1`, and `1e0` became `1`.
+
+A syntax pre-pass over the parser's events runs first. It refuses input with a syntax error, or with arrays and inline
+tables nested past 80, at the first error, which is the error `Document::parse` reports first. After the first error it
+enters no array or inline table: the parser recovers from errors, and its nesting count can then fall below zero, which
+let a later line recurse without bound and overflow the stack. `Document::parse` therefore only sees input that nests
+within the limit. Mutations executed: letting the pre-pass enter arrays after an error aborted `malformed_inline_table_before_deep_arrays_returns_syntax` on a stack overflow, and letting it enter inline tables after an error aborted
+`malformed_inline_table_before_very_deep_inline_tables_returns_syntax` the same way; removing the pre-pass nesting guard aborted `very_deep_arrays_report_the_first_open_past_the_limit`; a limit of 79 failed
+`value_nesting_matches_the_parser_limit` at depth 80; and removing either header-close reset of the key segment count failed `overlong_dotted_keys_report_the_offending_segment`. All were restored by editing.
+
+Parsing, conversion and disposal of parser-owned trees, including partial trees on errors, use a scoped 32 MiB
+stack. Lowering `PARSER_STACK_SIZE` to 256 KiB aborted `deep_toml_parses_or_returns_redacted_syntax_on_a_small_stack`
+on the parser thread. A thread creation failure returns `TomlParseError::Spawn` with the file path, and the I/O error
+only through the source chain; a parser panic resumes on the caller with its original payload. No test executes either
+path: `spawn_error_leaves_the_os_error_to_the_source_chain` builds the error directly. Position lookup uses binary
+searches over line starts and UTF-8 continuation bytes to preserve one-based Unicode scalar columns. Counting bytes
+instead (dropping the continuation-byte correction) failed `large_inline_array_keeps_the_last_unicode_column`,
+`preserves_origin_and_positions_across_crlf_and_unicode`, `invalid_utf8_keeps_the_original_byte_offset_and_redacts_input`
+and `leading_bom_does_not_count_toward_the_error_column`.

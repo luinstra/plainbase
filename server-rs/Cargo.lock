@@ -977,6 +977,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml_edit",
+ "toml_parser",
  "tracing",
 ]
 

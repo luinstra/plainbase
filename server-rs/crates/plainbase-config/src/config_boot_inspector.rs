@@ -497,7 +497,7 @@ enum DataDirFault {
     AliasedNesting,
 }
 
-fn path_text(path: &Path) -> Cow<'_, str> {
+pub(crate) fn path_text(path: &Path) -> Cow<'_, str> {
     // A filesystem name may contain invalid UTF-8. The JVM replaces an encoded surrogate as one
     // malformed sequence, while Rust's lossy path display emits three replacement characters.
     match path.to_str() {
