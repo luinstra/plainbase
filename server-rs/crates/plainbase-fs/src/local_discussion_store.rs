@@ -8,13 +8,14 @@ use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use indexmap::{IndexMap, IndexSet};
 use plainbase_domain::discussion::{
-    COLLECTION_DIR, CollectionVisit, DiscussionId, EntriesRead, EntryListing, EntryName, EntryPath,
-    EntryPut, EntryVersion, Failed, MARKER_NAME, MAX_COMMENT_ENTRIES, Present,
-    RESERVED_COLLECTION_ROOT, RawEntry, Refused, Stamp, StoreWrite, Symlinked, Tombstone, TooMany,
-    Written,
+    BootTombstone, COLLECTION_DIR, CollectionVisit, DiscussionId, DiscussionStore, EntriesRead,
+    EntryListing, EntryName, EntryPath, EntryPut, EntryVersion, Failed, MARKER_NAME,
+    MAX_COMMENT_ENTRIES, Present, RESERVED_COLLECTION_ROOT, RawEntry, Refused, Stamp, StoreWrite,
+    Symlinked, Tombstone, TooMany, Written,
 };
 use plainbase_domain::root::{RootName, UnavailableCause};
 use plainbase_domain::service::{CitationFactory, RootStoreError, RootUnavailable};
@@ -39,6 +40,9 @@ type ExclusiveRename = Box<dyn Fn(&Path, &Path) -> Result<(), Errno> + Send + Sy
 type TempSuffix = Box<dyn Fn() -> String + Send + Sync>;
 
 const RACY_STAMP_WINDOW_MILLIS: i128 = 2_000;
+const TEMP_PREFIX: &str = ".pbtmp.";
+const TEMP_EXTENSION: &str = ".tmp";
+const TOMBSTONE_PREFIX: &str = ".pbpurge.";
 
 /// Local filesystem adapter for the reserved per-root discussion collection.
 pub struct LocalDiscussionStore {
@@ -469,7 +473,11 @@ impl LocalDiscussionStore {
         expected: &EntryVersion,
     ) -> Result<StoreWrite, RootStoreError> {
         let cap = entry.name.cap();
-        let tombstone_name = format!(".pbpurge.{}.{}", entry.name.file_name(), random_hex()?);
+        let tombstone_name = format!(
+            "{TOMBSTONE_PREFIX}{}.{}",
+            entry.name.file_name(),
+            random_hex()?
+        );
         let tombstone = directory.join(&tombstone_name);
         if !matches!(
             inspect(&tombstone).map_err(RootStoreError::Io)?,
@@ -787,7 +795,7 @@ impl LocalDiscussionStore {
             Some(suffix) => suffix(),
             None => random_hex()?,
         };
-        Ok(parent.join(format!(".pbtmp.{suffix}.tmp")))
+        Ok(parent.join(format!("{TEMP_PREFIX}{suffix}{TEMP_EXTENSION}")))
     }
 
     fn open_temporary(&self, path: &Path) -> io::Result<File> {
@@ -810,7 +818,7 @@ impl LocalDiscussionStore {
     }
 
     /// Removes an empty ID directory after a tombstone has been discarded, logging cleanup failures.
-    pub fn cleanup_empty_id_directory(&self, root: &RootName, id: &DiscussionId, path: &Path) {
+    fn cleanup_empty_id_directory(&self, root: &RootName, id: &DiscussionId, path: &Path) {
         let cleanup = (|| {
             if !directory_has_entries(path)? {
                 (self.delete)(path)?;
@@ -824,6 +832,130 @@ impl LocalDiscussionStore {
                 message(&error)
             );
         }
+    }
+
+    fn sweep_directory(
+        &self,
+        directory: &Path,
+        id: &DiscussionId,
+        cutoff: i64,
+        found: &mut Vec<BootTombstone>,
+    ) -> io::Result<()> {
+        walk_entries(directory, |entries| {
+            for entry in entries {
+                let entry = entry?;
+                // Both missing and unreadable leaves are skipped. A link is never swept or offered for restore.
+                let Ok(NodeSnapshot::Regular(attrs)) = inspect(&entry) else {
+                    continue;
+                };
+                let Some(file_name) = entry.file_name().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                if file_name
+                    .strip_prefix(TEMP_PREFIX)
+                    .and_then(|name| name.strip_suffix(TEMP_EXTENSION))
+                    .is_some_and(is_residue_suffix)
+                {
+                    // FileTime.toMillis truncates toward zero, including for files dated before the epoch.
+                    let nanos =
+                        i128::from(attrs.mtime()) * 1_000_000_000 + i128::from(attrs.mtime_nsec());
+                    if nanos / 1_000_000 <= i128::from(cutoff) && (self.delete)(&entry).is_err() {
+                        tracing::warn!("Could not sweep aged discussion temp {}", entry.display());
+                    }
+                } else if let Some((target, name)) = tombstone_target(file_name) {
+                    // An unreadable target cannot establish absence.
+                    let target_missing =
+                        matches!(inspect(&directory.join(target)), Ok(NodeSnapshot::Missing));
+                    found.push(BootTombstone {
+                        tombstone: Tombstone {
+                            entry: EntryPath {
+                                id: id.clone(),
+                                name,
+                            },
+                            file_name: file_name.to_owned(),
+                        },
+                        target_missing,
+                    });
+                }
+            }
+            Ok(())
+        })?;
+        // Check after closing the stream. Other writers may have left entries or made the directory nonempty.
+        let cleanup = directory_has_entries(directory).and_then(|has_entries| {
+            if has_entries {
+                Ok(())
+            } else {
+                (self.delete)(directory)
+            }
+        });
+        if cleanup.is_err() {
+            tracing::warn!(
+                "Could not check discussion directory {} for boot cleanup",
+                directory.display()
+            );
+        }
+        Ok(())
+    }
+
+    fn write_tombstone(
+        &self,
+        root: &RootName,
+        tombstone: &Tombstone,
+        action: TombstoneAction,
+    ) -> Result<StoreWrite, RootStoreError> {
+        self.rooted(root, is_root_ambiguous, |base| {
+            if !valid_tombstone(tombstone) {
+                return Ok(StoreWrite::Refused(Refused {
+                    reason: "invalid tombstone".to_owned(),
+                }));
+            }
+            let outcome = (|| {
+                let directory = match discussion_directory(base, &tombstone.entry.id)? {
+                    DirectoryWalk::Absent | DirectoryWalk::NotDirectory => {
+                        return Ok(StoreWrite::Missing);
+                    }
+                    DirectoryWalk::Refused(name) => {
+                        // Read paths include a trailing slash on an ID directory; write warnings name its leaf.
+                        return Ok(refuse_write(root, name.trim_end_matches('/'), "symlink"));
+                    }
+                    DirectoryWalk::Ready(path) => path,
+                };
+                let source = directory.join(&tombstone.file_name);
+                match inspect(&source)? {
+                    NodeSnapshot::Missing => return Ok(StoreWrite::Missing),
+                    NodeSnapshot::Symlink => {
+                        return Ok(refuse_write(root, &tombstone.file_name, "symlink"));
+                    }
+                    _ => {}
+                }
+                match action {
+                    TombstoneAction::Restore => {
+                        let target = directory.join(tombstone.entry.name.file_name());
+                        // Report an existing entry separately from a move failure. The move also checks
+                        // for a target created after this inspection.
+                        if !matches!(inspect(&target)?, NodeSnapshot::Missing) {
+                            return Ok(StoreWrite::Exists);
+                        }
+                        self.move_entry_no_replace(&source, &target)?;
+                    }
+                    TombstoneAction::Discard => {
+                        // Delete only the parked name. Cleanup after deletion can warn without undoing success.
+                        (self.delete)(&source)?;
+                        self.cleanup_empty_id_directory(root, &tombstone.entry.id, &directory);
+                    }
+                }
+                Ok(StoreWrite::Written(Written {
+                    versions: IndexMap::new(),
+                    tombstone: None,
+                }))
+            })();
+            Ok(outcome.unwrap_or_else(|error| {
+                StoreWrite::Failed(Failed {
+                    cause: message(&error),
+                    residual: matches!(action, TombstoneAction::Discard),
+                })
+            }))
+        })
     }
 
     fn rooted_read(
@@ -1052,7 +1184,7 @@ impl LocalDiscussionStore {
     }
 
     /// Runs a collection operation on a live root and rechecks IO failures and ambiguous outcomes.
-    pub fn rooted<T>(
+    fn rooted<T>(
         &self,
         root: &RootName,
         ambiguous: impl FnOnce(&T) -> bool,
@@ -1087,6 +1219,201 @@ impl LocalDiscussionStore {
         }
         .into()
     }
+}
+
+impl DiscussionStore for LocalDiscussionStore {
+    fn visit(
+        &self,
+        root: &RootName,
+        visitor: &mut dyn FnMut(&DiscussionId, bool) -> io::Result<ControlFlow<()>>,
+    ) -> Result<CollectionVisit, RootStoreError> {
+        Self::visit(self, root, visitor)
+    }
+
+    fn stamp(&self, root: &RootName, id: &DiscussionId) -> Result<Option<Stamp>, RootStoreError> {
+        Self::stamp(self, root, id)
+    }
+
+    fn sweep_boot_residue(
+        &self,
+        root: &RootName,
+        now: OffsetDateTime,
+        min_age: Duration,
+    ) -> Result<Vec<BootTombstone>, RootStoreError> {
+        self.rooted(
+            root,
+            |_| false,
+            |base| {
+                let collection =
+                    match collection_directories(base, false).map_err(RootStoreError::Io)? {
+                        DirectoryWalk::Absent => return Ok(Vec::new()),
+                        DirectoryWalk::NotDirectory => {
+                            return Err(RootStoreError::Io(io::Error::other(
+                                "discussion collection is not a directory",
+                            )));
+                        }
+                        DirectoryWalk::Refused(name) => {
+                            return Err(RootStoreError::Io(io::Error::other(format!(
+                                "symlink:{name}"
+                            ))));
+                        }
+                        DirectoryWalk::Ready(path) => path,
+                    };
+                // Duration rules out a negative age. Compare whole milliseconds and keep signed cutoff arithmetic.
+                let now_millis = now.unix_timestamp_nanos().div_euclid(1_000_000) as i64;
+                let age_millis = i64::try_from(min_age.as_millis()).unwrap_or(i64::MAX);
+                let cutoff = now_millis.wrapping_sub(age_millis);
+                let mut found = Vec::new();
+                // Keep the filesystem's traversal order, which is the order boot attempts restoration.
+                walk_entries(&collection, |children| {
+                    for child in children {
+                        let child = child?;
+                        let Some(id) = child
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .and_then(DiscussionId::of)
+                        else {
+                            continue;
+                        };
+                        if matches!(inspect(&child)?, NodeSnapshot::Directory(_)) {
+                            self.sweep_directory(&child, &id, cutoff, &mut found)?;
+                        }
+                    }
+                    Ok(())
+                })
+                .map_err(RootStoreError::Io)?;
+                Ok(found)
+            },
+        )
+    }
+
+    fn tombstone_bytes(
+        &self,
+        root: &RootName,
+        tombstone: &Tombstone,
+    ) -> Result<Option<Vec<u8>>, RootStoreError> {
+        self.rooted(root, Option::is_none, |base| {
+            if !valid_tombstone(tombstone) {
+                return Ok(None);
+            }
+            let DirectoryWalk::Ready(directory) =
+                discussion_directory(base, &tombstone.entry.id).map_err(RootStoreError::Io)?
+            else {
+                return Ok(None);
+            };
+            // Boot can compare a blob only if the bounded read has all its bytes.
+            match self.read_entry(
+                &directory.join(&tombstone.file_name),
+                tombstone.entry.name.clone(),
+            ) {
+                Ok(mut entry) => Ok(entry.complete.then(|| entry.take())),
+                Err(EntryReadError::Symlink(_)) => Ok(None),
+                Err(EntryReadError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    Ok(None)
+                }
+                Err(EntryReadError::Io(error)) => Err(RootStoreError::Io(error)),
+            }
+        })
+    }
+
+    fn read(
+        &self,
+        root: &RootName,
+        id: &DiscussionId,
+        only: Option<&IndexSet<EntryName>>,
+    ) -> Result<EntriesRead, RootStoreError> {
+        Self::read(self, root, id, only)
+    }
+
+    fn list_entries(
+        &self,
+        root: &RootName,
+        id: &DiscussionId,
+    ) -> Result<EntryListing, RootStoreError> {
+        Self::list_entries(self, root, id)
+    }
+
+    fn read_known_entry(
+        &self,
+        root: &RootName,
+        id: &DiscussionId,
+        name: &EntryName,
+    ) -> Result<EntriesRead, RootStoreError> {
+        Self::read_known_entry(self, root, id, name)
+    }
+
+    fn create_files(
+        &self,
+        root: &RootName,
+        id: &DiscussionId,
+        puts: Vec<EntryPut>,
+    ) -> Result<StoreWrite, RootStoreError> {
+        Self::create_files(self, root, id, puts)
+    }
+
+    fn replace(
+        &self,
+        root: &RootName,
+        entry: &EntryPath,
+        version: &EntryVersion,
+        bytes: &[u8],
+    ) -> Result<StoreWrite, RootStoreError> {
+        Self::replace(self, root, entry, version, bytes)
+    }
+
+    fn purge(
+        &self,
+        root: &RootName,
+        entry: &EntryPath,
+        version: &EntryVersion,
+    ) -> Result<StoreWrite, RootStoreError> {
+        Self::purge(self, root, entry, version)
+    }
+
+    fn restore(
+        &self,
+        root: &RootName,
+        tombstone: &Tombstone,
+    ) -> Result<StoreWrite, RootStoreError> {
+        self.write_tombstone(root, tombstone, TombstoneAction::Restore)
+    }
+
+    fn discard(
+        &self,
+        root: &RootName,
+        tombstone: &Tombstone,
+    ) -> Result<StoreWrite, RootStoreError> {
+        self.write_tombstone(root, tombstone, TombstoneAction::Discard)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TombstoneAction {
+    Restore,
+    Discard,
+}
+
+#[must_use]
+fn valid_tombstone(tombstone: &Tombstone) -> bool {
+    // The full filename must encode the requested entry, so no caller can supply a different leaf or path.
+    tombstone_target(&tombstone.file_name).is_some_and(|(_, name)| name == tombstone.entry.name)
+}
+
+#[must_use]
+fn tombstone_target(file_name: &str) -> Option<(&str, EntryName)> {
+    let (target, suffix) = file_name.strip_prefix(TOMBSTONE_PREFIX)?.rsplit_once('.')?;
+    if !is_residue_suffix(suffix) {
+        return None;
+    }
+    Some((target, EntryName::parse(target)?))
+}
+
+fn is_residue_suffix(suffix: &str) -> bool {
+    // Only the fixed-width lowercase ASCII hex emitted for crash artifacts is recognized.
+    suffix.len() == 16
+        && suffix
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// A no-follow snapshot of a path used to classify reads and guard later mutations.
@@ -1926,6 +2253,7 @@ mod tests {
     }
 
     const ROOT: RootName = RootName::PRIMARY;
+    // Opaque test content. Kotlin's `COMMENT_BYTES` is the encoded record `seed_jvm_comment` writes.
     const COMMENT_BYTES: &[u8] = b"comment bytes\n";
 
     struct Fixture {
@@ -2485,55 +2813,61 @@ mod tests {
         assert_missing(&outside.path().join(COLLECTION_DIR));
     }
 
-    #[test]
-    fn a_regular_file_where_a_directory_belongs_reads_as_absent_and_refuses_writes() {
-        use tracing::field::{Field, Visit};
-        use tracing::span::{Attributes, Id, Record};
-        use tracing::{Event, Level, Metadata, Subscriber};
+    #[derive(Clone, Default)]
+    struct DiscussionLogs(Arc<Mutex<Vec<(tracing::Level, String)>>>);
 
-        #[derive(Clone, Default)]
-        struct Warnings(Arc<Mutex<Vec<String>>>);
-        impl Subscriber for Warnings {
-            fn register_callsite(
-                &self,
-                _: &'static Metadata<'static>,
-            ) -> tracing::subscriber::Interest {
-                // Another test's thread may have a different subscriber.
-                tracing::subscriber::Interest::sometimes()
-            }
-            fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-                *metadata.level() == Level::WARN
-            }
-            fn new_span(&self, _: &Attributes<'_>) -> Id {
-                Id::from_u64(1)
-            }
-            fn record(&self, _: &Id, _: &Record<'_>) {}
-            fn record_follows_from(&self, _: &Id, _: &Id) {}
-            fn event(&self, event: &Event<'_>) {
-                assert_eq!(*event.metadata().level(), Level::WARN);
-                struct Message(String);
-                impl Visit for Message {
-                    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-                        if field.name() == "message" {
-                            self.0 = format!("{value:?}");
-                        }
+    impl tracing::Subscriber for DiscussionLogs {
+        fn register_callsite(
+            &self,
+            _: &'static tracing::Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            // Other tests can have a different subscriber on their own threads.
+            tracing::subscriber::Interest::sometimes()
+        }
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() <= tracing::Level::DEBUG
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::Id {
+            tracing::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            use tracing::field::{Field, Visit};
+
+            struct Message(String);
+            impl Visit for Message {
+                fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+                    if field.name() == "message" {
+                        self.0 = format!("{value:?}");
                     }
                 }
-                let mut message = Message(String::new());
-                event.record(&mut message);
-                self.0.lock().unwrap().push(message.0);
             }
-            fn enter(&self, _: &Id) {}
-            fn exit(&self, _: &Id) {}
+            let mut message = Message(String::new());
+            event.record(&mut message);
+            self.0
+                .lock()
+                .unwrap()
+                .push((*event.metadata().level(), message.0));
         }
+        fn enter(&self, _: &tracing::Id) {}
+        fn exit(&self, _: &tracing::Id) {}
+    }
 
+    fn discussion_logs(body: impl FnOnce()) -> Vec<(tracing::Level, String)> {
+        let logs = DiscussionLogs::default();
+        // Keep callsite interest from being cached for a single thread's dispatch.
+        let _interest_guard = tracing::Dispatch::new(logs.clone());
+        tracing::subscriber::with_default(logs.clone(), body);
+        std::mem::take(&mut *logs.0.lock().unwrap())
+    }
+
+    #[test]
+    fn a_regular_file_where_a_directory_belongs_reads_as_absent_and_refuses_writes() {
         let f = Fixture::new();
         let reserved = f.root.path().join(RESERVED_COLLECTION_ROOT);
         write_fixture(&reserved, b"regular file").unwrap();
-        let warnings = Warnings::default();
-        // Keep tracing from caching a single dispatch's interest across tests.
-        let _interest_guard = tracing::Dispatch::new(warnings.clone());
-        tracing::subscriber::with_default(warnings.clone(), || {
+        let logs = discussion_logs(|| {
             assert_eq!(
                 f.store
                     .visit(&ROOT, &mut |_, _| Ok(ControlFlow::Continue(())))
@@ -2553,14 +2887,20 @@ mod tests {
             );
         });
         assert_eq!(
-            *warnings.0.lock().unwrap(),
+            logs,
             [
-                format!(
-                    "Refused discussion write for root {ROOT} at {RESERVED_COLLECTION_ROOT}: not a directory"
+                (
+                    tracing::Level::WARN,
+                    format!(
+                        "Refused discussion write for root {ROOT} at {RESERVED_COLLECTION_ROOT}: not a directory"
+                    )
                 ),
-                format!(
-                    "Refused discussion write for root {ROOT} at {}: not a directory",
-                    f.id
+                (
+                    tracing::Level::WARN,
+                    format!(
+                        "Refused discussion write for root {ROOT} at {}: not a directory",
+                        f.id
+                    )
                 ),
             ]
         );
@@ -2609,6 +2949,38 @@ mod tests {
             ));
             assert_eq!(fs::read(sentinel).unwrap(), b"outside");
             assert_missing(&outside.path().join(COLLECTION_DIR));
+        }
+
+        #[test]
+        fn boot_sweep_removes_only_aged_temps_and_empty_directories() {
+            let f = Fixture::new();
+            fs::create_dir_all(f.collection()).unwrap();
+            let empty = f.collection().join(id(20).value());
+            let kept = f.collection().join(id(21).value());
+            fs::create_dir(&empty).unwrap();
+            fs::create_dir(&kept).unwrap();
+            let old = empty.join(".pbtmp.0123456789abcdef.tmp");
+            let fresh = kept.join(".pbtmp.fedcba9876543210.tmp");
+            let keep = kept.join("keep");
+            write_fixture(&old, b"old").unwrap();
+            write_fixture(&fresh, b"fresh").unwrap();
+            write_fixture(&keep, b"ordinary").unwrap();
+            let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000_000);
+            set_mtime(&old, mtime - Duration::from_secs(25 * 60 * 60));
+            set_mtime(&fresh, mtime);
+
+            let store: &dyn DiscussionStore = &f.store;
+            let now = OffsetDateTime::from_unix_timestamp(2_000_000_000).unwrap();
+            assert!(
+                store
+                    .sweep_boot_residue(&ROOT, now, BOOT_MIN_AGE)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_missing(&old);
+            assert!(fresh.is_file());
+            assert_missing(&empty);
+            assert!(keep.is_file());
         }
     }
 
@@ -3179,6 +3551,547 @@ mod tests {
             .unwrap()
             .as_encoded_bytes()
             .starts_with(b".pbpurge.")
+    }
+
+    fn park_entry(
+        store: &dyn DiscussionStore,
+        entry: &EntryPath,
+        version: &EntryVersion,
+    ) -> Tombstone {
+        let outcome = store.purge(&ROOT, entry, version).unwrap();
+        let StoreWrite::Written(Written {
+            tombstone: Some(tombstone),
+            versions,
+        }) = outcome
+        else {
+            panic!("expected a parked entry, got {outcome:?}");
+        };
+        assert!(versions.is_empty());
+        assert_eq!(&tombstone.entry, entry);
+        tombstone
+    }
+
+    fn assert_tombstone_write(outcome: StoreWrite) {
+        assert_eq!(
+            outcome,
+            StoreWrite::Written(Written {
+                versions: IndexMap::new(),
+                tombstone: None
+            })
+        );
+    }
+
+    #[test]
+    fn restore_never_clobbers_a_recreated_entry() {
+        let f = Fixture::new();
+        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let version = read_single_entry(&f.store, &entry).version;
+        let tombstone = park_entry(&f.store, &entry, &version);
+        write_fixture(&path, b"new target").unwrap();
+
+        let outcome = f.store.restore(&ROOT, &tombstone).unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            b"new target",
+            "restore overwrote the recreated target"
+        );
+        assert_eq!(outcome, StoreWrite::Exists);
+        assert_eq!(
+            fs::read(path.with_file_name(tombstone.file_name)).unwrap(),
+            bytes
+        );
+    }
+
+    #[test]
+    fn purge_tombstones_and_restore_brings_back_exact_bytes() {
+        let f = Fixture::new();
+        let entry = EntryPath {
+            id: f.id.clone(),
+            name: comment(2),
+        };
+        let path = f.directory().join(entry.name.file_name());
+        let bytes: Vec<_> = (0..251_u8).cycle().take(600 * 1024).collect();
+        write_fixture(&path, &bytes).unwrap();
+        let store: &dyn DiscussionStore = &f.store;
+        let names = IndexSet::from([entry.name.clone()]);
+        let (mut entries, _) = present(store.read(&ROOT, &f.id, Some(&names)).unwrap());
+        let initial = entries.pop().unwrap();
+        assert!(!initial.complete);
+        let tombstone = park_entry(store, &entry, &initial.version);
+
+        assert_missing(&path);
+        assert!(
+            present(store.read(&ROOT, &f.id, Some(&names)).unwrap())
+                .0
+                .is_empty()
+        );
+        assert_eq!(store.tombstone_bytes(&ROOT, &tombstone).unwrap(), None);
+        assert_tombstone_write(store.restore(&ROOT, &tombstone).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_missing(&path.with_file_name(tombstone.file_name));
+    }
+
+    #[test]
+    fn purge_moves_to_tombstone_and_restore_is_byte_exact() {
+        let f = Fixture::new();
+        let store: &dyn DiscussionStore = &f.store;
+        assert!(matches!(
+            store.create_files(&ROOT, &f.id, native_puts()).unwrap(),
+            StoreWrite::Written(_)
+        ));
+        let entry = EntryPath {
+            id: f.id.clone(),
+            name: comment(2),
+        };
+        let path = f.directory().join(entry.name.file_name());
+        let initial = read_single_entry(&f.store, &entry);
+        let tombstone = park_entry(store, &entry, &initial.version);
+
+        assert_missing(&path);
+        assert_eq!(
+            store.tombstone_bytes(&ROOT, &tombstone).unwrap().as_deref(),
+            Some(&b"comment bytes\n"[..])
+        );
+        assert_tombstone_write(store.restore(&ROOT, &tombstone).unwrap());
+        assert_eq!(
+            read_single_entry(&f.store, &entry).take(),
+            b"comment bytes\n"
+        );
+    }
+
+    #[test]
+    fn discard_reports_success_when_empty_directory_cleanup_fails_after_deletion() {
+        let f = Fixture::new();
+        let directory = f.directory();
+        let name = comment(2);
+        let tombstone = Tombstone {
+            file_name: format!(".pbpurge.{}.0123456789abcdef", name.file_name()),
+            entry: EntryPath {
+                id: f.id.clone(),
+                name,
+            },
+        };
+        let source = directory.join(&tombstone.file_name);
+        write_fixture(&source, b"tombstone").unwrap();
+        let refused = directory.clone();
+        let store = f.store.with_delete(move |path| {
+            if path == refused {
+                return Err(io::Error::other("directory delete failed"));
+            }
+            delete_path(path)
+        });
+
+        let logs =
+            discussion_logs(|| assert_tombstone_write(store.discard(&ROOT, &tombstone).unwrap()));
+        assert_missing(&source);
+        assert!(directory.is_dir());
+        assert_eq!(
+            logs,
+            [(
+                tracing::Level::WARN,
+                format!(
+                    "discarded discussion tombstone for root {ROOT}, discussion {}; empty-directory cleanup failed: directory delete failed",
+                    f.id
+                )
+            )]
+        );
+    }
+
+    #[test]
+    fn a_file_created_at_the_target_name_after_the_move_survives() {
+        let f = Fixture::new();
+        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let recreated = path.clone();
+        let store = f.store.with_hash_file(move |source, cap| {
+            let version = capped_sha256(source, cap)?;
+            if is_purge_tombstone(source) {
+                write_fixture(&recreated, b"new target")?;
+            }
+            Ok(version)
+        });
+        let version = read_single_entry(&store, &entry).version;
+        let tombstone = park_entry(&store, &entry, &version);
+        let source = path.with_file_name(&tombstone.file_name);
+
+        assert_eq!(fs::read(&path).unwrap(), b"new target");
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        assert_tombstone_write(store.discard(&ROOT, &tombstone).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), b"new target");
+        assert_missing(&source);
+    }
+
+    #[test]
+    fn discard_failure_leaves_an_ignored_tombstone() {
+        let f = Fixture::new();
+        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let version = read_single_entry(&f.store, &entry).version;
+        let tombstone = park_entry(&f.store, &entry, &version);
+        let store = f
+            .store
+            .with_delete(|_| Err(io::Error::other("delete failed")));
+
+        assert_failed(
+            store.discard(&ROOT, &tombstone).unwrap(),
+            "delete failed",
+            true,
+        );
+        assert!(
+            present(store.read(&ROOT, &f.id, None).unwrap())
+                .0
+                .is_empty()
+        );
+        assert_eq!(
+            fs::read(path.with_file_name(tombstone.file_name)).unwrap(),
+            bytes
+        );
+    }
+
+    #[test]
+    fn an_id_directory_symlink_refuses_every_write_and_leaves_its_target_alone() {
+        let f = Fixture::new();
+        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let version = read_single_entry(&f.store, &entry).version;
+        let tombstone = park_entry(&f.store, &entry, &version);
+        let directory = path.parent().unwrap();
+        let docs = f.root.path().join("docs");
+        fs::create_dir(&docs).unwrap();
+        fs::rename(directory, f.root.path().join("saved-discussion-id")).unwrap();
+        symlink(&docs, directory).unwrap();
+
+        let old_version = EntryVersion {
+            token: "old".to_owned(),
+        };
+        let store: &dyn DiscussionStore = &f.store;
+        let logs = discussion_logs(|| {
+            assert_refused(
+                store.create_files(&ROOT, &f.id, start_puts()).unwrap(),
+                "symlink",
+            );
+            assert_refused(
+                store.replace(&ROOT, &entry, &old_version, &bytes).unwrap(),
+                "symlink",
+            );
+            assert_refused(store.purge(&ROOT, &entry, &old_version).unwrap(), "symlink");
+            assert_refused(store.restore(&ROOT, &tombstone).unwrap(), "symlink");
+            assert_refused(store.discard(&ROOT, &tombstone).unwrap(), "symlink");
+        });
+        assert_eq!(fs::read_dir(&docs).unwrap().count(), 0);
+        assert_eq!(
+            logs,
+            vec![
+                (
+                    tracing::Level::WARN,
+                    format!(
+                        "Refused discussion write for root {ROOT} at {}: symlink",
+                        f.id
+                    )
+                );
+                5
+            ]
+        );
+    }
+
+    #[test]
+    fn known_comment_symlinks_are_debug_logged_on_reads_and_warn_on_writes() {
+        let f = Fixture::new();
+        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let outside = tempfile::tempdir().unwrap();
+        let sentinel = outside.path().join("outside.md");
+        write_fixture(&sentinel, b"outside").unwrap();
+        let name = entry.name.file_name();
+        fs::remove_file(&path).unwrap();
+        symlink(&sentinel, &path).unwrap();
+        let version = EntryVersion {
+            token: "old".to_owned(),
+        };
+        let store: &dyn DiscussionStore = &f.store;
+
+        let logs = discussion_logs(|| {
+            assert_symlink(
+                store
+                    .read(&ROOT, &f.id, Some(&IndexSet::from([entry.name.clone()])))
+                    .unwrap(),
+                &name,
+            );
+            assert_refused(
+                store.replace(&ROOT, &entry, &version, &bytes).unwrap(),
+                "symlink",
+            );
+            assert_refused(store.purge(&ROOT, &entry, &version).unwrap(), "symlink");
+        });
+        assert_eq!(fs::read(sentinel).unwrap(), b"outside");
+        let warning = format!("Refused discussion write for root {ROOT} at {name}: symlink");
+        assert_eq!(
+            &logs[..],
+            &[
+                (
+                    tracing::Level::DEBUG,
+                    format!("Discussion read encountered a symbolic link at {name}")
+                ),
+                (tracing::Level::WARN, warning.clone()),
+                (tracing::Level::WARN, warning),
+            ]
+        );
+    }
+
+    const BOOT_MIN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+    #[test]
+    fn boot_sweep_removes_only_aged_temps_and_empty_directories() {
+        let f = Fixture::new();
+        let retained = f.directory();
+        let empty = f.collection().join(id(9).value());
+        fs::create_dir(&empty).unwrap();
+        let aged = retained.join(".pbtmp.0123456789abcdef.tmp");
+        let recent = retained.join(".pbtmp.fedcba9876543210.tmp");
+        let other = retained.join("other.tmp");
+        write_fixture(&aged, b"1").unwrap();
+        write_fixture(&recent, b"2").unwrap();
+        write_fixture(&other, b"3").unwrap();
+        let now = 1_790_424_000;
+        let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(now);
+        set_mtime(&aged, mtime - BOOT_MIN_AGE * 2);
+        set_mtime(&recent, mtime);
+
+        let now = OffsetDateTime::from_unix_timestamp(now.try_into().unwrap()).unwrap();
+        assert!(
+            f.store
+                .sweep_boot_residue(&ROOT, now, BOOT_MIN_AGE)
+                .unwrap()
+                .is_empty()
+        );
+        assert_missing(&aged);
+        assert!(recent.is_file());
+        assert!(other.is_file());
+        assert_missing(&empty);
+        assert!(retained.is_dir());
+    }
+
+    #[test]
+    fn sweep_uses_inclusive_millisecond_age_and_recognizes_only_canonical_regular_artifacts() {
+        let f = Fixture::new();
+        let directory = f.directory();
+        let now_seconds = 2_000_000_000;
+        let cutoff = SystemTime::UNIX_EPOCH + Duration::from_secs(now_seconds) - BOOT_MIN_AGE;
+        let aged = directory.join(".pbtmp.0123456789abcdef.tmp");
+        let fresh = directory.join(".pbtmp.0000000000000001.tmp");
+        let invalid_temp = directory.join(".pbtmp.000000000000000F.tmp");
+        write_fixture(&aged, b"old").unwrap();
+        write_fixture(&fresh, b"fresh").unwrap();
+        write_fixture(&invalid_temp, b"unrecognized").unwrap();
+        set_mtime(&aged, cutoff + Duration::from_micros(999));
+        set_mtime(&fresh, cutoff + Duration::from_millis(1));
+        set_mtime(&invalid_temp, cutoff);
+        let linked_temp = directory.join(".pbtmp.0000000000000002.tmp");
+        symlink(&invalid_temp, &linked_temp).unwrap();
+
+        let name = comment(2);
+        let marker_tombstone = format!(".pbpurge.{MARKER_NAME}.0123456789abcdef");
+        let comment_tombstone = format!(".pbpurge.{}.0123456789abcdef", name.file_name());
+        let invalid_tombstone = directory.join(".pbpurge.unexpected.md.0123456789abcdef");
+        write_fixture(&directory.join(&marker_tombstone), b"marker").unwrap();
+        write_fixture(&directory.join(&comment_tombstone), b"comment").unwrap();
+        write_fixture(&invalid_tombstone, b"unrecognized").unwrap();
+        let missing = directory.join("missing");
+        symlink(&missing, directory.join(name.file_name())).unwrap();
+        symlink(
+            &missing,
+            directory.join(format!(".pbpurge.{MARKER_NAME}.0000000000000001")),
+        )
+        .unwrap();
+        fs::create_dir(directory.join(format!(".pbpurge.{MARKER_NAME}.0000000000000002"))).unwrap();
+
+        let outside = tempfile::tempdir().unwrap();
+        let outside_temp = outside.path().join(".pbtmp.0123456789abcdef.tmp");
+        write_fixture(&outside_temp, b"outside").unwrap();
+        set_mtime(&outside_temp, cutoff);
+        symlink(outside.path(), f.collection().join(id(3).value())).unwrap();
+        let invalid_id = f.collection().join(f.id.value().replace('-', ""));
+        fs::create_dir(&invalid_id).unwrap();
+        let misplaced_temp = invalid_id.join(".pbtmp.0123456789abcdef.tmp");
+        write_fixture(&misplaced_temp, b"outside collection layout").unwrap();
+        set_mtime(&misplaced_temp, cutoff);
+
+        let now = OffsetDateTime::from_unix_timestamp(now_seconds.try_into().unwrap()).unwrap();
+        let mut found = f
+            .store
+            .sweep_boot_residue(&ROOT, now, BOOT_MIN_AGE)
+            .unwrap();
+        // The adapter keeps traversal order, which is filesystem-defined.
+        found.sort_by(|left, right| left.tombstone.file_name.cmp(&right.tombstone.file_name));
+        assert_eq!(
+            found,
+            [
+                BootTombstone {
+                    tombstone: Tombstone {
+                        entry: EntryPath {
+                            id: f.id.clone(),
+                            name
+                        },
+                        file_name: comment_tombstone,
+                    },
+                    target_missing: false,
+                },
+                BootTombstone {
+                    tombstone: Tombstone {
+                        entry: EntryPath {
+                            id: f.id,
+                            name: EntryName::Marker
+                        },
+                        file_name: marker_tombstone,
+                    },
+                    target_missing: true,
+                },
+            ]
+        );
+        assert_missing(&aged);
+        assert!(fresh.is_file());
+        assert!(invalid_temp.is_file());
+        assert!(fs::symlink_metadata(linked_temp).unwrap().is_symlink());
+        assert!(invalid_tombstone.is_file());
+        assert!(outside_temp.is_file());
+        assert!(misplaced_temp.is_file());
+    }
+
+    #[test]
+    fn sweep_distinguishes_absence_and_collection_obstructions() {
+        let f = Fixture::new();
+        let now = OffsetDateTime::UNIX_EPOCH;
+        assert_eq!(
+            f.store
+                .sweep_boot_residue(&ROOT, now, BOOT_MIN_AGE)
+                .unwrap(),
+            Vec::new()
+        );
+        let reserved = f.root.path().join(RESERVED_COLLECTION_ROOT);
+        write_fixture(&reserved, b"file").unwrap();
+        let result = f.store.sweep_boot_residue(&ROOT, now, BOOT_MIN_AGE);
+        assert!(
+            matches!(result, Err(RootStoreError::Io(error)) if error.to_string() == "discussion collection is not a directory")
+        );
+        fs::remove_file(&reserved).unwrap();
+        symlink(f.root.path().join("missing"), &reserved).unwrap();
+        let result = f.store.sweep_boot_residue(&ROOT, now, BOOT_MIN_AGE);
+        assert!(
+            matches!(result, Err(RootStoreError::Io(error)) if error.to_string() == "symlink:.plainbase")
+        );
+    }
+
+    #[test]
+    fn sweep_warns_and_continues_when_temp_and_directory_deletes_fail() {
+        let f = Fixture::new();
+        let directory = f.directory();
+        let empty = f.collection().join(id(4).value());
+        fs::create_dir(&empty).unwrap();
+        let aged = directory.join(".pbtmp.0123456789abcdef.tmp");
+        write_fixture(&aged, b"old").unwrap();
+        set_mtime(&aged, SystemTime::UNIX_EPOCH);
+        let now = OffsetDateTime::from_unix_timestamp(2_000_000_000).unwrap();
+        let store = f
+            .store
+            .with_delete(|_| Err(io::Error::other("delete failed")));
+
+        let mut logs = discussion_logs(|| {
+            assert!(
+                store
+                    .sweep_boot_residue(&ROOT, now, BOOT_MIN_AGE)
+                    .unwrap()
+                    .is_empty()
+            );
+        });
+        logs.sort_by(|left, right| left.1.cmp(&right.1));
+        assert_eq!(
+            logs,
+            [
+                (
+                    tracing::Level::WARN,
+                    format!(
+                        "Could not check discussion directory {} for boot cleanup",
+                        empty.display()
+                    )
+                ),
+                (
+                    tracing::Level::WARN,
+                    format!("Could not sweep aged discussion temp {}", aged.display())
+                ),
+            ]
+        );
+        assert!(aged.is_file());
+        assert!(empty.is_dir());
+    }
+
+    #[test]
+    fn tombstone_calls_validate_the_entry_name_and_never_follow_a_parked_link() {
+        let f = Fixture::new();
+        let directory = f.directory();
+        let requested = comment(2);
+        let invalid = Tombstone {
+            entry: EntryPath {
+                id: f.id.clone(),
+                name: requested.clone(),
+            },
+            file_name: format!(".pbpurge.{MARKER_NAME}.0123456789abcdef"),
+        };
+        let unrelated = directory.join(&invalid.file_name);
+        write_fixture(&unrelated, b"other entry").unwrap();
+        let valid = Tombstone {
+            entry: EntryPath {
+                id: f.id.clone(),
+                name: requested.clone(),
+            },
+            file_name: format!(".pbpurge.{}.0123456789abcdef", requested.file_name()),
+        };
+        let target = directory.join(requested.file_name());
+        let source = directory.join(&valid.file_name);
+
+        assert_eq!(f.store.tombstone_bytes(&ROOT, &invalid).unwrap(), None);
+        assert_refused(
+            f.store.restore(&ROOT, &invalid).unwrap(),
+            "invalid tombstone",
+        );
+        assert_refused(
+            f.store.discard(&ROOT, &invalid).unwrap(),
+            "invalid tombstone",
+        );
+        assert_eq!(fs::read(&unrelated).unwrap(), b"other entry");
+
+        assert_eq!(f.store.tombstone_bytes(&ROOT, &valid).unwrap(), None);
+        assert_eq!(f.store.restore(&ROOT, &valid).unwrap(), StoreWrite::Missing);
+        assert_eq!(f.store.discard(&ROOT, &valid).unwrap(), StoreWrite::Missing);
+
+        symlink(&unrelated, &source).unwrap();
+        assert_eq!(f.store.tombstone_bytes(&ROOT, &valid).unwrap(), None);
+        assert_refused(f.store.restore(&ROOT, &valid).unwrap(), "symlink");
+        assert_refused(f.store.discard(&ROOT, &valid).unwrap(), "symlink");
+        assert_eq!(fs::read_link(source).unwrap(), unrelated);
+        assert_missing(&target);
+    }
+
+    #[test]
+    fn restore_reuses_the_no_replace_fallback_after_inspecting_the_target() {
+        let mut f = Fixture::new();
+        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let version = read_single_entry(&f.store, &entry).version;
+        let tombstone = park_entry(&f.store, &entry, &version);
+        let source = path.with_file_name(&tombstone.file_name);
+        f.store.rename_no_replace = Box::new(|_, target| {
+            write_fixture(target, b"new target").unwrap();
+            Err(Errno::NOTSUP)
+        });
+
+        assert_failed(
+            f.store.restore(&ROOT, &tombstone).unwrap(),
+            &path.display().to_string(),
+            false,
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"new target");
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+
+        fs::remove_file(&path).unwrap();
+        f.store.rename_no_replace = Box::new(|_, _| Err(Errno::NOTSUP));
+        assert_tombstone_write(f.store.restore(&ROOT, &tombstone).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_missing(&source);
     }
 
     #[test]

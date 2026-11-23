@@ -21,8 +21,8 @@
 | DiscussionDbNativeTest.kt | deletedDiscussionRejectsLateMatchWrite | discussion/jdbc_discussion_rows.rs `deleted_discussion_rejects_late_match_write` | Ported with the same inputs and assertions against real file-backed SQLite. |
 | DiscussionDbNativeTest.kt | reversedCachedRangesAreMisses | discussion/jdbc_discussion_rows.rs `reversed_cached_ranges_are_misses` | Ported with the same inputs and assertions against real file-backed SQLite. Exact, Moved and Ambiguous expectations are literal values as in Kotlin; the fixture supplies reversed cache inputs only. |
 | DiscussionBootTest.kt | a database that cannot open refuses to serve | deferred | Full test also requires unported DiscussionBoot and its service fixture. The constructor-only arm is additionally covered in acquisition_failure_closes_every_earlier_connection_in_order, including its IO cause. |
-| DiscussionUnsyncedTest.kt | publishing reads under the writer lock | deferred | Still requires LocalDiscussionStore and its integration fixture. The raw ownership predicate is covered by writer_reentry_and_close_inside_access_return_errors_without_deadlocking. |
-| DiscussionReparseInterleavingTest.kt | a re-parse reads under the row lock | deferred | Still requires LocalDiscussionStore and its integration fixture; raw writer ownership has independent Rust coverage. |
+| DiscussionUnsyncedTest.kt | publishing reads under the writer lock | deferred | Still needs the T2 integration fixture over the real local store. The raw ownership predicate is covered by writer_reentry_and_close_inside_access_return_errors_without_deadlocking. |
+| DiscussionReparseInterleavingTest.kt | a re-parse reads under the row lock | deferred | Still needs the T2 integration fixture over the real local store. Raw writer ownership has independent Rust coverage. |
 | DiscussionCancellationTest.kt | interrupted JDBC reader acquisition stops indexed queries before file fallback | not applicable | Thread interruption has no Rust counterpart. |
 
 Rust-only tests live in `discussion_db::tests`: creates_the_schema_and_configures_every_connection;
@@ -95,7 +95,7 @@ The other string, regex, normalization, numeric and parser hazards do not occur 
 
 The existing domain/discussion ledger keeps its original ownership. Its two PageAttachment fake-backed rows now have
 `_on_sqlite` twins above. The digest/path derivation row is completed above. Other service tests
-remain deferred on unported LocalDiscussionStore operations, the filesystem world or unported integration harnesses.
+remain deferred on the filesystem world or other integration harnesses. The local store implements DiscussionStore.
 The interrupted-reader row is not applicable: nothing in the Rust server interrupts threads.
 
 `JdbcDiscussionRows::new(Arc<DiscussionDb>) -> Self` implements the public `DiscussionRows` API:

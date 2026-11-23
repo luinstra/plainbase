@@ -692,15 +692,15 @@ of the later concrete app-DB composition.
 | DiscussionWatcherNativeTest.kt | collectionEventsReachTheSinkAndNeverTheContentCallback | `discussion_watcher::tests::collection_events_reach_the_sink_and_never_the_content_callback` | Ported creation of the previously absent collection, id 1, exact event list and content isolation. |
 | DiscussionWatcherNativeTest.kt | folderCreateInTheCollectionRaisesDiscussionChanged | `discussion_watcher::tests::folder_create_in_the_collection_raises_discussion_changed` | Ported id 2 and the exact single-event list. |
 | DiscussionWatcherNativeTest.kt | symlinkedCollectionIsNeverRegistered | `discussion_watcher::tests::symlinked_collection_is_never_registered` | Ported outside collection and id 3; three observed ticks bound the empty event assertion. |
-| DiscussionWatchFreshnessTest.kt | a folder moved into the collection appears and a deleted one disappears within 5 s | deferred | DiscussionWorld requires LocalDiscussionStore operations that are not ported yet. Assigned to that adapter's implementation. |
-| DiscussionWatchFreshnessTest.kt | a folder made with mkdir then written converges within 5 s | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
-| DiscussionWatchFreshnessTest.kt | a folder copied marker first then comments later converges within 5 s | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
-| DiscussionWatchFreshnessTest.kt | a recreated discussions folder is watched again before its scan | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
-| DiscussionWatchFreshnessTest.kt | an in-place edit inside a folder converges within one rescan period | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
-| DiscussionWatchFreshnessTest.kt | a rename out of the collection removes the row | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
-| DiscussionWatchFreshnessTest.kt | twenty rounds of create comment and resolve stay fresh | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
-| DiscussionWatchFreshnessTest.kt | a malformed file becomes unreadable | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
-| DiscussionWatchFreshnessTest.kt | incomplete is listed on the root and never on the page | deferred | Same LocalDiscussionStore/DiscussionWorld blocker. |
+| DiscussionWatchFreshnessTest.kt | a folder moved into the collection appears and a deleted one disappears within 5 s | deferred | Needs the DiscussionWorld fixture and watcher integration. The local store implements DiscussionStore. |
+| DiscussionWatchFreshnessTest.kt | a folder made with mkdir then written converges within 5 s | deferred | Same DiscussionWorld and watcher integration blockers. |
+| DiscussionWatchFreshnessTest.kt | a folder copied marker first then comments later converges within 5 s | deferred | Same DiscussionWorld and watcher integration blockers. |
+| DiscussionWatchFreshnessTest.kt | a recreated discussions folder is watched again before its scan | deferred | Same DiscussionWorld and watcher integration blockers. |
+| DiscussionWatchFreshnessTest.kt | an in-place edit inside a folder converges within one rescan period | deferred | Same DiscussionWorld and watcher integration blockers. |
+| DiscussionWatchFreshnessTest.kt | a rename out of the collection removes the row | deferred | Same DiscussionWorld and watcher integration blockers. |
+| DiscussionWatchFreshnessTest.kt | twenty rounds of create comment and resolve stay fresh | deferred | Same DiscussionWorld and watcher integration blockers. |
+| DiscussionWatchFreshnessTest.kt | a malformed file becomes unreadable | deferred | Same DiscussionWorld and watcher integration blockers. |
+| DiscussionWatchFreshnessTest.kt | incomplete is listed on the root and never on the page | deferred | Same DiscussionWorld and watcher integration blockers. |
 
 Rust-only tests cover a dead backend's consumer ending while ticks and retries continue, key-cancel refresh failure,
 initial collection notification before queued event delivery, per-event sink panic containment, collection panic logging,
@@ -816,7 +816,7 @@ The corresponding Kotlin store is constructed lazily (`DiscussionModule.kt:66-79
 `resources.construct("discussion boot")` (`Application.kt:344`). A constructor error at that
 boundary would fail startup after `ServerResourceOwner.kt:81-86` rolls back and rethrows.
 
-The root resolver, reads, create, replace and purge are ported. Boot residue tests stay with their assigned operations.
+The local store implements the complete `DiscussionStore` port, including boot residue discovery, restore and discard.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
@@ -917,3 +917,35 @@ Rust-only checks cover the final identity check after hashing, cleanup-error pre
 Race deviation from the JVM. When the kernel and filesystem support `NOREPLACE`, purge and rollback never overwrite a recreated target. On `EINVAL`, `ENOTSUP`, `ENOSYS` or `EPERM`, they use the JVM's lstat-then-rename sequence, which can overwrite a target recreated between the check and the rename. On that fallback, if two concurrent races leave the source missing and the target present, Rust names the target in the error where the JVM names the source.
 
 Replace and purge map caught filesystem IO to `StoreWrite::Failed`. The rooted boundary still lifts a vanished root, which `DiscussionWriter.undo` rethrows. Other escaping errors propagate from primary writes and become failed undo when raised during undo. The transport catch sites are listed in the root resolution table above.
+
+## Discussion boot residue and tombstones
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| LocalDiscussionStoreTest.kt | boot sweep removes only aged temps and empty directories | local_discussion_store::tests::boot_sweep_removes_only_aged_temps_and_empty_directories | Checks the aged and recent canonical temps, unrelated temp, empty ID directory and retained ID directory. |
+| LocalDiscussionStoreTest.kt | purge tombstones and restore brings back exact bytes | local_discussion_store::tests::purge_tombstones_and_restore_brings_back_exact_bytes | Parks the same 600 KiB byte pattern, confirms it is absent from selected reads and restores all bytes. The bounded boot read declines the over-cap tombstone. |
+| LocalDiscussionStoreTest.kt | discard reports success when empty-directory cleanup fails after deletion | local_discussion_store::tests::discard_reports_success_when_empty_directory_cleanup_fails_after_deletion | Injects only the directory deletion error. Checks success, retained directory, removed tombstone and the exact warning. |
+| LocalDiscussionStoreTest.kt | a file created at the target name after the move survives | local_discussion_store::tests::a_file_created_at_the_target_name_after_the_move_survives | Recreates the target inside the tombstone hash seam and checks its bytes before and after discard and the removal of the parked name. |
+| LocalDiscussionStoreTest.kt | restore never clobbers a recreated entry | local_discussion_store::tests::restore_never_clobbers_a_recreated_entry | Checks the recreated bytes, `Exists` and the retained tombstone bytes. |
+| LocalDiscussionStoreTest.kt | discard failure leaves an ignored tombstone | local_discussion_store::tests::discard_failure_leaves_an_ignored_tombstone | Injects a tombstone delete error and checks its cause and residual flag, the empty ordinary read and retained parked bytes. |
+| LocalDiscussionStoreTest.kt | an id directory symlink refuses every write and leaves its target alone | local_discussion_store::tests::an_id_directory_symlink_refuses_every_write_and_leaves_its_target_alone | Checks all five write refusals, their exact warnings and an empty external target. |
+| LocalDiscussionStoreTest.kt | known comment symlinks are debug-logged on reads and warn on writes | local_discussion_store::tests::known_comment_symlinks_are_debug_logged_on_reads_and_warn_on_writes | Checks the selected read and both write refusals, their log levels and messages and the untouched external bytes. |
+| LocalDiscussionStoreNativeTest.kt | purgeMovesToTombstoneAndRestoreIsByteExact | local_discussion_store::tests::purge_moves_to_tombstone_and_restore_is_byte_exact | Creates the original short native fixture through the store, parks it and checks both the bounded tombstone read and the restored bytes. |
+| LocalDiscussionStoreNativeTest.kt | bootSweepRemovesOnlyAgedTempsAndEmptyDirectories | local_discussion_store::tests::native::boot_sweep_removes_only_aged_temps_and_empty_directories | Uses the native fixture's fixed instant, removes the aged temp and its now-empty directory and keeps the fresh temp and ordinary file. |
+
+Rust-only coverage checks the inclusive millisecond cutoff, canonical lowercase artifact names, no-follow ID and file
+classification, both tombstone target states, typed sweep obstructions and best-effort cleanup warnings. Tombstone
+calls reject a mismatched entry name and preserve a parked symlink. An injected unsupported no-replace move checks the
+shared fallback with a target recreated after the restore inspection, followed by a successful fallback after removal.
+
+The explicit restore guard returns `Exists` for a preexisting target. With that guard removed, the no-replace move
+still preserves the target and the test fails on `Failed` versus `Exists`. With both protections replaced by an
+unconditional rename, the same test fails on the overwritten bytes. The preceding race deviation for the
+lstat-then-rename fallback also applies to restore.
+
+Sweep and tombstone-read IO stays typed through the rooted boundary to the per-root catch in
+`DiscussionBoot.kt:66-74`, which logs and marks the root unsynced. The sweep's `symlink:` prefix selects the
+boot sync cause `symlink`. Restore and discard map caught IO to `StoreWrite::Failed` and let the rooted boundary
+lift a vanished root. `DiscussionWriter.kt` handles typed unavailability at its undo and committed-purge cleanup
+boundaries. An ordinary discard error carries a residual. Failure to clean up an empty directory after successful
+discard only warns.
