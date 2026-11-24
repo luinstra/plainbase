@@ -328,8 +328,8 @@ The tests below run in `guarded_discussion_facade::tests` over the real enforced
 builtin owner, a token stub no human or anonymous decision consults, a recording audit repository), real
 `RootRegistry` and `RootAvailability`, and strict stubs behind the facade's private collaborator traits: claims,
 writer, page resolver, absence classifier, snapshot source, author labels and projection. Like the Kotlin MockK
-stubs, the absence stub matches the snapshot and the store by identity. The other GuardedDiscussionFacadeTest rows
-belong to the tests-only follow-up job; their twins in `domain/service.md` still read deferred.
+stubs, the absence stub matches the snapshot and the store by identity. The other eight crate-module rows are at the
+end of this file; the three that run over the real `DiscussionWorld` are in `testkit/ktor.md`.
 
 | Kotlin file | Kotlin test name | Rust test | Reason |
 | --- | --- | --- | --- |
@@ -351,3 +351,22 @@ Every failure the facade returns is caught by type above it, as in Kotlin: REST 
 Labeler, subject-key, selection-resolver, store-lookup and other port failures are `Internal`, the REST catch-all at
 `KtorServer.kt:605-614` and MCP `internal`. A topology lookup answering `Policy`, which the read gate never returns, is
 the same `Internal` with Kotlin's message. The facade has no catch of its own, so it has no containment site.
+
+## GuardedDiscussionFacade.kt, remaining crate-module tests
+
+These run on the fixture described in the GuardedDiscussionFacade.kt section above. The page resolver stub also answers
+scripted pinned resolutions, and `fixture_with` replaces the policy's discussions-enabled predicate as the Kotlin
+fixture's `discussionsEnabledOf` does. Kotlin verifies the spied projection and its page resolver (`pages.resolve`); the
+Rust projection stub records every call, and the page resolver is reached only through it, so an empty call list covers
+both.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | enforced anonymous receives one denied audit before a target refusal | `guarded_discussion_facade::tests::enforced_anonymous_receives_one_denied_audit_before_a_target_refusal` | The pinned claim answers `Present(Unknown)`; the anonymous comment returns `Denied` with `Policy` after one denied `docs:discussion/{id}/comment` audit, and nothing is written. |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | availability is checked after the bare decision on uncertain claimants | `guarded_discussion_facade::tests::availability_is_checked_after_the_bare_decision_on_uncertain_claimants` | With `shared` uninspectable and marked vanished, the unpinned comment returns `RootUnavailable` naming `shared` after one bare allowed audit, and nothing is written. |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | a pinned failed row retains its root and a purge may use the raw writer | `guarded_discussion_facade::tests::a_pinned_failed_row_retains_its_root_and_a_purge_may_use_the_raw_writer` | An admin purge of a pinned comment whose claim answers `Present(Unknown)` returns `Done`, with one `PURGE` audit on `docs:discussion/{id}/comment/{commentId}` and exactly one write. |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | read-only and object topology deny before an unavailable root or store lookup | `guarded_discussion_facade::tests::read_only_and_object_topology_deny_before_an_unavailable_root_or_store_lookup` | Both cases from `tests/fixtures/guarded_discussion_facade/read_only_and_object_topology.tsv`, each on a root marked vanished: `RootNotEditable` and `DiscussionsUnsupported` denials, one denied audit each, no claim and no write. |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | disabled pins deny every write and preview before claims author or bytes | `guarded_discussion_facade::tests::disabled_pins_deny_every_write_and_preview_before_claims_author_or_bytes` | The eight pinned writes return `Denied` with `DiscussionsDisabled` and leave eight denied `docs:` audits. The root list and detail answer `disabled_by_config`, the page list is empty and the preview is denied, with no further audit. No claim, projection call, write or page read. |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | disabled-only unpinned ID operations keep allowed null-root audit then missing | `guarded_discussion_facade::tests::disabled_only_unpinned_id_operations_keep_allowed_null_root_audit_then_missing` | The seven unpinned writes answer 404 `discussion_not_found` after seven allowed bare audits; the unpinned detail is a 404 read refusal with no audit. No claim or write. |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | disabled claimant cannot add ambiguity or unknown-root refusal to enabled ID lookup | `guarded_discussion_facade::tests::disabled_claimant_cannot_add_ambiguity_or_unknown_root_refusal_to_enabled_id_lookup` | With `shared` disabled, the unpinned admin comment returns `Done` after one `docs:discussion/{id}/comment` audit, and no claim is read for `shared`. |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | synthetic topology change exercises the defensive second detail check before projection | `guarded_discussion_facade::tests::synthetic_topology_change_exercises_the_defensive_second_detail_check_before_projection` | The predicate is true only on its first call. The pinned detail consults it exactly twice and answers `disabled_by_config` with nothing available, no audit, no write and no projection call. |

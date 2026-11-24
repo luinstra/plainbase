@@ -1232,10 +1232,11 @@ mod tests {
         }
     }
 
-    /// MockK's strict `PageRootResolver`: only the scripted bare resolution answers.
+    /// MockK's strict `PageRootResolver`: only the scripted bare and pinned resolutions answer.
     #[derive(Default)]
     struct Resolver {
         bare: Mutex<Vec<(PageId, IdResolution)>>,
+        pinned: Mutex<Vec<((RootName, PageId), IdResolution)>>,
     }
 
     impl PageRoots for Resolver {
@@ -1249,7 +1250,14 @@ mod tests {
         }
 
         fn resolve_pinned(&self, pin: &RootName, id: PageId) -> Result<IdResolution, ServiceError> {
-            panic!("unexpected pinned resolve {pin:?} {id:?}")
+            let pinned = self.pinned.lock().unwrap();
+            let answer = pinned
+                .iter()
+                .find(|((root, scripted), _)| root == pin && *scripted == id);
+            Ok(answer
+                .unwrap_or_else(|| panic!("unexpected pinned resolve {pin:?} {id:?}"))
+                .1
+                .clone())
         }
     }
 
@@ -1533,6 +1541,7 @@ mod tests {
         snapshots: Arc<Snapshots>,
         projections: Arc<Projections>,
         audits: Arc<Audits>,
+        availability: Arc<RootAvailability>,
     }
 
     impl Fixture {
@@ -1551,6 +1560,17 @@ mod tests {
     /// The Kotlin fixture: a real enforced `PolicyService` whose topology predicates read the registry, real
     /// availability, and strict stubs for the other collaborators. Kotlin defaults `role` to VIEWER.
     fn fixture(roots: Vec<Root>, role: Role) -> Fixture {
+        fixture_with(roots, role, None)
+    }
+
+    type RootPredicate = Box<dyn Fn(&RootName) -> bool + Send + Sync>;
+
+    /// [`fixture`] whose policy asks `discussions_enabled_of`, when given, instead of the registry's flag.
+    fn fixture_with(
+        roots: Vec<Root>,
+        role: Role,
+        discussions_enabled_of: Option<RootPredicate>,
+    ) -> Fixture {
         let registry = Arc::new(RootRegistry::of(roots).unwrap());
         let store: Arc<dyn ContentStore> = Arc::new(Unread);
         let stores = Arc::new(RootStores::new(
@@ -1577,6 +1597,13 @@ mod tests {
             Arc::clone(&registry),
             Arc::clone(&registry),
         );
+        let discussions_enabled_of = discussions_enabled_of.unwrap_or_else(|| {
+            Box::new(move |root| {
+                enabled
+                    .by_name(root)
+                    .is_some_and(|root| root.discussions_enabled)
+            })
+        });
         let policy = PolicyService::new(
             Arc::new(Roles(role)),
             Arc::new(Tokens),
@@ -1584,11 +1611,7 @@ mod tests {
             ids,
             Arc::new(FixedClock),
             true,
-            move |root| {
-                enabled
-                    .by_name(root)
-                    .is_some_and(|root| root.discussions_enabled)
-            },
+            discussions_enabled_of,
         )
         .with_editable_of(move |root| editable.by_name(root).is_some_and(|root| root.editable))
         .with_object_backend_of(move |root| {
@@ -1607,12 +1630,13 @@ mod tests {
         });
         let snapshots = Arc::new(Snapshots::default());
         let projections = Arc::new(Projections::default());
+        let availability = Arc::new(RootAvailability::new(Arc::new(FixedClock)));
         let facade = GuardedDiscussionFacade {
             policy: Arc::new(policy),
             writer: writer.clone(),
             reads: claims.clone(),
             registry,
-            availability: Arc::new(RootAvailability::new(Arc::new(FixedClock))),
+            availability: availability.clone(),
             resolver: resolver.clone(),
             absence: absence.clone(),
             index_builder: snapshots.clone(),
@@ -1629,6 +1653,7 @@ mod tests {
             snapshots,
             projections,
             audits,
+            availability,
         }
     }
 
@@ -2089,6 +2114,325 @@ mod tests {
         );
         assert_eq!(fixture.absence.read_calls(), 2);
         assert_eq!(fixture.audit().decision, "allowed");
+        assert_eq!(fixture.writer.commands(), Vec::new());
+        assert_eq!(fixture.projections.calls(), Vec::<&str>::new());
+    }
+
+    fn denial_of<T: fmt::Debug>(outcome: Result<T, ServiceError>) -> DenyReason {
+        match outcome {
+            Err(ServiceError::Denied(denied)) => denied.reason,
+            other => panic!("expected a denial, got {other:?}"),
+        }
+    }
+
+    fn done() -> DiscussionWriteOutcome {
+        DiscussionWriteOutcome::Done {
+            id: id(),
+            comment_id: Some(comment()),
+            commit: None,
+        }
+    }
+
+    /// Kotlin `localRoot(root).copy(discussionsEnabled = false)`.
+    fn disabled_root(root: RootName) -> Root {
+        Root {
+            discussions_enabled: false,
+            ..local_root(root, true)
+        }
+    }
+
+    type FacadeCall<'a> = &'a dyn Fn() -> Result<DiscussionWriteOutcome, ServiceError>;
+
+    #[test]
+    fn enforced_anonymous_receives_one_denied_audit_before_a_target_refusal() {
+        let fixture = fixture(vec![local_root(root(), true)], Role::Viewer);
+        fixture.claims.answer(
+            &root(),
+            None,
+            DiscussionClaim::Present(DiscussionFacts::Unknown),
+        );
+
+        let outcome = fixture
+            .facade
+            .comment(&Principal::Anonymous, &id(), Some(&root()), "reply");
+        assert_eq!(denial_of(outcome), DenyReason::Policy);
+        let audit = fixture.audit();
+        assert_eq!(audit.decision, "denied");
+        assert_eq!(
+            audit.resource,
+            format!("{}:discussion/{}/comment", root().value(), id().value())
+        );
+        assert_eq!(fixture.writer.commands(), Vec::new());
+    }
+
+    #[test]
+    fn availability_is_checked_after_the_bare_decision_on_uncertain_claimants() {
+        let fixture = fixture(
+            vec![local_root(root(), true), local_root(other_root(), true)],
+            Role::Viewer,
+        );
+        fixture.claims.answer(
+            &root(),
+            None,
+            DiscussionClaim::Present(DiscussionFacts::Unknown),
+        );
+        fixture
+            .claims
+            .answer(&other_root(), None, DiscussionClaim::Unknown);
+        fixture
+            .availability
+            .mark_unavailable(&other_root(), UnavailableCause::Vanished);
+
+        match fixture.facade.comment(&human(), &id(), None, "reply") {
+            Err(ServiceError::RootUnavailable(unavailable)) => {
+                assert_eq!(unavailable.root, other_root());
+            }
+            other => panic!("expected root loss, got {other:?}"),
+        }
+        let audit = fixture.audit();
+        assert_eq!(
+            audit.resource,
+            format!("discussion/{}/comment", id().value())
+        );
+        assert_eq!(audit.decision, "allowed");
+        assert_eq!(fixture.writer.commands(), Vec::new());
+    }
+
+    #[test]
+    fn a_pinned_failed_row_retains_its_root_and_a_purge_may_use_the_raw_writer() {
+        let fixture = fixture(vec![local_root(root(), true)], Role::Admin);
+        fixture.claims.answer(
+            &root(),
+            Some(&comment()),
+            DiscussionClaim::Present(DiscussionFacts::Unknown),
+        );
+        *fixture.writer.answer.lock().unwrap() = Some(done());
+
+        let outcome = fixture
+            .facade
+            .purge(&human(), &id(), Some(&root()), &comment());
+        assert!(
+            matches!(outcome, Ok(DiscussionWriteOutcome::Done { .. })),
+            "{outcome:?}"
+        );
+        let audit = fixture.audit();
+        assert_eq!(audit.action, "PURGE");
+        assert_eq!(
+            audit.resource,
+            format!(
+                "{}:discussion/{}/comment/{}",
+                root().value(),
+                id().value(),
+                comment().value()
+            )
+        );
+        assert_eq!(fixture.writer.commands().len(), 1);
+    }
+
+    #[test]
+    fn read_only_and_object_topology_deny_before_an_unavailable_root_or_store_lookup() {
+        let cases = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/guarded_discussion_facade/read_only_and_object_topology.tsv"
+        ));
+        let mut count = 0;
+        for line in cases.lines() {
+            let (declared, expected) = line.split_once('\t').unwrap();
+            let declared = match declared {
+                "read_only" => local_root(root(), false),
+                "object" => Root::new(
+                    root(),
+                    RootBackend::Object {
+                        bucket: "bucket".to_owned(),
+                        prefix: String::new(),
+                    },
+                    true,
+                    HistoryMode::Off,
+                ),
+                other => panic!("unknown root {other}"),
+            };
+            let expected = match expected {
+                "ROOT_NOT_EDITABLE" => DenyReason::RootNotEditable,
+                "DISCUSSIONS_UNSUPPORTED" => DenyReason::DiscussionsUnsupported,
+                other => panic!("unknown reason {other}"),
+            };
+            let fixture = fixture(vec![declared], Role::Viewer);
+            fixture
+                .availability
+                .mark_unavailable(&root(), UnavailableCause::Vanished);
+
+            let outcome = fixture
+                .facade
+                .comment(&human(), &id(), Some(&root()), "reply");
+            assert_eq!(denial_of(outcome), expected);
+            assert_eq!(fixture.audit().decision, "denied");
+            assert_eq!(fixture.claims.calls(), 0);
+            assert_eq!(fixture.writer.commands(), Vec::new());
+            count += 1;
+        }
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn disabled_pins_deny_every_write_and_preview_before_claims_author_or_bytes() {
+        let fixture = fixture(vec![disabled_root(root())], Role::Admin);
+        let quote = agent_quote(format!("sha256:{}", "a".repeat(64)), "quote");
+        fixture.snapshots.publish(&PageIndex::empty());
+        fixture
+            .resolver
+            .pinned
+            .lock()
+            .unwrap()
+            .push(((root(), page_id()), IdResolution::One { root: root() }));
+        let (facade, pinned) = (&fixture.facade, root());
+        let pin = Some(&pinned);
+        let page_anchor = DiscussionAnchorRequest::Page {
+            content_hash: quote.content_hash.clone(),
+        };
+        let writes: [FacadeCall<'_>; 8] = [
+            &|| facade.start(&human(), page_id(), pin, &page_anchor, "body"),
+            &|| facade.comment(&human(), &id(), pin, "body"),
+            &|| facade.edit(&human(), &id(), pin, &comment(), "body"),
+            &|| facade.retract(&human(), &id(), pin, &comment()),
+            &|| facade.resolve(&human(), &id(), pin),
+            &|| facade.reopen(&human(), &id(), pin),
+            &|| facade.reattach(&human(), &id(), pin, &quote),
+            &|| facade.purge(&human(), &id(), pin, &comment()),
+        ];
+        for write in writes {
+            assert_eq!(denial_of(write()), DenyReason::DiscussionsDisabled);
+        }
+        let audits = fixture.audits();
+        assert_eq!(audits.len(), 8);
+        let rooted = format!("{}:", root().value());
+        assert!(
+            audits
+                .iter()
+                .all(|audit| audit.decision == "denied" && audit.resource.starts_with(&rooted)),
+            "{audits:?}"
+        );
+        let listed = facade.root_list(&human(), &root(), None, 50, None).unwrap();
+        assert_eq!(listed.reason.as_deref(), Some("disabled_by_config"));
+        let paged = facade
+            .page_list(&human(), page_id(), pin, None, 50)
+            .unwrap();
+        assert!(paged.discussions.is_empty(), "{paged:?}");
+        let detail = facade.detail(&human(), &id(), pin, None, 50).unwrap();
+        assert_eq!(detail.reason.as_deref(), Some("disabled_by_config"));
+        assert!(detail.discussion.is_none(), "{detail:?}");
+        assert!(detail.comments.is_empty(), "{detail:?}");
+        assert_eq!(detail.next, None);
+        let preview = facade.preview(&human(), page_id(), pin, &quote);
+        assert_eq!(denial_of(preview), DenyReason::DiscussionsDisabled);
+        assert_eq!(fixture.audits().len(), 8);
+        assert_eq!(fixture.claims.calls(), 0);
+        // The page resolver is reached only through the projection, so no projection call is also no page lookup.
+        assert_eq!(fixture.projections.calls(), Vec::<&str>::new());
+        assert_eq!(fixture.writer.commands(), Vec::new());
+        assert_eq!(fixture.absence.read_calls(), 0);
+    }
+
+    #[test]
+    fn disabled_only_unpinned_id_operations_keep_allowed_null_root_audit_then_missing() {
+        let fixture = fixture(vec![disabled_root(root())], Role::Admin);
+        fixture.snapshots.publish(&PageIndex::empty());
+        let quote = agent_quote(format!("sha256:{}", "a".repeat(64)), "quote");
+        let facade = &fixture.facade;
+        let writes: [FacadeCall<'_>; 7] = [
+            &|| facade.comment(&human(), &id(), None, "body"),
+            &|| facade.edit(&human(), &id(), None, &comment(), "body"),
+            &|| facade.retract(&human(), &id(), None, &comment()),
+            &|| facade.resolve(&human(), &id(), None),
+            &|| facade.reopen(&human(), &id(), None),
+            &|| facade.reattach(&human(), &id(), None, &quote),
+            &|| facade.purge(&human(), &id(), None, &comment()),
+        ];
+        for write in writes {
+            let refusal = refusal_of(write());
+            assert_eq!(
+                (refusal.status, refusal.code.as_str()),
+                (404, "discussion_not_found")
+            );
+        }
+        let audits = fixture.audits();
+        assert_eq!(audits.len(), 7);
+        let rooted = format!("{}:", root().value());
+        assert!(
+            audits
+                .iter()
+                .all(|audit| audit.decision == "allowed" && !audit.resource.starts_with(&rooted)),
+            "{audits:?}"
+        );
+        match facade.detail(&human(), &id(), None, None, 50) {
+            Err(ServiceError::DiscussionRefused(refusal)) => assert_eq!(refusal.status, 404),
+            other => panic!("expected a read refusal, got {other:?}"),
+        }
+        assert_eq!(fixture.audits().len(), 7);
+        assert_eq!(fixture.claims.calls(), 0);
+        assert_eq!(fixture.writer.commands(), Vec::new());
+    }
+
+    #[test]
+    fn disabled_claimant_cannot_add_ambiguity_or_unknown_root_refusal_to_enabled_id_lookup() {
+        let fixture = fixture(
+            vec![local_root(root(), true), disabled_root(other_root())],
+            Role::Admin,
+        );
+        fixture.claims.answer(
+            &root(),
+            None,
+            DiscussionClaim::Present(known("ok", Some("open"))),
+        );
+        *fixture.writer.answer.lock().unwrap() = Some(done());
+
+        let outcome = fixture.facade.comment(&human(), &id(), None, "reply");
+        assert!(
+            matches!(outcome, Ok(DiscussionWriteOutcome::Done { .. })),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            fixture.audit().resource,
+            format!("{}:discussion/{}/comment", root().value(), id().value())
+        );
+        let claimed = fixture.claims.calls.lock().unwrap().clone();
+        assert!(
+            claimed
+                .iter()
+                .all(|(claimant, _, _)| *claimant != other_root()),
+            "{claimed:?}"
+        );
+    }
+
+    #[test]
+    fn synthetic_topology_change_exercises_the_defensive_second_detail_check_before_projection() {
+        let checks = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&checks);
+        // Enabled for the pinned check before resolution only, so the check after resolution sees the root disabled.
+        let fixture = fixture_with(
+            vec![local_root(root(), true)],
+            Role::Viewer,
+            Some(Box::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst) == 0
+            })),
+        );
+        fixture.snapshots.publish(&PageIndex::empty());
+        fixture.claims.answer(
+            &root(),
+            None,
+            DiscussionClaim::Present(known("ok", Some("open"))),
+        );
+
+        let detail = fixture
+            .facade
+            .detail(&human(), &id(), Some(&root()), None, 50)
+            .unwrap();
+        assert_eq!(checks.load(Ordering::SeqCst), 2);
+        assert_eq!(detail.reason.as_deref(), Some("disabled_by_config"));
+        assert!(!detail.discussions_available);
+        assert!(detail.discussion.is_none(), "{detail:?}");
+        assert!(detail.comments.is_empty(), "{detail:?}");
+        assert_eq!(detail.next, None);
+        assert_eq!(fixture.audits(), Vec::new());
         assert_eq!(fixture.writer.commands(), Vec::new());
         assert_eq!(fixture.projections.calls(), Vec::<&str>::new());
     }
