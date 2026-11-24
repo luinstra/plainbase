@@ -37,3 +37,7 @@ The valid HTTPS redirect tests explicitly trust this certificate. The untrusted-
 `hydrate_reports_the_tls_refusal_for_an_untrusted_certificate` serve it through the Tokio
 TLS acceptor and configure empty client trust roots so the rejection is independent of the
 host. The production constructor always uses platform roots and normal certificate validation.
+
+`empty-trust-store.pem` holds no certificate. The empty-trust-store tests rerun themselves in a
+child process with `SSL_CERT_FILE` pointing at it, so the production constructor loads an empty
+platform store without affecting any other test.

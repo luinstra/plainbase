@@ -104,8 +104,8 @@ on stdout, then `URLParserException` from the S3ObjectClient constructor, exit 1
 error on stderr and exits 1 for every S3SmokeError.
 The constructor now refuses an out-of-range endpoint port as ClientError::Protocol with the Kotlin cause text:
 `Port must be between 0 and 65535, or 0 if not set. Provided: 99999`.
-ObjectIo::new eagerly loads platform TLS trust roots and fails if none load, even for an http endpoint; Kotlin
-loads TLS lazily. This construction-time difference is retained.
+ObjectIo::new no longer fails on an empty or all-invalid platform trust store: as Kotlin's CIO engine reads trust only
+for a secure connection, the first TLS use refuses, so an http endpoint needs no roots (https: end of this ledger). The https trust source still differs: Ktor's `findTrustManager` calls `TrustManagerFactory.init(null)`, which reads the JVM's own trust store (JDK cacerts unless `javax.net.ssl.trustStore` names another; a native image embeds a build-time copy by default), not the host's CA bundle, while Rust uses the platform roots, so an https endpoint with a publicly trusted certificate on a host with no OS CA bundle connects in Kotlin and is refused in Rust at its first TLS use.
 
 Recorded output change: runtime=rust. Check failures retain IllegalStateException. Status and response-validation
 failures (missing ETag/Content-Length, explicit truncation and body caps) retain ObjectStoreException in the CLI chain.
@@ -450,3 +450,13 @@ Two declarations with no earlier row.
 | --- | --- | --- | --- |
 | PathsCliTest.kt | malformed secret bearing files and file or URL includes are never parsed or changed | deferred | A child-process test of main: `paths --json` over a malformed operator file, malformed managed roots and backup, and file and URL include lines exits 0 with `configuration: not_checked`; stdout carries no `secret-` text, every file and the tree are unchanged, and no request reaches the listener. Needs main's `paths` dispatch and the child-process harness; deferred to wave 8 Application (`carry:Application`). `PathsCommand` is ported. At cutover the fixture names become `plainbase.toml` and `roots.toml` (W3-1); the include lines are malformed text with no include meaning (W3-2), but the never-parsed, never-changed and zero-request assertions still apply, and a pre-existing backup's bytes must stay unchanged though R4-B2 stops writing one |
 | ServerHomePathsEncodingTest.kt | maintained shell expected paths comparison encodes quote backslash and Unicode from the public paths command | deferred | Calls `PathsCommand.runAsMain` in process with a DATA_DIR holding a quote, a backslash and a non-ASCII letter, and feeds the stdout frame to `expect_paths` in `scripts/ci/server-home-smoke.sh`. Dispatch does not block it; `expect_paths` still expects `plainbase.conf`, `roots.conf` and `managedRootsBackup`. Deferred to the CI cutover with the `.toml` names (W3-1) and the dropped backup field (R4-B2) (`carry:CiCutover`) |
+
+## s3-smoke with an empty platform trust store
+
+An empty or all-invalid platform trust store no longer fails `ObjectIo::new`, so an https smoke no longer stops at
+construction with an S3SmokeError before any probe. The refusal now reaches the probe and cleanup catches: an in-process
+run with `PLAINBASE_SMOKE_SOAK_GETS=0` under an empty `SSL_CERT_FILE`, not kept as a test, printed both `s3-smoke:` header lines, then
+`FAIL  ClientError: unexpected error: no platform trust roots: []` and
+`FAIL  cleanup left keys under <prefix> (ClientError: unexpected error: no platform trust roots: [])`, and returned 1.
+Its peer accepted two connections and received no bytes on either. An http endpoint, allowed by PLAINBASE_INSECURE_HTTP=1,
+needs no platform roots.

@@ -203,7 +203,9 @@ type TestConnector = dyn for<'a> Fn(&'a str, u16) -> Pin<Box<dyn Future<Output =
 /// Synchronous bridges run on owned OS threads, never inside an asynchronous task.
 pub struct ObjectIo {
     runtime: Option<Runtime>,
-    tls: Arc<rustls::ClientConfig>,
+    /// A trust-root failure is returned by every TLS use instead of construction, so a plain http endpoint never
+    /// needs platform roots.
+    tls: Result<Arc<rustls::ClientConfig>, rustls::Error>,
     #[cfg(test)]
     connector: Option<Box<TestConnector>>,
 }
@@ -216,18 +218,20 @@ impl fmt::Debug for ObjectIo {
 
 impl ObjectIo {
     pub fn new() -> Result<Self, ClientError> {
-        Self::with_roots(platform_roots(rustls_native_certs::load_native_certs())?)
+        Self::with_roots(platform_roots(rustls_native_certs::load_native_certs()))
     }
 
-    fn with_roots(roots: rustls::RootCertStore) -> Result<Self, ClientError> {
+    fn with_roots(
+        roots: Result<rustls::RootCertStore, rustls::Error>,
+    ) -> Result<Self, ClientError> {
         // Select one crypto provider explicitly, independently of other libraries' defaults.
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        let builder = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
         .with_safe_default_protocol_versions()
-        .map_err(ClientError::Tls)?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        .map_err(ClientError::Tls)?;
+        let tls = roots
+            .map(|roots| Arc::new(builder.with_root_certificates(roots).with_no_client_auth()));
         let runtime = Builder::new_multi_thread()
             .worker_threads(1)
             .thread_name("plainbase-object-io")
@@ -237,7 +241,7 @@ impl ObjectIo {
             .map_err(ClientError::Transport)?;
         Ok(Self {
             runtime: Some(runtime),
-            tls: Arc::new(tls),
+            tls,
             #[cfg(test)]
             connector: None,
         })
@@ -253,7 +257,7 @@ impl ObjectIo {
 
     #[cfg(test)]
     pub(crate) fn without_trust_roots_for_test() -> Result<Self, ClientError> {
-        Self::with_roots(rustls::RootCertStore::empty())
+        Self::with_roots(Ok(rustls::RootCertStore::empty()))
     }
 
     async fn connect(&self, host: &str, port: u16) -> io::Result<TcpStream> {
@@ -440,7 +444,8 @@ impl ObjectIo {
             phase.store(Phase::Tls as u8, Ordering::Relaxed);
             let name = ServerName::try_from(host.to_owned())
                 .map_err(|error| ClientError::Protocol(error.to_string()))?;
-            let stream = TlsConnector::from(self.tls.clone())
+            let tls = self.tls.clone().map_err(ClientError::Tls)?;
+            let stream = TlsConnector::from(tls)
                 .connect(name, socket)
                 .await
                 .map_err(tls_failure)?;
@@ -544,7 +549,7 @@ fn ipv4_first(addresses: &mut [SocketAddr]) {
 
 fn platform_roots(
     certificates: rustls_native_certs::CertificateResult,
-) -> Result<rustls::RootCertStore, ClientError> {
+) -> Result<rustls::RootCertStore, rustls::Error> {
     let mut roots = rustls::RootCertStore::empty();
     for certificate in certificates.certs {
         if let Err(error) = roots.add(certificate) {
@@ -552,10 +557,10 @@ fn platform_roots(
         }
     }
     if roots.is_empty() {
-        return Err(ClientError::Tls(rustls::Error::General(format!(
+        return Err(rustls::Error::General(format!(
             "no platform trust roots: {:?}",
             certificates.errors
-        ))));
+        )));
     }
     Ok(roots)
 }
@@ -1373,11 +1378,105 @@ mod tests {
             certificates.certs = certs;
             let error = platform_roots(certificates).unwrap_err();
             assert!(
-                matches!(error, ClientError::Tls(rustls::Error::General(ref message))
+                matches!(error, rustls::Error::General(ref message)
                     if message.starts_with("no platform trust roots:")),
                 "{error:?}"
             );
         }
+    }
+
+    /// Reruns `test` in a child process whose platform trust store is a file with no certificate, then runs `body`
+    /// there; the override never reaches another test.
+    fn in_empty_trust_store_child(test: &str, body: impl FnOnce()) {
+        const CHILD: &str = "PLAINBASE_EMPTY_TRUST_STORE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            body();
+            return;
+        }
+        let store = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/object-io/empty-trust-store.pem"
+        );
+        let loaded =
+            rustls_native_certs::load_certs_from_paths(Some(std::path::Path::new(store)), None);
+        assert_eq!((loaded.certs.len(), loaded.errors.len()), (0, 0));
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                &format!("object_io::tests::{test}"),
+                "--exact",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("SSL_CERT_FILE", store)
+            // A certificate directory would be loaded alongside the file.
+            .env_remove("SSL_CERT_DIR")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn an_http_endpoint_needs_no_platform_trust_roots() {
+        in_empty_trust_store_child("an_http_endpoint_needs_no_platform_trust_roots", || {
+            let peer =
+                WireServer::start(|_| b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec());
+            let io = ObjectIo::new().unwrap();
+            assert_eq!(
+                io.run(io.send(
+                    request(Method::GET, &peer.url("/")),
+                    ObjectTimeouts::default(),
+                    status
+                ))
+                .unwrap(),
+                200
+            );
+            assert_eq!(peer.requests.lock().unwrap().len(), 1);
+        });
+    }
+
+    #[test]
+    fn an_https_hop_refuses_an_empty_platform_trust_store_before_any_request() {
+        in_empty_trust_store_child(
+            "an_https_hop_refuses_an_empty_platform_trust_store_before_any_request",
+            || {
+                let peer = tls_server(|_| panic!("a client without trust roots sent a request"));
+                let https = format!("https://localhost:{}/", peer.port);
+                let location = https.clone();
+                let redirect = WireServer::start(move |_| {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n"
+                    )
+                    .into_bytes()
+                });
+                let io = ObjectIo::new().unwrap();
+                // The https endpoint itself, then an http endpoint whose redirect is the first https use.
+                for url in [https, redirect.url("/")] {
+                    let error = io
+                        .run(io.send(
+                            request(Method::GET, &url),
+                            ObjectTimeouts::default(),
+                            status,
+                        ))
+                        .unwrap_err();
+                    assert!(
+                        matches!(error, ClientError::Tls(rustls::Error::General(_))),
+                        "{url}: {error:?}"
+                    );
+                    assert_eq!(
+                        error.to_string(),
+                        "unexpected error: no platform trust roots: []",
+                        "{url}"
+                    );
+                }
+                assert!(peer.requests.lock().unwrap().is_empty());
+                assert_eq!(redirect.requests.lock().unwrap().len(), 1);
+            },
+        );
     }
 
     #[test]
@@ -1569,7 +1668,7 @@ mod tests {
         });
         let mut roots = rustls::RootCertStore::empty();
         roots.add(certificate()).unwrap();
-        let io = ObjectIo::with_roots(roots).unwrap();
+        let io = ObjectIo::with_roots(Ok(roots)).unwrap();
         assert_eq!(
             io.run(io.send(
                 request(
@@ -1593,7 +1692,7 @@ mod tests {
         });
         let mut roots = rustls::RootCertStore::empty();
         roots.add(certificate()).unwrap();
-        let io = ObjectIo::with_roots(roots).unwrap();
+        let io = ObjectIo::with_roots(Ok(roots)).unwrap();
         assert_eq!(
             io.run(io.send(
                 request(Method::GET, &format!("https://localhost:{}/a", source.port)),
