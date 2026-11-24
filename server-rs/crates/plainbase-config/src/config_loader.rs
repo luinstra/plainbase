@@ -2139,7 +2139,11 @@ mod tests {
             let explicit = home.disk().unwrap();
             assert_eq!(explicit.data_dir, home.data);
             assert_eq!(explicit.host, "127.0.0.2");
-            for marker in ["plainbase.lock", "roots.lock", "plainbase.db"] {
+            for marker in [
+                plainbase_fs::Marker::DataDir.file_name(),
+                plainbase_fs::Marker::Roots.file_name(),
+                "plainbase.db",
+            ] {
                 assert!(!home.data.join(marker).exists());
             }
         }
