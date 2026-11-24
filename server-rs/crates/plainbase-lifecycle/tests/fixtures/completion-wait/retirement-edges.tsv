@@ -1,6 +1,14 @@
-offset_nanos	warning
--100000000	none
--1	none
-0	shutdown wait: phase 'drain' exceeded its 500ms forecast after 500ms
-1	shutdown wait: phase 'drain' exceeded its 500ms forecast after 500ms
-100000000	shutdown wait: phase 'drain' exceeded its 500ms forecast after 600ms
+action	bound_millis	offset_nanos	warning
+retire	500	-100000000	none
+retire	500	-1	none
+retire	500	0	none
+retire	500	1	none
+retire	500	999999	none
+retire	500	1000000	shutdown wait: phase 'drain' exceeded its 500ms forecast after 501ms
+retire	500	100000000	shutdown wait: phase 'drain' exceeded its 500ms forecast after 600ms
+retire	0	0	none
+retire	0	999999	none
+retire	0	1000000	shutdown wait: phase 'drain' exceeded its 0ms forecast after 1ms
+poll	500	-1	none
+poll	500	0	shutdown wait: phase 'drain' exceeded its 500ms forecast after 500ms
+poll	0	0	shutdown wait: phase 'drain' exceeded its 0ms forecast after 0ms

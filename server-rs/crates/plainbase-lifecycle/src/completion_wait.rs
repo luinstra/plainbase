@@ -146,8 +146,14 @@ impl WarningState {
         self.warning_cap = self.configured.len() + usize::from(pending_construction) + 2;
     }
 
-    /// Marks and returns, grouped by deadline and within the cap, every warning due at `now`.
-    fn select_due(&mut self, now: i64, warn_after_millis: i64) -> Vec<String> {
+    /// Marks and returns, grouped by deadline and within the cap, every warning due at `now`: at or past
+    /// its deadline, except that the `retiring` phase must have run strictly past its forecast.
+    fn select_due(
+        &mut self,
+        now: i64,
+        warn_after_millis: i64,
+        retiring: Option<&str>,
+    ) -> Vec<String> {
         let elapsed = elapsed_millis(now, self.started_at_nanos);
         let pending_description = self
             .phases
@@ -172,7 +178,12 @@ impl WarningState {
         for phase in &mut self.phases {
             if !phase.completed && !phase.warned {
                 let elapsed = elapsed_millis(now, phase.entered_at_nanos);
-                if elapsed >= phase.bound_millis {
+                let overdue = if retiring == Some(phase.name.as_str()) {
+                    elapsed > phase.bound_millis
+                } else {
+                    elapsed >= phase.bound_millis
+                };
+                if overdue {
                     phase.warned = true;
                     due.push(DueWarning {
                         deadline_nanos: millis_deadline(phase.entered_at_nanos, phase.bound_millis),
@@ -328,8 +339,11 @@ impl CleanupWarningState {
 
     /// Retires a phase: selects every warning due by its completion time and marks it complete in one
     /// step. The completion time is read only once the emit lock is held, so no poll falls between
-    /// that reading and the retirement: a deadline crossed before completion is warned, and a phase
-    /// that completed on time is never reported overdue, however late a waiting poll reads the clock.
+    /// that reading and the retirement: a phase that ran past its forecast before completion is
+    /// warned, and one that completed on time is never reported overdue, however late a waiting poll
+    /// reads the clock. The retiring phase's own warning needs elapsed whole milliseconds strictly over
+    /// its forecast, so finishing exactly on it is on time (an idle phase forecast at 0 ms that takes
+    /// 0 ms logs nothing when it retires); every other warning keeps the poll's at-or-past rule.
     /// The phase is marked before anything is logged, so a failing subscriber cannot leave it pending.
     pub fn complete_phase(&self, name: &str) {
         let _emitting = self.emit_lock();
@@ -337,7 +351,7 @@ impl CleanupWarningState {
         let warnings = {
             let mut state = self.lock();
             let warnings = if state.started && !state.completed {
-                state.select_due(completed_at, self.warn_after_millis)
+                state.select_due(completed_at, self.warn_after_millis, Some(name))
             } else {
                 Vec::new()
             };
@@ -357,7 +371,7 @@ impl CleanupWarningState {
                 return;
             }
             let now = (self.now_nanos)();
-            state.select_due(now, self.warn_after_millis)
+            state.select_due(now, self.warn_after_millis, None)
         };
         emit(warnings);
     }
@@ -958,8 +972,8 @@ mod tests {
     }
 
     #[test]
-    fn a_phase_completed_before_its_deadline_is_never_warned_and_one_completed_at_or_after_it_is() {
-        let cases: Vec<(i64, Option<&str>)> = include_str!(concat!(
+    fn a_retiring_phase_warns_only_strictly_past_its_forecast_while_a_poll_warns_at_it() {
+        let cases: Vec<(&str, i64, i64, Option<&str>)> = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/completion-wait/retirement-edges.tsv"
         ))
@@ -967,31 +981,64 @@ mod tests {
         .skip(1)
         .map(|line| {
             let fields: Vec<_> = line.split('\t').collect();
-            assert_eq!(fields.len(), 2);
-            let warning = Some(fields[1]).filter(|warning| *warning != "none");
-            (fields[0].parse().unwrap(), warning)
+            assert_eq!(fields.len(), 4);
+            let warning = Some(fields[3]).filter(|warning| *warning != "none");
+            (
+                fields[0],
+                fields[1].parse().unwrap(),
+                fields[2].parse().unwrap(),
+                warning,
+            )
         })
         .collect();
-        assert_eq!(cases.len(), 5);
-        for (offset_nanos, warning) in cases {
-            let (now, state) = clocked();
-            let events = capture_cleanup_logs(|| {
-                state.enter_phase("drain", 500);
-                // No poll runs between the deadline and the completion.
-                now.store(500_000_000 + offset_nanos, Ordering::SeqCst);
-                state.complete_phase("drain");
-                now.store(7_999_000_000, Ordering::SeqCst);
-                state.poll();
-            });
-            let expected: Vec<_> = warning
-                .map(|warning| (Level::WARN, warning.to_owned()))
-                .into_iter()
-                .collect();
-            assert_eq!(
-                events, expected,
-                "completed {offset_nanos}ns from the deadline"
-            );
-        }
+        assert_eq!(cases.len(), 13);
+        // Every case runs before the assertion, so a failure names each boundary that moved.
+        let mismatches: Vec<_> = cases
+            .into_iter()
+            .filter_map(|(action, bound_millis, offset_nanos, warning)| {
+                let (now, state) = clocked();
+                let events = capture_cleanup_logs(|| {
+                    state.enter_phase("drain", bound_millis);
+                    // Nothing polls between the entry and this reading.
+                    now.store(bound_millis * 1_000_000 + offset_nanos, Ordering::SeqCst);
+                    match action {
+                        "retire" => {}
+                        "poll" => state.poll(),
+                        _ => panic!("unknown action: {action}"),
+                    }
+                    state.complete_phase("drain");
+                    now.store(7_999_000_000, Ordering::SeqCst);
+                    state.poll();
+                });
+                let expected: Vec<_> = warning
+                    .map(|warning| (Level::WARN, warning.to_owned()))
+                    .into_iter()
+                    .collect();
+                (events != expected)
+                    .then(|| format!("{action} {bound_millis}ms {offset_nanos:+}ns: {events:?}"))
+            })
+            .collect();
+        assert!(mismatches.is_empty(), "{mismatches:#?}");
+    }
+
+    #[test]
+    fn retiring_a_phase_on_time_still_warns_another_phase_and_the_aggregate_due_at_that_moment() {
+        let (now, state) = clocked();
+        let events = capture_cleanup_logs(|| {
+            state.configure(vec![Forecast::new("drain", 500)]);
+            state.enter_phase("drain", 500);
+            state.enter_phase("flush", 500);
+            now.store(500_000_000, Ordering::SeqCst);
+            state.complete_phase("drain");
+        });
+        let expected = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/completion-wait/retirement-beside.log"
+        ));
+        assert_eq!(
+            events,
+            vec![(Level::WARN, expected.strip_suffix('\n').unwrap().to_owned())]
+        );
     }
 
     #[test]
