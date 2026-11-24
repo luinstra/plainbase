@@ -236,8 +236,8 @@ not rows here.
   IndexRuntimeFactoryTest, LostDataDirRecoveryTest, DiscussionReparseInterleavingTest, ServerRunTest,
   ChokePointArchitectureTest, RuntimeCompositionArchitectureTest.
 - perf: the other tests of WriteLockHoldProbeTest (CAL-LONG-HOLD, H1, C2 spot-check), whose rows are under "Write-lock hold probe, other tests" at the end of this file.
-- frameworks/koin (not applicable, Koin is dropped): ContentModuleWiringTest, IndexModuleWiringTest,
-  RepositoryModuleWiringTest, SearchModuleWiringTest, ThemeDataDirExclusionTest.
+- frameworks/koin (not applicable, Koin is dropped): IndexModuleWiringTest, RepositoryModuleWiringTest, SearchModuleWiringTest,
+  ThemeDataDirExclusionTest; ContentModuleWiringTest only in part (:84, :92 land in rt-stores; :109-:298 go to the composition root).
 - nativeTest (the native tier is dropped; scenarios move with their units): acceptance/Phase1AcceptanceNativeTest,
   domain/service/IndexBuilderNativeTest, WritePipelineNativeTest, frameworks/cli/ForceRetireCommandNativeTest,
   frameworks/ktor/NativeRestWiring, ProposalDtoNativeTest, frameworks/runtime/ContentRepositoriesNativeTest,
@@ -375,8 +375,8 @@ are not rows here.
   IndexRuntimeFactoryTest, ForceRetireCommandTest, ForceRetireSearchRecoveryTest, LostDataDirRecoveryTest,
   ReindexCommandTest, RuntimeCompositionArchitectureTest, ServerRunTest.
 - perf: WriteLockHoldProbeTest (its `applyProofs` rows are recorded above; the C2 tombstone spot-check is under "Write-lock hold probe, other tests" at the end of this file).
-- frameworks/koin (not applicable, Koin is dropped): ContentModuleWiringTest, RepositoryModuleWiringTest,
-  SearchModuleWiringTest.
+- frameworks/koin (not applicable, Koin is dropped): RepositoryModuleWiringTest, SearchModuleWiringTest; ContentModuleWiringTest
+  only in part (:84, :92 land in rt-stores; :109-:298 go to the composition root).
 - nativeTest (the native tier is dropped; scenarios move with their units): acceptance/Phase1AcceptanceNativeTest,
   domain/service/IndexBuilderNativeTest, WritePipelineNativeTest, frameworks/cli/ForceRetireCommandNativeTest,
   SearchRetirementLifecycleNativeTest, frameworks/ktor/NativeRestWiring,
