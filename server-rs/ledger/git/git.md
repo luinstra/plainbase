@@ -210,3 +210,50 @@ A PID in the owned group keeps the scan pending because its state is unknown. Ot
 `git_executor::tests::proc_scan_permission_denied_propagates_group_lookup_error`,
 `git_executor::tests::proc_scan_permission_denied_for_group_zero_completes`, and
 `git_executor::tests::proc_scan_permission_denied_for_later_other_group_preserves_pending`.
+
+## Git plumbing, repo locks and adapter errors
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/git/NameStatusParserTest.kt | a well-formed -z stream parses to (status, path) records - a rename is D old + A new under --no-renames | `git_cli_history_provider::tests::a_well_formed_z_stream_parses_to_status_path_records_a_rename_is_d_old_a_new_under_no_renames` | ported, same six tokens and the same three (status, path value) pairs in order |
+| frameworks/git/NameStatusParserTest.kt | an empty stream is zero records, never null - a clean no-change diff | `git_cli_history_provider::tests::an_empty_stream_is_zero_records_never_null_a_clean_no_change_diff` | ported, empty input answers an empty list, not `None` |
+| frameworks/git/NameStatusParserTest.kt | a truncated final record (no trailing NUL) fails CLOSED to null | `git_cli_history_provider::tests::a_truncated_final_record_no_trailing_nul_fails_closed_to_null` | ported, same `D`, NUL, `notes/rollback.md` bytes with no trailing NUL |
+| frameworks/git/NameStatusParserTest.kt | an odd-arity stream (a status with no path) fails CLOSED to null | `git_cli_history_provider::tests::an_odd_arity_stream_a_status_with_no_path_fails_closed_to_null` | ported, same three NUL-terminated tokens |
+| frameworks/git/NameStatusParserTest.kt | an empty status token fails CLOSED to null | `git_cli_history_provider::tests::an_empty_status_token_fails_closed_to_null` | ported, same empty status before `notes/rollback.md` |
+| frameworks/git/NameStatusParserTest.kt | an unconvertible path (empty / absolute / traversal) fails CLOSED to null | `git_cli_history_provider::tests::an_unconvertible_path_empty_absolute_traversal_fails_closed_to_null` | ported, same three paths: empty, `/etc/passwd`, `../escape.md` |
+| frameworks/git/NameStatusParserTest.kt | a path whose bytes are not UTF-8 fails CLOSED to null - never the lossy U+FFFD substitute | `git_cli_history_provider::tests::a_path_whose_bytes_are_not_utf_8_fails_closed_to_null_never_the_lossy_u_fffd_substitute` | ported, same `D`, NUL, `notes/`, 0xFF, `.md`, NUL bytes |
+| frameworks/git/NameStatusParserTest.kt | an NFD-encoded path normalizes to its NFC TreePath - the same form the walk's per-segment construction makes | `git_cli_history_provider::tests::an_nfd_encoded_path_normalizes_to_its_nfc_tree_path_the_same_form_the_walks_per_segment_construction_makes` | ported, `café/résumé.md` in NFD written with combining U+0301 escapes where Kotlin calls `Normalizer`; also asserts the NFD and NFC inputs differ, then the single record's path equals `TreePath::require` of the NFC form |
+
+Rust-only tests:
+
+- `git_plumbing::tests::identity_env_pins_author_and_committer_at_one_floored_epoch_second_in_utc` pins the six
+  identity variables in order and one `@<epoch seconds> +0000` date for author and committer, from a fractional
+  second at a +05:30 offset and from one nanosecond before 1970 (`@-1 +0000`, floored as Kotlin's `epochSeconds`).
+- `git_cli_history_provider::tests::adapter_errors_keep_their_messages_and_reach_the_port_as_command_or_other` pins
+  `git <step> failed (exit N): <stderr>`, the `<no stderr>` placeholder under Kotlin's `isBlank` (U+001C included),
+  and the port mapping: command and unknown-revision failures become `HistoryError::Command` with the adapter error
+  as the downcastable source; unavailable and output-not-understood become `HistoryError::Other`.
+- `git_repo_locks::tests::clones_share_both_locks_and_a_panicking_holder_does_not_poison_them` checks that clones
+  share both locks and that the lock methods recover a lock poisoned by a panicking holder.
+
+Validation mutation: keeping a non-empty final token as a field instead of failing the parse made
+`a_truncated_final_record_no_trailing_nul_fails_closed_to_null` fail with one parsed record; the other seven
+parser tests and the adapter-error test passed. Deleting only the final-token check leaves that test green, because
+the odd-arity check still refuses `D`.
+
+Kotlin throws where the Rust plumbing returns `GitError`; the callers that port these paths handle it where Kotlin
+catches it:
+
+- A failed plumbing step is `GitError::Command`; a step that printed no SHA (Kotlin's `error(...)`) is
+  `GitError::OutputNotUnderstood`. Through `From<GitError> for HistoryError` they reach the port as
+  `HistoryError::Command` and `HistoryError::Other`.
+- The per-save commit (GitCliHistoryProvider.kt:113-198) propagates them out of `commit`; WritePipeline's commit hook
+  contains them as `WrittenButUnindexed` with the message (WritePipeline.kt:234-269 create, :497-516 save), and boot
+  reconciliation logs per page and leaves the page dirty (:391-397).
+- Discussion commit preparation (`prepareDiscussionCommit`, GitCliHistoryProvider.kt:273-309) is caught at :214-218
+  and answers `NotCommitted`; `update_ref` returns its `GitResult`, which the caller reconciles (:232-243).
+- The bundle DR's boot reconcile (`reconcileCommit`, GitBundleDr.kt:251-295) propagates them through
+  `reconcileBootCommit` to Application.kt:694-698, which logs `serve object hydrate or bundle restore failed` and
+  refuses `serve: <message>`.
+- `GitError::UnknownRevision` is the diff route's 404 (HistoryRoutes.kt:83), found on the source chain;
+  `GitError::Unavailable` is the startup gate refusal, which Application turns into a refused root gate verdict.
