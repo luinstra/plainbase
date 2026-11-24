@@ -1,0 +1,37 @@
+# Managed by `plainbase root` - do not edit by hand.
+# Rewritten in full by every `plainbase root add|remove`; hand edits are lost.
+# Declare hand-written roots in plainbase.toml instead (they merge with these).
+[roots]
+
+[roots."include"]
+backend = "local"
+path = "/srv/roots/include"
+editable = true
+history = "native"
+
+[roots."true"]
+backend = "local"
+path = '''/srv/roots/it's "quoted"\back/Café'''
+editable = false
+history = "off"
+discussionsEnabled = false
+displayName = 'Team "Docs" \ Café'
+includes = []
+excludes = ["drafts/**", '"quoted"/**']
+folderLabels = { "Café" = """It's "Café"""", "a/b" = 'Path \ label', "it's \"q\"" = "Both quotes", "😀" = "Emoji", "ｚ" = "Fullwidth" }
+
+[roots."nan"]
+backend = "local"
+path = "/srv/roots/nan"
+editable = true
+history = "off"
+displayName = "Nan's Notes"
+includes = ["guides/**", "Café/**"]
+
+[roots."inf"]
+backend = "local"
+path = "/srv/roots/inf"
+editable = false
+history = "native"
+discussionsEnabled = false
+folderLabels = { "a" = "Alpha", "b" = "Beta" }
