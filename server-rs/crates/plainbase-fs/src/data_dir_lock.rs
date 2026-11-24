@@ -660,6 +660,13 @@ mod tests {
     }
 
     #[test]
+    fn data_dir_lock_markers_keep_their_on_disk_names() {
+        // Existing data directories hold these files, so a rename would orphan the lock a running server holds.
+        assert_eq!(Marker::DataDir.file_name(), "plainbase.lock");
+        assert_eq!(Marker::Roots.file_name(), "roots.lock");
+    }
+
+    #[test]
     fn data_dir_lock_marker_names_only_occur_in_the_lock_module_with_positive_control() {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let mut found = Vec::new();

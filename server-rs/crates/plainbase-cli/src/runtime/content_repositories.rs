@@ -90,24 +90,8 @@ mod tests {
             },
             Duration::from_millis(3000),
         ));
+        // The six repositories are plain fields, so each access returns the same instance by construction.
         let repositories = ContentRepositories::new(Arc::clone(&db));
-        for _ in 0..2 {
-            assert!(Arc::ptr_eq(&repositories.id_map, &repositories.id_map));
-            assert!(Arc::ptr_eq(&repositories.aliases, &repositories.aliases));
-            assert!(Arc::ptr_eq(
-                &repositories.checkpoints,
-                &repositories.checkpoints
-            ));
-            assert!(Arc::ptr_eq(
-                &repositories.dirty_pages,
-                &repositories.dirty_pages
-            ));
-            assert!(Arc::ptr_eq(
-                &repositories.retirements,
-                &repositories.retirements
-            ));
-            assert!(Arc::ptr_eq(&repositories.topology, &repositories.topology));
-        }
         // No connection was opened, so construction cannot have executed any statement or closed a driver.
         assert_eq!(opened.load(Ordering::SeqCst), 0);
         assert_eq!(Arc::strong_count(&db), 7);
