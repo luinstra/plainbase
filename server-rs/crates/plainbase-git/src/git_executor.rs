@@ -168,7 +168,7 @@ impl GitAbnormalCause {
     }
 }
 
-struct FailureChain<'a>(&'a dyn Error);
+pub(crate) struct FailureChain<'a>(pub(crate) &'a dyn Error);
 
 impl fmt::Display for FailureChain<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

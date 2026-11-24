@@ -1,10 +1,675 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/git/GitCliHistoryProvider.kt`.
 
-use plainbase_domain::content::TreePath;
-use plainbase_domain::history::{HistoryCommandException, HistoryError};
-use plainbase_domain::kt;
+use std::any::Any;
+use std::error::Error;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, MutexGuard};
 
-use crate::GitExecutor;
+use plainbase_domain::content::TreePath;
+use plainbase_domain::history::{Commit, CommitIdentity, HistoryCommandException, HistoryError};
+use plainbase_domain::kt;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::git_executor::FailureChain;
+use crate::{GitExecutor, GitPlumbing, GitRepoLocks, GitResult};
+
+/// The repo-relative path to STAGE in git for a [`TreePath`]: raw-on-disk-name-preserving, so a non-NFC on-disk file
+/// is committed at its real path, not the NFC phantom `path.value()`. Injected as a function (loose coupling, like the
+/// maintenance hook) so the provider never depends on a whole store; production wires the local store's
+/// `resolve_repo_relative_path`, because staging git paths is a local-filesystem concern the content-store port does
+/// not carry. It is fallible because object history resolves through callbacks that are armed after construction.
+pub type RepoPathResolver = Arc<dyn Fn(&TreePath) -> Result<String, RepoPathError> + Send + Sync>;
+
+/// The auto-maintenance dispatcher a real commit runs. Its failure or panic is logged and never fails the save.
+pub type MaintenanceHook = Arc<dyn Fn() -> Result<(), Box<dyn Error + Send + Sync>> + Send + Sync>;
+
+/// A repo path resolver that could not answer, such as object history whose callbacks are not armed yet. It carries
+/// the resolver's message; `commit` returns it as [`HistoryError::Other`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct RepoPathError {
+    message: String,
+}
+
+impl RepoPathError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+/// The Git-on adapter (ADR-0006): ONE new commit per save over the same working tree the content store serves, via
+/// pure plumbing on a per-operation temp index, never porcelain `git commit`, never the live index. The recipe
+/// (empirically verified on Git 2.54.0) is the only correct sequence.
+///
+/// `exec` is the hermetic chokepoint; `work_tree` is the content root the repo must be rooted EXACTLY at (so init
+/// never advances an ancestor checkout when CONTENT_DIR sits inside one); `git_home` (created lazily at the first
+/// commit) holds the isolated config home and the per-op temp indexes; `clock` feeds reproducible commit timestamps;
+/// the maintenance hook runs auto-GC off the write-pipeline monitor (replaceable so tests stub or observe it).
+pub struct GitCliHistoryProvider {
+    exec: GitExecutor,
+    work_tree: PathBuf,
+    git_home: PathBuf,
+    default_author: CommitIdentity,
+    default_committer: CommitIdentity,
+    clock: Arc<dyn kt::Clock>,
+    repo_path: RepoPathResolver,
+    maintenance: Option<MaintenanceHook>,
+    /// The object-mode shared locks, whose `repo_write` keeps a concurrent bundle ship's `bundle create` from tearing a
+    /// commit's ref mutation. `None` on LOCAL, where prepared history never passes one, so commits run unwrapped.
+    repo_locks: Option<GitRepoLocks>,
+    /// The operator EXPLICITLY claimed this root's existing repository (`history = native`, ADR-0011), so Plainbase is
+    /// a GUEST in a repo it does not own, and two things follow, which is why this is ONE flag and not two that could
+    /// drift apart:
+    /// - it NEVER `git init`s. A missing `.git` is an operator error to REPORT, not a repo to mint. That binds the racy
+    ///   commit-time belt call too, not just `prepare`: the belt is precisely where an init would slip through.
+    /// - the startup gate runs the STRICT four-check guard and refuses the boot loudly on a linked worktree, a
+    ///   submodule, or a `.git` that does not root exactly here.
+    ///
+    /// False for the grandfathered AUTO detection (which may init, and deliberately tolerates a `.git`-as-a-file
+    /// worktree) and for the object-mode mirror, which Plainbase owns outright.
+    claimed_repo: bool,
+}
+
+impl fmt::Debug for GitCliHistoryProvider {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GitCliHistoryProvider")
+            .field("exec", &self.exec)
+            .field("work_tree", &self.work_tree)
+            .field("git_home", &self.git_home)
+            .field("default_author", &self.default_author)
+            .field("default_committer", &self.default_committer)
+            .field("repo_locks", &self.repo_locks)
+            .field("claimed_repo", &self.claimed_repo)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GitCliHistoryProvider {
+    pub fn new(
+        exec: GitExecutor,
+        work_tree: impl Into<PathBuf>,
+        git_home: impl Into<PathBuf>,
+        default_author: CommitIdentity,
+        default_committer: CommitIdentity,
+        clock: Arc<dyn kt::Clock>,
+    ) -> Self {
+        Self {
+            exec,
+            work_tree: work_tree.into(),
+            git_home: git_home.into(),
+            default_author,
+            default_committer,
+            clock,
+            repo_path: Arc::new(|path| Ok(path.value())),
+            maintenance: None,
+            repo_locks: None,
+            claimed_repo: false,
+        }
+    }
+
+    /// Replaces the default resolver, which stages the path's own value (tests and wiring without a store).
+    pub fn with_repo_path(mut self, repo_path: RepoPathResolver) -> Self {
+        self.repo_path = repo_path;
+        self
+    }
+
+    /// Replaces the default dispatcher, which runs [`run_auto_maintenance`] inline.
+    pub fn with_maintenance(mut self, maintenance: MaintenanceHook) -> Self {
+        self.maintenance = Some(maintenance);
+        self
+    }
+
+    /// Commits under the shared locks' `repo_write` (object mode).
+    pub fn with_repo_write_lock(mut self, locks: GitRepoLocks) -> Self {
+        self.repo_locks = Some(locks);
+        self
+    }
+
+    /// Marks the root's repository as claimed by the operator (`history = native`).
+    pub fn with_claimed_repo(mut self, claimed: bool) -> Self {
+        self.claimed_repo = claimed;
+        self
+    }
+
+    /// Commits the exact `bytes` at `path` as ONE new commit and returns it; a re-commit of bytes HEAD already holds
+    /// returns the existing HEAD commit. `None` identities mean the configured defaults.
+    pub fn commit(
+        &self,
+        path: &TreePath,
+        bytes: &[u8],
+        author: Option<&CommitIdentity>,
+        committer: Option<&CommitIdentity>,
+    ) -> Result<Commit, HistoryError> {
+        self.ensure_repo()?;
+
+        // The repo-relative path to stage: the RAW on-disk name, not the NFC `path.value()`, so the committed git path
+        // matches the real file on a normalization-preserving filesystem. Resolved ONCE.
+        let repo_relative_path =
+            (self.repo_path)(path).map_err(|failure| HistoryError::Other(Box::new(failure)))?;
+
+        // Capture the HEAD SHA and its fully-qualified ref in ONE git invocation so they cannot desync: `rev-parse HEAD
+        // --symbolic-full-name HEAD` reads HEAD once and prints the object id on line 1 and the symbolic full name on
+        // line 2 (`refs/heads/<branch>`, or literal `HEAD` when detached). Two separate reads let an external `git
+        // checkout` to a same-tip branch slip between them, pairing the original tip with the NEW branch; then the CAS
+        // would advance the wrong branch.
+        let head = self.exec.run(
+            &["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"],
+            &[],
+            None,
+            None,
+        );
+        let old_head = self.captured_head(&head)?;
+        let old_head = old_head.as_deref();
+        // The atomic command FAILS entirely on an unborn HEAD (rev-parse HEAD errors before printing the symbolic
+        // name), so capture the branch ref separately there: `symbolic-ref HEAD` works on an unborn HEAD (no race to
+        // lose: there is no commit yet to desync from). When born, parse the ref from the atomic result. `None` means
+        // detached.
+        let branch_ref = match old_head {
+            None => Some(self.unborn_branch_ref()?),
+            Some(old_head) => parse_head_ref(&head, Some(old_head)),
+        };
+        let branch_ref = branch_ref.as_deref();
+
+        let index = TempIndex::new(&self.git_home)?;
+        let index_env = index.env();
+        // The ref-mutating span (seed, stage, write-tree, commit-tree, update-ref) runs under the shared write lock, so
+        // a concurrent bundle ship's `bundle create --all` (which reads refs) can never observe a torn ref update.
+        // Declared after the temp index, so the lock is released before the index is deleted.
+        let _repo_write = self.lock_repo_write();
+
+        // Seed the temp index UNIFORMLY, never "skip read-tree" (a pre-created empty file is not a valid index, so
+        // update-index fails `index file smaller than expected`). Seed from the CAPTURED old head, never live `HEAD`:
+        // if the user `git checkout`s another branch between the capture and here, a `read-tree HEAD` would import THAT
+        // branch's tree, then we'd commit it onto the captured branch: history corruption. Pinning to the old head keeps
+        // the whole op on one snapshot.
+        // Then stage the EXACT hook bytes from stdin (filter-free; no --path, so no attribute lookup fires at all: clean
+        // filters, LFS and working-tree-encoding are mooted by construction). Both steps funnel through the single
+        // plumbing chokepoint the bundle DR's boot reconcile also uses, and the byte-fidelity tests guard both call
+        // sites against drift.
+        GitPlumbing::seed_index(&self.exec, &index_env, old_head)?;
+        let blob_sha = GitPlumbing::stage_blob(&self.exec, &index_env, &repo_relative_path, bytes)?;
+
+        // Write the tree; idempotency oracle: if it equals the CAPTURED base's tree (born only), this save's bytes
+        // already are the old head: no-op, return the existing commit (makes recovery re-commits free). Compare against
+        // `<old head>^{tree}`, never live `HEAD^{tree}`: the same snapshot-pinning as the seed, so a mid-op branch switch
+        // cannot skew the compare.
+        let new_tree = GitPlumbing::write_tree(&self.exec, &index_env)?;
+        if let Some(old_head) = old_head {
+            let base_tree = format!("{old_head}^{{tree}}");
+            let base_tree = sha_if_ok(&self.exec.run(&["rev-parse", &base_tree], &[], None, None));
+            if base_tree.as_deref() == Some(new_tree.as_str()) {
+                // A clean no-op only if HEAD is STILL the captured base (mirrors the update-ref CAS philosophy): the tree
+                // compare is against the STALE old head, so if an external actor advanced HEAD after the capture (e.g.
+                // committed a different version of this path), a bare "no-op success" would let the write pipeline
+                // clear the dirty row and SILENTLY DROP the user's save relative to the new tip. Re-read HEAD; if it
+                // moved, fail so the page stays dirty and reconcile retries against the fresh tip (where the bytes are
+                // a real diff).
+                let current_head = sha_if_ok(&self.exec.run(
+                    &["rev-parse", "--verify", "HEAD"],
+                    &[],
+                    None,
+                    None,
+                ));
+                if current_head.as_deref() != Some(old_head) {
+                    return Err(GitError::Command {
+                        step: "no-op race".to_owned(),
+                        exit_code: -1,
+                        stderr: format!(
+                            "HEAD advanced from {old_head} to {} during the save; not a clean no-op",
+                            or_null(current_head.as_deref())
+                        ),
+                    }
+                    .into());
+                }
+                tracing::debug!(
+                    "commit of {} is a no-op (tree unchanged); returning existing HEAD",
+                    path.value()
+                );
+                // Repair the live index here too (crash-then-reconcile hits this path: HEAD already has the bytes, so
+                // no new commit, but the live index still shows the page deleted or modified until we stage it). Same
+                // guards as the real-commit path; the expected HEAD is the captured base.
+                self.sync_live_index(branch_ref, old_head, &blob_sha, &repo_relative_path);
+                return self.show(old_head);
+            }
+        }
+
+        // commit-tree with the identity env; the new SHA is commit-tree's OWN stdout, never a post-update-ref
+        // `rev-parse HEAD` (a concurrent external commit would yield the wrong SHA).
+        let identity_env = GitPlumbing::identity_env(
+            author.unwrap_or(&self.default_author),
+            committer.unwrap_or(&self.default_committer),
+            self.clock.now(),
+        );
+        let new_commit = GitPlumbing::commit_tree(
+            &self.exec,
+            &index_env,
+            &new_tree,
+            old_head,
+            &identity_env,
+            &commit_message(&repo_relative_path),
+        )?;
+
+        // update-ref with an old-value CAS: a HEAD that moved out-of-band since the capture fails here (the write
+        // pipeline leaves the page dirty) rather than overwriting a concurrent commit. The target is the branch ref
+        // captured with HEAD, not a fresh symbolic-ref read.
+        let expected_old = match old_head {
+            Some(old_head) => old_head.to_owned(),
+            None => self.zero_oid(),
+        };
+        or_throw(
+            GitPlumbing::update_ref(&self.exec, branch_ref, &new_commit, &expected_old),
+            "update-ref",
+        )?;
+
+        // Porcelain parity: the staging ran under the per-op temp index, so the LIVE .git/index is untouched, and
+        // leaving the saved path stale (absent on a fresh repo) means an external `git status` shows a phantom
+        // deletion. Surgically stage ONLY the just-committed blob into the live index (NOT `read-tree HEAD`, which would
+        // wipe the user's unrelated staged work). The working tree already matches (the content store wrote the bytes),
+        // so `git status` for the saved path is then clean. Best-effort, NON-FATAL (the commit already landed); skipped
+        // if HEAD switched branches or advanced past our commit: the expected HEAD is the commit we just created.
+        self.sync_live_index(branch_ref, &new_commit, &blob_sha, &repo_relative_path);
+
+        // Hydrate from the SHA we created, keyed on that SHA.
+        let commit = self.show(&new_commit)?;
+
+        // Best-effort auto-maintenance OFF the write-pipeline monitor, non-fatal: plumbing skips the auto-GC porcelain
+        // runs, so loose objects would grow unbounded without this. Only reached on a REAL commit (the no-op branch above
+        // returns early), so every non-no-op commit arms exactly one maintenance or ship dispatch. It runs under the
+        // write lock, which is not re-entrant, so the hook must never take `repo_write` itself.
+        self.dispatch_maintenance();
+        Ok(commit)
+    }
+
+    /// Readies the content-root repo at startup: a NESTED `git init` at the work tree when it has no own `.git`, never
+    /// advancing an ancestor checkout (the `.git` existence guard in `ensure_repo`). Called AFTER the data-dir lock and
+    /// BEFORE the first rebuild's `last_commits` read, so a forced-on content root never aborts serve (plain dir, an
+    /// operational failure) nor reads the wrong ancestor repo. Idempotent: `commit` still ensures the repo too
+    /// (harmless belt-and-suspenders).
+    pub fn prepare(&self) -> Result<(), HistoryError> {
+        // A CLAIMED root's repo already exists (the startup gate refused the boot otherwise), and creating one is exactly
+        // what this provider may not do, so prepare readies the git-home and nothing else.
+        if self.claimed_repo {
+            return fs::create_dir_all(&self.git_home).map_err(HistoryError::Io);
+        }
+        self.ensure_repo()
+    }
+
+    /// Ensures a repo rooted EXACTLY at the work tree and the git-home (the temp-index parent) are present (lazy, at the
+    /// first commit). The check is whether `<work tree>/.git` exists, NOT `rev-parse --is-inside-work-tree`: when
+    /// CONTENT_DIR is a SUBDIRECTORY of an outer checkout, rev-parse walks up to the ancestor `.git` and reports "true",
+    /// so the plumbing would silently advance the surrounding repo. The existence check catches both a real `.git` dir
+    /// and a `.git`-as-a-file linked worktree; its absence means we `git init` a nested repo at CONTENT_DIR (`-C <work
+    /// tree>` then uses CONTENT_DIR/.git).
+    fn ensure_repo(&self) -> Result<(), HistoryError> {
+        fs::create_dir_all(&self.git_home).map_err(HistoryError::Io)?;
+        if self.work_tree.join(".git").exists() {
+            return Ok(());
+        }
+        // Plainbase must NEVER `git init` a repo it does not own (ADR-0011). A claimed root's missing `.git` is an
+        // operator error to REPORT, and this binds the commit-time belt call, not just `prepare`.
+        if self.claimed_repo {
+            return Err(GitError::Command {
+                step: "history = native".to_owned(),
+                exit_code: 1,
+                stderr: format!(
+                    "no git repository at {}. This root declares `history = native`, so Plainbase expects to find a \
+                     repository it does not own and will never create one. Run `git init` there yourself, or set \
+                     `history = off` for this root.",
+                    self.work_tree.display()
+                ),
+            }
+            .into());
+        }
+        or_throw(self.exec.run(&["init"], &[], None, None), "init")?;
+        Ok(())
+    }
+
+    /// The all-zeros object id matching the repo's object format: 40 zeros for sha1, 64 for sha256.
+    fn zero_oid(&self) -> String {
+        let format = self
+            .exec
+            .run(&["rev-parse", "--show-object-format"], &[], None, None);
+        let sha256 = format.ok() && kt::trim(&format.stdout_text()) == "sha256";
+        "0".repeat(if sha256 {
+            SHA256_HEX_LENGTH
+        } else {
+            SHA1_HEX_LENGTH
+        })
+    }
+
+    /// Hydrates a [`Commit`] from a SHA via one `git show -s` read (the SHA is the key).
+    fn show(&self, sha: &str) -> Result<Commit, HistoryError> {
+        let format = format!("--format={SHOW_FORMAT}");
+        let result = or_throw(
+            self.exec
+                .run(&["show", "-s", format.as_str(), sha], &[], None, None),
+            "show -s",
+        )?;
+        let text = result.stdout_text();
+        let fields: Vec<&str> = text
+            .strip_suffix('\n')
+            .unwrap_or(&text)
+            .split('\0')
+            .collect();
+        Ok(commit_from(&fields)?)
+    }
+
+    /// Surgically stages the just-committed blob into the LIVE index after a successful commit (porcelain parity),
+    /// touching ONLY the saved path, so the user's unrelated staged work is left intact. Best-effort, NON-FATAL: the
+    /// commit already landed.
+    ///
+    /// Two guards make the stage safe against external concurrency:
+    /// - branch: the live index belongs to whatever ref HEAD names NOW; if the user `git checkout`ed away from
+    ///   `captured_branch` since the capture, staging here would land our blob on the WRONG branch.
+    /// - HEAD identity: even on the SAME branch, another actor may have advanced HEAD past our commit after update-ref
+    ///   (or before the no-op return). Staging our (now-older) blob against a NEWER HEAD would write a stale revert of
+    ///   the path. So stage ONLY when HEAD still names exactly `expected_head` (the commit whose tree this blob
+    ///   reflects).
+    fn sync_live_index(
+        &self,
+        captured_branch: Option<&str>,
+        expected_head: &str,
+        blob_sha: &str,
+        repo_relative_path: &str,
+    ) {
+        let head = self.exec.run(
+            &["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"],
+            &[],
+            None,
+            None,
+        );
+        let current_head = sha_if_ok(&head);
+        let current_branch = parse_head_ref(&head, current_head.as_deref());
+        if current_branch.as_deref() != captured_branch
+            || current_head.as_deref() != Some(expected_head)
+        {
+            tracing::debug!(
+                "skipping live-index sync of {repo_relative_path}: HEAD is {}@{}, expected {expected_head}@{}",
+                or_null(current_head.as_deref()),
+                or_null(current_branch.as_deref()),
+                or_null(captured_branch)
+            );
+            return;
+        }
+        // Stage the SAME raw repo-relative path the commit recipe used, never the NFC `TreePath` value.
+        let cacheinfo = format!("100644,{blob_sha},{repo_relative_path}");
+        let result = self.exec.run(
+            &["update-index", "--add", "--cacheinfo", &cacheinfo],
+            &[],
+            None,
+            None,
+        );
+        if !result.ok() {
+            tracing::warn!(
+                "live-index sync of {repo_relative_path} failed (commit already landed; non-fatal): {}",
+                result.stderr
+            );
+        }
+    }
+
+    fn captured_head(&self, head: &GitResult) -> Result<Option<String>, GitError> {
+        if head.ok() {
+            return GitExecutor::parse_sha(&head.stdout)
+                .map(Some)
+                .ok_or_else(|| GitError::Command {
+                    step: "rev-parse HEAD".to_owned(),
+                    exit_code: head.exit_code,
+                    stderr: "HEAD read returned no parseable object id".to_owned(),
+                });
+        }
+        match self.read_ref("HEAD", false) {
+            RefRead::Absent => Ok(None),
+            RefRead::Resolved(sha) => Err(GitError::Command {
+                step: "rev-parse HEAD --symbolic-full-name HEAD".to_owned(),
+                exit_code: head.exit_code,
+                stderr: if kt::is_blank(&head.stderr) {
+                    format!("combined HEAD read failed while HEAD resolves to {sha}")
+                } else {
+                    head.stderr.clone()
+                },
+            }),
+            RefRead::Failed(failure) => Err(failure),
+        }
+    }
+
+    fn unborn_branch_ref(&self) -> Result<String, GitError> {
+        let result = or_throw(
+            self.exec.run(&["symbolic-ref", "HEAD"], &[], None, None),
+            "symbolic-ref HEAD",
+        )?;
+        let text = result.stdout_text();
+        let branch = kt::trim(&text);
+        if branch.is_empty() {
+            return Err(GitError::Command {
+                step: "symbolic-ref HEAD".to_owned(),
+                exit_code: result.exit_code,
+                stderr: "HEAD did not name a branch".to_owned(),
+            });
+        }
+        Ok(branch.to_owned())
+    }
+
+    fn read_ref(&self, reference: &str, no_replace_refs: bool) -> RefRead {
+        let command = format!("rev-parse --verify --quiet {reference}");
+        let mut args = if no_replace_refs {
+            NO_REPLACE_REFS.to_vec()
+        } else {
+            Vec::new()
+        };
+        args.extend(["rev-parse", "--verify", "--quiet", reference]);
+        let result = self.exec.run(&args, &[], None, None);
+        if result.ok() {
+            return match GitExecutor::parse_sha(&result.stdout) {
+                Some(sha) => RefRead::Resolved(sha),
+                None => RefRead::Failed(GitError::Command {
+                    step: command,
+                    exit_code: result.exit_code,
+                    stderr: "ref read returned no parseable object id".to_owned(),
+                }),
+            };
+        }
+        if result.exit_code == 1 && result.stdout.is_empty() {
+            return RefRead::Absent;
+        }
+        RefRead::Failed(GitError::Command {
+            step: command,
+            exit_code: result.exit_code,
+            stderr: result.stderr,
+        })
+    }
+
+    /// Runs the maintenance hook (by default [`run_auto_maintenance`]) after a landed commit. The commit stands whatever
+    /// the hook does: an `Err` or a panic is logged and dropped.
+    fn dispatch_maintenance(&self) {
+        let outcome = catch_unwind(AssertUnwindSafe(|| match &self.maintenance {
+            Some(maintenance) => maintenance(),
+            None => {
+                run_auto_maintenance(&self.exec);
+                Ok(())
+            }
+        }));
+        let failure = match outcome {
+            Ok(Ok(())) => return,
+            Ok(Err(failure)) => FailureChain(&*failure).to_string(),
+            Err(payload) => panic_text(&*payload).to_owned(),
+        };
+        tracing::warn!(error = %failure, "auto-maintenance failed; the save still committed (non-fatal)");
+    }
+
+    /// Holds the shared write lock when object-mode wiring supplied one; LOCAL runs unwrapped.
+    fn lock_repo_write(&self) -> Option<MutexGuard<'_, ()>> {
+        self.repo_locks.as_ref().map(GitRepoLocks::lock_repo_write)
+    }
+}
+
+/// A per-operation temp index under git-home, `idx-<random UUID>`, deleted when dropped so every path out of the
+/// operation (an error or an unwind included) removes it. A failed delete is ignored: the commit's outcome stands.
+struct TempIndex {
+    path: PathBuf,
+    env_value: String,
+}
+
+impl TempIndex {
+    fn new(git_home: &Path) -> Result<Self, HistoryError> {
+        let path = git_home.join(format!("idx-{}", Uuid::new_v4()));
+        // Git takes the index location as an environment value, which the executor passes as text.
+        let env_value = path
+            .to_str()
+            .ok_or_else(|| {
+                // Not a filesystem failure of the root, so not one a root-loss check should re-probe.
+                HistoryError::Other(Box::new(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "the git home {} is not valid UTF-8, so it cannot hold a temp index",
+                        git_home.display()
+                    ),
+                )))
+            })?
+            .to_owned();
+        Ok(Self { path, env_value })
+    }
+
+    fn env(&self) -> [(&str, &str); 1] {
+        [("GIT_INDEX_FILE", self.env_value.as_str())]
+    }
+}
+
+impl Drop for TempIndex {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+enum RefRead {
+    Resolved(String),
+    Absent,
+    Failed(GitError),
+}
+
+/// Parses the fully-qualified HEAD ref from a `rev-parse HEAD --symbolic-full-name HEAD` result: the symbolic name is
+/// the LAST non-SHA, non-blank stdout line. `refs/heads/<branch>` gives that ref; literal `HEAD` (detached) or no
+/// symbolic line (unborn, or the command failed) gives `None` (detached, `HEAD` target).
+fn parse_head_ref(head: &GitResult, old_head: Option<&str>) -> Option<String> {
+    if !head.ok() {
+        return None;
+    }
+    let text = head.stdout_text();
+    let line = kt::lines(&text)
+        .map(kt::trim)
+        .filter(|line| !line.is_empty() && Some(*line) != old_head)
+        .last()?;
+    line.starts_with("refs/").then(|| line.to_owned())
+}
+
+/// Builds a [`Commit`] from its NUL-separated field tuple (`SHOW_FORMAT` order): the message (`%B`, last) keeps any
+/// embedded byte verbatim; only its single trailing newline is trimmed. NUL is the one byte git forbids in a commit
+/// object, so it can never appear inside a field and the framing is collision-proof (chosen over a printable record
+/// separator for robustness).
+fn commit_from(fields: &[&str]) -> Result<Commit, GitError> {
+    let [
+        sha,
+        author_name,
+        author_email,
+        author_time,
+        committer_name,
+        committer_email,
+        committer_time,
+        message,
+        ..,
+    ] = fields
+    else {
+        return Err(GitError::OutputNotUnderstood(format!(
+            "git printed a commit record of {} fields, expected 8",
+            fields.len()
+        )));
+    };
+    Ok(Commit {
+        sha: (*sha).to_owned(),
+        author: CommitIdentity {
+            name: (*author_name).to_owned(),
+            email: (*author_email).to_owned(),
+        },
+        committer: CommitIdentity {
+            name: (*committer_name).to_owned(),
+            email: (*committer_email).to_owned(),
+        },
+        author_time: epoch_seconds(author_time)?,
+        committer_time: epoch_seconds(committer_time)?,
+        message: message.strip_suffix('\n').unwrap_or(message).to_owned(),
+    })
+}
+
+// The JVM server held any such time; a commit time outside the years -9999..9999 is refused here rather than misdated.
+fn epoch_seconds(field: &str) -> Result<OffsetDateTime, GitError> {
+    let seconds = kt::to_long_or_null(field).ok_or_else(|| {
+        GitError::OutputNotUnderstood(format!("git printed an unreadable commit time '{field}'"))
+    })?;
+    OffsetDateTime::from_unix_timestamp(seconds).map_err(|_| {
+        GitError::OutputNotUnderstood(format!(
+            "git printed a commit time outside the supported range: {seconds}"
+        ))
+    })
+}
+
+fn commit_message(repo_relative_path: &str) -> String {
+    format!("Update {repo_relative_path}")
+}
+
+fn or_throw(result: GitResult, step: &str) -> Result<GitResult, GitError> {
+    if result.ok() {
+        Ok(result)
+    } else {
+        Err(GitError::Command {
+            step: step.to_owned(),
+            exit_code: result.exit_code,
+            stderr: result.stderr,
+        })
+    }
+}
+
+fn sha_if_ok(result: &GitResult) -> Option<String> {
+    if result.ok() {
+        GitExecutor::parse_sha(&result.stdout)
+    } else {
+        None
+    }
+}
+
+// Diagnostics print a missing value as the JVM server's string templates did.
+fn or_null(value: Option<&str>) -> &str {
+    value.unwrap_or("null")
+}
+
+fn panic_text(payload: &(dyn Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("auto-maintenance panicked")
+}
+
+// NUL-separated fields, `%B` (message) last. NUL is the one byte git forbids in a commit object, so a name, email or
+// message can carry any other byte and still parse unambiguously. `show -s` reads one commit; `log` reads many under
+// `-z`, which reuses NUL as the record terminator too: collision-proof, no printable record separator the body could
+// mimic.
+const SHOW_FORMAT: &str = "%H%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%B";
+
+// Leading `-c` seal for the absence-oracle reads (`current_head`, `is_ancestor`, `deleted_in`) and the discussion
+// commit's reconcile read: a repo-local replace ref CAN rewrite ancestry and what HEAD resolves to, which would let a
+// hostile repo steer them. The executor prepends its own pinned `-c` flags, so extra leading `-c` args before the
+// subcommand are legal and precede it.
+const NO_REPLACE_REFS: [&str; 2] = ["-c", "core.useReplaceRefs=false"];
+
+const SHA1_HEX_LENGTH: usize = 40;
+const SHA256_HEX_LENGTH: usize = 64;
 
 /// One `git diff --name-status -z` record: the status token and the path it converted to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

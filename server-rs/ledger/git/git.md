@@ -282,3 +282,75 @@ built with raw plumbing and an annotated tag made with raw `git tag`:
 `git_repo_gives_an_empty_tree_and_a_separate_home_both_removed_on_drop`,
 `data_dir_harness_names_the_trio_under_one_temp_directory`, and
 `fixed_clock_and_test_identity_carry_the_harness_defaults`.
+
+## Git history provider: per-save commit
+
+`GitCliHistoryProvider::new` with `with_repo_path`, `with_maintenance`, `with_repo_write_lock` and `with_claimed_repo`,
+and the inherent `commit` and `prepare`. `tests/support/provider.rs` ports `providerOver` as `ProviderOver` (Kotlin's
+named defaults as fields, `maintenance: None` keeping the real `run_auto_maintenance`) and `provider_over`. The tests
+are in `tests/provider_commit.rs`; commits, trees and blobs are read through the raw-git oracle.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/git/GitByteFidelityTest.kt | CRLF survives to the committed blob | `provider_commit::crlf_survives_to_the_committed_blob` | ported, same `*.md text eol=lf working-tree-encoding=UTF-16` attributes and CRLF bytes; the HEAD blob of `page.md` equals them |
+| frameworks/git/GitByteFidelityTest.kt | a hostile clean filter does not alter the committed blob | `provider_commit::a_hostile_clean_filter_does_not_alter_the_committed_blob` | ported faithfully, same `config filter.evil.clean "tr a-z A-Z"` call, `*.md filter=evil` attribute, bytes and blob assertion, but like the Kotlin test it cannot fail for its title: the config call runs before the provider creates the repository, so git refuses it, the attribute names a filter with no driver, and gitattributes(5) makes a missing driver "a no-op passthru". It stayed green when staging was made to honour filters (mutation below). The live witness is the Rust-only `a_clean_filter_defined_in_the_repository_does_not_alter_the_committed_blob` (row at the end of this section). Rust also asserts the refusal and passes `GIT_CEILING_DIRECTORIES` (the temp root's parent) on that call, so a `TMPDIR` inside a repository cannot let git climb to it and write to its config: a run with `TMPDIR` inside a throwaway repository and no ceiling failed the refusal assertion, so git found that repository (`red-hostile-filter-no-ceiling.log`), and with the ceiling all 13 tests then present passed (`green-hostile-filter-ceiling-tmpdir-in-repo.log`); the log headers do not record `TMPDIR` |
+| frameworks/git/GitByteFidelityTest.kt | an LFS pattern does not alter the committed blob | `provider_commit::an_lfs_pattern_does_not_alter_the_committed_blob` | ported, same LFS attribute line and bytes |
+| frameworks/git/GitByteFidelityTest.kt | working-tree-encoding=UTF-16 does not alter the committed blob | `provider_commit::working_tree_encoding_utf_16_does_not_alter_the_committed_blob` | ported, same attribute and UTF-8 bytes |
+| frameworks/git/GitByteFidelityTest.kt | the committed blob is the hook bytes when disk bytes differ (poison) | `provider_commit::the_committed_blob_is_the_hook_bytes_when_disk_bytes_differ_poison` | ported, same poison bytes on disk and different hook bytes; the committed blob is the hook bytes |
+| frameworks/git/GitCliHistoryProviderTest.kt | commit records configured author and committer (JGit oracle) | `provider_commit::commit_records_configured_author_and_committer_jgit_oracle` | ported, same identities and bytes; one HEAD commit whose id is the returned SHA, author and committer names and emails compared as stored bytes |
+| frameworks/git/GitCliHistoryProviderTest.kt | first commit in a fresh unborn repo commits exactly one file (no 'index file smaller than expected') | `provider_commit::first_commit_in_a_fresh_unborn_repo_commits_exactly_one_file_no_index_file_smaller_than_expected` | ported, one commit whose tree is exactly `docs/page.md` and which has no parent |
+| frameworks/git/GitCliHistoryProviderTest.kt | N consecutive saves produce N commits | `provider_commit::n_consecutive_saves_produce_n_commits` | ported, five saves `version 0` to `version 4`; five commits and the newest tree is exactly `docs/page.md` |
+| frameworks/git/GitCliHistoryProviderTest.kt | a re-commit of unchanged bytes is a no-op (idempotent recovery) | `provider_commit::a_re_commit_of_unchanged_bytes_is_a_no_op_idempotent_recovery` | ported, same bytes twice; the same SHA and one commit |
+| frameworks/git/GitCliHistoryProviderTest.kt | commit succeeds despite a failing pre-commit hook | `provider_commit::commit_succeeds_despite_a_failing_pre_commit_hook` | ported, the same `exit 1` hook (fixture `tests/fixtures/provider_commit/pre-commit.sh`) made executable after the seed commit; two commits |
+| frameworks/git/GitCliHistoryProviderTest.kt | the returned Commit.sha is commit-tree's own SHA, never a post-update-ref rev-parse HEAD (F7) | `provider_commit::the_returned_commit_sha_is_commit_trees_own_sha_never_a_post_update_ref_rev_parse_head_f7` | ported, built with the constructor as Kotlin does, with the same per-dispatch external `add` and `commit` and identity variables. Kotlin's in-hook `shouldBe true` escapes as a JVM `Error`; the provider logs and drops a failing hook, so the hook counts its successful external commits and the test requires 2. HEAD differs from the returned SHA, which is reachable from HEAD |
+| frameworks/git/GitCliHistoryProviderTest.kt | commit stages the raw on-disk path from the resolver, not the NFC TreePath.value (r6b) | `provider_commit::commit_stages_the_raw_on_disk_path_from_the_resolver_not_the_nfc_tree_path_value_r6b` | ported, same NFC path, raw resolver string, bytes and four assertions (tree entry, `log -- <raw>`, live index, message). The log and `ls-files` reads use raw git outside the executor where Kotlin used the executor, since the oracle reads neither |
+
+Rust-only test: `provider_commit::a_failing_resolver_makes_commit_return_other_with_nothing_staged_and_the_temp_index_deleted`
+commits one page through a resolver, then saves a page the resolver refuses with "object history callbacks are not
+armed": `HistoryError::Other` with exactly that text, HEAD still the first commit with only `docs/page.md`, the live
+index listing only `docs/page.md`, and no `idx-*` entry left in git-home. The resolver runs after the repository is
+ensured and before HEAD is read or a temp index is named, as in Kotlin.
+
+Kotlin throws where `commit` and `prepare` return `HistoryError`; the callers that port these paths handle it where
+Kotlin catches it:
+
+- `commit`: a resolver failure is `Other`; failed git steps are `Command` (`git <step> failed (exit N): ...`), among them
+  the no-op race (`git no-op race failed (exit -1): HEAD advanced from <old> to <new, or null> during the save; not a
+  clean no-op`), the claimed-repo refusal (`git history = native failed (exit 1): no git repository at <root>. ...`)
+  and `git init failed`; creating git-home is `Io`; a `show -s` record it cannot read is `Other`. WritePipeline's
+  commit hook contains them as `WrittenButUnindexed` (WritePipeline.kt:234-269 create, :497-516 save) and boot
+  reconciliation logs per page and leaves the page dirty (:391-397).
+- `prepare`: Application startup refuses to serve with the message.
+- The maintenance hook's `Err` or panic is contained in `commit`: WARN `auto-maintenance failed; the save still
+  committed (non-fatal)` with the error chain or panic text as its `error` field, and the commit is returned. Kotlin's
+  rethrow of a JVM `Error` from the hook is not ported: a panic takes the `Exception` path.
+
+Differences: a commit time outside years -9999 to 9999 is `Other` where Kotlin's `Instant` held it, the recorded
+fail-closed deviation for stored timestamps (00-conventions, idiom mapping, 2026-11-13); only an external commit can
+carry one, reached through the no-op path's read of the existing HEAD. An unreadable `show -s` record says so in plain
+words instead of the JVM's `NumberFormatException` or index-out-of-bounds text. A git-home path that is not UTF-8
+cannot name a temp index in the executor's text environment and is `Other`, not `Io`, so no root-loss re-probe runs
+(Kotlin cannot reach it; production git-home comes from the text DATA_DIR). A failed `git init` reads
+`git init failed (exit N): ...`; Kotlin printed `git git init failed`, because its step already said `git` before the
+`git <step> failed` template added another, a JVM output defect the port does not emulate. The constants and fields of the same Kotlin ranges whose first reader is a read
+path (the object-mode flag, the object-format cache, the log format and first-parent flags, the blob modes and object
+formats, the version floor and banner pattern, the field count, the batch budget, the SHA token and the unborn and
+unknown-revision patterns) and the trait's `enabled` land with the read path and the trait implementation.
+
+Mutation: staging `path.value()` instead of the resolver's path made
+`commit_stages_the_raw_on_disk_path_from_the_resolver_not_the_nfc_tree_path_value_r6b` fail (tree `["notes/page.md"]`
+instead of `["notes/raw-on-disk-name.md"]`); the other 12 provider tests then present, the 16 oracle tests and the 83
+crate tests passed. Restored by editing to the exact bytes.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | | `provider_commit::a_clean_filter_defined_in_the_repository_does_not_alter_the_committed_blob` | the live witness for the hostile-filter row: `prepare` creates the repository, `config filter.evil.clean "tr a-z A-Z"` then succeeds inside it (asserted), `*.md filter=evil` binds it, and the committed blob of the lowercase bytes is byte-identical to them, with Kotlin's bytes and blob assertion |
+
+Mutation for this test (a temporary edit of `git_plumbing.rs`, restored byte-exactly): staging with `hash-object --path
+<repo path> -w --stdin` instead of `--no-filters` (dropping `--no-filters` alone changes nothing, because `--stdin`
+without `--path` implies it) made three tests fail (`red-stage-honours-filters.log`):
+`a_clean_filter_defined_in_the_repository_does_not_alter_the_committed_blob` (the blob was `LOWERCASE CONTENT\n`), and
+`crlf_survives_to_the_committed_blob` and `working_tree_encoding_utf_16_does_not_alter_the_committed_blob` (hash-object
+refused `BOM is required in 'page.md' if encoded as UTF-16`). `a_hostile_clean_filter_does_not_alter_the_committed_blob`,
+the LFS case (no `lfs` driver either) and the poison case stayed green, as did the other provider, oracle and crate
+tests.
