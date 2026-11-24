@@ -3061,8 +3061,8 @@ Left out, read and judged to need no row here:
 - `MoveFileIntegrationTest.kt` runs `AdoptCommand` as setup; its subject (the move alias) has a row under
   "UrlAliasRegistry".
 
-Rust-only mirrors over fakes of two Kotlin tests that run over real adapters (T1). Each carries its Kotlin test's name and keeps the
-Kotlin inputs, with the id map and file assertions restated over the fakes (see each row); neither is the port. AbsenceClassifierTest's is still deferred, and RequireDistinctIdsTest's port is `absence_adoption::adoption_pass_the_same_plan_throws_on_the_arm_that_makes_it_durable_no_bind_no_file_rewritten`:
+Rust-only mirrors over fakes of two Kotlin tests that run over real adapters (T1), both since ported. Each carries its Kotlin test's name and keeps the
+Kotlin inputs, with the id map and file assertions restated over the fakes (see each row); neither is the port. The ports are `absence_authority::adopt_aborts_on_an_unverified_absence_it_writes_ids_into_the_operators_own_files_and_it_will_not_guess` and `absence_adoption::adoption_pass_the_same_plan_throws_on_the_arm_that_makes_it_durable_no_bind_no_file_rewritten`:
 
 - `adoption_pass::tests::adopt_aborts_on_an_unverified_absence_it_writes_ids_into_the_operators_own_files_and_it_will_not_guess`:
   AbsenceClassifierTest's row above, :423-426
