@@ -321,3 +321,33 @@ loses its root. Admin rescan and reindex keep the MANAGE gate and leave rebuild 
 | --- | --- | --- | --- |
 | none (Rust-only) | Missing user during reset-token lookup after create | `guarded_admin_facade::tests::create_user_returns_internal_when_the_reset_lookup_cannot_see_the_committed_user` | The insert commits before the missing lookup. The facade returns the internal error with the original message and leaves the inserted row present. |
 | none (Rust-only) | Hasher failure while creating a user | `guarded_admin_facade::tests::create_user_returns_internal_after_auditing_manage_when_hash_fails` | The MANAGE check writes its audit row before the hash runs; a failing hasher then makes create_user return the internal error carrying the credential failure, with no user written and exactly one audit row. |
+
+## GuardedDiscussionFacade.kt
+
+The tests below run in `guarded_discussion_facade::tests` over the real enforced `PolicyService` (a role stub for the
+builtin owner, a token stub no human or anonymous decision consults, a recording audit repository), real
+`RootRegistry` and `RootAvailability`, and strict stubs behind the facade's private collaborator traits: claims,
+writer, page resolver, absence classifier, snapshot source, author labels and projection. Like the Kotlin MockK
+stubs, the absence stub matches the snapshot and the store by identity. The other GuardedDiscussionFacadeTest rows
+belong to the tests-only follow-up job; their twins in `domain/service.md` still read deferred.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | preview checks read-only topology before page or discussion I O without an audit | `guarded_discussion_facade::tests::preview_checks_read_only_topology_before_page_or_discussion_i_o_without_an_audit` | `Denied` with `RootNotEditable`; no audit row, page read or claim. |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | preview resolves a quote from the same page snapshot without an audit | `guarded_discussion_facade::tests::preview_resolves_a_quote_from_the_same_page_snapshot_without_an_audit` | Same page bytes and agent quote; hash, byte range, `narrowed` and quote text; no audit row or write. |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | start audits the resolved page root and uses its current indexed path | `guarded_discussion_facade::tests::start_audits_the_resolved_page_root_and_uses_its_current_indexed_path` | A real one-page snapshot replaces the mocked page; one `docs:{pageId}/discussions` audit and one `Start` with the indexed path. |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | missing ownership facts allow an audit but never call the writer | `guarded_discussion_facade::tests::missing_ownership_facts_allow_an_audit_but_never_call_the_writer` | Both cases from `tests/fixtures/guarded_discussion_facade/missing_ownership_facts.tsv`; one allowed rooted audit each, no write. |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | a known holder and an uninspectable second claimant use a bare audit and refuse | `guarded_discussion_facade::tests::a_known_holder_and_an_uninspectable_second_claimant_use_a_bare_audit_and_refuse` | `content_unreadable` after one bare audit, no write. |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | two confirmed holders require a pin and never choose a root by order | `guarded_discussion_facade::tests::two_confirmed_holders_require_a_pin_and_never_choose_a_root_by_order` | `ambiguous_discussion_id` with candidates `docs`, `shared`; one bare audit, no write. |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | an unknown third claimant keeps precedence over two confirmed holders | `guarded_discussion_facade::tests::an_unknown_third_claimant_keeps_precedence_over_two_confirmed_holders` | `content_unreadable` ahead of the ambiguity; one bare audit, no write. |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | invalid and unbound pins are refused only after a bare allowed decision | `guarded_discussion_facade::tests::invalid_and_unbound_pins_are_refused_only_after_a_bare_allowed_decision` | Both cases from `tests/fixtures/guarded_discussion_facade/invalid_and_unbound_pins.tsv`; one bare allowed audit each, no write. |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | missing author and starter facts refuse after an allowed gate | `guarded_discussion_facade::tests::missing_author_and_starter_facts_refuse_after_an_allowed_gate` | Edit `comment_not_found`, resolve `content_unreadable`, two allowed audits, no write. Mapping an EDIT to `content_unreadable` failed this test and the missing-ownership one. |
+| frameworks/ktor/GuardedDiscussionFacadeTest.kt | known unreadable and incomplete facts refuse after one allowed decision | `guarded_discussion_facade::tests::known_unreadable_and_incomplete_facts_refuse_after_one_allowed_decision` | Both cases from `tests/fixtures/guarded_discussion_facade/known_degraded_facts.tsv`; status and code, one allowed audit, no write. |
+| GuardedDiscussionFacade.kt | Rust-only | `guarded_discussion_facade::tests::a_stale_content_hash_refuses_preview_and_start_with_page_changed` | No ported case sends a hash the page bytes no longer match. The request cites the revision the snapshot still indexes while the file moved on: preview fails with 409 `page_changed`, start answers it after its allowed audit, and nothing is written. Checking the indexed hash instead of the bytes read failed this test. |
+
+Every failure the facade returns is caught by type above it, as in Kotlin: REST `guarded` (`RouteSupport.kt:375`, `:401`,
+`:411`, `:451`, `:453`) maps denial, root loss, unverified absence, read refusals and read failures, and MCP uses
+`catchingDiscussionErrors` (`PlainbaseMcpServer.kt:219-233`), whose read refusals become `discussionRefusalResult`.
+Labeler, subject-key, selection-resolver, store-lookup and other port failures are `Internal`, the REST catch-all at
+`KtorServer.kt:605-614` and MCP `internal`. A topology lookup answering `Policy`, which the read gate never returns, is
+the same `Internal` with Kotlin's message. The facade has no catch of its own, so it has no containment site.

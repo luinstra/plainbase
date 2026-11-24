@@ -34,7 +34,7 @@ pub struct Quote {
 
 /// The guarded discussion write surface. Every method runs the matching discussion policy check; an answer that is a
 /// refusal travels inside [`DiscussionWriteOutcome::Refused`], and a condition the edge answers differently is an `Err`.
-/// The implementation (Kotlin's `GuardedDiscussionFacade`) lives with the frameworks side and is not ported yet.
+/// `GuardedDiscussionFacade` in `plainbase-guard` implements it, together with the transport read surface.
 pub trait DiscussionFacade: Send + Sync {
     fn start(
         &self,
