@@ -257,3 +257,28 @@ catches it:
   refuses `serve: <message>`.
 - `GitError::UnknownRevision` is the diff route's 404 (HistoryRoutes.kt:83), found on the source chain;
   `GitError::Unavailable` is the startup gate refusal, which Application turns into a refused root gate verdict.
+
+## Git test oracle
+
+`tests/support/git_oracle.rs` replaces the JGit oracle reads of `GitTestHarness.kt` and the `changedPaths` helper of
+`DiscussionWriterGitTest.kt` with raw `git` plumbing, run outside the executor with no ambient config, locale or
+replace refs. `tests/support/git_repo.rs` ports the harness's temp repository, git-home, fixed clock, test identity and
+DATA_DIR trio. No Kotlin test exercises them directly. Rust-only tests in `tests/git_oracle.rs` validate both against
+a raw-git fast-import fixture whose expected ids come from fast-import's own exported marks, plus a gitlink commit
+built with raw plumbing and an annotated tag made with raw `git tag`:
+`head_commits_read_ids_parents_trees_identities_times_and_messages`,
+`head_commits_follow_the_chain_when_timestamps_tie_or_go_backwards`,
+`an_unborn_head_has_no_commits_and_resolves_to_nothing`,
+`refs_list_every_branch_and_tag_and_a_detached_head_names_no_ref`,
+`tree_paths_list_every_blob_in_git_tree_order`,
+`changed_paths_compare_against_the_only_parent_and_sort_by_utf16`,
+`blob_bytes_read_the_exact_committed_bytes`,
+`blob_bytes_skip_a_gitlink_that_tree_paths_lists`,
+`commit_peels_an_annotated_tag_to_its_commit`,
+`blob_bytes_come_from_the_commit_in_a_dirty_worktree`,
+`replace_refs_do_not_change_what_the_oracle_reads`,
+`a_sha256_repository_reads_64_hex_ids`,
+`a_root_without_git_never_reads_an_ancestor_repository`,
+`git_repo_gives_an_empty_tree_and_a_separate_home_both_removed_on_drop`,
+`data_dir_harness_names_the_trio_under_one_temp_directory`, and
+`fixed_clock_and_test_identity_carry_the_harness_defaults`.
