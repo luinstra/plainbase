@@ -34,6 +34,8 @@ pub struct FileWatcherOptions {
     pub on_root_lost: Box<dyn Fn() -> WatchCallbackResult + Send + Sync>,
     pub liveness_interval: Duration,
     pub coverage_retry_interval: Duration,
+    /// How long a delivery heartbeat may go unreported before the watcher treats its events as lost.
+    pub heartbeat_timeout: Duration,
     pub mode: WatchMode,
     pub(crate) log_profile: WatchLogProfile,
 }
@@ -240,6 +242,7 @@ impl FileWatcherOptions {
             on_root_lost: Box::new(|| Ok(())),
             liveness_interval: FileWatcher::LIVENESS_INTERVAL,
             coverage_retry_interval: FileWatcher::COVERAGE_RETRY_INTERVAL,
+            heartbeat_timeout: FileWatcher::BARRIER_TIMEOUT,
             mode: WatchMode::Recursive,
             log_profile: WatchLogProfile::Content,
         })
@@ -659,6 +662,11 @@ impl Shared {
     fn poll_loop(&self) -> Result<(), RootStoreError> {
         let mut next_liveness = deadline_after(self.options.liveness_interval)?;
         let mut next_retry = deadline_after(self.options.coverage_retry_interval)?;
+        let mut heartbeat = Heartbeat {
+            shared: self,
+            outstanding: Vec::new(),
+            gap: false,
+        };
         while !self.close_requested.load(Ordering::Acquire)
             && !self.root_gone.load(Ordering::Acquire)
         {
@@ -686,7 +694,8 @@ impl Shared {
                     .map_err(RootStoreError::Other)?;
             }
             // Unlike Kotlin's idle-only probe, traffic cannot postpone root-loss detection and retain stale delete authority.
-            if Instant::now() >= next_liveness {
+            let tick = Instant::now() >= next_liveness;
+            if tick {
                 next_liveness = deadline_after(self.options.liveness_interval)?;
                 if self.root_lost()? {
                     return Ok(());
@@ -700,20 +709,27 @@ impl Shared {
                 Some(event @ WatchEvent::KeyCancelled(_)) => {
                     self.deliver(event)?;
                 }
-                Some(event) => {
-                    // Ordinary event errors are recoverable; panics escape to the worker's containment above.
-                    if let Err(error) = self.deliver(event) {
-                        if matches!(self.options.log_profile, WatchLogProfile::Discussion(_)) {
-                            return Err(error);
-                        }
-                        tracing::error!(
-                            "watch event handling failed; the next rebuild converges regardless: {}",
-                            error_chain(&error)
-                        );
-                    }
-                }
+                Some(event) => self.contain(self.deliver(event))?,
                 None => {}
             }
+            // Checked after the event, so a heartbeat this event reported counts as delivered.
+            if tick && heartbeat.check() {
+                self.contain(self.converge_after_gap())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn contain(&self, outcome: Result<(), RootStoreError>) -> Result<(), RootStoreError> {
+        // Ordinary event errors are recoverable; panics escape to the worker's containment above.
+        if let Err(error) = outcome {
+            if matches!(self.options.log_profile, WatchLogProfile::Discussion(_)) {
+                return Err(error);
+            }
+            tracing::error!(
+                "watch event handling failed; the next rebuild converges regardless: {}",
+                error_chain(&error)
+            );
         }
         Ok(())
     }
@@ -789,6 +805,20 @@ impl Shared {
         Ok(())
     }
 
+    /// What an overflow and a lost heartbeat share once each has logged its own cause.
+    fn converge_after_gap(&self) -> Result<(), RootStoreError> {
+        // A gap is its own break: the re-registration below can come back whole, and a whole-to-whole report
+        // publishes nothing. Re-register before converging, because dropped events may include directory creations.
+        self.publish_break(BreakCause::Overflow)?;
+        let uncovered = self
+            .options
+            .log_profile
+            .registration(&self.log_root, || self.backend.refresh())?;
+        self.report_registration(&uncovered)?;
+        (self.options.callbacks.on_change)(&<dyn ContentStore>::overflow())
+            .map_err(RootStoreError::Other)
+    }
+
     fn deliver(&self, event: WatchEvent) -> Result<(), RootStoreError> {
         match event {
             WatchEvent::Overflow(dir) => {
@@ -800,16 +830,7 @@ impl Shared {
                     "watch event queue overflow under {}: an UNKNOWN set of events was dropped, so this root's observation has a hole in it. Re-registering the tree and scheduling a full pass",
                     log_dir.as_deref().unwrap_or(&self.log_root).display()
                 ));
-                // A gap is its own break: the re-registration below can come back whole, and a whole-to-whole report
-                // publishes nothing. Re-register before converging, because dropped events may include directory creations.
-                self.publish_break(BreakCause::Overflow)?;
-                let uncovered = self
-                    .options
-                    .log_profile
-                    .registration(&self.log_root, || self.backend.refresh())?;
-                self.report_registration(&uncovered)?;
-                (self.options.callbacks.on_change)(&<dyn ContentStore>::overflow())
-                    .map_err(RootStoreError::Other)?;
+                self.converge_after_gap()?;
             }
             WatchEvent::Coverage(uncovered) => self.report_coverage(&uncovered)?,
             WatchEvent::KeyCancelled(dir) => {
@@ -958,6 +979,79 @@ impl Shared {
     fn log_path(&self, path: &Path) -> PathBuf {
         path.strip_prefix(&self.root)
             .map_or_else(|_| path.to_owned(), |tail| self.log_root.join(tail))
+    }
+}
+
+/// FSEvents can stop passing events to the callback, with no drop flag, while fseventsd is saturated by other
+/// processes' file activity. A silent stream then looks exactly like an idle tree, so nothing would schedule a pass and
+/// the observation epoch would stay open across events it never saw. Each liveness tick writes a heartbeat into the
+/// sentinel directory; one still unreported after `heartbeat_timeout` means events were lost. That gets an overflow's
+/// break, re-registration and full pass, without its queue-overflow warning, on every tick while the gap lasts and once
+/// more when a heartbeat arrives again, so a pass runs after the last edit the gap could have hidden.
+struct Heartbeat<'a> {
+    shared: &'a Shared,
+    outstanding: Vec<(tempfile::NamedTempFile, Instant)>,
+    gap: bool,
+}
+
+impl Heartbeat<'_> {
+    /// Whether this tick needs a converging pass.
+    fn check(&mut self) -> bool {
+        let shared = self.shared;
+        let Some(directory) = shared.backend.sentinel_dir() else {
+            return false;
+        };
+        let now = Instant::now();
+        let (mut delivered, mut lost) = (false, false);
+        {
+            let mut sentinels = lock(&shared.sentinels);
+            // Dropping a settled heartbeat removes its file.
+            self.outstanding.retain(|(file, written)| {
+                let reported = sentinels
+                    .iter()
+                    .any(|(path, seen)| path == file.path() && *seen);
+                let expired = !reported
+                    && now.saturating_duration_since(*written) >= shared.options.heartbeat_timeout;
+                delivered |= reported;
+                lost |= expired;
+                if reported || expired {
+                    sentinels.retain(|(path, _)| path != file.path());
+                }
+                !(reported || expired)
+            });
+        }
+        if lost && !self.gap {
+            shared.options.log_profile.content(|| tracing::warn!(
+                "watch events for {} stopped arriving: a delivery heartbeat went unreported for {}. FSEvents can lose events without any drop flag when fseventsd is saturated, so this root rescans on every liveness tick until delivery resumes",
+                shared.log_root.display(),
+                kotlin_duration(shared.options.heartbeat_timeout)
+            ));
+        }
+        self.gap |= lost;
+        let pass = self.gap;
+        if delivered {
+            self.gap = false;
+        }
+        // Only this consumer thread can report the creation, and it registers the file first, so one write is enough.
+        // The barrier prefix lets the backend remove a heartbeat a crashed process left behind. A heartbeat that cannot
+        // be written is skipped: every scan barrier in the same directory then fails closed instead.
+        if let Ok(file) = tempfile::Builder::new()
+            .prefix("barrier-heartbeat-")
+            .tempfile_in(directory)
+        {
+            lock(&shared.sentinels).push((file.path().to_owned(), false));
+            self.outstanding.push((file, Instant::now()));
+        }
+        pass
+    }
+}
+
+impl Drop for Heartbeat<'_> {
+    fn drop(&mut self) {
+        let mut sentinels = lock(&self.shared.sentinels);
+        for (file, _) in &self.outstanding {
+            sentinels.retain(|(path, _)| path != file.path());
+        }
     }
 }
 
@@ -1174,6 +1268,228 @@ pub(crate) mod tests {
         let mut options = FileWatcherOptions::new(root, callbacks).unwrap();
         options.liveness_interval = Duration::from_millis(10);
         options
+    }
+
+    /// Reports each file that appears in its sentinel directory as a native creation, unless it is deaf.
+    #[derive(Debug)]
+    struct RelayBackend {
+        sentinel: PathBuf,
+        deaf: AtomicBool,
+        relayed: Mutex<std::collections::HashSet<PathBuf>>,
+        sender: mpsc::Sender<WatchEvent>,
+        receiver: Mutex<mpsc::Receiver<WatchEvent>>,
+        passes: Arc<AtomicUsize>,
+        /// The pass count when the first file was relayed.
+        resumed_at: Mutex<Option<usize>>,
+    }
+
+    impl RelayBackend {
+        fn new(sentinel: &Path, deaf: bool, passes: &Arc<AtomicUsize>) -> Arc<Self> {
+            let (sender, receiver) = mpsc::channel();
+            Arc::new(Self {
+                sentinel: sentinel.to_owned(),
+                deaf: AtomicBool::new(deaf),
+                relayed: Mutex::default(),
+                sender,
+                receiver: Mutex::new(receiver),
+                passes: Arc::clone(passes),
+                resumed_at: Mutex::new(None),
+            })
+        }
+    }
+
+    impl WatchBackend for RelayBackend {
+        fn poll(&self, timeout: Duration) -> Result<Option<WatchEvent>, RootStoreError> {
+            if !self.deaf.load(Ordering::Acquire) {
+                let mut relayed = lock(&self.relayed);
+                for entry in std::fs::read_dir(&self.sentinel).map_err(RootStoreError::Io)? {
+                    let path = entry.map_err(RootStoreError::Io)?.path();
+                    if relayed.insert(path.clone()) {
+                        lock(&self.resumed_at).get_or_insert(self.passes.load(Ordering::SeqCst));
+                        return Ok(Some(WatchEvent::Change {
+                            path,
+                            kind: WatchChangeKind::Created,
+                            directory: false,
+                        }));
+                    }
+                }
+            }
+            Ok(lock(&self.receiver)
+                .recv_timeout(timeout.min(Duration::from_millis(2)))
+                .ok())
+        }
+        fn fence(&self, reply: mpsc::Sender<()>) -> Result<(), RootStoreError> {
+            self.sender
+                .send(WatchEvent::Barrier(reply))
+                .map_err(|error| RootStoreError::Other(Box::new(error)))
+        }
+        fn wake(&self) {
+            let _ = self.sender.send(WatchEvent::Wake);
+        }
+        fn flush(&self, _: Instant) -> Result<(), WatchFlushError> {
+            Ok(())
+        }
+        fn sentinel_dir(&self) -> Option<&Path> {
+            Some(&self.sentinel)
+        }
+        fn directory_count(&self) -> usize {
+            1
+        }
+        fn refresh(&self) -> Result<WatchRegistration, RootStoreError> {
+            Ok(WatchRegistration {
+                uncovered: Vec::new(),
+                complete: true,
+            })
+        }
+        fn register_subtree(&self, _: &Path) -> Result<WatchRegistration, RootStoreError> {
+            self.refresh()
+        }
+        fn close(&self) -> Result<(), RootStoreError> {
+            self.wake();
+            Ok(())
+        }
+    }
+
+    /// Options that count overflow passes, with a heartbeat checked every 20 ms.
+    fn counting_options(
+        root: &Path,
+        heartbeat_timeout: Duration,
+    ) -> (FileWatcherOptions, Arc<AtomicUsize>) {
+        let passes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&passes);
+        let mut options = options(
+            root,
+            WatchCallbacks::new(move |path| {
+                assert_eq!(path, &<dyn ContentStore>::overflow());
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+        options.liveness_interval = Duration::from_millis(20);
+        options.heartbeat_timeout = heartbeat_timeout;
+        (options, passes)
+    }
+
+    fn await_count(count: &AtomicUsize, at_least: usize, within: Duration) -> usize {
+        let deadline = Instant::now() + within;
+        while count.load(Ordering::SeqCst) < at_least && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        count.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn a_backend_that_silently_loses_events_still_schedules_a_converging_pass() {
+        let root = tempfile::tempdir().unwrap();
+        let sentinel = tempfile::tempdir().unwrap();
+        // Delivers nothing and refuses every flush, as a saturated fseventsd did with no drop flag.
+        let backend = FakeBackend::new(Some(sentinel.path().to_owned()), Flush::Busy);
+        let (mut opts, passes) = counting_options(root.path(), Duration::from_millis(100));
+        opts.liveness_interval = Duration::from_millis(50);
+        let watcher = FileWatcher::with_backend(root.path(), opts, backend).unwrap();
+        std::fs::write(root.path().join("edited.md"), "x").unwrap();
+        let seen = await_count(&passes, 1, Duration::from_secs(2));
+        watcher.close().unwrap();
+        assert!(
+            seen >= 1,
+            "a stream that delivers nothing must still schedule a converging pass"
+        );
+        assert_eq!(std::fs::read_dir(sentinel.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_backend_that_delivers_its_heartbeats_gets_no_extra_pass() {
+        let root = tempfile::tempdir().unwrap();
+        let sentinel = tempfile::tempdir().unwrap();
+        let (opts, passes) = counting_options(root.path(), Duration::from_millis(500));
+        let backend = RelayBackend::new(sentinel.path(), false, &passes);
+        let watcher = FileWatcher::with_backend(root.path(), opts, backend.clone()).unwrap();
+        // About fifty heartbeat ticks.
+        thread::sleep(Duration::from_secs(1));
+        watcher.close().unwrap();
+        let relayed = lock(&backend.relayed).len();
+        assert!(relayed >= 10, "only {relayed} heartbeats were relayed");
+        assert_eq!(passes.load(Ordering::SeqCst), 0);
+        assert_eq!(std::fs::read_dir(sentinel.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn delivery_resuming_after_a_gap_schedules_exactly_one_more_pass_then_quiet() {
+        let root = tempfile::tempdir().unwrap();
+        let sentinel = tempfile::tempdir().unwrap();
+        let (opts, passes) = counting_options(root.path(), Duration::from_millis(100));
+        let backend = RelayBackend::new(sentinel.path(), true, &passes);
+        let watcher = FileWatcher::with_backend(root.path(), opts, backend.clone()).unwrap();
+        let during_gap = await_count(&passes, 2, Duration::from_secs(3));
+        backend.deaf.store(false, Ordering::Release);
+        // Quiet means no pass for twenty-five ticks in a row.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut last = passes.load(Ordering::SeqCst);
+        let mut quiet_since = Instant::now();
+        while quiet_since.elapsed() < Duration::from_millis(500) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+            let now = passes.load(Ordering::SeqCst);
+            if now != last {
+                last = now;
+                quiet_since = Instant::now();
+            }
+        }
+        watcher.close().unwrap();
+        assert!(during_gap >= 2, "only {during_gap} passes while deaf");
+        let resumed_at = (*lock(&backend.resumed_at)).expect("delivery never resumed");
+        assert_eq!(last - resumed_at, 1, "passes after delivery resumed");
+        assert!(quiet_since.elapsed() >= Duration::from_millis(500));
+        assert_eq!(std::fs::read_dir(sentinel.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn heartbeat_bookkeeping_stays_bounded_over_many_ticks() {
+        let root = tempfile::tempdir().unwrap();
+        let sentinel = tempfile::tempdir().unwrap();
+        let (opts, passes) = counting_options(root.path(), Duration::from_millis(500));
+        let backend = RelayBackend::new(sentinel.path(), false, &passes);
+        let watcher = FileWatcher::with_backend(root.path(), opts, backend.clone()).unwrap();
+        // About a hundred ticks; every settled heartbeat must leave the sentinel list.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut largest = 0;
+        while Instant::now() < deadline {
+            largest = largest.max(lock(&watcher.shared.sentinels).len());
+            thread::sleep(Duration::from_millis(5));
+        }
+        watcher.close().unwrap();
+        let relayed = lock(&backend.relayed).len();
+        assert!(relayed >= 50, "only {relayed} heartbeats were relayed");
+        assert!(
+            largest <= 3,
+            "{largest} sentinel entries after {relayed} heartbeats"
+        );
+        assert_eq!(passes.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_sustained_silent_gap_warns_once_and_never_reports_a_queue_overflow() {
+        let root = tempfile::tempdir().unwrap();
+        let sentinel = tempfile::tempdir().unwrap();
+        let (opts, passes) = counting_options(root.path(), Duration::from_millis(100));
+        let logs = capture(|| {
+            let backend = FakeBackend::new(Some(sentinel.path().to_owned()), Flush::Busy);
+            let watcher = FileWatcher::with_backend(root.path(), opts, backend).unwrap();
+            await_count(&passes, 5, Duration::from_secs(3));
+            watcher.close().unwrap();
+        });
+        let gap_passes = passes.load(Ordering::SeqCst);
+        let warnings = logs
+            .iter()
+            .filter(|(level, text)| {
+                *level == tracing::Level::WARN && text.starts_with("watch events for ")
+            })
+            .count();
+        assert!(gap_passes >= 5, "only {gap_passes} passes during the gap");
+        assert_eq!(warnings, 1, "{logs:?}");
+        assert!(
+            !logs.iter().any(|(_, text)| text.contains("queue overflow")),
+            "{logs:?}"
+        );
     }
 
     #[test]
@@ -2300,9 +2616,10 @@ pub(crate) mod tests {
         let sentinel = tempfile::tempdir().unwrap();
         let backend = FakeBackend::new(Some(sentinel.path().to_owned()), Flush::Delivered);
         let callbacks = WatchCallbacks::new(|_| panic!("a sentinel is not content"));
-        let watcher =
-            FileWatcher::with_backend(root.path(), options(root.path(), callbacks), backend)
-                .unwrap();
+        let mut opts = options(root.path(), callbacks);
+        // No liveness tick, so no delivery heartbeat shares the directory with the barrier's sentinel.
+        opts.liveness_interval = Duration::from_secs(60);
+        let watcher = FileWatcher::with_backend(root.path(), opts, backend).unwrap();
         assert!(watcher.barrier_until(Instant::now() + Duration::from_secs(2)));
         assert_eq!(std::fs::read_dir(sentinel.path()).unwrap().count(), 0);
         watcher.close().unwrap();

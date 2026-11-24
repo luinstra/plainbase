@@ -3149,7 +3149,7 @@ mod watch_tests {
         .with_root_name(RootName::require("extra").unwrap())
         .with_watch_data_dir(data.clone());
         let (sent, received) = mpsc::channel();
-        let _watcher = Closing(
+        let watcher = Closing(
             store
                 .watch(WatchCallbacks::new(move |path| {
                     let _ = sent.send(path.value());
@@ -3166,6 +3166,8 @@ mod watch_tests {
         assert_eq!(scan.files.len(), 1);
         assert_eq!(scan.files[0].path.value(), "page.md");
         assert!(scan.folders.is_empty());
+        // Closing also removes a delivery heartbeat still pending, so the watcher leaves nothing behind.
+        watcher.close();
         #[cfg(target_os = "macos")]
         {
             let sentinel = data.join("runtime/watch-sentinel/extra");

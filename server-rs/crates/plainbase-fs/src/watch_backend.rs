@@ -99,19 +99,11 @@ pub fn fsevents_events(root: &Path, path: PathBuf, flags: u32) -> Vec<WatchEvent
     events
 }
 
-/// Authority is deliberately restricted to local APFS until other macOS filesystems are qualified.
+/// FSEvents can lose events without any dropped-events flag, so watcher continuity cannot prove a page gone.
 #[cfg(target_os = "macos")]
 #[must_use]
-pub fn epoch_eligible(root: &Path) -> bool {
-    rustix::fs::statfs(root).is_ok_and(|stat| {
-        stat.f_flags & libc::MNT_LOCAL as u32 != 0
-            && stat
-                .f_fstypename
-                .iter()
-                .take_while(|byte| **byte != 0)
-                .copied()
-                .eq(b"apfs".iter().map(|byte| *byte as std::ffi::c_char))
-    })
+pub fn epoch_eligible(_root: &Path) -> bool {
+    false
 }
 
 #[cfg(target_os = "linux")]
@@ -1755,8 +1747,10 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_local_apfs_temp_directory_is_eligible_for_observation_authority() {
+    fn a_local_apfs_directory_watched_through_fsevents_is_never_eligible_for_observation_authority()
+    {
         let base = tempfile::tempdir().unwrap();
+        // The most favourable macOS root, local APFS, is still refused.
         let stat = rustix::fs::statfs(base.path()).unwrap();
         assert_ne!(stat.f_flags & libc::MNT_LOCAL as u32, 0);
         let kind = stat
@@ -1772,6 +1766,6 @@ mod tests {
                 .map(|byte| *byte as std::ffi::c_char)
                 .collect::<Vec<_>>()
         );
-        assert!(epoch_eligible(base.path()));
+        assert!(!epoch_eligible(base.path()));
     }
 }

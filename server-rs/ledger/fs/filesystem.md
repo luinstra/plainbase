@@ -658,7 +658,7 @@ New Rust-only checks in `local_content_store::watch_tests`:
 - `closing_a_retained_handle_unregisters_its_scan_barrier`: successful repeated close removes the
   fence even while its handle remains retained.
 - `nested_data_dir_sentinels_complete_scans_without_becoming_content_or_rebuild_events`: macOS and Linux
-  nested state, explicit extra-root sentinel path, content event control, state exclusion and cleanup.
+  nested state, explicit extra-root sentinel path, content event control, state exclusion and cleanup. The emptiness check runs after the watch closes, so a delivery heartbeat still pending must be removed too.
 - `watch_requires_an_explicit_application_data_directory`: missing state is a typed refusal.
 - `the_content_store_trait_delegates_reads_and_guarded_mutations`: executes every trait method,
   including local unconditional-write refusal and the authorized asset-write witness.
@@ -949,3 +949,60 @@ boot sync cause `symlink`. Restore and discard map caught IO to `StoreWrite::Fai
 lift a vanished root. `DiscussionWriter.kt` handles typed unavailability at its undo and committed-purge cleanup
 boundaries. An ordinary discard error carries a residual. Failure to clean up an empty directory after successful
 discard only warns.
+
+## File watcher delivery heartbeat
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | silent event loss schedules a pass | `file_watcher::tests::a_backend_that_silently_loses_events_still_schedules_a_converging_pass` | A backend that delivers nothing and refuses every flush stands in for FSEvents under a saturated fseventsd. With a 100 ms heartbeat timeout an overflow pass arrives within 2 s, and the sentinel directory is empty after close. Before the heartbeat existed no pass arrived in 2 s (exit 101). |
+| none (Rust-only) | delivered heartbeats add no pass | `file_watcher::tests::a_backend_that_delivers_its_heartbeats_gets_no_extra_pass` | A backend that relays every sentinel file reports at least 10 heartbeats over about 50 ticks, and the watcher schedules no pass. A heartbeat that delivered an overflow on every tick failed it with 48 passes against 0 (drill, edited back). Before the heartbeat existed it failed with no heartbeat relayed. |
+| none (Rust-only) | recovery after a gap | `file_watcher::tests::delivery_resuming_after_a_gap_schedules_exactly_one_more_pass_then_quiet` | While the backend is deaf, at least two passes arrive within 3 s. Once it relays again, exactly one pass follows the first relayed heartbeat, then none for 500 ms. Before the heartbeat existed it failed with no pass while deaf. |
+| none (Rust-only) | a silent gap breaks the epoch | `plainbase-testkit/tests/watch_delivery_gap.rs::a_silent_delivery_gap_breaks_the_epoch_so_a_page_deleted_in_the_gap_is_not_proven_gone` | An observed root opens its epoch over two pages. A watcher whose backend delivers nothing is then installed with `on_break` wired to the epoch, and one page is deleted. The heartbeat's OVERFLOW break revokes the epoch, so the next complete scan mints no EPOCH proof and the binding is not retired. Before the heartbeat existed that scan retired it (exit 101). |
+| none (Rust-only) | heartbeat bookkeeping stays bounded | `file_watcher::tests::heartbeat_bookkeeping_stays_bounded_over_many_ticks` | Over about 100 ticks on a relaying backend (at least 50 heartbeats relayed), the in-memory sentinel list never holds more than 3 entries and no pass runs. With the line that removes a settled heartbeat's entry deleted, it failed with 95 entries after 96 heartbeats (drill, edited back). |
+| none (Rust-only) | a sustained gap warns once | `file_watcher::tests::a_sustained_silent_gap_warns_once_and_never_reports_a_queue_overflow` | A backend that delivers nothing gets at least five gap passes; the captured log holds the heartbeat warning exactly once and no queue-overflow line. When the heartbeat pass was delivered as a synthetic overflow it failed with one heartbeat warning followed by five queue-overflow warnings. |
+
+FSEvents can stop passing events to the callback with no drop flag. With four processes creating and deleting
+files, two probes never delivered 58 of 100 and 59 of 90 markers, nearly all written during the load, even 70 to
+100 s after it ended, and no callback carried MustScanSubDirs, UserDropped or KernelDropped. Each liveness tick therefore writes a
+`barrier-heartbeat-*` file into the private sentinel directory. One still unreported after `heartbeat_timeout`
+(default `BARRIER_TIMEOUT`, 10 s) gets an overflow's OVERFLOW break, re-registration and full pass on every tick while
+the gap lasts, and once more when a heartbeat is reported again. The watcher logs only the heartbeat's own warning, once
+per gap, and never the queue-overflow warning, because no queue overflowed. The break keeps the OVERFLOW cause, since an
+unflagged loss is the same hole (an unknown set of events dropped), so each tick's break still logs the epoch's
+"BROKE (OVERFLOW)" warning. Each heartbeat file is removed at the tick that
+settles it and the rest when the consumer exits; the `barrier-` prefix lets construction remove any a crashed process
+left. Linux has no sentinel directory and is unaffected.
+
+On macOS the discussion watcher gets the same heartbeat: its `MacWatchBackend` has a sentinel directory, its
+liveness interval is the 60 s rescan interval and its timeout the default 10 s (`discussion_watcher.rs:205-225`,
+`:453-463`). A gap delivers the overflow marker, which signals every root's collection sink
+(`discussion_watcher.rs:157-161`). That is harmless: the supervisor already signals each root's collection every 60 s.
+
+Residual: a lost event between two delivered heartbeats is not detected. A temporary test whose backend relayed only
+heartbeat files retired a page deleted between them, with no break (drill, removed by editing). The same hole delays
+convergence: an external edit whose event is lost between two delivered heartbeats stays unindexed until a later
+event or pass. The probes show that partial loss: m-0018 and m-0026 arrived inside otherwise lost runs
+(`probe-churn4.log:194`, `probe-churn4-dock.log:167`, the summaries of the two probes). The heartbeat
+therefore does not by itself make FSEvents continuity sound evidence for absence, and the owner ruled macOS roots
+ineligible for epoch authority: the macOS `epoch_eligible` now returns false for every root, as the Linux variant does
+for Docker Desktop shares. `watch_backend::tests::a_local_apfs_directory_watched_through_fsevents_is_never_eligible_for_observation_authority`
+pins it on local APFS, the most favourable macOS root; it failed on the previous APFS rule before the change. No
+production caller consults `epoch_eligible` yet; the composition root that declares roots observed is a later job.
+Deleted pages still leave the published index at once; only the retirement of their identity waits for another
+proof source.
+
+Not tested: content on an external volume with the data directory, and so the heartbeat, on the boot volume. One
+FSEvents stream carries both paths, so a gap on the content volume is likely detected, but that is unverified: every
+loaded run had the root and the sentinel on the boot volume.
+
+JVM difference: the JVM server's macOS watcher is the JDK's polling watch service. JDK 21's
+`BsdFileSystem.newWatchService` returns `PollingWatchService`, which lists each registered directory every 2 s and
+compares modification times, so it does not depend on fseventsd and a saturated fseventsd cannot make it miss an
+edit. The server's JDK 25 toolchain was not available to check; `FileWatcher.kt`'s platform note also says macOS uses
+the JDK's polling implementation. The Rust server uses FSEvents and needs the heartbeat to notice silent loss.
+
+`plainbase-testkit/tests/watcher_pipeline.rs` under the same load (four churn processes on another volume for 130 s,
+one load per run): before the heartbeat, 0 of 3 runs passed (1 of 6 tests); after it, 3 of 3 runs passed (6 of 6 tests), each in 20 to 26 s against about 4 s with no load, and the burst stayed within three rebuilds.
+
+`file_watcher::tests::sentinels_are_consumed_without_content_callbacks_and_removed_after_the_barrier` now runs with a
+60 s liveness interval, so no heartbeat shares the sentinel directory it asserts empty.
