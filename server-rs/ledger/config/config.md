@@ -772,7 +772,7 @@ JVM field order and omissions. Folder labels are one inline table sorted by UTF-
 by `toml_edit`. `ManagedRootsSerializeError` replaces the JVM's `IllegalArgumentException` for a root that is not
 local-backed and for an ISO control character, with the JVM wording and the TOML file name. A path that is not valid
 UTF-8 is a third refusal, since TOML cannot hold it and a lossy write would point the root elsewhere; its wording is
-an open owner point. Kotlin's exception escapes `RootCommand.gate` into `RootCommand.runControlled`'s catch-all
+ruled by the owner (W3-16). Kotlin's exception escapes `RootCommand.gate` into `RootCommand.runControlled`'s catch-all
 (logs `root failed`, exit 1) before anything is written, so RootCommand handles the `Err` there. The census assigns
 this unit no Kotlin tests; the `ManagedRootsFileNativeTest` rows above stay with tests-config-roots.
 
@@ -784,4 +784,4 @@ this unit no Kotlin tests; the `ManagedRootsFileNativeTest` rows above stay with
 | none (Rust-only) | Control-character refusal for each text field | `managed_roots_file::tests::a_control_character_in_any_written_text_is_refused_naming_the_value` | Path, display name, include, exclude, folder path and label each refuse with `cannot be written to roots.toml, it contains a control character: '<value>'`, covering C0, DEL and C1. A root name cannot hold one: `RootName` is a lowercase ASCII slug. |
 | none (Rust-only) | Root that is not local-backed | `managed_roots_file::tests::a_root_that_is_not_local_is_a_typed_refusal` | An object-backed root is `NotLocal` with the JVM text `a managed root must be local-backed`, not a panic. |
 | none (Rust-only) | Refusal order follows write order | `managed_roots_file::tests::the_first_refusal_in_write_order_wins` | The backend check precedes the display name, the display name precedes the labels, and an earlier root's refusal precedes a later root's, as the JVM's single pass does. |
-| none (Rust-only) | Path that is not valid UTF-8 | `managed_roots_file::tests::a_path_that_is_not_utf8_is_refused_rather_than_rewritten` | A raw-byte path is `NonUnicodePath` and its message uses the JVM replacement boundaries. The JVM decoded such names lossily before they reached the writer, so it never saw raw bytes here. |
+| none (Rust-only) | Path that is not valid UTF-8 | `managed_roots_file::tests::a_path_that_is_not_utf8_is_refused_rather_than_rewritten` | A raw-byte path is `NonUnicodePath` and its message uses the JVM replacement boundaries. The JVM decoded such names lossily before they reached the writer, so it never saw raw bytes here. The refusal and its wording are the owner's ruling W3-16. |
