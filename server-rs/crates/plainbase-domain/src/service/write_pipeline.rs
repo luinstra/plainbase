@@ -618,9 +618,9 @@ impl WritePipeline {
             );
             return Ok(());
         }
-        // The cheap status arms, first: DETACHED (a root whose rows outlive its name in `roots {}` - it has no store, so
+        // The cheap status arms, first: DETACHED (a root whose rows outlive its name in `[roots]` - it has no store, so
         // there is nothing to read) and already-marked UNAVAILABLE. Neither may clear.
-        // The store found here is the one Kotlin looks up again for the read (:424); one lookup answers both.
+        // The store found here is also the one the read uses; one lookup answers both.
         let Some(store) = self.known_store(root) else {
             tracing::warn!(
                 "dirty page {} belongs to root '{root}', which is not configured; leaving it journaled for a boot where \
@@ -1005,8 +1005,8 @@ impl dyn WriteHistoryHook {
 
 #[cfg(test)]
 mod tests {
-    //! The pipeline over in-crate fakes. The Kotlin WritePipeline suites are ported over the real harness in
-    //! `plainbase-testkit` (the local content store and the SQLite repositories); these drive the same code paths
+    //! The pipeline over in-crate fakes. The Kotlin domain-service WritePipeline suites are ported over the real
+    //! harness in `plainbase-testkit` (the local content store and the SQLite repositories); these drive the same code paths
     //! through an in-memory tree with a real compare-and-swap and exclusive create, an in-memory journal, and a real
     //! `IndexBuilder` over them.
 
