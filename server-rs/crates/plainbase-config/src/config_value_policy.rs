@@ -22,7 +22,7 @@ impl ConfigValuePolicy {
                 let found = rejection.value_type.as_deref().unwrap_or("null");
                 let reason = match rejection.reason {
                     ThemeRejectionReason::NotABlock => {
-                        format!("must be a block such as theme {{ light = \"<name>.css\" }} (found {found})")
+                        format!("must be a block such as [theme] with light = \"<name>.css\" (found {found})")
                     }
                     ThemeRejectionReason::Null => "is null (remove the key to use the bundled theme)".to_owned(),
                     ThemeRejectionReason::NotAString => format!("is not a string (found {found})"),
@@ -927,9 +927,17 @@ mod tests {
 
     #[test]
     fn theme_warnings_match_the_jvm_dump() {
+        // The JVM example used HOCON block syntax; the TOML configuration shows the table form instead.
+        const JVM_EXAMPLE: &str = "theme { light = \"<name>.css\" }";
+        const TOML_EXAMPLE: &str = "[theme] with light = \"<name>.css\"";
         let rows = rows("theme");
         assert_eq!(rows.len(), 50);
+        let mut examples = 0;
         for (spec, expected) in rows {
+            let expected = expected.map(|text| {
+                examples += text.matches(JVM_EXAMPLE).count();
+                text.replace(JVM_EXAMPLE, TOML_EXAMPLE)
+            });
             let mut config = base_config();
             config.theme.rejections = non_empty(&spec, ';')
                 .iter()
@@ -957,6 +965,7 @@ mod tests {
                 "{spec}"
             );
         }
+        assert_eq!(examples, 9);
     }
 
     #[test]

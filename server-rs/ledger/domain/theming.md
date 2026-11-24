@@ -235,7 +235,7 @@ Without the variable they panic rather than pass.
 | nativeTest/frameworks/filesystem/LocalThemeStylesheetsNativeTest.kt | lineSeparatorInSchemeFallsBack | `local_theme_stylesheets::tests::native::line_separator_in_scheme_falls_back` | The Rust test in `plainbase-fs` checks the same assertion as `fs/filesystem.md:85`. The filesystem adapter serves the expected light CSS before the U+2028 rewrite and the built-in bytes afterward. |
 | frameworks/filesystem/LocalThemeStylesheetsTest.kt | the other 56 `test(` declarations | deferred | They exercise `LocalThemeStylesheets`, the filesystem adapter, which is not in this unit. |
 | frameworks/filesystem/ThemeWarningThrottleTest.kt | all 11 `test(` declarations | deferred | They exercise the filesystem adapter's warning throttle. |
-| frameworks/config/ThemeSelectionConfigTest.kt | all 25 `test(` declarations | deferred | They exercise config decoding. "DATA_DIR-owned names cannot select a theme at either allowed location" calls only `ThemeLeaf.of`, but its inputs come from config and filesystem constants that are not ported. |
+| frameworks/config/ThemeSelectionConfigTest.kt | all 25 `test(` declarations | deferred | Each declaration has its own row in `config/config.md` (lines 158-182), which records its port or its blocker. This aggregate stays deferred until none of them is deferred there. |
 | frameworks/ktor/ThemeEndpointTest.kt | all 6 `test(` declarations | deferred | HTTP endpoint tests; theming types are fixtures. |
 | frameworks/ktor/ThemeNamespaceTest.kt | all 6 `test(` declarations | deferred | HTTP namespace tests; theming types are fixtures. |
 

@@ -1116,7 +1116,8 @@ mod tests {
     #[test]
     fn a_replacement_before_channel_open_serves_the_complete_new_bytes() {
         let data = data_dir();
-        fs::write(data.path().join("paper.css"), b"old complete stylesheet").unwrap();
+        let path = data.path().join("paper.css");
+        fs::write(&path, b"old complete stylesheet").unwrap();
         let replacement = b"new complete stylesheet";
         let temporary = data.path().join("replacement.css");
         fs::write(&temporary, replacement).unwrap();
@@ -1124,6 +1125,7 @@ mod tests {
             fs::rename(&temporary, leaf)?;
             NoFollowThemeChannelOpener.open(leaf)
         });
+        assert!(fs::symlink_metadata(&path).is_ok_and(|attributes| attributes.is_file()));
         assert_eq!(adapter.definition(ThemeMode::Light), replacement);
     }
 
@@ -1193,6 +1195,7 @@ mod tests {
 
     #[derive(Default)]
     struct ChannelCounts {
+        opens: usize,
         closes: usize,
         reads: usize,
         bytes: usize,
@@ -1253,8 +1256,10 @@ mod tests {
         with_opener(
             data,
             move |leaf: &Path| -> io::Result<Box<dyn ThemeChannel>> {
+                let delegate = NoFollowThemeChannelOpener.open(leaf)?;
+                counts.lock().unwrap().opens += 1;
                 Ok(Box::new(CountingChannel {
-                    delegate: NoFollowThemeChannelOpener.open(leaf)?,
+                    delegate,
                     counts: counts.clone(),
                     throw_after_first: mid_read,
                     zero_next: true,
@@ -1295,6 +1300,8 @@ mod tests {
                 Err(io::Error::other("injected"))
             },
         );
+        assert!(fs::symlink_metadata(&path).is_ok_and(|attributes| attributes.is_file()));
+        assert!(fs::symlink_metadata(&custom).is_ok_and(|attributes| attributes.is_file()));
         assert_eq!(adapter.read(&path), failure(ThemeReadFailure::Unreadable));
         assert_eq!(adapter.read(&custom), failure(ThemeReadFailure::Unreadable));
         let warnings = Warnings::default();
@@ -1323,7 +1330,9 @@ mod tests {
                 bytes: bytes.to_vec()
             })
         );
-        assert_eq!(counts.lock().unwrap().closes, 1);
+        let counts = counts.lock().unwrap();
+        assert_eq!(counts.opens, 1);
+        assert_eq!(counts.closes, 1);
     }
     #[test]
     fn a_successful_read_closes_its_channel_exactly_once() {
@@ -1353,6 +1362,7 @@ mod tests {
         let counts = counts.lock().unwrap();
         assert_eq!(counts.bytes, 2);
         assert_eq!(counts.reads, 2);
+        assert_eq!(counts.opens, 1);
         assert_eq!(counts.closes, 1);
     }
 
@@ -1867,7 +1877,26 @@ mod tests {
 
         #[test]
         fn symlinked_themes_directory_is_not_regular() {
-            a_symlinked_themes_directory_is_not_regular_and_serves_the_builtin();
+            let outside = data_dir();
+            fs::write(outside.path().join("paper.css"), CSS).unwrap();
+            let data = data_dir();
+            symlink(
+                outside.path().canonicalize().unwrap(),
+                data.path().join("themes"),
+            )
+            .unwrap();
+            let leaf = ThemeLeaf::of("themes/paper.css").unwrap();
+            let adapter = selected_leaf(data.path(), ThemeMode::Light, leaf.value());
+            // Following the link reaches a regular file, so only the no-follow check refuses it.
+            assert!(
+                fs::metadata(data.path().join(leaf.value()))
+                    .is_ok_and(|attributes| attributes.is_file())
+            );
+            assert_eq!(
+                adapter.read_selected(&leaf),
+                failure(ThemeReadFailure::NotRegular)
+            );
+            assert_eq!(adapter.definition(ThemeMode::Light), builtins().light);
         }
         #[test]
         fn selected_symlink_to_file_is_not_regular() {
