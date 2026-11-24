@@ -373,7 +373,7 @@ and the exact symlink rejection expected. Restored by editing; the same test the
 `the_content_store_trait_delegates_reads_and_guarded_mutations` executes the port methods.
 Constructors also carry write atomics and the root name.
 `with_probe_root` accepts a fallible probe for composition that must propagate identity-publication failures;
-`with_on_identity_rebind` binds the existing infallible liveness helper. The callbacks are never printed by Debug.
+`with_fallible_identity_rebind` binds `fallible_root_liveness_probe`, and `with_on_identity_rebind` wraps it with a callback that cannot fail (see "Fallible identity rebind" at the end). The callbacks are never printed by Debug.
 
 Errors stay `RootStoreError::Io` until the caller's root-loss guard or catch-all. `scan` and folder-sidecar IO
 propagate to `IndexSourceReader.read`'s per-root catch (through its private `scan`) and to
@@ -1041,3 +1041,22 @@ every pass, from the first, where its sink callback used to run, and stops the s
 its expected lines are unchanged.
 `the_tick_fires_under_event_traffic_and_re_registers_a_replaced_plainbase` requires its traffic-time callback from the
 rescan thread and its re-registration callback from the supervisor's post-restart signal.
+
+## Fallible identity rebind
+
+Kotlin's liveness probe rebinds by compare-and-set and then calls `onRebind`; an exception from the callback leaves the
+new tree bound and escapes through `available()` (`BootRootSignals.broke` throws when its delivery fails or its startup drain already failed).
+`fallible_root_liveness_probe` and `LocalContentStore::with_fallible_identity_rebind` carry that failure as the
+callback's `RootStoreError`, returned unchanged by the probe that won the rebind; later probes answer the new tree as
+live. `root_liveness_probe` and `with_on_identity_rebind` keep their signatures and run on the same probe with a
+callback that cannot fail (`Infallible`), so no caller changed. The existing infallible tests stay green:
+`liveness_distinguishes_changed_blank_trees_from_populated_deployments`,
+`absent_roots_bind_to_the_first_tree_without_announcing_a_deploy`,
+`a_replaced_tree_with_content_is_a_deploy_not_a_loss_the_probe_rebinds_and_the_root_keeps_serving`,
+`an_explicit_root_probe_wins_in_both_builder_orders`,
+`the_store_reports_a_rebind_when_its_tree_is_swapped_and_stays_silent_when_it_is_not` and
+`a_tree_swapped_at_the_same_path_always_breaks_the_epoch_the_probe_and_the_watcher_cover_each_other`.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | a failed rebind announcement is returned once, then the redeployed tree serves | `local_content_store::read_tests::a_failed_rebind_announcement_is_returned_once_and_the_redeployed_tree_then_serves` | A scanned store gets a rebind callback that counts and fails. The unchanged tree answers `Ok(true)` with no call; after the populated replacement the first `available()` returns the callback's `RootStoreError::Other` with its message unchanged, the second returns `Ok(true)`, the callback ran once and the root was never marked lost. Discarding the callback's error in the probe failed this test alone in the full `plainbase-fs` run (`evidence-fs-rebind/red-discard-fallible-rebind-error.log`, exit 101). |

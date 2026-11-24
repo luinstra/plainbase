@@ -193,9 +193,20 @@ impl LocalContentStore {
     }
 
     /// A healthy replacement must revoke observations of the old inodes before it keeps serving.
-    pub fn with_on_identity_rebind(mut self, callback: impl Fn() + Send + Sync + 'static) -> Self {
-        let probe = root_liveness_probe(&self.root, callback);
-        self.default_probe_root = Arc::new(move |path| Ok(probe(path)));
+    pub fn with_on_identity_rebind(self, callback: impl Fn() + Send + Sync + 'static) -> Self {
+        self.with_fallible_identity_rebind(move || {
+            callback();
+            Ok(())
+        })
+    }
+
+    /// A failed rebind announcement is returned by the probe call that rebound, `available` or the watcher's
+    /// liveness tick, since both share this probe. Later probes answer the new tree as live.
+    pub fn with_fallible_identity_rebind(
+        mut self,
+        callback: impl Fn() -> Result<(), RootStoreError> + Send + Sync + 'static,
+    ) -> Self {
+        self.default_probe_root = Arc::new(fallible_root_liveness_probe(&self.root, callback));
         self
     }
 
@@ -788,19 +799,42 @@ pub fn root_liveness_probe(
     root: &Path,
     on_rebind: impl Fn() + Send + Sync + 'static,
 ) -> impl Fn(&Path) -> bool + Send + Sync + 'static {
+    let probe = liveness_probe(root, move || {
+        on_rebind();
+        Ok::<_, std::convert::Infallible>(())
+    });
+    move |path| {
+        let Ok(live) = probe(path);
+        live
+    }
+}
+
+/// The same probe for an announcement that can fail. The rebind stands either way: the probe that rebound
+/// returns the announcement's failure once, and later probes answer the new tree as live.
+pub fn fallible_root_liveness_probe(
+    root: &Path,
+    on_rebind: impl Fn() -> Result<(), RootStoreError> + Send + Sync + 'static,
+) -> impl Fn(&Path) -> Result<bool, RootStoreError> + Send + Sync + 'static {
+    liveness_probe(root, on_rebind)
+}
+
+fn liveness_probe<E>(
+    root: &Path,
+    on_rebind: impl Fn() -> Result<(), E> + Send + Sync + 'static,
+) -> impl Fn(&Path) -> Result<bool, E> + Send + Sync + 'static {
     let bound = Mutex::new(root_file_key(root));
     move |path| {
         if !root_is_traversable(path) {
-            return false;
+            return Ok(false);
         }
         let Some(now) = root_file_key(path) else {
-            return true;
+            return Ok(true);
         };
         let captured = *bound
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if captured == Some(now) {
-            return true;
+            return Ok(true);
         }
         if captured.is_none() {
             let mut current = bound
@@ -809,18 +843,18 @@ pub fn root_liveness_probe(
             if current.is_none() {
                 *current = Some(now);
             }
-            return true;
+            return Ok(true);
         }
         // Only a changed tree pays for a directory read. Any entry counts, even ignored tooling state.
         if is_blank(path) {
-            return false;
+            return Ok(false);
         }
         let rebound = rebind_if_unchanged(&bound, captured, now);
         // Notify outside the lock; only the comparison winner announces the new observation universe.
         if rebound {
-            on_rebind();
+            on_rebind()?;
         }
-        true
+        Ok(true)
     }
 }
 
@@ -1922,6 +1956,30 @@ mod read_tests {
             StoreRead::Bytes(b"# Page, redeployed\n".to_vec())
         );
         assert_eq!(rebinds.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_failed_rebind_announcement_is_returned_once_and_the_redeployed_tree_then_serves() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let (store, marks) = marked_store(&root);
+        let rebinds = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&rebinds);
+        let store = store.with_fallible_identity_rebind(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            Err(RootStoreError::Other("rebind announcement failed".into()))
+        });
+        assert!(store.available().unwrap());
+        assert_eq!(rebinds.load(Ordering::SeqCst), 0);
+        unmount(&root);
+        fs::write(root.join("page.md"), "# Page, redeployed\n").unwrap();
+        assert!(
+            matches!(store.available(), Err(RootStoreError::Other(error)) if error.to_string() == "rebind announcement failed")
+        );
+        assert!(store.available().unwrap());
+        assert_eq!(rebinds.load(Ordering::SeqCst), 1);
+        assert_eq!(marks.load(Ordering::SeqCst), 0);
     }
 
     #[test]
