@@ -1005,10 +1005,10 @@ impl dyn WriteHistoryHook {
 
 #[cfg(test)]
 mod tests {
-    //! The pipeline over in-crate fakes. Kotlin's WritePipeline tests run on IndexHarness (the local content store,
-    //! Flexmark and the SQLDelight repositories), which waits for the testkit; these drive the same code paths through an
-    //! in-memory tree with a real compare-and-swap and exclusive create, an in-memory journal, and a real `IndexBuilder`
-    //! over them.
+    //! The pipeline over in-crate fakes. The Kotlin WritePipeline suites are ported over the real harness in
+    //! `plainbase-testkit` (the local content store and the SQLite repositories); these drive the same code paths
+    //! through an in-memory tree with a real compare-and-swap and exclusive create, an in-memory journal, and a real
+    //! `IndexBuilder` over them.
 
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -1764,7 +1764,6 @@ mod tests {
 
     // Save and post-write recovery.
 
-    // Not in the Kotlin suite (WritePipelineTest's save tests need IndexHarness).
     #[test]
     fn a_save_writes_its_bytes_reindexes_the_page_and_clears_its_write_ahead_mark() {
         let world = seeded();
@@ -2060,8 +2059,8 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite (WritePipelineReconcileTest's restore case needs IndexHarness). A stale base writes
-    // nothing: the prior recovery row survives intact, and the conflict carries the bytes the CAS read and their path.
+    // A stale base writes nothing: the prior recovery row survives intact, and the conflict carries the bytes the CAS
+    // read and their path.
     #[test]
     fn a_stale_base_restores_the_prior_row_and_reports_the_current_bytes() {
         let world = seeded();
@@ -2135,8 +2134,7 @@ mod tests {
         assert_eq!(world.disk.bytes("gone.md"), None);
     }
 
-    // Not in the Kotlin suite (WritePipelineTest's Unreadable tests need IndexHarness). A mutated target keeps the mark;
-    // a clean Unreadable restores the row the mark replaced.
+    // A mutated target keeps the mark; a clean Unreadable restores the row the mark replaced.
     #[test]
     fn a_mutated_unreadable_keeps_the_write_ahead_mark_and_a_clean_one_restores() {
         let world = seeded();
@@ -2243,8 +2241,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite (WritePipelineConcurrencyTest needs IndexHarness). Two threads save two pages through one
-    // pipeline: both land, and neither waits forever on the two monitors.
+    // Two threads save two pages through one pipeline: both land, and neither waits forever on the two monitors.
     #[test]
     fn concurrent_saves_to_two_pages_both_land() {
         let world = World::new();
@@ -2275,7 +2272,6 @@ mod tests {
 
     // Create and post-create recovery.
 
-    // Not in the Kotlin suite (WritePipelineTest's create tests need IndexHarness).
     #[test]
     fn a_create_binds_indexes_threads_its_attribution_and_clears_its_mark() {
         let world = World::new();
@@ -2710,7 +2706,6 @@ mod tests {
         assert!(hook.calls().is_empty());
     }
 
-    // Not in the Kotlin suite (WritePipelineReconcileTest needs IndexHarness).
     #[test]
     fn reconcile_recovers_a_matching_page_and_leaves_a_drifted_one_marked() {
         let world = World::new();
