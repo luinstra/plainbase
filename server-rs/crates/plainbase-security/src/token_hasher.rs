@@ -31,16 +31,42 @@ impl TokenHasher {
         let comparison: &[u8; 32] = stored_hash
             .and_then(|hash| hash.try_into().ok())
             .unwrap_or(&DUMMY_HASH);
-        bool::from(self.hash(secret).ct_eq(comparison))
+        constant_time_equals(&self.hash(secret), comparison)
     }
 }
 
 // Comparison never mutates its inputs, so a shared zero array avoids a hot-path allocation.
 const DUMMY_HASH: [u8; 32] = [0; 32];
 
+// The one fixed-size compare every verify runs. Test builds record its operands, so a test can see that an unknown
+// id is compared against the dummy rather than refused early; other builds only compare.
+fn constant_time_equals(computed: &[u8; 32], stored: &[u8; 32]) -> bool {
+    #[cfg(test)]
+    tests::record_compare(computed, stored);
+    bool::from(computed.ct_eq(stored))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
+
+    thread_local! {
+        // Per thread, so tests running in parallel never see each other's compares.
+        static COMPARES: RefCell<Vec<([u8; 32], [u8; 32])>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn record_compare(computed: &[u8; 32], stored: &[u8; 32]) {
+        COMPARES.with_borrow_mut(|compares| compares.push((*computed, *stored)));
+    }
+
+    /// The (computed, stored) operands of every compare `body` ran on this thread.
+    fn compares_during(body: impl FnOnce()) -> Vec<([u8; 32], [u8; 32])> {
+        COMPARES.with_borrow_mut(Vec::clear);
+        body();
+        COMPARES.take()
+    }
 
     #[test]
     fn sha_256_of_a_known_secret_matches_the_frozen_golden_digest() {
@@ -70,7 +96,9 @@ mod tests {
     #[test]
     fn verify_against_a_null_stored_hash_unknown_id_returns_false_and_still_executes_the_dummy_compare()
      {
-        assert!(!TokenHasher.verify(b"anything", None));
+        let compares = compares_during(|| assert!(!TokenHasher.verify(b"anything", None)));
+        // Exactly one 32-byte compare, of the secret's hash against the dummy; an early refusal would record none.
+        assert_eq!(compares, [(TokenHasher.hash(b"anything"), DUMMY_HASH)]);
     }
 
     #[test]

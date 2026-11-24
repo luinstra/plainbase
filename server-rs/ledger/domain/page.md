@@ -272,3 +272,9 @@ The `PageIndex` halves of builder tests, with those tests' inputs, are named in 
 | --- | --- | --- | --- |
 | none (Rust-only) | | `page_index::tests::non_page_path_page_url_returns_none` | A path registered only as an asset has no page URL. |
 | none (Rust-only) | | `page_index::tests::empty_view_page_url_returns_none` | An empty view for an unknown root has no page URL. |
+
+## Asset writes at the store
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/ktor/AssetUploadRouteTest.kt | writeAssetExclusive rejects a scan-skipped/excluded leaf and allows a normal asset (unit level) | plainbase-testkit `index_write_db::write_asset_exclusive_rejects_a_scan_skipped_excluded_leaf_and_allows_a_normal_asset_unit_level` | Calls `LocalContentStore::write_asset_exclusive` directly, as Kotlin does, with the same PNG bytes, the production content hash and a scanned temporary root. `guides/_folder.yaml` and `guides/.secret.png` are Rejected and leave `guides/` empty; `guides/ok.png` is Created with the bytes' hash and written verbatim; a DATA_DIR that strictly contains the content root lets `guides/fine.png` be Created. Seen red with the asset branch's rejection gate removed (the folder file was Created), under which plainbase-fs `local_content_store::write::tests::create_exclusive_rejects_exactly_the_segment_names_scan_skips_folder_yaml_dotfile_ignore_glob` stayed green, so the asset branch is pinned on its own. |
