@@ -1,0 +1,10 @@
+# Object settings cleared before the build (comma-separated), then the refusal. The first missing one in this order
+# wins: endpoint, bucket, access key id, secret access key. The texts are the JVM factory's requireNotNull messages.
+endpoint	storage.object.endpoint is required when storage.backend=object
+bucket	storage.object.bucket is required when storage.backend=object
+access_key_id	PLAINBASE_S3_ACCESS_KEY_ID is required when storage.backend=object
+secret_access_key	PLAINBASE_S3_SECRET_ACCESS_KEY is required when storage.backend=object
+endpoint,bucket,access_key_id,secret_access_key	storage.object.endpoint is required when storage.backend=object
+bucket,secret_access_key	storage.object.bucket is required when storage.backend=object
+bucket,access_key_id	storage.object.bucket is required when storage.backend=object
+access_key_id,secret_access_key	PLAINBASE_S3_ACCESS_KEY_ID is required when storage.backend=object
