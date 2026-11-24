@@ -76,7 +76,7 @@ reader there; `writing` and `tryWriting` after close still run the block there a
 call, so a block without SQL (`withRowsWrite { sync.clearIf(...) }`) succeeds, while Rust refuses before the block
 runs. The JVM resource owner closes phases in enum order (`runOverallCleanup`), so HTTP and the SCHEDULER phase
 (re-parse executor, anchor pre-compute, whose `ExecutorAlarm.close` waits for a running action) close before
-`DISCUSSION_DATABASE`; no production caller reaches these paths while the Rust resource owner keeps that order.
+`DISCUSSION_DATABASE`; no production caller reaches these paths while the Rust resource owner keeps that order (pinned by `plainbase-lifecycle` `server_resource_owner::tests::the_discussion_database_closes_after_the_scheduler_and_before_search` and its order recorder).
 Runtime SQL causes remain rusqlite errors; connection misuse causes use SQLITE_MISUSE.
 
 Applied hazards: retain SQLite discovery/cleanup order, native filesystem paths and parent creation, atomic schema

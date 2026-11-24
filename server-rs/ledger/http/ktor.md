@@ -79,7 +79,7 @@ scenario: there is no surviving publication callback, but the same state lock mu
 
 Not ledgered here because their subject is another file: `KtorNeverStartedNativeTest` (all six tests call `assertDrained`,
 a postcondition of `KtorServer.stop`) and `KtorCoroutineFailureNativeTest.kt:109` go to the HTTP engine job;
-`ServerRunHookTest`'s held-PUT cases (they read `CallJobObservation` facts) go to the composition-root job (`Application`);
+`ServerRunHookTest`'s held-PUT cases (they read `CallJobObservation` facts) go to the server-run control job (`ServerRunControl`);
 `ServerRunTest.kt:623` and `ServerRunOwnershipTest.kt:584` only check that admission is open before start. The companion,
 desktop, managed and pending-launch tests and `StatusServiceFixture` use admission through dropped files.
 
