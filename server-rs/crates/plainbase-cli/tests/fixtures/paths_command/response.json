@@ -1,0 +1,1 @@
+{"schemaVersion":1,"kind":"paths","context":{"version":1,"dataDir":"$DATA","source":"$SOURCE","pathMode":"$MODE","invocationCwd":"$CWD"},"configFiles":{"operator":"$DATA/plainbase.toml","managedRoots":"$DATA/roots.toml"},"configuration":"not_checked","localAttachProtocol":null}

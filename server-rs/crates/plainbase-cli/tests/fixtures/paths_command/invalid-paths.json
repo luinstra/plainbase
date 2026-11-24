@@ -1,0 +1,17 @@
+{
+  "absoluteCwd": [
+    {},
+    {"HOME": ""},
+    {"HOME": "relative"},
+    {"HOME": "secret\u0000home"},
+    {"DATA_DIR": " "},
+    {"DATA_DIR": "secret\u0000data"}
+  ],
+  "relativeCwd": [
+    {"DATA_DIR": "/state"},
+    {"DATA_DIR": "relative-state"},
+    {"DATA_DIR": " "},
+    {},
+    {"HOME": "relative-home"}
+  ]
+}
