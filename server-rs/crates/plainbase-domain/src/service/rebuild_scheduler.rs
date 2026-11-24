@@ -116,7 +116,7 @@ impl RebuildScheduler {
     }
 
     /// Records one watch event: re-arms the trailing debounce, bounded by the 5 s cap. Cheap, any thread.
-    // A failed `alarm.after` propagates with `armed` still set, so later events do not arm it again.
+    // A failed `alarm.after` is returned with the scheduler disarmed, so the next event arms it again.
     // The content watcher's event handler must contain the error: individual file events log it and keep
     // working; full-pass failures reach the worker's catch and mark the root WATCHER_FAILED.
     pub fn schedule(&self) -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -155,19 +155,27 @@ impl RebuildScheduler {
         if state.armed {
             return Ok(());
         }
-        state.armed = true;
         // Elapsed-time subtraction wraps, as the JVM server's signed 64-bit arithmetic does.
         let delay = Self::deadline(pending).wrapping_sub(now).max(0);
         let this = Weak::clone(&self.this);
         self.alarm.after(
             delay,
             Box::new(move || {
-                if let Some(this) = this.upgrade() {
-                    // A failed re-arm is discarded, matching the JVM alarm's unread scheduled future.
-                    let _ = this.on_alarm();
+                // `on_alarm` fails only when its re-arm does, and the alarm thread has no caller to return that to.
+                if let Some(this) = this.upgrade()
+                    && let Err(failure) = this.on_alarm()
+                {
+                    tracing::warn!(
+                        error = %source_chain(&*failure),
+                        "could not schedule the next rebuild; the next change schedules it again"
+                    );
                 }
             }),
-        )
+        )?;
+        // Armed only once the alarm took the action (its action waits for this lock), so a failed `after`
+        // leaves the scheduler disarmed and the next event arms it again.
+        state.armed = true;
+        Ok(())
     }
 
     /// The fire time of the pending rebuild: debounce-quiet, but never later than the cap after the first event.
@@ -253,10 +261,13 @@ mod tests {
     use crate::service::DiscussionReadFailed;
 
     /// Deterministic time: alarms are recorded with their due instant and fired in order as the clock advances.
+    /// `afters` counts every `after` call; the next `failing_afters` of them fail without recording their action.
     #[derive(Default)]
     struct FakeTime {
         now: AtomicI64,
         alarms: Mutex<Vec<(i64, AlarmAction)>>,
+        afters: AtomicUsize,
+        failing_afters: AtomicUsize,
     }
 
     impl FakeTime {
@@ -298,11 +309,26 @@ mod tests {
             delay_millis: i64,
             action: AlarmAction,
         ) -> Result<(), Box<dyn Error + Send + Sync>> {
+            self.afters.fetch_add(1, Ordering::SeqCst);
+            if self
+                .failing_afters
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+            {
+                return Err(AlarmRefused(std::io::Error::other("fixture queue full")).into());
+            }
             let due = self.now() + delay_millis;
             self.alarms.lock().unwrap().push((due, action));
             Ok(())
         }
     }
+
+    /// A failing `after` with a cause, so a log line can be seen to carry the whole chain.
+    #[derive(Debug, thiserror::Error)]
+    #[error("fixture alarm failure")]
+    struct AlarmRefused(#[source] std::io::Error);
 
     fn fake_time() -> Arc<FakeTime> {
         Arc::new(FakeTime::default())
@@ -457,20 +483,16 @@ mod tests {
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
     }
 
-    /// An alarm that records its calls, fails its first `after` when told to, and fails its `close`.
+    /// An alarm that records its calls and fails its `close`.
     #[derive(Default)]
     struct ScriptedAlarm {
         afters: AtomicUsize,
-        fail_after: bool,
         closes: AtomicUsize,
     }
 
     impl Alarm for ScriptedAlarm {
         fn after(&self, _: i64, _: AlarmAction) -> Result<(), Box<dyn Error + Send + Sync>> {
             self.afters.fetch_add(1, Ordering::SeqCst);
-            if self.fail_after {
-                return Err("fixture alarm failure".into());
-            }
             Ok(())
         }
 
@@ -496,22 +518,143 @@ mod tests {
         assert_eq!(alarm.afters.load(Ordering::SeqCst), 0);
     }
 
-    // A failed `alarm.after` leaves `schedule` with `armed` still set, so a later event does not call
-    // the alarm again.
+    /// Records this module's WARN events on the current thread as `(message, error)`.
+    #[derive(Clone, Default)]
+    struct Warnings(Arc<Mutex<Vec<(String, String)>>>);
+
+    #[derive(Default)]
+    struct Fields {
+        message: String,
+        error: String,
+    }
+
+    impl tracing::field::Visit for Fields {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            match field.name() {
+                "message" => self.message = format!("{value:?}"),
+                "error" => self.error = format!("{value:?}"),
+                _ => {}
+            }
+        }
+    }
+
+    impl tracing::Subscriber for Warnings {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() == tracing::Level::WARN
+                && metadata.target().ends_with("rebuild_scheduler")
+        }
+        // Parallel tests hit the same callsite without a subscriber; never cache their `never` interest.
+        fn register_callsite(
+            &self,
+            _: &'static tracing::Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            tracing::subscriber::Interest::sometimes()
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = Fields::default();
+            event.record(&mut fields);
+            self.0.lock().unwrap().push((fields.message, fields.error));
+        }
+    }
+
+    /// The WARN events `action` logs on this thread. Fake alarms fire on the calling thread, so this sees them.
+    fn warnings_during(action: impl FnOnce()) -> Vec<(String, String)> {
+        let warnings = Warnings::default();
+        // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
+        let _interest_guard = tracing::Dispatch::new(warnings.clone());
+        tracing::subscriber::with_default(warnings.clone(), action);
+        std::mem::take(&mut *warnings.0.lock().unwrap())
+    }
+
+    fn rearm_warning() -> (String, String) {
+        (
+            "could not schedule the next rebuild; the next change schedules it again".to_owned(),
+            "fixture alarm failure: fixture queue full".to_owned(),
+        )
+    }
+
+    // Not in the Kotlin suite, where a failed `alarm.after` leaves the scheduler armed for good: here `schedule`
+    // returns the failure, the scheduler disarms, and the next event arms it again.
     #[test]
-    fn a_failed_alarm_is_returned_from_schedule_and_leaves_the_scheduler_armed() {
-        let alarm = Arc::new(ScriptedAlarm {
-            fail_after: true,
-            ..ScriptedAlarm::default()
-        });
-        let scheduler =
-            RebuildScheduler::with_clock(|| Ok(()), || 0, Arc::clone(&alarm) as Arc<dyn Alarm>);
+    fn a_failed_alarm_is_returned_from_schedule_and_the_next_event_arms_again() {
+        let time = fake_time();
+        let (scheduler, rebuilds) = counting(&time, |_| Ok(()));
+        time.failing_afters.store(1, Ordering::SeqCst);
 
-        let failure = scheduler.schedule().unwrap_err();
+        let mut failure = None;
+        let warnings = warnings_during(|| failure = scheduler.schedule().err());
+        assert_eq!(failure.unwrap().to_string(), "fixture alarm failure");
+        // The caller gets the failure, so nothing logs it a second time.
+        assert!(warnings.is_empty(), "{warnings:?}");
+        time.at(1_000, || scheduler.schedule().unwrap());
+        scheduler.schedule().unwrap(); // armed again: no third `after`
+        assert_eq!(time.afters.load(Ordering::SeqCst), 2);
+        time.advance_to(1_499);
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 0);
+        time.advance_to(1_500);
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 1);
+    }
+
+    // Not in the Kotlin suite: the re-arm after later events pushed the debounce out fails on the alarm thread, where
+    // nothing can return it, so it is logged; the next event arms again.
+    #[test]
+    fn a_failed_re_arm_from_the_alarm_is_logged_and_the_next_event_arms_again() {
+        let time = fake_time();
+        let (scheduler, rebuilds) = counting(&time, |_| Ok(()));
+
         scheduler.schedule().unwrap();
+        time.at(499, || scheduler.schedule().unwrap()); // the alarm due at 500 must re-arm for 999
+        time.failing_afters.store(1, Ordering::SeqCst);
+        let warnings = warnings_during(|| time.advance_to(500));
 
-        assert_eq!(failure.to_string(), "fixture alarm failure");
-        assert_eq!(alarm.afters.load(Ordering::SeqCst), 1);
+        assert_eq!(warnings, [rearm_warning()]);
+        assert_eq!(time.afters.load(Ordering::SeqCst), 2);
+        time.at(600, || scheduler.schedule().unwrap());
+        assert_eq!(time.afters.load(Ordering::SeqCst), 3);
+        time.advance_to(1_099);
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 0);
+        time.advance_to(1_100);
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 1);
+    }
+
+    // Not in the Kotlin suite: the follow-up arm for events that landed during a rebuild fails on the alarm thread, is
+    // logged, and the next event arms again.
+    #[test]
+    fn a_failed_follow_up_arm_after_a_rebuild_is_logged_and_the_next_event_arms_again() {
+        let time = fake_time();
+        let slot: Arc<OnceLock<Weak<RebuildScheduler>>> = Arc::default();
+        let (scheduler, rebuilds) = {
+            let (slot, alarm) = (Arc::clone(&slot), Arc::clone(&time));
+            counting(&time, move |run| {
+                if run == 1 {
+                    slot.get().unwrap().upgrade().unwrap().schedule().unwrap();
+                    alarm.failing_afters.store(1, Ordering::SeqCst);
+                }
+                Ok(())
+            })
+        };
+        slot.set(Arc::downgrade(&scheduler)).unwrap();
+
+        scheduler.schedule().unwrap();
+        let warnings = warnings_during(|| time.advance_to(500));
+
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 1);
+        assert_eq!(warnings, [rearm_warning()]);
+        assert_eq!(time.afters.load(Ordering::SeqCst), 2);
+        // The event during the rebuild (t=500) stays pending: the deadline is min(2000 + 500, 500 + 5000).
+        time.at(2_000, || scheduler.schedule().unwrap());
+        assert_eq!(time.afters.load(Ordering::SeqCst), 3);
+        time.advance_to(2_499);
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 1);
+        time.advance_to(2_500);
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 2);
     }
 
     // Not in the Kotlin suite: the log text of a contained failure carries every cause.

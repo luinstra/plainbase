@@ -1949,8 +1949,8 @@ named mutation and passed once it was restored:
   `catch_unwind` and an `Err` skipped the reset
 - `rebuild_scheduler::tests::close_closes_the_alarm_after_the_scheduler_and_returns_its_failure`: `Alarm::close` is reached
   (hazard 13) and its failure returned
-- `rebuild_scheduler::tests::a_failed_alarm_is_returned_from_schedule_and_leaves_the_scheduler_armed`: Kotlin parity, `armed`
-  stays set after a failed `after` (RebuildScheduler.kt:62-66)
+- `rebuild_scheduler::tests::a_failed_alarm_is_returned_from_schedule_and_the_next_event_arms_again`: owner ruling
+  2026-11-24 (R4-A2), not RebuildScheduler.kt:62-66: a failed `after` disarms. Seen red on parity: 1 `after`, not 2
 - `rebuild_scheduler::tests::the_source_chain_names_every_cause_in_order`: the log text at both containment points (D3 rule 7)
 - `rebuild_scheduler::tests::a_panic_message_keeps_a_str_or_string_payload`
 - `rebuild_scheduler::tests::the_default_clock_reads_the_wall_clock_in_milliseconds`
@@ -3509,3 +3509,17 @@ suites are ported as ordinary tests that run under `cargo test`.
 | frameworks/ktor/MultiRootRuntimeTest.kt | an EXISTING root drained under an UNBROKEN epoch REAPS - this is the online delete converging again | `multi_root_runtime::an_existing_root_drained_under_an_unbroken_epoch_reaps_this_is_the_online_delete_converging_again` | Deletes the observed extra root's only folder and rebuilds over the real index. The epoch proof drops the page from the snapshot and FTS, removes its live binding and leaves a tombstone, while the root stays available. Also a row in `testkit/ktor.md`. |
 | frameworks/ktor/MultiRootRuntimeTest.kt | the SAME drain past a BREAK reaps NOTHING and lands in limbo - past the overflow bound, `rm -rf` IS an unmount | `multi_root_runtime::the_same_drain_past_a_break_reaps_nothing_and_lands_in_limbo_past_the_overflow_bound_rm_rf_is_an_unmount` | Reports an overflow break before the same deletion and rebuild. FTS and the live binding keep the page, there are no tombstones, and limbo holds it. Also a row in `testkit/ktor.md`. |
 | frameworks/ktor/MultiRootRuntimeTest.kt | ...and a dirty row whose page an EPOCH PROVED gone is cleared - inside the proof-apply transaction, with its binding | `multi_root_runtime::and_a_dirty_row_whose_page_an_epoch_proved_gone_is_cleared_inside_the_proof_apply_transaction_with_its_binding` | Journals the extra page, deletes only its file under the unbroken epoch and rebuilds, with no reconcile. The proof-apply transaction empties the journal and tombstones the binding. Also a row in `testkit/ktor.md`. |
+
+## RebuildScheduler alarm-thread arm failures
+
+Rust-only, owner ruling 2026-11-24 (R4-A2): Kotlin leaves the scheduler armed when `after` throws
+(RebuildScheduler.kt:62-66) and discards a failed re-arm on the alarm thread. Rust disarms and logs it at WARN with its
+error chain, so the next event arms again. The `schedule` half is
+`a_failed_alarm_is_returned_from_schedule_and_the_next_event_arms_again` in the Round 6 U4 Rust-only list; it also
+asserts that a failed `schedule` logs nothing on the caller's thread, since the caller gets the failure. Seen red,
+with both tests below, when a WARN was added inside `arm` (`evidence-rs-disarm/red-caller-thread-no-warn.log`).
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | | `rebuild_scheduler::tests::a_failed_re_arm_from_the_alarm_is_logged_and_the_next_event_arms_again` | The re-arm in `on_alarm` after a later event pushed the debounce out fails on the alarm thread, which logs one WARN with error `fixture alarm failure: fixture queue full`; the next event calls `after` again and the rebuild fires. Seen red against the parity code (no WARN, the failure was discarded), with only the WARN added (2 `after` calls where 3 were expected), and with the WARN logging the top error alone (the cause missing). |
+| none (Rust-only) | | `rebuild_scheduler::tests::a_failed_follow_up_arm_after_a_rebuild_is_logged_and_the_next_event_arms_again` | The same for the follow-up arm for events that landed during a rebuild. Seen red under the same three back-outs. |
