@@ -1281,8 +1281,8 @@ fn a_creator_reclaim_before_whole_set_capture_leaves_the_retained_old_row_until_
     assert!(row_during_capture?);
     assert!(completed);
     // A worker that did not finish may still hold the search writer, which the world's close would wait on.
-    // The engine reads below go through that writer too, so they run only once the swap has joined. The creator
-    // is not joined then either: it waits on the builder monitor the stuck swap holds.
+    // The `indexed_state` read below takes that writer too, so the reads run only once the swap has joined. The
+    // creator is not joined on this path either: its history hook is still parked.
     let old_rebuild = match old_rebuild {
         Ok(rebuilt) => rebuilt,
         Err(stuck) => return fail_leaking(world, stuck),
