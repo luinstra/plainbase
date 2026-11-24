@@ -18,8 +18,8 @@ use toml_parser::{ErrorSink, ParseError, Source, Span};
 use crate::config_boot_inspector::path_text;
 use crate::{
     ConfigDecoder, ConfigInputCatalog, ConfigSources, DecodedConfiguration, DecoderInputError,
-    InputSource, InputVerification, ManagedRootsFile, PlainbaseConfig, ResolvedStatePaths,
-    StatePathSource, StatePathsError, resolve_state_paths,
+    InputSource, InputVerification, PlainbaseConfig, ResolvedStatePaths, StatePathSource,
+    StatePathsError, resolve_state_paths,
 };
 
 const OPERATOR_FILE: &str = "plainbase.toml";
@@ -221,8 +221,7 @@ const LEGACY_MARKERS: &[&str] = &[
     OPERATOR_FILE,
     PlainbaseConfig::LEGACY_MANAGED_ROOTS_FILE,
     PlainbaseConfig::MANAGED_ROOTS_FILE,
-    "roots.conf.bak",
-    "roots.toml.bak",
+    PlainbaseConfig::LEGACY_MANAGED_ROOTS_BACKUP_FILE,
     "custom.css",
     "themes",
 ];
@@ -356,7 +355,7 @@ fn empty_tree(origin: impl Into<PathBuf>) -> TomlTree {
 pub struct ManagedRootsInput {
     /// The parsed managed document, or an empty tree when the file is absent.
     pub tree: TomlTree,
-    /// Warnings about ignored legacy input. Boot inspection observes backups separately.
+    /// Warnings about ignored legacy input.
     pub warnings: Vec<String>,
 }
 
@@ -390,15 +389,12 @@ pub enum ManagedRootsLoadError {
 pub fn load_managed_roots(data_dir: &Path) -> Result<ManagedRootsInput, ManagedRootsLoadError> {
     let live = data_dir.join(PlainbaseConfig::MANAGED_ROOTS_FILE);
     let legacy = data_dir.join(PlainbaseConfig::LEGACY_MANAGED_ROOTS_FILE);
-    let backup = ManagedRootsFile::backup_path(&live).map_err(|source| roots_io(&live, source))?;
-    let legacy_backup =
-        ManagedRootsFile::backup_path(&legacy).map_err(|source| roots_io(&legacy, source))?;
+    let legacy_backup = data_dir.join(PlainbaseConfig::LEGACY_MANAGED_ROOTS_BACKUP_FILE);
     let live_kind = roots_entry(&live)?;
     let legacy_kind = roots_entry(&legacy)?;
-    // Only regular backups can restore roots. A broken link cannot, and one that cannot be inspected refuses.
+    // Only a regular backup can restore roots. A broken link cannot, and one that cannot be inspected refuses.
     let recovery = RootsRecovery {
         live: &live,
-        backup: regular_backup(&backup)?,
         legacy: &legacy,
         has_legacy: legacy_kind != RootsEntry::Absent,
         legacy_backup: regular_backup(&legacy_backup)?,
@@ -410,9 +406,6 @@ pub fn load_managed_roots(data_dir: &Path) -> Result<ManagedRootsInput, ManagedR
         }
         RootsEntry::Absent => {
             let move_aside = (legacy_kind == RootsEntry::NonRegular).then_some(legacy.as_path());
-            if recovery.backup.is_some() {
-                return Err(recovery.refuse(Some("it is MISSING"), move_aside, None));
-            }
             if recovery.has_legacy || recovery.legacy_backup.is_some() {
                 return Err(recovery.refuse(None, move_aside, None));
             }
@@ -490,7 +483,7 @@ fn roots_entry(path: &Path) -> Result<RootsEntry, ManagedRootsLoadError> {
 
 /// Only a backup that resolves to a regular file counts. A missing backup, a directory or a broken link is
 /// no backup; one that cannot be inspected refuses, because it could hide a backup recovery needs.
-pub(crate) fn regular_backup(path: &Path) -> Result<Option<&Path>, ManagedRootsLoadError> {
+fn regular_backup(path: &Path) -> Result<Option<&Path>, ManagedRootsLoadError> {
     let regular = attributes_or_absent(fs::symlink_metadata(path))
         .and_then(|entry| entry.map_or(Ok(false), |entry| regular_entry(path, &entry)))
         .map_err(|source| roots_io(path, source))?;
@@ -531,7 +524,6 @@ fn roots_io(path: &Path, source: io::Error) -> ManagedRootsLoadError {
 
 struct RootsRecovery<'a> {
     live: &'a Path,
-    backup: Option<&'a Path>,
     legacy: &'a Path,
     has_legacy: bool,
     legacy_backup: Option<&'a Path>,
@@ -565,18 +557,9 @@ impl RootsRecovery<'_> {
             message.push_str(
                 "Refusing to start rather than serve a topology that may have lost roots: booting \
                  without them would 404 every page they hold, which reads as deleted rather than \
-                 as an outage. Remedies: ",
+                 as an outage. Remedies: restore it from a backup. ",
             );
-            if let Some(backup) = self.backup {
-                let _ = write!(
-                    message,
-                    "restore the last-known-good with `mv {} {live}`.",
-                    path_text(backup)
-                );
-            } else {
-                message.push_str("restore it from a backup.");
-            }
-            let _ = write!(message, " {start_over}");
+            message.push_str(&start_over);
             if self.has_legacy {
                 let _ = write!(
                     message,
@@ -1185,18 +1168,28 @@ mod tests {
         }
 
         #[test]
-        fn malformed_operator_precedes_missing_roots_with_toml_backup() {
+        fn malformed_operator_precedes_missing_roots_with_legacy_backup() {
             let files = Files::new();
             let operator = files.operator();
-            let backup = ManagedRootsFile::backup_path(&files.managed()).unwrap();
+            let backup = files
+                .data
+                .join(PlainbaseConfig::LEGACY_MANAGED_ROOTS_BACKUP_FILE);
             fs::write(&operator, format!("host = \"{SECRET}\"\nport = [\n")).unwrap();
-            fs::write(&backup, "[roots]\n").unwrap();
+            fs::write(&backup, "roots {}\n").unwrap();
             let error = files.disk().unwrap_err();
             assert!(
                 matches!(&error, ConfigLoadError::Toml(TomlParseError::Syntax { path, .. }) if path == &operator),
                 "{error}"
             );
             assert!(!error.to_string().contains(SECRET));
+            // The managed input refuses on its own once the operator file parses.
+            fs::write(&operator, HOST_TOML).unwrap();
+            assert!(matches!(
+                files.disk(),
+                Err(ConfigLoadError::Managed(
+                    ManagedRootsLoadError::Refused { .. }
+                ))
+            ));
         }
 
         fn assert_operator_refused(files: &Files, path: &Path) {
@@ -1518,7 +1511,6 @@ mod tests {
             for (name, installed) in [
                 ("roots.conf", "legacy roots"),
                 ("roots.conf.bak", "legacy backup"),
-                ("roots.toml.bak", "[roots]\n"),
                 ("roots.toml", "[roots.\n"),
                 (
                     "roots.toml",
@@ -1609,11 +1601,13 @@ mod tests {
             let files = Files::new();
             let operator = files.operator();
             let managed = files.managed();
-            let backup = ManagedRootsFile::backup_path(&managed).unwrap();
+            let backup = files
+                .data
+                .join(PlainbaseConfig::LEGACY_MANAGED_ROOTS_BACKUP_FILE);
             let contents = [
                 (&operator, "auth.mode ="),
                 (&managed, "[roots."),
-                (&backup, "[roots."),
+                (&backup, "roots {"),
             ];
             for (path, bytes) in contents {
                 fs::write(path, bytes).unwrap();
@@ -2081,7 +2075,6 @@ mod tests {
                 "themes",
                 "plainbase.toml",
                 "roots.toml",
-                "roots.toml.bak",
             ] {
                 let entry = home.old.join(marker);
                 fs::create_dir(&entry).unwrap();
@@ -2183,7 +2176,7 @@ mod tests {
             assert_legacy_refusal(home.select().unwrap_err(), &home.old, &home.data);
             fs::remove_file(&home.old).unwrap();
             fs::create_dir(&home.old).unwrap();
-            for marker in ["plainbase.db", "plainbase.toml", "roots.toml.bak"] {
+            for marker in ["plainbase.db", "plainbase.toml", "roots.toml"] {
                 let link = home.old.join(marker);
                 symlink(home.base.join("missing-marker"), &link).unwrap();
                 assert_legacy_refusal(home.select().unwrap_err(), &home.old, &home.data);
@@ -2304,24 +2297,38 @@ mod tests {
             let home = Home::new();
             fs::create_dir_all(&home.data).unwrap();
             let live = home.data.join(PlainbaseConfig::MANAGED_ROOTS_FILE);
-            let backup = ManagedRootsFile::backup_path(&live).unwrap();
-            let backup_text = "[roots.notes]\npath = \"/notes\"";
+            let legacy = home.data.join(PlainbaseConfig::LEGACY_MANAGED_ROOTS_FILE);
+            let backup = home
+                .data
+                .join(PlainbaseConfig::LEGACY_MANAGED_ROOTS_BACKUP_FILE);
+            let backup_text = "roots { notes { path = \"/notes\" } }";
             fs::write(&backup, backup_text).unwrap();
-            for managed in [None, Some("[roots.")] {
+            let [live_text, legacy_text, backup_path] =
+                [&live, &legacy, &backup].map(|path| path_text(path).into_owned());
+            let start_over = format!(
+                "To start over with CONTENT_DIR only, write an empty [roots] table to {live_text}."
+            );
+            for managed in [None, Some("roots {")] {
                 if let Some(managed) = managed {
-                    fs::write(&live, managed).unwrap();
+                    fs::write(&legacy, managed).unwrap();
                 }
                 let error = home.disk().unwrap_err();
                 assert!(matches!(
                     error,
                     ConfigLoadError::Managed(ManagedRootsLoadError::Refused { .. })
                 ));
-                assert!(error.to_string().contains("machine-managed roots file"));
-                assert!(error.to_string().contains(if managed.is_some() {
-                    "does not parse"
+                let expected = if managed.is_some() {
+                    format!(
+                        "Convert {legacy_text} to {live_text} before starting. If recovery is needed, restore \
+                         {backup_path} to {legacy_text} before converting. {start_over}"
+                    )
                 } else {
-                    "MISSING"
-                }));
+                    format!(
+                        "Restore {backup_path} to {legacy_text}, then convert {legacy_text} to {live_text} before \
+                         starting. {start_over}"
+                    )
+                };
+                assert_eq!(error.to_string(), expected);
                 assert_eq!(fs::read_to_string(&backup).unwrap(), backup_text);
             }
         }
@@ -2332,10 +2339,12 @@ mod tests {
             fs::create_dir_all(&home.data).unwrap();
             let operator = home.data.join(OPERATOR_FILE);
             let managed = home.data.join(PlainbaseConfig::MANAGED_ROOTS_FILE);
-            let backup = ManagedRootsFile::backup_path(&managed).unwrap();
+            let backup = home
+                .data
+                .join(PlainbaseConfig::LEGACY_MANAGED_ROOTS_BACKUP_FILE);
             fs::write(&operator, "port = [").unwrap();
             fs::create_dir(&managed).unwrap();
-            fs::write(backup, "[roots]\n").unwrap();
+            fs::write(backup, "roots {}\n").unwrap();
             let observe = || ConfigLoader::observe_state_paths(&home.env, &home.base, &home.base);
             assert_eq!(home.select().unwrap(), home.data);
             let paths = observe().unwrap();
@@ -2542,48 +2551,48 @@ mod tests {
         }
 
         #[test]
-        fn command_prints_uninspectable_backup_links_and_returns_no_config() {
-            for backup_name in ["roots.toml.bak", "roots.conf.bak"] {
-                for live in [None, Some("[roots]\n")] {
-                    let files = Files::new();
-                    if let Some(live) = live {
-                        fs::write(files.managed(), live).unwrap();
-                    }
-                    let locked = files.base.join("locked");
-                    fs::create_dir(&locked).unwrap();
-                    fs::write(locked.join("saved"), "[roots]\n").unwrap();
-                    let backup = files.data.join(backup_name);
-                    symlink(locked.join("saved"), &backup).unwrap();
-                    let original = locked.metadata().unwrap().permissions();
-                    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-                    let inspection = backup.metadata();
-                    let disk = files.disk();
-                    let mut lines = Vec::new();
-                    let result = ConfigLoader::load_for_command(
-                        "root",
-                        |line| lines.push(line),
-                        || files.disk(),
-                    );
-                    fs::set_permissions(&locked, original).unwrap();
-
-                    if inspection.is_ok() {
-                        eprintln!("permission drop did not prevent following the backup link");
-                        return;
-                    }
-                    let Err(error) = disk else {
-                        panic!("{backup_name} with live {live:?} loaded a configuration");
-                    };
-                    assert!(
-                        matches!(
-                            &error,
-                            ConfigLoadError::Managed(ManagedRootsLoadError::Io { path, source })
-                                if path == &backup && source.kind() == io::ErrorKind::PermissionDenied
-                        ),
-                        "{error}"
-                    );
-                    assert!(result.unwrap().is_none());
-                    assert_one_unreadable_line(&lines, &backup);
+        fn command_prints_an_uninspectable_legacy_backup_link_and_returns_no_config() {
+            for live in [None, Some("[roots]\n")] {
+                let files = Files::new();
+                if let Some(live) = live {
+                    fs::write(files.managed(), live).unwrap();
                 }
+                let locked = files.base.join("locked");
+                fs::create_dir(&locked).unwrap();
+                fs::write(locked.join("saved"), "roots {}\n").unwrap();
+                let backup = files
+                    .data
+                    .join(PlainbaseConfig::LEGACY_MANAGED_ROOTS_BACKUP_FILE);
+                symlink(locked.join("saved"), &backup).unwrap();
+                let original = locked.metadata().unwrap().permissions();
+                fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+                let inspection = backup.metadata();
+                let disk = files.disk();
+                let mut lines = Vec::new();
+                let result = ConfigLoader::load_for_command(
+                    "root",
+                    |line| lines.push(line),
+                    || files.disk(),
+                );
+                fs::set_permissions(&locked, original).unwrap();
+
+                if inspection.is_ok() {
+                    eprintln!("permission drop did not prevent following the backup link");
+                    return;
+                }
+                let Err(error) = disk else {
+                    panic!("the legacy backup with live {live:?} loaded a configuration");
+                };
+                assert!(
+                    matches!(
+                        &error,
+                        ConfigLoadError::Managed(ManagedRootsLoadError::Io { path, source })
+                            if path == &backup && source.kind() == io::ErrorKind::PermissionDenied
+                    ),
+                    "{error}"
+                );
+                assert!(result.unwrap().is_none());
+                assert_one_unreadable_line(&lines, &backup);
             }
         }
 
@@ -2652,10 +2661,6 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/managed-roots/roots-refusals.tsv"
         ));
-        const INSPECTOR_MESSAGES: &str = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/boot-inspector/messages.tsv"
-        ));
         const EMPTY_ROOTS: &[u8] = b"[roots]\n";
 
         struct Files {
@@ -2663,14 +2668,13 @@ mod tests {
             base: PathBuf,
             data: PathBuf,
             live: PathBuf,
-            backup: PathBuf,
             legacy: PathBuf,
             legacy_backup: PathBuf,
             content: PathBuf,
         }
 
         impl Files {
-            fn new(backup: bool, legacy: bool, legacy_backup: bool) -> Self {
+            fn new(legacy: bool, legacy_backup: bool) -> Self {
                 let temp = tempfile::tempdir().unwrap();
                 let base = temp.path().canonicalize().unwrap();
                 let data = base.join("data");
@@ -2681,16 +2685,12 @@ mod tests {
                 let files = Self {
                     _temp: temp,
                     live: data.join("roots.toml"),
-                    backup: data.join("roots.toml.bak"),
                     legacy: data.join("roots.conf"),
                     legacy_backup: data.join("roots.conf.bak"),
                     base,
                     data,
                     content,
                 };
-                if backup {
-                    files.write_toml(&files.backup, "toml-backup");
-                }
                 if legacy {
                     fs::write(&files.legacy, files.legacy_text("legacy-live")).unwrap();
                 }
@@ -2730,15 +2730,13 @@ mod tests {
                 self.write_toml(&self.live, name);
             }
 
-            fn snapshot(&self) -> [Entry; 4] {
-                [&self.live, &self.backup, &self.legacy, &self.legacy_backup]
-                    .map(|path| Entry::read(path))
+            fn snapshot(&self) -> [Entry; 3] {
+                [&self.live, &self.legacy, &self.legacy_backup].map(|path| Entry::read(path))
             }
 
             fn message(&self, template: &str) -> String {
                 template
                     .replace("{T}", self.live.to_str().unwrap())
-                    .replace("{B}", self.backup.to_str().unwrap())
                     .replace("{L}", self.legacy.to_str().unwrap())
                     .replace("{LB}", self.legacy_backup.to_str().unwrap())
                     .replace(
@@ -2766,7 +2764,7 @@ mod tests {
                 assert_eq!(self.snapshot(), before);
             }
 
-            fn assert_loaded(&self, extra: Option<&str>, legacy_warn: bool, backup_warn: bool) {
+            fn assert_loaded(&self, extra: Option<&str>, legacy_warn: bool) {
                 let before = self.snapshot();
                 let ManagedRootsInput { tree, warnings } = load_managed_roots(&self.data).unwrap();
                 let config = self.decode(tree).unwrap();
@@ -2791,35 +2789,20 @@ mod tests {
                     .into_iter()
                     .collect::<Vec<_>>();
                 assert_eq!(warnings, expected_legacy);
-                let expected_backup = backup_warn
-                    .then(|| {
-                        INSPECTOR_MESSAGES
-                            .lines()
-                            .find_map(|row| row.strip_prefix("backup\t"))
-                            .unwrap()
-                            .replace("@data@", self.data.to_str().unwrap())
-                    })
-                    .into_iter()
-                    .collect::<Vec<_>>();
                 assert_eq!(
                     ConfigBootInspector::roots_warnings(&config).unwrap(),
-                    expected_backup
+                    Vec::<String>::new()
                 );
                 assert_eq!(self.snapshot(), before);
             }
 
-            fn assert_reset(&self, legacy_warn: bool, backup_warn: bool) {
-                let [_, backup, legacy, legacy_backup] = self.snapshot();
+            fn assert_reset(&self, legacy_warn: bool) {
+                let [_, legacy, legacy_backup] = self.snapshot();
                 fs::write(&self.live, EMPTY_ROOTS).unwrap();
-                self.assert_loaded(None, legacy_warn, backup_warn);
+                self.assert_loaded(None, legacy_warn);
                 assert_eq!(
                     self.snapshot(),
-                    [
-                        Entry::Regular(EMPTY_ROOTS.to_vec()),
-                        backup,
-                        legacy,
-                        legacy_backup
-                    ]
+                    [Entry::Regular(EMPTY_ROOTS.to_vec()), legacy, legacy_backup]
                 );
             }
         }
@@ -2855,7 +2838,6 @@ mod tests {
 
         struct RefusalCase<'a> {
             name: &'a str,
-            backup: bool,
             legacy: bool,
             legacy_backup: bool,
             fault: &'a str,
@@ -2867,21 +2849,20 @@ mod tests {
                 match self.fault {
                     "parse" => fs::write(live, format!("[roots]\nentry = @{SECRET}\n")).unwrap(),
                     "no_roots" => fs::write(live, b"").unwrap(),
-                    "legacy" | "Missing" => {}
+                    "legacy" => {}
                     value => panic!("unexpected managed roots fault {value}"),
                 }
             }
         }
 
         fn refusal_cases() -> impl Iterator<Item = RefusalCase<'static>> {
-            assert_eq!(REFUSALS.lines().count(), 24);
+            assert_eq!(REFUSALS.lines().count(), 12);
             REFUSALS.lines().skip(1).map(|row| {
-                let [live, backup, legacy, legacy_backup, fault, name, message]: [&str; 7] =
+                let [live, legacy, legacy_backup, fault, name, message]: [&str; 6] =
                     row.split('\t').collect::<Vec<_>>().try_into().unwrap();
                 assert_eq!(live == "X", matches!(fault, "parse" | "no_roots"));
                 RefusalCase {
                     name,
-                    backup: backup == "1",
                     legacy: legacy == "1",
                     legacy_backup: legacy_backup == "1",
                     fault,
@@ -2897,10 +2878,10 @@ mod tests {
                 faults
             );
             for case in cases {
-                let files = Files::new(case.backup, case.legacy, case.legacy_backup);
+                let files = Files::new(case.legacy, case.legacy_backup);
                 case.install_fault(&files.live);
                 files.assert_refused(&files.message(case.message));
-                files.assert_reset(case.legacy, case.backup);
+                files.assert_reset(case.legacy);
             }
         }
 
@@ -2919,54 +2900,36 @@ mod tests {
             reset_b: "legacy";
             reset_c0: "legacy";
             reset_c1: "legacy";
-            reset_d: "Missing";
-            reset_e: "Missing";
-            reset_f0: "Missing";
-            reset_f1: "Missing";
-            reset_x000: "parse", "no_roots";
-            reset_x001: "parse", "no_roots";
-            reset_x010: "parse", "no_roots";
-            reset_x011: "parse", "no_roots";
-            reset_x100: "parse", "no_roots";
-            reset_x101: "parse", "no_roots";
-            reset_x110: "parse", "no_roots";
-            reset_x111: "parse", "no_roots";
+            reset_x00: "parse", "no_roots";
+            reset_x01: "parse", "no_roots";
+            reset_x10: "parse", "no_roots";
+            reset_x11: "parse", "no_roots";
         }
 
         #[test]
         fn a() {
-            let files = Files::new(false, false, false);
+            let files = Files::new(false, false);
             let input = load_managed_roots(&files.data).unwrap();
             assert_eq!(input.tree.root().iter().len(), 0);
-            files.assert_loaded(None, false, false);
+            files.assert_loaded(None, false);
         }
 
-        fn assert_valid_row(backup: bool, legacy: bool) {
+        fn assert_valid_row(legacy: bool) {
             for legacy_backup in [false, true] {
-                let files = Files::new(backup, legacy, legacy_backup);
+                let files = Files::new(legacy, legacy_backup);
                 files.write_toml(&files.live, "toml-live");
-                files.assert_loaded(Some("toml-live"), legacy, backup);
+                files.assert_loaded(Some("toml-live"), legacy);
             }
         }
 
         #[test]
         fn g() {
-            assert_valid_row(false, false);
+            assert_valid_row(false);
         }
 
         #[test]
         fn h() {
-            assert_valid_row(false, true);
-        }
-
-        #[test]
-        fn i() {
-            assert_valid_row(true, false);
-        }
-
-        #[test]
-        fn j() {
-            assert_valid_row(true, true);
+            assert_valid_row(true);
         }
 
         #[derive(Debug, Clone, Copy)]
@@ -3044,28 +3007,24 @@ mod tests {
             fs::rename(bad_path, &aside).unwrap();
             let legacy_still_present = case.legacy && bad_path != files.legacy;
             match remedy {
-                Remedy::Reset => files.assert_reset(legacy_still_present, case.backup),
+                Remedy::Reset => files.assert_reset(legacy_still_present),
                 Remedy::RestoreToml => {
-                    if case.backup {
-                        fs::rename(&files.backup, &files.live).unwrap();
-                    } else {
-                        let external_backup = files.base.join("saved-roots.toml");
-                        files.write_toml(&external_backup, "toml-backup");
-                        fs::copy(&external_backup, &files.live).unwrap();
-                    }
-                    files.assert_loaded(Some("toml-backup"), legacy_still_present, false);
+                    let external_backup = files.base.join("saved-roots.toml");
+                    files.write_toml(&external_backup, "toml-backup");
+                    fs::copy(&external_backup, &files.live).unwrap();
+                    files.assert_loaded(Some("toml-backup"), legacy_still_present);
                 }
                 Remedy::ConvertLegacy => {
                     if !legacy_still_present {
                         fs::write(&files.legacy, files.legacy_text("legacy-live")).unwrap();
                     }
                     files.convert_legacy("legacy-live");
-                    files.assert_loaded(Some("legacy-live"), true, case.backup);
+                    files.assert_loaded(Some("legacy-live"), true);
                 }
                 Remedy::RestoreAndConvertLegacy => {
                     fs::rename(&files.legacy_backup, &files.legacy).unwrap();
                     files.convert_legacy("legacy-saved");
-                    files.assert_loaded(Some("legacy-saved"), true, case.backup);
+                    files.assert_loaded(Some("legacy-saved"), true);
                 }
             }
             assert_eq!(Entry::read(&aside), original, "{} {remedy:?}", case.name);
@@ -3074,7 +3033,7 @@ mod tests {
         fn remedies(case: &RefusalCase<'_>) -> impl Iterator<Item = Remedy> {
             [
                 Some(Remedy::Reset),
-                (case.backup || case.fault == "no_roots").then_some(Remedy::RestoreToml),
+                (case.fault == "no_roots").then_some(Remedy::RestoreToml),
                 case.legacy.then_some(Remedy::ConvertLegacy),
                 case.legacy_backup
                     .then_some(Remedy::RestoreAndConvertLegacy),
@@ -3088,11 +3047,11 @@ mod tests {
             let cases: Vec<_> = refusal_cases()
                 .filter(|case| case.fault == "no_roots")
                 .collect();
-            assert_eq!(cases.len(), 8);
+            assert_eq!(cases.len(), 4);
             for kind in NonRegular::ALL {
                 for case in &cases {
                     for remedy in remedies(case) {
-                        let files = Files::new(case.backup, case.legacy, case.legacy_backup);
+                        let files = Files::new(case.legacy, case.legacy_backup);
                         kind.install(&files.live, &files.base);
                         follow_remedy(&files, &files.live, case, remedy);
                     }
@@ -3103,13 +3062,13 @@ mod tests {
         #[test]
         fn unconverted_non_regular_legacy_requires_moving_it_aside() {
             let cases: Vec<_> = refusal_cases()
-                .filter(|case| case.legacy && matches!(case.fault, "legacy" | "Missing"))
+                .filter(|case| case.legacy && case.fault == "legacy")
                 .collect();
-            assert_eq!(cases.len(), 4);
+            assert_eq!(cases.len(), 2);
             for kind in NonRegular::ALL {
                 for case in &cases {
                     for remedy in remedies(case) {
-                        let files = Files::new(case.backup, false, case.legacy_backup);
+                        let files = Files::new(false, case.legacy_backup);
                         kind.install(&files.legacy, &files.base);
                         follow_remedy(&files, &files.legacy, case, remedy);
                     }
@@ -3122,28 +3081,26 @@ mod tests {
             let cases: Vec<_> = refusal_cases()
                 .filter(|case| case.legacy && matches!(case.fault, "parse" | "no_roots"))
                 .collect();
-            assert_eq!(cases.len(), 8);
+            assert_eq!(cases.len(), 4);
             for kind in NonRegular::ALL {
                 for case in &cases {
-                    let files = Files::new(case.backup, false, case.legacy_backup);
+                    let files = Files::new(false, case.legacy_backup);
                     kind.install(&files.legacy, &files.base);
                     case.install_fault(&files.live);
                     files.assert_refused(&files.message(case.message));
-                    files.assert_reset(true, case.backup);
+                    files.assert_reset(true);
                 }
             }
         }
 
         #[test]
-        fn valid_toml_warns_about_non_regular_legacy_with_each_backup_combination() {
+        fn valid_toml_warns_about_non_regular_legacy_with_and_without_its_backup() {
             for kind in NonRegular::ALL {
-                for (backup, legacy_backup) in
-                    [(false, false), (false, true), (true, false), (true, true)]
-                {
-                    let files = Files::new(backup, false, legacy_backup);
+                for legacy_backup in [false, true] {
+                    let files = Files::new(false, legacy_backup);
                     kind.install(&files.legacy, &files.base);
                     files.write_toml(&files.live, "notes");
-                    files.assert_loaded(Some("notes"), true, backup);
+                    files.assert_loaded(Some("notes"), true);
                 }
             }
         }
@@ -3152,28 +3109,28 @@ mod tests {
         fn operator_and_managed_entries_retain_regular_file_follow_behavior_across_nio_entry_kinds()
         {
             let case = refusal_cases()
-                .find(|case| case.name == "reset_x000" && case.fault == "no_roots")
+                .find(|case| case.name == "reset_x00" && case.fault == "no_roots")
                 .unwrap();
             for kind in [NonRegular::Directory, NonRegular::DanglingLink] {
-                let files = Files::new(false, false, false);
+                let files = Files::new(false, false);
                 kind.install(&files.live, &files.base);
                 follow_remedy(&files, &files.live, &case, Remedy::Reset);
             }
 
-            let files = Files::new(false, false, false);
+            let files = Files::new(false, false);
             let target = files.data.join("managed-target.toml");
             files.write_toml(&target, "notes");
             symlink(target.file_name().unwrap(), &files.live).unwrap();
-            files.assert_loaded(Some("notes"), false, false);
+            files.assert_loaded(Some("notes"), false);
         }
 
         #[test]
         fn live_link_to_a_device_is_refused_before_reading() {
             let case = refusal_cases()
-                .find(|case| case.name == "reset_x000" && case.fault == "no_roots")
+                .find(|case| case.name == "reset_x00" && case.fault == "no_roots")
                 .unwrap();
             for remedy in remedies(&case) {
-                let files = Files::new(false, false, false);
+                let files = Files::new(false, false);
                 symlink("/dev/null", &files.live).unwrap();
                 follow_remedy(&files, &files.live, &case, remedy);
             }
@@ -3182,31 +3139,22 @@ mod tests {
         #[test]
         fn backup_entries_count_only_when_they_resolve_to_regular_files() {
             for kind in NonRegular::ALL {
-                let files = Files::new(false, false, false);
-                kind.install(&files.backup, &files.base);
+                let files = Files::new(false, false);
                 kind.install(&files.legacy_backup, &files.base);
-                files.assert_loaded(None, false, false);
+                files.assert_loaded(None, false);
             }
-            let files = Files::new(false, false, false);
-            let target = files.base.join("saved");
-            files.write_toml(&target, "toml-backup");
-            symlink(&target, &files.backup).unwrap();
-            let case = refusal_cases().find(|case| case.name == "reset_d").unwrap();
-            files.assert_refused(&files.message(case.message));
-            files.assert_reset(false, true);
-
-            let files = Files::new(false, false, false);
+            let files = Files::new(false, false);
             let target = files.base.join("saved");
             fs::write(&target, files.legacy_text("legacy-saved")).unwrap();
             symlink(&target, &files.legacy_backup).unwrap();
             let case = refusal_cases().find(|case| case.name == "reset_b").unwrap();
             files.assert_refused(&files.message(case.message));
-            files.assert_reset(false, false);
+            files.assert_reset(false);
         }
 
         #[test]
         fn wrong_type_roots_is_reported_by_the_decoder() {
-            let files = Files::new(false, false, false);
+            let files = Files::new(false, false);
             fs::write(&files.live, b"roots = 42\n").unwrap();
             let input = load_managed_roots(&files.data).unwrap();
             let error = files.decode(input.tree).unwrap_err();

@@ -61,14 +61,13 @@ impl FileAtomics for RealFileAtomics {
     fn atomic_move(&self, source: &Path, target: &Path) -> io::Result<()> {
         // Match the JVM server's atomic replacement: rename replaces and
         // reports cross-device failure instead of silently copying non-atomically.
-        // Only EXDEV maps to ErrorKind::CrossesDevices. The content store, managed-roots file,
-        // mirror state and object-mirror support use that error for their copy fallback;
-        // the discussion store treats it as a failed write. Other errors must not trigger copying.
+        // Only EXDEV maps to ErrorKind::CrossesDevices. The content store, mirror state and
+        // object-mirror support use that error for their copy fallback; the discussion store and
+        // the managed-roots file treat it as a failed write. Other errors must not trigger copying.
         fs::rename(source, target)
     }
 
-    // The content store maps I/O failures to Unreadable, the managed-roots file restores
-    // its backup, and mirror state logs the failure.
+    // The content store maps I/O failures to Unreadable, and mirror state logs the failure.
     fn copy_replace(&self, source: &Path, target: &Path) -> io::Result<()> {
         let metadata = fs::metadata(source)?;
         // JDK checks access(source, R_OK) before it inspects or unlinks the target, so an

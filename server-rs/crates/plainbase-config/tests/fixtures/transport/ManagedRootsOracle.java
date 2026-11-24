@@ -19,8 +19,6 @@ class ManagedRootsOracle {
             Files.writeString(Path.of(args[0], name + ".txt"), ManagedRootsFile.INSTANCE.serialize(List.of(root)));
             cases++;
         }
-        Files.writeString(Path.of(args[0], "partial.txt"), "roots {\n  \"beta\" {\n    back");
-        Files.writeString(Path.of(args[0], "partial-first.txt"), "roots {\n  \"alph");
         if (cases != 3) throw new AssertionError("fixture count");
     }
 }

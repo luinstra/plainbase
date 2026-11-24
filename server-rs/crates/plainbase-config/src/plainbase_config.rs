@@ -43,6 +43,8 @@ impl PlainbaseConfig {
     pub const MANAGED_ROOTS_FILE: &'static str = "roots.toml";
     /// Pre-conversion roots file kept for rollback and recovery.
     pub const LEGACY_MANAGED_ROOTS_FILE: &'static str = "roots.conf";
+    /// The JVM server's last-known-good copy of `roots.conf`, which a converted data directory may still hold.
+    pub const LEGACY_MANAGED_ROOTS_BACKUP_FILE: &'static str = "roots.conf.bak";
     /// Loopback bind default (ADR-0008).
     pub const DEFAULT_HOST: &'static str = "127.0.0.1";
     /// 1 MiB, configurable; max_bytes in a 413 response is authoritative.

@@ -23,9 +23,8 @@ use plainbase_config::{
     AuthConfig, AuthMode, ConfigBootInspectionError, ConfigBootInspector, ConfigInput,
     ConfigInputProvenance, ConfigInputRecord, ConfigLoadError, ConfigLoader, DecodedConfiguration,
     DecoderInputError, IgnoredInputReason, InputPathBase, InputSource, InputValue,
-    InvocationInputs, ManagedRootsFile, PlainbaseConfig, RootField, RootLeaf, RootPolicy,
-    RootsOrigin, Setting, ThemeRejectionReason, TomlParseError, TransportSecurityPolicy,
-    net::RemoteAddress,
+    InvocationInputs, PlainbaseConfig, RootField, RootLeaf, RootPolicy, RootsOrigin, Setting,
+    ThemeRejectionReason, TomlParseError, TransportSecurityPolicy, net::RemoteAddress,
 };
 use plainbase_domain::root::{BootRefusal, Kind, RootName};
 use plainbase_fs::{DataDirLock, Marker};
@@ -514,15 +513,6 @@ fn containment_warning(name: &str, path: &Path, data: &Path) -> String {
     )
 }
 
-fn backup_warning(backup: &Path, roots_file: &Path) -> String {
-    format!(
-        "{} is left over from an interrupted `plainbase root` promote. {} itself is intact and is the topology \
-         being served; remove the backup once you have satisfied yourself that is the topology you want.",
-        backup.display(),
-        roots_file.display()
-    )
-}
-
 fn glob_warning(name: &str) -> String {
     format!(
         "auth.agentDirectCommit declares direct-commit globs for root '{name}', but roots.{name} is editable = false - \
@@ -572,40 +562,6 @@ fn same_loaded_config_observes_extra_availability_changing_without_a_reload() ->
     assert_eq!(
         ConfigBootInspector::boot_refusals(&config)?,
         Vec::<BootRefusal>::new()
-    );
-    Ok(())
-}
-
-#[test]
-fn same_loaded_config_observes_a_live_roots_backup_appearing_and_disappearing_without_a_reload()
--> TestResult {
-    let base = tempfile::tempdir()?;
-    let data = create_dir(base.path().join("data"))?;
-    let main = create_dir(base.path().join("main"))?;
-    let archive = create_dir(base.path().join("archive"))?;
-    fs::write(
-        data.join("plainbase.toml"),
-        roots_document(&[("docs", &main)]),
-    )?;
-    let roots_file = data.join(PlainbaseConfig::MANAGED_ROOTS_FILE);
-    fs::write(&roots_file, roots_document(&[("archive", &archive)]))?;
-    let backup = ManagedRootsFile::backup_path(&roots_file)?;
-    let config = from_env_and_file(&data_env(&data))?;
-    let warning = backup_warning(&backup, &roots_file);
-
-    assert_eq!(
-        ConfigBootInspector::roots_warnings(&config)?,
-        Vec::<String>::new()
-    );
-    assert!(!backup.exists());
-    fs::copy(&roots_file, &backup)?;
-    assert!(backup.is_file());
-    assert_eq!(ConfigBootInspector::roots_warnings(&config)?, [warning]);
-    fs::remove_file(&backup)?;
-    assert!(!backup.exists());
-    assert_eq!(
-        ConfigBootInspector::roots_warnings(&config)?,
-        Vec::<String>::new()
     );
     Ok(())
 }
@@ -747,8 +703,6 @@ fn legacy_warning_list_stays_ordered_and_excludes_explicit_only_warnings() -> Te
     let content = create_dir(data.join("content"))?;
     let roots_file = data.join(PlainbaseConfig::MANAGED_ROOTS_FILE);
     fs::write(&roots_file, "[roots]\n")?;
-    let backup = ManagedRootsFile::backup_path(&roots_file)?;
-    fs::copy(&roots_file, &backup)?;
     let mut env = data_env(&data);
     env.insert("CONTENT_DIR".to_owned(), text(&content));
     let config = from_env_and_file(&env)?;
@@ -756,10 +710,11 @@ fn legacy_warning_list_stays_ordered_and_excludes_explicit_only_warnings() -> Te
     assert_eq!(config.roots.origin, RootsOrigin::Synthesized);
     assert_eq!(
         ConfigBootInspector::roots_warnings(&config)?,
-        [
-            containment_warning("docs", &content.canonicalize()?, &data.canonicalize()?),
-            backup_warning(&backup, &roots_file),
-        ]
+        [containment_warning(
+            "docs",
+            &content.canonicalize()?,
+            &data.canonicalize()?
+        )]
     );
     Ok(())
 }
@@ -775,8 +730,6 @@ fn explicit_warning_list_preserves_topology_order_then_backup_ignored_unavailabl
     let ignored = base.path().join("ignored-content");
     let roots_file = data.join(PlainbaseConfig::MANAGED_ROOTS_FILE);
     fs::write(&roots_file, "[roots]\n")?;
-    let backup = ManagedRootsFile::backup_path(&roots_file)?;
-    fs::copy(&roots_file, &backup)?;
     fs::write(
         data.join("plainbase.toml"),
         format!(
@@ -797,7 +750,6 @@ fn explicit_warning_list_preserves_topology_order_then_backup_ignored_unavailabl
         containment_warning("zeta", &data_real.join("zeta"), &data_real),
         containment_warning("docs", &docs.canonicalize()?, &data_real),
         containment_warning("alpha", &data_real.join("alpha"), &data_real),
-        backup_warning(&backup, &roots_file),
         "[roots] is configured: the explicitly set CONTENT_DIR/contentDir (via env) is ignored - primary's path \
          comes from roots.docs.path"
             .to_owned(),

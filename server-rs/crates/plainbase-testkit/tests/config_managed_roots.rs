@@ -10,18 +10,16 @@
 
 use std::error::Error;
 use std::fs;
-use std::io;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 use plainbase_config::{
     ConfigBootInspectionError, ConfigBootInspector, ConfigLoadError, ConfigLoader,
-    DecoderInputError, ManagedRootsDeleteError, ManagedRootsFile, ManagedRootsLoadError,
-    ManagedRootsSerializeError, PlainbaseConfig, RootsOrigin, TomlParseError,
+    DecoderInputError, ManagedRootsFile, ManagedRootsLoadError, ManagedRootsSerializeError,
+    PlainbaseConfig, RootsOrigin, TomlParseError,
 };
 use plainbase_domain::root::{HistoryMode, Root, RootBackend, RootName};
-use plainbase_fs::{FileAtomics, RealFileAtomics};
+use plainbase_fs::RealFileAtomics;
 use tempfile::TempDir;
 
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
@@ -148,14 +146,6 @@ fn damaged_roots_refusal(what: &str, restore: &str, target: &str) -> String {
     )
 }
 
-fn restore_backup(backup: &Path, target: &Path) -> Result<String, Box<dyn Error + Send + Sync>> {
-    Ok(format!(
-        "restore the last-known-good with `mv {} {}`.",
-        text(backup)?,
-        text(target)?
-    ))
-}
-
 fn names(config: &PlainbaseConfig) -> Vec<&str> {
     config
         .roots
@@ -188,27 +178,14 @@ fn warns_content_dir_ignored(
 #[test]
 fn damaged_managed_roots_qualify_legacy_and_enrolled_remedies_through_actual_loader_failures()
 -> TestResult {
-    for kind in [
-        "malformed",
-        "empty",
-        "missing with backup",
-        "malformed with backup",
-    ] {
+    for kind in ["malformed", "empty"] {
         let install = Install::new(None, None)?;
         let target = install.managed_path();
-        let backup = ManagedRootsFile::backup_path(&target)?;
         let live = match kind {
-            "empty" => Some("# truncated managed file\n"),
-            "missing with backup" => None,
-            _ => Some("roots { broken = ["),
+            "empty" => "# truncated managed file\n",
+            _ => "roots { broken = [",
         };
-        if let Some(live) = live {
-            fs::write(&target, live)?;
-        }
-        let with_backup = kind.contains("backup");
-        if with_backup {
-            fs::write(&backup, "matching recovery bytes")?;
-        }
+        fs::write(&target, live)?;
 
         let failure = install.refusal(&[])?;
         let ConfigLoadError::Managed(ManagedRootsLoadError::Refused { message, source }) = &failure
@@ -218,8 +195,7 @@ fn damaged_managed_roots_qualify_legacy_and_enrolled_remedies_through_actual_loa
         let target_text = text(&target)?;
         let fault = match (kind, source) {
             ("empty", None) => "it carries no [roots] table (empty, or truncated)".to_owned(),
-            ("missing with backup", None) => "it is MISSING".to_owned(),
-            (_, Some(source)) if kind.starts_with("malformed") => {
+            ("malformed", Some(source)) => {
                 // The parser failure is the refusal's cause, as the HOCON exception was on the JVM.
                 assert!(
                     matches!(source, TomlParseError::Syntax { path, .. } if *path == target),
@@ -229,35 +205,19 @@ fn damaged_managed_roots_qualify_legacy_and_enrolled_remedies_through_actual_loa
             }
             _ => return Err(format!("{kind}: unexpected cause {source:?}").into()),
         };
-        let remedy = if with_backup {
-            restore_backup(&backup, &target)?
-        } else {
-            "restore it from a backup.".to_owned()
-        };
         // The enrolled-install sentences belonged to the companion workflow, which the Rust server does not have.
         assert_eq!(
             *message,
             damaged_roots_refusal(
                 &format!("{target_text} is the machine-managed roots file and {fault}."),
-                &remedy,
+                "restore it from a backup.",
                 target_text
             ),
             "{kind}"
         );
         // A syntax error names the file, line and column but never quotes the line, which can hold a secret.
         assert!(!message.contains("broken"), "{kind}: {message}");
-
-        if with_backup {
-            assert_eq!(
-                fs::read_to_string(&backup)?,
-                "matching recovery bytes",
-                "{kind}"
-            );
-        }
-        assert_eq!(target.exists(), live.is_some(), "{kind}");
-        if let Some(live) = live {
-            assert_eq!(fs::read_to_string(&target)?, live, "{kind}");
-        }
+        assert_eq!(fs::read_to_string(&target)?, live, "{kind}");
     }
     Ok(())
 }
@@ -636,43 +596,6 @@ fn quoted(path: &Path) -> Result<String, Box<dyn Error + Send + Sync>> {
     Ok(format!("\"{path}\""))
 }
 
-/// How the copy fallback behaves on a filesystem with no atomic rename.
-enum CopyFallback {
-    Real,
-    /// Writes a prefix of the file and then fails, as a copy that dies midway would.
-    FailsMidway(Vec<u8>),
-    /// Writes other bytes and reports success.
-    Lies(Vec<u8>),
-}
-
-/// A filesystem with no atomic rename, as on some network mounts, so every promote takes the copy fallback.
-struct NoAtomicMove(CopyFallback);
-
-impl FileAtomics for NoAtomicMove {
-    fn create_link(&self, link: &Path, existing: &Path) -> io::Result<()> {
-        RealFileAtomics.create_link(link, existing)
-    }
-
-    fn atomic_move(&self, _: &Path, _: &Path) -> io::Result<()> {
-        Err(io::ErrorKind::CrossesDevices.into())
-    }
-
-    fn copy_replace(&self, source: &Path, target: &Path) -> io::Result<()> {
-        match &self.0 {
-            CopyFallback::Real => RealFileAtomics.copy_replace(source, target),
-            CopyFallback::FailsMidway(prefix) => {
-                fs::write(target, prefix)?;
-                Err(io::Error::other("the copy failed midway"))
-            }
-            CopyFallback::Lies(bytes) => fs::write(target, bytes),
-        }
-    }
-
-    fn fsync(&self, path: &Path) -> io::Result<()> {
-        RealFileAtomics.fsync(path)
-    }
-}
-
 #[test]
 fn false_discussion_setting_survives_atomic_managed_rewrite_without_default_byte_drift()
 -> TestResult {
@@ -922,147 +845,45 @@ fn the_promote_is_atomic_and_a_failed_promote_leaves_the_previous_file_intact() 
 }
 
 #[test]
-fn a_filesystem_with_no_atomic_move_degrades_to_copy_replace_rather_than_throwing() -> TestResult {
-    let install = Install::new(None, None)?;
-    let target = install.managed_path();
-    let text = serialize(&[root("alpha", install.base().join("a"))?])?;
-
-    ManagedRootsFile::write_atomically(
-        &target,
-        text.as_bytes(),
-        &NoAtomicMove(CopyFallback::Real),
-    )?;
-
-    assert_eq!(
-        fs::read_to_string(&target)?,
-        text,
-        "the copy fallback must land the whole file"
-    );
-    let litter = litter(&install.data, &[".tmp"])?;
-    assert!(
-        litter.is_empty(),
-        "the temp sibling must be removed after the fallback too: {litter:?}"
-    );
-    // The real loader still reads it back: a degraded promote is still a promote.
-    assert_eq!(
-        managed_set(&install.load(&install.content_env())?),
-        ["alpha"]
-    );
-    Ok(())
-}
-
-/// A copy that fails midway may not take the managed file with it. The fallback replaces the target in place, so
-/// a truncated file is the one the next boot would have to parse, and the command has already failed by the time
-/// anyone finds out. The previous file must come back byte-identical.
-#[test]
-fn a_copy_fallback_that_fails_mid_write_restores_the_previous_roots_dot_conf_byte_identically()
--> TestResult {
-    let install = Install::new(None, None)?;
-    let target = install.managed_path();
-    publish(
-        &target,
-        &serialize(&[root("alpha", install.base().join("a"))?])?,
-    )?;
-    let before = fs::read(&target)?;
-
-    let next = serialize(&[root("beta", install.base().join("b"))?])?;
-    let truncated = next.as_bytes()[..next.len() / 2].to_vec();
-    let failure = ManagedRootsFile::write_atomically(
-        &target,
-        next.as_bytes(),
-        &NoAtomicMove(CopyFallback::FailsMidway(truncated)),
-    )
-    .err()
-    .ok_or("a failed copy must fail the promote")?;
-    assert_eq!(failure.to_string(), "the copy failed midway");
-
-    assert_eq!(
-        fs::read(&target)?,
-        before,
-        "the last-known-good file must survive a failed promote"
-    );
-    // It is still configuration, not just the right bytes: the loader the next boot runs still reads it.
-    assert_eq!(
-        managed_set(&install.load(&install.content_env())?),
-        ["alpha"]
-    );
-    let litter = litter(&install.data, &[".tmp", ManagedRootsFile::BACKUP_SUFFIX])?;
-    assert!(
-        litter.is_empty(),
-        "a restored promote keeps no backup, since the live file is the last-known-good again: {litter:?}"
-    );
-    Ok(())
-}
-
-#[test]
 fn an_interrupted_promote_refuses_the_boot_rather_than_silently_reverting_the_install_to_single_root()
 -> TestResult {
-    // States an interrupted promote can leave on disk, as (live bytes, backup present, boots). Each is a
-    // residue of the copy fallback, the only promote that is not atomic, or of a kill during it. The list is not
-    // exhaustive: a cut at a TOML line boundary can leave a document that still parses. An absent
-    // file with nothing beside it is the one legitimate absence: an install that never ran `plainbase root add`.
-    // Before the refusal, an absent or empty file read as "no roots table", so a promote killed at the wrong
-    // moment booted with every extra root gone, and a missing page reads as deleted, not as an outage.
+    // Damaged states of the managed file, as (live bytes, boots). The promote only renames, so a killed process
+    // leaves the previous file whole; a host crash before the data reaches disk can still publish a zero-length
+    // file, and a hand edit or a damaged disk can leave the rest. The list is not exhaustive: a cut at a TOML
+    // line boundary can leave a document that still parses. An absent file is the one legitimate absence: an
+    // install that never ran `plainbase root add`. Before the refusal, an empty file read as "no roots table",
+    // so it booted with every extra root gone, and a missing page reads as deleted, not as an outage.
     for residue in [
-        "absent clean",
-        "absent with backup",
+        "absent",
         "zero length",
-        "zero length with backup",
         "header only",
         "truncated mid block",
-        "whole with stale backup",
     ] {
         let install = Install::new(None, None)?;
         let target = install.managed_path();
-        let backup = ManagedRootsFile::backup_path(&target)?;
         let whole = serialize(&[root("alpha", install.base().join("a"))?])?;
-        // Cut inside the root's table, after "back" of "backend", as a copy that dies mid-line leaves it.
+        // Cut inside the root's table, after "back" of "backend", as a write that stops mid-line leaves it.
         let mid_block = whole
             .find("backend")
             .map(|at| &whole[..at + "back".len()])
             .ok_or("the serialized root names its backend")?;
-        let (live, with_backup, boots) = match residue {
-            "absent clean" => (None, false, true),
-            "absent with backup" => (None, true, false),
-            "zero length" => (Some(""), false, false),
-            "zero length with backup" => (Some(""), true, false),
-            "header only" => (
-                Some("# Managed by `plainbase root` - do not edit by hand.\n"),
-                true,
-                false,
-            ),
-            "truncated mid block" => (Some(mid_block), true, false),
-            _ => (None, true, true),
+        let live = match residue {
+            "absent" => None,
+            "zero length" => Some(""),
+            "header only" => Some("# Managed by `plainbase root` - do not edit by hand.\n"),
+            _ => Some(mid_block),
         };
-        if residue == "whole with stale backup" {
-            publish(&target, &whole)?;
-        } else if let Some(live) = live {
+        if let Some(live) = live {
             fs::write(&target, live)?;
         }
-        if with_backup {
-            fs::write(&backup, &whole)?;
-        }
 
-        if boots {
+        if live.is_none() {
             let config = install.load(&install.content_env())?;
-            let expected: &[&str] = if residue == "whole with stale backup" {
-                &["alpha"]
-            } else {
-                &[]
-            };
             assert_eq!(
                 managed_set(&config),
-                expected,
+                Vec::<&str>::new(),
                 "{residue} must boot with exactly the topology on disk"
             );
-            if with_backup {
-                assert!(
-                    ConfigBootInspector::roots_warnings(&config)?
-                        .iter()
-                        .any(|warning| warning.contains(ManagedRootsFile::BACKUP_SUFFIX)),
-                    "{residue} boots, but the leftover backup is the only evidence a promote died, so it must be named"
-                );
-            }
         } else {
             // The refusal must be actionable: what is wrong and the ways out, not a parse error against a file
             // the operator never wrote.
@@ -1087,12 +908,6 @@ fn an_interrupted_promote_refuses_the_boot_rather_than_silently_reverting_the_in
                 !message.contains(&format!("delete {target_text}")),
                 "{residue}: {message}"
             );
-            if with_backup {
-                assert!(
-                    message.contains(&restore_backup(&backup, &target)?),
-                    "{residue}: with a backup present the refusal must offer the restore: {message}"
-                );
-            }
         }
     }
     Ok(())
@@ -1112,238 +927,5 @@ fn an_explicitly_empty_roots_block_is_not_damage_it_returns_the_install_to_synth
         RootsOrigin::Synthesized,
         "an empty managed file is absence, not an explicit topology"
     );
-    Ok(())
-}
-
-/// The promote checks its own outcome: a filesystem that reports a successful write and then holds different
-/// bytes is caught here, by re-reading what landed, rather than at the next boot's parse.
-#[test]
-fn a_copy_fallback_that_lands_the_wrong_bytes_while_reporting_success_is_caught_and_the_previous_file_restored()
--> TestResult {
-    let install = Install::new(None, None)?;
-    let target = install.managed_path();
-    publish(
-        &target,
-        &serialize(&[root("alpha", install.base().join("a"))?])?,
-    )?;
-    let before = fs::read(&target)?;
-
-    // The whole file parses, names a root, and is not what was promoted. Every precondition looks fine and only
-    // the outcome is wrong, which a check before the write cannot see.
-    let wrong = serialize(&[root("wrong", install.base().join("w"))?])?;
-    let next = serialize(&[root("beta", install.base().join("b"))?])?;
-    let failure = ManagedRootsFile::write_atomically(
-        &target,
-        next.as_bytes(),
-        &NoAtomicMove(CopyFallback::Lies(wrong.into_bytes())),
-    )
-    .err()
-    .ok_or("a promote that cannot be verified must fail")?;
-    assert!(
-        failure.to_string().contains("did not land as written"),
-        "{failure}"
-    );
-
-    assert_eq!(
-        fs::read(&target)?,
-        before,
-        "an unverifiable promote must leave the previous file in place"
-    );
-    assert_eq!(
-        managed_set(&install.load(&install.content_env())?),
-        ["alpha"]
-    );
-    Ok(())
-}
-
-/// `delete` refuses while any backup entry exists, and the loader's backup warning names only a backup that
-/// resolves to a regular file.
-fn assert_backup_refusal(
-    warning_expected: bool,
-    create: impl FnOnce(&Path) -> TestResult,
-    verify: impl FnOnce(&Path) -> TestResult,
-) -> TestResult {
-    let install = Install::new(None, None)?;
-    fs::create_dir(&install.content)?;
-    let root_path = install.base().join("root");
-    fs::create_dir(&root_path)?;
-    let target = install.managed_path();
-    let backup = ManagedRootsFile::backup_path(&target)?;
-    fs::write(&target, serialize(&[root("notes", root_path)?])?)?;
-    let live_before = fs::read(&target)?;
-    create(&backup)?;
-
-    let loaded = install.load(&install.content_env())?;
-    let left_over = format!("{} is left over", text(&backup)?);
-    assert_eq!(
-        ConfigBootInspector::roots_warnings(&loaded)?
-            .iter()
-            .any(|warning| warning.starts_with(&left_over)),
-        warning_expected
-    );
-
-    let failure = ManagedRootsFile::delete(&target)
-        .err()
-        .ok_or("delete must refuse while a backup entry exists")?;
-    assert!(
-        matches!(failure, ManagedRootsDeleteError::BackupPresent(_)),
-        "{failure:?}"
-    );
-    assert_eq!(
-        failure.to_string(),
-        format!(
-            "cannot delete {} while backup entry {} exists; resolve the backup deliberately, then retry",
-            text(&target)?,
-            text(&backup)?
-        )
-    );
-    assert_eq!(fs::read(&target)?, live_before);
-    verify(&backup)
-}
-
-#[test]
-fn delete_refuses_a_regular_backup_entry_while_loader_keeps_its_regular_file_warning_predicate()
--> TestResult {
-    assert_backup_refusal(
-        true,
-        |backup| {
-            let target = backup.with_file_name(PlainbaseConfig::MANAGED_ROOTS_FILE);
-            fs::copy(target, backup)?;
-            assert!(fs::symlink_metadata(backup)?.is_file());
-            Ok(())
-        },
-        |backup| {
-            assert!(fs::symlink_metadata(backup)?.is_file());
-            Ok(())
-        },
-    )
-}
-
-#[test]
-fn delete_refuses_a_directory_backup_entry_while_loader_keeps_its_regular_file_warning_predicate()
--> TestResult {
-    assert_backup_refusal(
-        false,
-        |backup| {
-            fs::create_dir(backup)?;
-            fs::write(backup.join("recovery.txt"), "keep")?;
-            assert!(fs::symlink_metadata(backup)?.is_dir());
-            Ok(())
-        },
-        |backup| {
-            assert_eq!(fs::read_to_string(backup.join("recovery.txt"))?, "keep");
-            Ok(())
-        },
-    )
-}
-
-#[test]
-fn delete_refuses_a_symlink_to_regular_backup_while_loader_keeps_its_regular_file_warning_predicate()
--> TestResult {
-    let spelling = Path::new("recovery-target.conf");
-    assert_backup_refusal(
-        true,
-        |backup| {
-            let target = backup.with_file_name(spelling);
-            fs::write(&target, "recovery bytes")?;
-            symlink(spelling, backup)?;
-            assert!(fs::symlink_metadata(backup)?.is_symlink());
-            assert_eq!(fs::read_link(backup)?, spelling);
-            assert_eq!(fs::read(&target)?, b"recovery bytes");
-            Ok(())
-        },
-        |backup| {
-            assert_eq!(fs::read_link(backup)?, spelling);
-            assert_eq!(
-                fs::read(backup.with_file_name(spelling))?,
-                b"recovery bytes"
-            );
-            Ok(())
-        },
-    )
-}
-
-#[test]
-fn delete_refuses_a_dangling_symlink_backup_while_loader_keeps_its_regular_file_warning_predicate()
--> TestResult {
-    let spelling = Path::new("missing-recovery.conf");
-    assert_backup_refusal(
-        false,
-        |backup| {
-            symlink(spelling, backup)?;
-            assert!(fs::symlink_metadata(backup)?.is_symlink());
-            assert_eq!(fs::read_link(backup)?, spelling);
-            assert!(!backup.exists());
-            Ok(())
-        },
-        |backup| {
-            assert_eq!(fs::read_link(backup)?, spelling);
-            assert!(!backup.exists());
-            Ok(())
-        },
-    )
-}
-
-#[test]
-fn loader_treats_a_regular_backup_as_damage_beside_missing_and_nonregular_managed_entries()
--> TestResult {
-    for kind in ["missing", "directory", "dangling symlink"] {
-        let install = Install::new(None, None)?;
-        fs::create_dir(&install.content)?;
-        let target = install.managed_path();
-        let backup = ManagedRootsFile::backup_path(&target)?;
-        let backup_bytes = format!("regular backup for {kind}");
-        fs::write(&backup, &backup_bytes)?;
-        let live_link = Path::new("missing-live.conf");
-        match kind {
-            "missing" => assert!(!target.exists()),
-            "directory" => {
-                fs::create_dir(&target)?;
-                fs::write(target.join("still-here"), "target bytes")?;
-                assert!(fs::symlink_metadata(&target)?.is_dir());
-            }
-            _ => {
-                symlink(live_link, &target)?;
-                assert!(fs::symlink_metadata(&target)?.is_symlink());
-                assert_eq!(fs::read_link(&target)?, live_link);
-                assert!(!target.exists());
-            }
-        }
-
-        let failure = install.refusal(&install.content_env())?;
-        let target_text = text(&target)?;
-        // An entry that exists but is not a regular file is not missing: it has to be moved aside before the
-        // backup can be restored over it.
-        let what = if kind == "missing" {
-            format!("{target_text} is the machine-managed roots file and it is MISSING.")
-        } else {
-            format!("{target_text} is not a regular file. Move it aside first.")
-        };
-        assert!(
-            matches!(
-                failure,
-                ConfigLoadError::Managed(ManagedRootsLoadError::Refused { .. })
-            ),
-            "{kind}: {failure:?}"
-        );
-        assert_eq!(
-            failure.to_string(),
-            damaged_roots_refusal(&what, &restore_backup(&backup, &target)?, target_text),
-            "{kind}"
-        );
-
-        assert_eq!(fs::read_to_string(&backup)?, backup_bytes, "{kind}");
-        match kind {
-            "missing" => assert!(!target.exists()),
-            "directory" => assert_eq!(
-                fs::read_to_string(target.join("still-here"))?,
-                "target bytes"
-            ),
-            _ => {
-                assert_eq!(fs::read_link(&target)?, live_link);
-                assert!(!target.exists());
-            }
-        }
-    }
     Ok(())
 }
