@@ -989,12 +989,13 @@ struct ReparseSink {
 }
 
 impl DiscussionWatchSink for ReparseSink {
-    // Called from the discussion watcher worker thread; the executor is `Sync`.
+    // Called from the discussion watcher's native event consumer threads; the executor is `Sync`.
     fn discussion_changed(&self, id: &DiscussionId) {
         self.executor.enqueue_discussion(&self.root, id);
     }
 
-    // Called from the discussion watcher worker thread; the executor is `Sync`.
+    // Called from the discussion watcher's rescan and supervisor threads, its event consumers and the thread that starts
+    // it; the executor is `Sync`.
     fn collection_changed(&self) {
         self.executor.enqueue_root(&self.root);
     }

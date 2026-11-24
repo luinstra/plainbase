@@ -679,19 +679,19 @@ of the later concrete app-DB composition.
 | DiscussionWatcherTest.kt | a folder created deleted or renamed in the collection raises discussion changed | `discussion_watcher::tests::a_folder_created_deleted_or_renamed_in_the_collection_raises_discussion_changed` | Ported the same ids, create/delete and moves in/out, including exact callback counts. |
 | DiscussionWatcherTest.kt | nested dot plainbase reaches neither content nor the sink | `discussion_watcher::tests::nested_dot_plainbase_reaches_neither_content_nor_the_sink` | Ported both watchers, same ids and file contents, and positive content sentinel. |
 | DiscussionWatcherTest.kt | the content watcher is unchanged and never hears the collection | `discussion_watcher::tests::the_content_watcher_is_unchanged_and_never_hears_the_collection` | Ported both watchers and same content sentinel/id; a delivery barrier establishes the negative content assertion. |
-| DiscussionWatcherTest.kt | a symlinked plainbase is never registered or followed | `discussion_watcher::tests::a_symlinked_plainbase_is_never_registered_or_followed` | Ported the outside target/id; the backend factory is never called, including after two positive ticks. |
+| DiscussionWatcherTest.kt | a symlinked plainbase is never registered or followed | `discussion_watcher::tests::a_symlinked_plainbase_is_never_registered_or_followed` | Ported the outside target/id; the backend factory is never called, including after two completed refresh passes. |
 | DiscussionWatcherTest.kt | a discussion overflow rescans and never touches content | `discussion_watcher::tests::a_discussion_overflow_rescans_and_never_touches_content` | Ported two discussion roots, injected overflow, later discussion event and positive content sentinel. Rust uses a five-minute tick interval where Kotlin uses five seconds so a periodic rescan cannot satisfy the 30-second wait for both roots to react to overflow. |
 | DiscussionWatcherTest.kt | replacing the collection keeps only its current watch key | `discussion_watcher::tests::replacing_the_collection_keeps_only_its_current_watch_key` | The test checks the factory's app directory argument and the replacement collection's device and inode for each of five replacements. The test derives the collection path from the app directory. Rust replaces the whole per-root backend when the collection changes identity, while Kotlin keeps the app key. Exactly one active backend stands in for Kotlin's `(2, 2)` counts and two valid keys. |
 | DiscussionWatcherTest.kt | an attribute failure on one root keeps another root watched | `discussion_watcher::tests::an_attribute_failure_on_one_root_keeps_another_root_watched` | Ported the two roots and id 198 with a real permission failure instead of a JVM attribute-reader injection; restored permissions on every path. The permission-failure branch does not apply to root and prints a reason there; the coordinator also runs non-root. |
 | DiscussionWatcherTest.kt | a registration IOException on one root keeps another root watched | `discussion_watcher::tests::a_registration_ioexception_on_one_root_keeps_another_root_watched` | Closed on Linux. The warning confirms that the inotify registration walk fails to open root A's app directory. Root B receives discussion 201 and root A's discussion sink stays empty. On macOS the same delivery outcome follows an access check failure before the recursive FSEvents stream starts. That failure stage is not equivalent to Kotlin's per-directory registration failure. |
-| DiscussionWatcherTest.kt | a foreign interrupt stops either worker branch and warns | not applicable | Nothing in the Rust server interrupts threads. Close wakes the condition variable and native polls, then joins. The separate backend-failure test pins consumer death and continuing supervisor ticks/retries. |
+| DiscussionWatcherTest.kt | a foreign interrupt stops either worker branch and warns | not applicable | Nothing in the Rust server interrupts threads. Close wakes the condition variable and native polls, then joins. The separate backend-failure test pins consumer death, continuing rescan ticks and supervisor retries. |
 | DiscussionWatcherTest.kt | the first registration pass signals each root once | `discussion_watcher::tests::the_first_registration_pass_signals_each_root_once` | Closed on Linux. Each root receives one collection callback on the starting thread and has exactly two inotify watches. The chmod event named `discussions` proves the `.plainbase` watch, and creating `0x202` proves the `.plainbase/discussions` watch. On macOS the count of two describes directories covered by one recursive FSEvents stream, and delivery of `0x202` confirms collection coverage. That is not equivalent to Kotlin's two separate registrations. |
-| DiscussionWatcherTest.kt | the tick fires under event traffic and re-registers a replaced plainbase | `discussion_watcher::tests::the_tick_fires_under_event_traffic_and_re_registers_a_replaced_plainbase` | Receives a periodic collection callback during directory event traffic, then checks that a periodic callback follows native backend setup for the replacement `.plainbase` path and device/inode. Discussion 108 arrives from the replacement collection. |
+| DiscussionWatcherTest.kt | the tick fires under event traffic and re-registers a replaced plainbase | `discussion_watcher::tests::the_tick_fires_under_event_traffic_and_re_registers_a_replaced_plainbase` | Receives a periodic collection callback from the rescan thread during directory event traffic, then requires the re-registration callback to be the supervisor's post-restart signal, carrying the replacement `.plainbase` path and device/inode set by native backend setup; a periodic rescan callback does not count. Discussion 108 arrives from the replacement collection. |
 | DiscussionWatcherTest.kt | a watcher that cannot start never fails content | `discussion_watcher::tests::a_watcher_that_cannot_start_never_fails_content` | Ported first-start failure then retry, positive content sentinel, zero interval and failing sink factory. |
 | DiscussionWatcherTest.kt | two watches per scope root and none for other roots | `discussion_watcher::tests::two_watches_per_scope_root_and_none_for_other_roots` | Ported scoped versus read-only roots; asserts the two-directory native registration count and TwoLevels mode. |
 | DiscussionWatcherNativeTest.kt | collectionEventsReachTheSinkAndNeverTheContentCallback | `discussion_watcher::tests::collection_events_reach_the_sink_and_never_the_content_callback` | Ported creation of the previously absent collection, id 1, exact event list and content isolation. |
 | DiscussionWatcherNativeTest.kt | folderCreateInTheCollectionRaisesDiscussionChanged | `discussion_watcher::tests::folder_create_in_the_collection_raises_discussion_changed` | Ported id 2 and the exact single-event list. |
-| DiscussionWatcherNativeTest.kt | symlinkedCollectionIsNeverRegistered | `discussion_watcher::tests::symlinked_collection_is_never_registered` | Ported outside collection and id 3; three observed ticks bound the empty event assertion. |
+| DiscussionWatcherNativeTest.kt | symlinkedCollectionIsNeverRegistered | `discussion_watcher::tests::symlinked_collection_is_never_registered` | Ported outside collection and id 3; three completed refresh passes bound the empty event assertion. |
 | DiscussionWatchFreshnessTest.kt | a folder moved into the collection appears and a deleted one disappears within 5 s | `plainbase-testkit/tests/discussion_watch.rs::a_folder_moved_into_the_collection_appears_and_a_deleted_one_disappears_within_5_s` | Linux only, as on the JVM. A staged directory moves in, then is deleted. The real watcher and reparser publish `ok`, then remove the row, within 5 s per wait. |
 | DiscussionWatchFreshnessTest.kt | a folder made with mkdir then written converges within 5 s | `plainbase-testkit/tests/discussion_watch.rs::a_folder_made_with_mkdir_then_written_converges_within_5_s` | Linux only, as on the JVM. The empty directory yields `incomplete`. Copying its entries with their original mtimes yields `ok` with one comment. |
 | DiscussionWatchFreshnessTest.kt | a folder copied marker first then comments later converges within 5 s | `plainbase-testkit/tests/discussion_watch.rs::a_folder_copied_marker_first_then_comments_later_converges_within_5_s` | Linux only, as on the JVM. The marker is copied two seconds before the three comments. The row reaches count three and state `ok`. |
@@ -711,7 +711,7 @@ backend at the then-current five-second deadline (0 passed, 1 failed). Removing 
 Permission diagnostics are pinned by `discussion_permission_logs_follow_the_kotlin_tick_cadence`, which runs each case
 in a child test process under a process-global subscriber, so every thread is captured. It covers `.plainbase` at mode
 000 and 100 and `discussions` at mode 000 for four real ticks, and recovery for `.plainbase` at 100 and `discussions` at
-000. The sink marks each tick on the supervisor thread after that tick's registration, and restores the permission
+000. A test hook marks each refresh pass on the supervisor thread after its registration, and restores the permission
 after tick 2, so the expected sequence is exact. The expected lines are the Kotlin oracle's on macOS and in Linux as
 non-root: one inspection WARN on the caller at start, an INFO `resumed` and WARN pair on each failing tick, one INFO
 after the repair, and nothing afterwards. Before the fix, all five cases failed: `.plainbase` at 000 logged one WARN
@@ -727,20 +727,20 @@ unregistered collection left a partial watcher running whose factory was called 
 
 The watcher uses the existing TwoLevels native mode and FileWatcher's failure routing. Discussion registration I/O
 failures use the root-local inspection warning; service failures use the periodic-registration fallback warning.
-Each tick checks, in Kotlin's order, that `.plainbase` and then `discussions` can be opened for reading, whenever Kotlin
+Each supervisor pass checks, in Kotlin's order, that `.plainbase` and then `discussions` can be opened for reading, whenever Kotlin
 would register that directory: no live watcher, a failed one, or a changed identity. `.plainbase` is opened before the
 collection's attributes are read, and `discussions` after them and after the second read of `.plainbase`. A failed check records the failure in the root's shared failure map and starts no watcher, so the
-inspection WARN and the `resumed` INFO come from the tick thread with Kotlin's cadence. Any error from that open is a
+inspection WARN and the `resumed` INFO come from the supervisor thread with Kotlin's cadence. Any error from that open is a
 failure, including NotFound, which matches Kotlin's registration of a directory deleted after its attributes were
 read. An app or collection that backend registration leaves uncovered fails that registration silently, after its
-inspection WARN; the consumer never retries it, and the tick does. Every discussion line carries the
+inspection WARN; the consumer never retries it, and the supervisor does. Every discussion line carries the
 `plainbase_fs::discussion_watcher` target, including those emitted by shared FileWatcher code.
 In the discussion profile a failed delivery of an ordinary event ends the consumer, while the content profile logs an
 ERROR and continues; a failed key cancellation ends the consumer in both profiles. Kotlin's discussion event path has no contained ERROR: a non-I/O failure disables its service with the
 fallback WARN until the next tick, which ending the consumer reproduces, and an I/O registration failure leaves the
-directory unregistered until the tick, which the silent end and the tick's restart reproduce.
+directory unregistered until the tick, which the silent end and the supervisor's restart reproduce.
 A watcher that fails during construction logs the fallback WARN before closing its backend and then any close failure,
-as Kotlin's fallback does. Closing a failed watcher on a tick restart, or at shutdown after a failure, uses Kotlin's
+as Kotlin's fallback does. Closing a failed watcher on a supervisor restart, or at shutdown after a failure, uses Kotlin's
 fallback close text (`closing the failed discussion watch service failed`); closing a working watcher uses the
 shutdown text (`closing the discussion watch service failed`).
 Content-only startup, coverage, overflow, cancellation and root-loss diagnostics are suppressed for discussions.
@@ -756,12 +756,12 @@ string ordering, numeric parsing or persisted offsets are introduced. Duration o
 Mutexes recover poison, sink/factory panics are contained, and close wakes waits and joins rather than interrupting.
 
 The Rust API adds an explicit private sentinel parent for the macOS backend. Each root has a native event consumer and
-an independent supervisor tick, instead of one JVM WatchService consumer for all roots; sinks must be thread-safe.
+a shared supervisor that restarts watches, plus a rescan thread that signals every root, instead of one JVM WatchService consumer for all roots; sinks must be thread-safe.
 Native causes replace JVM exception class names in the corresponding discussion diagnostics. WatchKey
 identity/count hooks have no native counterpart; the tests observe backend lifecycle and actual delivered events.
 The initial signal hook in FileWatcher preserves registration-before-scan and signal-before-worker ordering; existing
-FileWatcher construction uses an empty hook. Construction returns RootStoreError for path normalization or supervisor
-spawn failures. The only Kotlin caller is the composition root (`Application.kt:410-423`,
+FileWatcher construction uses an empty hook. Construction returns RootStoreError for path normalization or a failed
+spawn of the rescan thread or the supervisor. The only Kotlin caller is the composition root (`Application.kt:410-423`,
 `resources.construct("discussion watcher") { DiscussionWatcher.start(...) }`); `ServerResourceOwner.construct`
 (`ServerResourceOwner.kt:81-86`) rolls back construction and rethrows, so startup fails. The composition-root job
 propagates this Err the same way.
@@ -769,13 +769,13 @@ propagates this Err the same way.
 | Recorded discussion watcher deviation | Kotlin behavior | Rust behavior and reason |
 | --- | --- | --- |
 | Linux two-level registration | Registers only `.plainbase` and `.plainbase/discussions`. | Registers `.plainbase` and every immediate directory child, using the shared TwoLevels backend. Routing still ignores unrelated children. |
-| Newly created collection | Adds the collection key to the existing service. | The next tick restarts the per-root watcher when the collection identity appears. That tick signals the collection, so the registration gap loses no change. |
+| Newly created collection | Adds the collection key to the existing service. | The supervisor's next pass restarts the per-root watcher when the collection identity appears. It signals the collection once the new watcher is live, so the registration gap loses no change. |
 | Initial signals across roots | One worker starts after all roots receive their initial signals. | A root's consumer can deliver events while another root receives its initial signal. Order within each sink is retained. |
-| Concurrent calls to a sink | The synchronized sink serializes worker calls. | A root's consumer and the supervisor can call its sink concurrently. Implementations must be thread-safe. |
+| Concurrent calls to a sink | The synchronized sink serializes worker calls. | A root's consumer, the rescan thread and the supervisor can call its sink concurrently. Implementations must be thread-safe. |
 | Service start failures | One WatchService for all roots: one `could not start` line at startup and one `retry failed` line per tick, whatever the number of roots, even when no root has `.plainbase`. | One watcher per root: N roots log N `could not start` lines and N `retry failed` lines per tick, and a root without `.plainbase` logs none. Per-root isolation is the chosen design, so one root's failure never stops another root's watching. |
 | Restarting after an identity change | Cancelling a replaced key cannot fail, so there is no close line. | The per-root watcher is closed; a close failure of a working watcher uses the shutdown close text. |
-| Permission revoked after registration | On Linux the inotify key survives and nothing is logged. On macOS the JDK's polling key dies when the directory cannot be listed, so the next poll re-registers and warns. | A live watcher is not re-opened by the tick, so nothing is logged on either platform until the watcher restarts for another reason. |
-| Deletion after the tick's check | A deletion between attribute read and registration warns; there is no later window. | The tick's open covers that window and warns. A deletion after the open and before the backend's own walk is silent, and the next tick finds the directory missing, as Kotlin's attribute read does. |
+| Permission revoked after registration | On Linux the inotify key survives and nothing is logged. On macOS the JDK's polling key dies when the directory cannot be listed, so the next poll re-registers and warns. | A live watcher is not re-opened by the supervisor, so nothing is logged on either platform until the watcher restarts for another reason. |
+| Deletion after the tick's check | A deletion between attribute read and registration warns; there is no later window. | The supervisor's open covers that window and warns. A deletion after the open and before the backend's own walk is silent, and the next pass finds the directory missing, as Kotlin's attribute read does. |
 
 ## LocalDiscussionStore root resolution
 
@@ -974,9 +974,9 @@ settles it and the rest when the consumer exits; the `barrier-` prefix lets cons
 left. Linux has no sentinel directory and is unaffected.
 
 On macOS the discussion watcher gets the same heartbeat: its `MacWatchBackend` has a sentinel directory, its
-liveness interval is the 60 s rescan interval and its timeout the default 10 s (`discussion_watcher.rs:205-225`,
-`:453-463`). A gap delivers the overflow marker, which signals every root's collection sink
-(`discussion_watcher.rs:157-161`). That is harmless: the supervisor already signals each root's collection every 60 s.
+liveness interval is the 60 s rescan interval and its timeout the default 10 s (`discussion_watcher.rs:206-224`,
+`:526-542`). A gap delivers the overflow marker, which signals every root's collection sink
+(`discussion_watcher.rs:158-162`). That is harmless: the rescan thread already signals each root's collection every 60 s.
 
 Residual: a lost event between two delivered heartbeats is not detected. A temporary test whose backend relayed only
 heartbeat files retired a page deleted between them, with no break (drill, removed by editing). The same hole delays
@@ -1006,3 +1006,38 @@ one load per run): before the heartbeat, 0 of 3 runs passed (1 of 6 tests); afte
 
 `file_watcher::tests::sentinels_are_consumed_without_content_callbacks_and_removed_after_the_barrier` now runs with a
 60 s liveness interval, so no heartbeat shares the sentinel directory it asserts empty.
+
+## Discussion watcher periodic rescan
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | a stalled watcher restart cannot hold back the periodic rescan | `discussion_watcher::tests::a_stalled_watcher_restart_cannot_hold_back_the_periodic_rescan` | Every backend construction after the first blocks until the test releases it. Displacing and recreating the collection makes the supervisor restart the watch and block there; once it has, a discussion directory moved into the new collection must be followed by a collection signal within the shared 30 s wait. Before the rescan thread existed it failed after the full wait with no signal (`evidence-dw-macos/red-a_stalled_watcher_restart_cannot_hold_back_the_periodic_rescan.log`, exit 101); it now passes in under a second. |
+
+Kotlin's tick registers a key for a new or replaced directory and then signals the collection, on its one worker
+thread. Registering a key is cheap, so a slow registration never delays the signal. The Rust supervisor replaces the
+whole per-root watcher on an identity change, and on macOS that closes one FSEvents stream and starts another. Both are
+calls into fseventsd that the code does not bound: under a load average of 75 one `FSEventStreamStart` took 5.18 s.
+While the supervisor signalled only after its refreshes, that held back every root's periodic scan, and a discussion
+moved into a recreated collection reached its row 5.4 s after the move. Its event was lost as well: the replaced stream
+was closed before reporting it, and a new stream starts from the present.
+
+Periodic signals therefore come from their own thread, `plainbase-discussion-rescan`, which only signals each root's
+collection, in root order, and owns `tick_count_for_test`. The supervisor keeps the refreshes and signals a root's
+collection once more after any refresh that started a new watcher, so changes made between the old watch's close and
+the new one's start are scanned as soon as the new watch is live.
+`the_tick_fires_under_event_traffic_and_re_registers_a_replaced_plainbase` pins that signal: the callback that carries
+the replacement `.plainbase` registration must come from the supervisor's post-restart signal, not a periodic rescan.
+With that signal removed, leaving a plain refresh call, it failed after the 30 s wait
+(`evidence-dw-macos/red-post-restart-signal-removed.log`, exit 101). Close stops and joins both threads, and the
+supervisor still closes every native watch before its join completes. A restart adds one collection signal to the
+periodic ones; the reparse executor folds a signal that arrives while a root scan is pending or running into at most
+one rerun.
+
+Tests that waited on ticks to mean refresh passes now count completed supervisor passes through a test-only counter:
+`a_symlinked_plainbase_is_never_registered_or_followed`, `symlinked_collection_is_never_registered`,
+`an_unregistered_app_or_collection_leaves_its_retry_to_the_tick` and `linux_discussion_log_native_replacements_are_silent`.
+The permission cadence child arms a test-only hook before it starts the watcher. The hook runs on the supervisor after
+every pass, from the first, where its sink callback used to run, and stops the supervisor itself after the last pass;
+its expected lines are unchanged.
+`the_tick_fires_under_event_traffic_and_re_registers_a_replaced_plainbase` requires its traffic-time callback from the
+rescan thread and its re-registration callback from the supervisor's post-restart signal.

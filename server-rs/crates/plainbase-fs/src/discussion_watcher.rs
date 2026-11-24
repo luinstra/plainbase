@@ -104,12 +104,13 @@ impl RootWatch {
             .inspect_err(|error| self.log_profile().inspect_failure(path, error))
     }
 
+    /// Returns whether a new watcher started: the caller then scans for changes the replaced watch never reported.
     fn refresh(
         &mut self,
         all_sinks: &Sinks,
         interval: Duration,
         factory: &DiscussionBackendFactory,
-    ) {
+    ) -> bool {
         let app = self.path.join(".plainbase");
         let collection = app.join("discussions");
         let running = self.watcher.is_some() && !self.failed.load(Ordering::Acquire);
@@ -138,15 +139,15 @@ impl RootWatch {
             Ok::<_, std::io::Error>(Some((app_identity, collection_identity)))
         })();
         let Ok(Some(directories)) = inspected else {
-            return;
+            return false;
         };
         if directories == self.directories && running {
-            return;
+            return false;
         }
         self.stop();
         self.directories = directories;
         let Some(app_identity) = directories.0 else {
-            return;
+            return false;
         };
         self.failed.store(false, Ordering::Release);
         let sink = Arc::clone(&self.sink);
@@ -194,7 +195,7 @@ impl RootWatch {
             Ok(())
         });
         let failed = Arc::clone(&self.failed);
-        // FileWatcher publishes WatcherDied before this callback. Its consumer ends, while the independent tick retries.
+        // FileWatcher publishes WatcherDied before this callback. Its consumer ends, while the supervisor's next pass retries.
         callbacks.on_failure = Box::new(move |_| {
             failed.store(true, Ordering::Release);
             Ok(())
@@ -226,7 +227,10 @@ impl RootWatch {
         }))
         .unwrap_or_else(|payload| Err(panic_error(payload)));
         match started {
-            Ok(watcher) => self.watcher = Some(watcher),
+            Ok(watcher) => {
+                self.watcher = Some(watcher);
+                return true;
+            }
             // FileWatcher reports a failure of an existing service before closing it, as Kotlin's fallback does.
             Err(_) if service_created => {}
             Err(error) => warn(
@@ -238,6 +242,7 @@ impl RootWatch {
                 },
             ),
         }
+        false
     }
 
     fn signal_initial(&mut self) {
@@ -274,11 +279,33 @@ impl Drop for RootWatch {
 }
 
 /// Watches only the supplied scope roots. The caller supplies a private sentinel parent outside content.
-/// Native event workers are independent of the periodic rescan, so a broken watch cannot silence later scans.
+/// A rescan thread signals every root's collection each interval and never touches a native watch, so a watch that is
+/// broken, or blocked while it starts or closes, cannot hold back later scans. A separate supervisor restarts watches.
 pub struct DiscussionWatcher {
     stopping: Arc<(Mutex<bool>, Condvar)>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+    // The rescan thread, then the supervisor that owns the native watches.
+    workers: Mutex<Vec<JoinHandle<()>>>,
     ticks: Arc<AtomicUsize>,
+    #[cfg(test)]
+    passes: Arc<RefreshPasses>,
+}
+
+/// Lets tests count the supervisor's refresh passes and act on its thread after each one.
+#[cfg(test)]
+#[derive(Default)]
+struct RefreshPasses {
+    count: AtomicUsize,
+    after: std::sync::OnceLock<PassHook>,
+}
+
+#[cfg(test)]
+impl RefreshPasses {
+    fn passed(&self, stopping: &(Mutex<bool>, Condvar)) {
+        self.count.fetch_add(1, Ordering::SeqCst);
+        if let Some(after) = self.after.get() {
+            after(stopping);
+        }
+    }
 }
 
 impl fmt::Debug for DiscussionWatcher {
@@ -356,85 +383,131 @@ impl DiscussionWatcher {
             root.signal_initial();
         }
         let stopping = Arc::new((Mutex::new(false), Condvar::new()));
-        let stop = Arc::clone(&stopping);
         let ticks = Arc::new(AtomicUsize::new(0));
-        let worker_ticks = Arc::clone(&ticks);
         // Test subscribers must travel explicitly to owned threads.
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
-        let worker = thread::Builder::new()
+        let rescan = {
+            let stop = Arc::clone(&stopping);
+            let ticks = Arc::clone(&ticks);
+            let sinks = Arc::clone(&sinks);
+            let dispatch = dispatch.clone();
+            thread::Builder::new()
+                .name("plainbase-discussion-rescan".into())
+                .spawn(move || {
+                    tracing::dispatcher::with_default(&dispatch, || {
+                        while next_tick(&stop, interval) {
+                            ticks.fetch_add(1, Ordering::Relaxed);
+                            for (root, sink) in sinks.iter() {
+                                signal_collection(root, sink);
+                            }
+                        }
+                    });
+                })
+                .map_err(RootStoreError::Io)?
+        };
+        #[cfg(test)]
+        let passes = ARMED_PASSES.take().unwrap_or_default();
+        #[cfg(test)]
+        let supervisor_passes = Arc::clone(&passes);
+        let stop = Arc::clone(&stopping);
+        let supervisor = thread::Builder::new()
             .name("plainbase-discussion-watcher".into())
             .spawn(move || {
                 tracing::dispatcher::with_default(&dispatch, || {
-                    loop {
-                        let stopped = stop
-                            .1
-                            .wait_timeout_while(lock(&stop.0), interval, |value| !*value)
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .0;
-                        if *stopped {
-                            break;
-                        }
-                        drop(stopped);
-                        worker_ticks.fetch_add(1, Ordering::Relaxed);
+                    while next_tick(&stop, interval) {
                         for root in &mut watches {
-                            root.refresh(&sinks, interval, &*factory);
-                            signal_collection(&root.path, &root.sink);
+                            // Changes made between the old watch's close and the new one's start raised no event.
+                            if root.refresh(&sinks, interval, &*factory) {
+                                signal_collection(&root.path, &root.sink);
+                            }
                         }
+                        #[cfg(test)]
+                        supervisor_passes.passed(&stop);
                     }
                     // Close every native worker before publishing completion of the supervisor join.
                     drop(watches);
                 });
-            })
-            .map_err(RootStoreError::Io)?;
+            });
+        let supervisor = match supervisor {
+            Ok(supervisor) => supervisor,
+            Err(error) => {
+                *lock(&stopping.0) = true;
+                stopping.1.notify_all();
+                let _ = rescan.join();
+                return Err(RootStoreError::Io(error));
+            }
+        };
         Ok(Self {
             stopping,
-            worker: Mutex::new(Some(worker)),
+            workers: Mutex::new(vec![rescan, supervisor]),
             ticks,
+            #[cfg(test)]
+            passes,
         })
     }
 
+    /// Periodic rescans started, counted as each begins and before its signals.
     pub fn tick_count_for_test(&self) -> usize {
         self.ticks.load(Ordering::Relaxed)
     }
 
+    /// The supervisor, which owns the native watches.
     #[must_use]
     pub fn worker_for_test(&self) -> Option<thread::ThreadId> {
-        lock(&self.worker)
-            .as_ref()
+        lock(&self.workers)
+            .last()
             .map(|worker| worker.thread().id())
     }
 
     #[must_use]
     pub fn worker_is_alive_for_test(&self) -> bool {
-        lock(&self.worker)
-            .as_ref()
-            .is_some_and(|worker| !worker.is_finished())
+        let workers = lock(&self.workers);
+        !workers.is_empty() && workers.iter().all(|worker| !worker.is_finished())
     }
 
     pub fn close(&self) -> Result<(), RootStoreError> {
         *lock(&self.stopping.0) = true;
         self.stopping.1.notify_all();
-        // A sink can reenter shutdown; joining the event worker from its own callback would deadlock.
+        // A sink can reenter shutdown; joining a signalling thread from its own callback would deadlock.
         if IN_DISCUSSION_SINK.get() {
             return Err(RootStoreError::Io(std::io::Error::other(
                 "a discussion watcher cannot join its own callback thread",
             )));
         }
-        let mut worker = lock(&self.worker);
-        if worker
-            .as_ref()
-            .is_some_and(|worker| worker.thread().id() == thread::current().id())
+        let mut workers = lock(&self.workers);
+        if workers
+            .iter()
+            .any(|worker| worker.thread().id() == thread::current().id())
         {
             return Err(RootStoreError::Io(std::io::Error::other(
                 "a discussion watcher cannot join its own callback thread",
             )));
         }
-        // Nothing in the Rust server interrupts threads, so shutdown wakes the wait and finishes joining.
-        if let Some(worker) = worker.take() {
+        // Nothing in the Rust server interrupts threads, so shutdown wakes the waits and finishes joining.
+        for worker in workers.drain(..) {
             let _ = worker.join();
         }
         Ok(())
     }
+}
+
+/// Waits one interval and reports whether the watcher is still open.
+fn next_tick(stopping: &(Mutex<bool>, Condvar), interval: Duration) -> bool {
+    !*stopping
+        .1
+        .wait_timeout_while(lock(&stopping.0), interval, |stopped| !*stopped)
+        .unwrap_or_else(PoisonError::into_inner)
+        .0
+}
+
+/// Runs on the supervisor after each refresh pass, given the flag that stops the watcher.
+#[cfg(test)]
+type PassHook = Box<dyn Fn(&(Mutex<bool>, Condvar)) + Send + Sync>;
+
+#[cfg(test)]
+thread_local! {
+    /// Refresh passes a test armed before starting a watcher on this thread, so its hook sees the first pass.
+    static ARMED_PASSES: std::cell::RefCell<Option<Arc<RefreshPasses>>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Drop for DiscussionWatcher {
@@ -594,6 +667,10 @@ mod tests {
 
     fn id(value: u64) -> DiscussionId {
         DiscussionId::require(&format!("01900000-0000-7000-8000-{value:012x}")).unwrap()
+    }
+    /// Completed supervisor passes, each of which refreshed every root's watch.
+    fn refresh_passes(watcher: &DiscussionWatcher) -> usize {
+        watcher.passes.count.load(Ordering::SeqCst)
     }
     fn wait(condition: impl Fn() -> bool) {
         let deadline = Instant::now() + WAIT_TIMEOUT;
@@ -792,7 +869,7 @@ mod tests {
             }),
         );
         fs::create_dir(target.collection().join(id(0x107).value())).unwrap();
-        wait(|| watcher.tick_count_for_test() >= 2);
+        wait(|| refresh_passes(&watcher) >= 2);
         assert_eq!(attempts.load(Ordering::Relaxed), 0);
         assert!(lock(&scope.sink.discussions).is_empty());
     }
@@ -1267,12 +1344,12 @@ mod tests {
                         }
                     }
                 }
-                let ticks = watcher.tick_count_for_test();
-                wait(|| watcher.tick_count_for_test() >= ticks + 2);
+                let passes = refresh_passes(&watcher);
+                wait(|| refresh_passes(&watcher) >= passes + 2);
                 if change == "renamed" || change == "deleted" {
                     scope.prepare();
-                    let ticks = watcher.tick_count_for_test();
-                    wait(|| watcher.tick_count_for_test() >= ticks + 2);
+                    let passes = refresh_passes(&watcher);
+                    wait(|| refresh_passes(&watcher) >= passes + 2);
                 }
                 create(&scope, &id(1));
                 watcher.close().unwrap();
@@ -1314,6 +1391,7 @@ mod tests {
     const PERMISSION_CASE: &str = "PLAINBASE_DISCUSSION_PERMISSION_CASE";
     const PERMISSION_LINE: &str = "discussion-log\t";
     const SUPERVISOR: &str = "plainbase-discussion-watcher";
+    const RESCAN: &str = "plainbase-discussion-rescan";
 
     // Name, denied directory under the root, its mode, the tick after which it is restored, and the tick count.
     const PERMISSION_CASES: [(&str, &str, u32, Option<usize>, usize); 5] = [
@@ -1479,12 +1557,12 @@ mod tests {
                         Ok(backend)
                     }),
                 );
-                let ticks = watcher.tick_count_for_test();
-                wait(|| watcher.tick_count_for_test() >= ticks + 3);
+                let passes = refresh_passes(&watcher);
+                wait(|| refresh_passes(&watcher) >= passes + 3);
                 watcher.close().unwrap();
             });
             assert_eq!(logs, Vec::<String>::new(), "{child}");
-            // A failed start is retried on every tick; a watcher missing only an unrelated child keeps running.
+            // A failed start is retried on every refresh pass; a watcher missing only an unrelated child keeps running.
             let attempts = calls.load(Ordering::Relaxed);
             if retried {
                 assert!(attempts >= 3, "{child}: {attempts}");
@@ -1494,30 +1572,23 @@ mod tests {
         }
     }
 
-    struct TickSink {
+    struct TickMarks {
         denied: PathBuf,
         restore_after: Option<usize>,
         last: usize,
         ticks: AtomicUsize,
-        stopping: std::sync::OnceLock<Arc<(Mutex<bool>, Condvar)>>,
     }
-    impl DiscussionWatchSink for TickSink {
-        fn discussion_changed(&self, _: &DiscussionId) {}
-        fn collection_changed(&self) {
+    impl TickMarks {
+        /// Runs on the supervisor after each refresh pass, so its mark follows that pass's lines.
+        fn after_pass(&self, stopping: &(Mutex<bool>, Condvar)) {
             use std::os::unix::fs::PermissionsExt;
-            // The supervisor signals after each tick's registration, so its mark follows that tick's lines.
-            if thread::current().name() != Some(SUPERVISOR) {
-                return;
-            }
             let tick = self.ticks.fetch_add(1, Ordering::SeqCst) + 1;
             tracing::info!(target: "probe", "-- after tick {tick}");
             if self.restore_after == Some(tick) {
                 fs::set_permissions(&self.denied, fs::Permissions::from_mode(0o700)).unwrap();
                 tracing::info!(target: "probe", "-- permissions restored");
             }
-            if tick == self.last
-                && let Some(stopping) = self.stopping.get()
-            {
+            if tick == self.last {
                 *lock(&stopping.0) = true;
             }
         }
@@ -1541,24 +1612,33 @@ mod tests {
         tracing::subscriber::set_global_default(Global(logs.clone())).unwrap();
         let denied = root.join(denied);
         fs::set_permissions(&denied, fs::Permissions::from_mode(mode)).unwrap();
-        let sink = Arc::new(TickSink {
+        let marks = Arc::new(TickMarks {
             denied,
             restore_after,
             last,
             ticks: AtomicUsize::new(0),
-            stopping: std::sync::OnceLock::new(),
         });
+        // Armed before the supervisor exists, so the hook marks every pass and stops the supervisor after the last.
+        let passes = Arc::new(RefreshPasses::default());
+        let hook_marks = marks.clone();
+        assert!(
+            passes
+                .after
+                .set(Box::new(move |stopping: &(Mutex<bool>, Condvar)| {
+                    hook_marks.after_pass(stopping)
+                }))
+                .is_ok()
+        );
+        ARMED_PASSES.set(Some(passes));
         let watcher = DiscussionWatcher::start_with_backend_factory(
             &[root],
             Path::new(fields[2]),
-            |_| sink.clone(),
+            |_| Arc::new(NoOpSink),
             SHORT,
             Arc::new(native_backend),
         )
         .unwrap();
-        // The first tick waits a full interval, so the sink can stop the supervisor after its last tick.
-        assert!(sink.stopping.set(watcher.stopping.clone()).is_ok());
-        wait(|| sink.ticks.load(Ordering::SeqCst) >= last);
+        wait(|| marks.ticks.load(Ordering::SeqCst) >= last);
         watcher.close().unwrap();
         for line in lock(&logs).iter() {
             println!("{PERMISSION_LINE}{line}");
@@ -1935,7 +2015,7 @@ mod tests {
             sink: Arc<RecordingSink>,
             registration: Arc<Mutex<Option<Registration>>>,
             traffic_started: Arc<AtomicBool>,
-            ticks: mpsc::Sender<(bool, Option<Registration>)>,
+            ticks: mpsc::Sender<(bool, bool, Option<Registration>)>,
         }
         impl DiscussionWatchSink for TrafficTickSink {
             fn discussion_changed(&self, id: &DiscussionId) {
@@ -1943,12 +2023,16 @@ mod tests {
             }
             fn collection_changed(&self) {
                 self.sink.collection_changed();
-                // A native overflow can also signal collection changes while the producer is running.
-                if thread::current().name() == Some(SUPERVISOR) {
+                // A native overflow can also signal collection changes while the producer is running. Only the
+                // rescan thread is periodic; the supervisor signals after a restart.
+                let thread = thread::current();
+                if thread.name() == Some(RESCAN) || thread.name() == Some(SUPERVISOR) {
                     let registration = lock(&self.registration).clone();
-                    let _ = self
-                        .ticks
-                        .send((self.traffic_started.load(Ordering::Acquire), registration));
+                    let _ = self.ticks.send((
+                        thread.name() == Some(RESCAN),
+                        self.traffic_started.load(Ordering::Acquire),
+                        registration,
+                    ));
                 }
             }
         }
@@ -1993,18 +2077,18 @@ mod tests {
             }
         });
         // Always release traffic before assertions, including a failed deadline.
-        let receive_tick = |matches: &dyn Fn(bool, Option<&Registration>) -> bool| {
+        let receive_tick = |matches: &dyn Fn(bool, bool, Option<&Registration>) -> bool| {
             let deadline = Instant::now() + WAIT_TIMEOUT;
-            while let Ok((traffic_started, registration)) =
+            while let Ok((periodic, traffic_started, registration)) =
                 rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
             {
-                if matches(traffic_started, registration.as_ref()) {
+                if matches(periodic, traffic_started, registration.as_ref()) {
                     return true;
                 }
             }
             false
         };
-        let tick_seen = receive_tick(&|traffic_started, _| traffic_started);
+        let tick_seen = receive_tick(&|periodic, traffic_started, _| periodic && traffic_started);
         running.store(false, Ordering::Relaxed);
         traffic.join().unwrap();
         assert!(
@@ -2018,8 +2102,10 @@ mod tests {
         let replacement = (app.clone(), identity(&fs::metadata(&app).unwrap()));
         assert_ne!(old, replacement.1);
         assert!(
-            receive_tick(&|_, registration| registration == Some(&replacement)),
-            "the tick did not register the replacement app directory {replacement:?}"
+            receive_tick(
+                &|periodic, _, registration| !periodic && registration == Some(&replacement)
+            ),
+            "the supervisor did not register the replacement app directory {replacement:?}"
         );
         create(&scope, &id(0x108));
         watcher.close().unwrap();
@@ -2143,7 +2229,7 @@ mod tests {
         std::os::unix::fs::symlink(&collection, scope.collection()).unwrap();
         let watcher = scope.start(Duration::from_millis(200));
         fs::create_dir(collection.join(id(3).value())).unwrap();
-        wait(|| watcher.tick_count_for_test() >= 3);
+        wait(|| refresh_passes(&watcher) >= 3);
         assert!(lock(&scope.sink.discussions).is_empty());
     }
 
@@ -2334,5 +2420,48 @@ mod tests {
                 && scope.sink.collections.load(Ordering::Relaxed) >= 3
         });
         assert!(lock(&scope.sink.discussions).is_empty());
+    }
+
+    #[test]
+    fn a_stalled_watcher_restart_cannot_hold_back_the_periodic_rescan() {
+        let scope = Scope::new();
+        scope.prepare();
+        let (stalled, stall_began) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let constructions = AtomicUsize::new(0);
+        let watcher = scope.start_with(
+            SHORT,
+            Arc::new(move |app, sentinel, options| {
+                // Every restart blocks, as a native stream start can while fseventsd is slow to answer. The wait
+                // outlasts the test's own, and dropping `release` ends it as soon as the test has its answer.
+                if constructions.fetch_add(1, Ordering::SeqCst) > 0 {
+                    let _ = stalled.send(());
+                    let _ = lock(&released).recv_timeout(2 * WAIT_TIMEOUT);
+                }
+                native_backend(app, sentinel, options)
+            }),
+        );
+        let app = scope.root.path().join(".plainbase");
+        fs::rename(scope.collection(), app.join("discussions-displaced")).unwrap();
+        fs::create_dir(scope.collection()).unwrap();
+        stall_began.recv_timeout(WAIT_TIMEOUT).unwrap();
+        // The old watch is closed and the new one is not live, so only a periodic scan can find this discussion.
+        let moved = id(0x1a0);
+        let staged = scope.root.path().join(format!("staged-{}", moved.value()));
+        fs::create_dir(&staged).unwrap();
+        fs::rename(&staged, scope.collection().join(moved.value())).unwrap();
+        let before = scope.sink.collections.load(Ordering::SeqCst);
+        let deadline = Instant::now() + WAIT_TIMEOUT;
+        while scope.sink.collections.load(Ordering::SeqCst) == before && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let rescanned = scope.sink.collections.load(Ordering::SeqCst) > before;
+        drop(release);
+        watcher.close().unwrap();
+        assert!(
+            rescanned,
+            "no collection signal reached the sink while the watcher restart was stalled"
+        );
     }
 }
