@@ -127,8 +127,8 @@ Existing deferred rows in other ledgers
 - `RestRedirectTest.kt:67` (`domain/service.md:520`, `domain/service.md:736`). redirect_from: a root-qualified alias URL is ONE 301 hop to the canonical URL; the rootless form is a miss
 - `RestRedirectTest.kt:80` (`domain/service.md:521`, `domain/service.md:737`). an alias to a collision loser 301s to its /p/{root}/{id} permalink &mdash; its one durable URL
 - `RestRedirectTest.kt:190` (`domain/service.md:738`). /browse/{file-path} 302s the exact content-relative file path to the canonical URL
-- `ProposalContentPolicyTest.kt:59` (`domain/service.md:3294`). hidden live and retired content stays an ordinary REST miss, including assets
-- `ProposalContentPolicyTest.kt:126` (`domain/service.md:3295`). hidden proposals disclose nothing and remain pending until the target is re-included
+- `ProposalContentPolicyTest.kt:59` (`domain/service.md:3294`). hidden live and retired content stays an ordinary REST miss, including assets (its facade half is now `guard_policy::hidden_live_and_retired_content_stays_an_ordinary_rest_miss_including_assets`; the HTTP half stays deferred)
+- `ProposalContentPolicyTest.kt:126` (`domain/service.md:3295`). hidden proposals disclose nothing and remain pending until the target is re-included (no longer deferred: closed by `guard_policy::hidden_proposals_disclose_nothing_and_remain_pending_until_the_target_is_re_included`)
 - `GuardedApplicationFactoryTest.kt:53` (`domain/service.md:3296`). the returned graph keeps the supplied holders
 - `GuardedApplicationFactoryTest.kt:71` (`domain/service.md:3297`). a known page refuses after the supplied root becomes unavailable
 
