@@ -10,7 +10,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use plainbase_git::{GitExecutor, run_auto_maintenance};
-use plainbase_lifecycle::CompletionWait;
+use plainbase_lifecycle::{
+    CleanupDomain, Closer, CompletionWait, FailureSink, Phase, ServerResources,
+};
 
 type BoxError = Box<dyn Error + Send + Sync>;
 type Spawner = Box<dyn Fn(String, MaintenanceWork) -> io::Result<()> + Send + Sync>;
@@ -175,6 +177,63 @@ impl GitMaintenanceTasks {
             || {},
         );
     }
+
+    /// Closes these tasks as the server's owned maintenance resource with `wait` as the close. The
+    /// retained failures reach the cleanup report as drain failures even when the wait fails or panics.
+    /// The omitted-count warning is a diagnostic: a failing log subscriber is recorded as a finalization
+    /// failure after them and never replaces the wait's own outcome.
+    fn close_owned(
+        &self,
+        failures: &FailureSink,
+        wait: impl FnOnce(&Self),
+    ) -> Result<(), BoxError> {
+        let waited =
+            catch_unwind(AssertUnwindSafe(|| wait(self))).map_err(|payload| panic_error(&*payload));
+        for failure in self.failures() {
+            failures.record(CleanupDomain::Drain, failure);
+        }
+        let omitted = self.omitted_failure_count();
+        if omitted > 0
+            && let Err(payload) = catch_unwind(|| {
+                tracing::warn!("auto-maintenance omitted failure observations: {omitted}");
+            })
+        {
+            failures.record(CleanupDomain::Finalization, panic_error(&*payload));
+        }
+        waited
+    }
+}
+
+/// Registers the server's maintenance jobs as its MAINTENANCE resource and hands them back for dispatch.
+/// The phase's shutdown warning forecasts the unfinished jobs, read when the warning clock starts and
+/// again when the phase begins, which also closes admission. Taking the tasks by value means one set of
+/// jobs is registered once.
+pub fn own_maintenance(
+    resources: &mut ServerResources,
+    tasks: GitMaintenanceTasks,
+) -> Arc<GitMaintenanceTasks> {
+    own_maintenance_closed_by(resources, tasks, GitMaintenanceTasks::close)
+}
+
+fn own_maintenance_closed_by(
+    resources: &mut ServerResources,
+    tasks: GitMaintenanceTasks,
+    wait: impl FnOnce(&GitMaintenanceTasks) + Send + 'static,
+) -> Arc<GitMaintenanceTasks> {
+    let tasks = Arc::new(tasks);
+    let (initial, on_entry) = (Arc::clone(&tasks), Arc::clone(&tasks));
+    resources.forecast_maintenance(
+        move || initial.forecast_millis(),
+        move || on_entry.close_admission_and_forecast_millis(),
+    );
+    let failures = resources.failure_sink();
+    let owned = Arc::clone(&tasks);
+    resources.own(
+        Phase::Maintenance,
+        "git maintenance",
+        Closer::new(move || owned.close_owned(&failures, wait)),
+    );
+    tasks
 }
 
 struct Jobs {
@@ -289,10 +348,11 @@ fn error_chain(error: &dyn Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plainbase_lifecycle::CleanupWarningState;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
     use tracing::field::{Field, Visit};
@@ -309,6 +369,7 @@ mod tests {
 
     type Workers = Arc<Mutex<Vec<JoinHandle<()>>>>;
     type Events = Arc<Mutex<Vec<(Level, String, String)>>>;
+    type Hook = Arc<dyn Fn(&str) + Send + Sync>;
 
     fn unused_executor() -> GitExecutor {
         GitExecutor::new("unused-worktree", "unused-home")
@@ -345,8 +406,8 @@ mod tests {
     }
 
     /// Each job fails with the next message, in the order the jobs run.
-    fn failing_jobs(
-        messages: Vec<&'static str>,
+    fn failing_jobs<M: Into<BoxError> + Send + 'static>(
+        messages: Vec<M>,
     ) -> impl Fn(&GitExecutor) -> Result<(), BoxError> + Send + Sync + 'static {
         let next = Mutex::new(messages.into_iter());
         move |_: &GitExecutor| {
@@ -486,7 +547,13 @@ exec /bin/chmod 700 "$1""#,
         );
     }
 
-    struct Capture(Events);
+    /// Records the events whose target `keep` accepts; `hook` runs on the logging thread first and may
+    /// block or panic.
+    struct Capture {
+        events: Events,
+        keep: fn(&str) -> bool,
+        hook: Hook,
+    }
 
     #[derive(Default)]
     struct Fields {
@@ -527,32 +594,118 @@ exec /bin/chmod 700 "$1""#,
         fn exit(&self, _: &Id) {}
 
         fn event(&self, event: &Event<'_>) {
+            if !(self.keep)(event.metadata().target()) {
+                return;
+            }
             let mut fields = Fields::default();
             event.record(&mut fields);
-            self.0.lock().unwrap_or_else(PoisonError::into_inner).push((
-                *event.metadata().level(),
-                fields.message,
-                fields.error,
-            ));
+            (self.hook)(&fields.message);
+            self.events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((*event.metadata().level(), fields.message, fields.error));
         }
     }
 
-    /// Runs `block` with a log capture as the thread's dispatcher; a worker it admits carries the capture.
+    /// Runs `block` with a log capture as the thread's dispatcher; a worker it admits and the shutdown
+    /// warning ticker carry the capture.
+    fn capture_into<T>(
+        events: &Events,
+        keep: fn(&str) -> bool,
+        hook: Hook,
+        block: impl FnOnce() -> T,
+    ) -> T {
+        let capture = || Capture {
+            events: Arc::clone(events),
+            keep,
+            hook: Arc::clone(&hook),
+        };
+        // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
+        let interest_guard = tracing::Dispatch::new(capture());
+        let value = tracing::subscriber::with_default(capture(), block);
+        drop(interest_guard);
+        value
+    }
+
     fn capture_logs<T>(block: impl FnOnce() -> T) -> (T, Vec<(Level, String, String)>) {
         let events = Events::default();
-        // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
-        let interest_guard = tracing::Dispatch::new(Capture(Arc::clone(&events)));
-        let value = tracing::subscriber::with_default(Capture(Arc::clone(&events)), block);
-        drop(interest_guard);
-        let events = events
+        let value = capture_into(&events, |_| true, no_hook(), block);
+        (value, logged(&events))
+    }
+
+    fn no_hook() -> Hook {
+        Arc::new(|_| {})
+    }
+
+    fn logged(events: &Events) -> Vec<(Level, String, String)> {
+        events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        (value, events)
+            .clone()
+    }
+
+    fn logged_warnings(events: &Events) -> Vec<(Level, String, String)> {
+        logged(events)
+            .into_iter()
+            .filter(|(level, _, _)| *level == Level::WARN)
+            .collect()
+    }
+
+    /// The JVM owner tests read only the resource owner's logger, so the lines the warning state logs under
+    /// its own name are left out here too: its shutdown-wait warnings and its completion line, whose
+    /// duration follows the real clock.
+    fn outside_warning_state(target: &str) -> bool {
+        !target.starts_with("plainbase_lifecycle::completion_wait")
     }
 
     fn warning(message: &str, error: &str) -> (Level, String, String) {
         (Level::WARN, message.to_owned(), error.to_owned())
+    }
+
+    /// The walk's `shutting down:` line, read from the resource owner's own fixture.
+    fn shutting_down() -> (Level, String, String) {
+        let line = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../plainbase-lifecycle/tests/fixtures/server_resource_owner/shutting-down.log"
+        ));
+        assert_eq!(line.lines().count(), 1);
+        (
+            Level::INFO,
+            line.trim_end_matches('\n').to_owned(),
+            String::new(),
+        )
+    }
+
+    fn failure(domain: CleanupDomain, message: &str) -> (CleanupDomain, String) {
+        (domain, message.to_owned())
+    }
+
+    /// A DATA_DIR lock entry that counts its releases.
+    fn own_lock(resources: &mut ServerResources) -> Arc<AtomicUsize> {
+        let released = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&released);
+        resources.own(
+            Phase::DataDirLock,
+            "lock",
+            Closer::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+        released
+    }
+
+    /// A closer that signals `entered` and then waits, boundedly, for `release`.
+    fn held(entered: &Arc<Latch>, release: &Arc<Latch>, timed_out: &'static str) -> Closer {
+        let (entered, release) = (Arc::clone(entered), Arc::clone(release));
+        Closer::new(move || {
+            entered.count_down();
+            if release.wait(BOUND) {
+                Ok(())
+            } else {
+                Err(timed_out.into())
+            }
+        })
     }
 
     #[test]
@@ -882,5 +1035,470 @@ exec /bin/chmod 700 "$1""#,
         assert_eq!(tasks.forecast_millis(), 0);
         assert_eq!(tasks.close_admission_and_forecast_millis(), 0);
         assert!(tasks.failures().is_empty());
+    }
+
+    #[test]
+    fn should_retain_only_first_failure_and_first_error_from_sequenced_production_jobs() {
+        // The JVM server also kept the late `Error` beside the first failure. Each Rust failure is its own
+        // value, so the first is kept and the other 99 are counted.
+        let failures: Vec<String> = std::iter::once("first maintenance failure".to_owned())
+            .chain((0..98).map(|index| format!("omitted {index}")))
+            .chain(std::iter::once("late maintenance Error".to_owned()))
+            .collect();
+        assert_eq!(failures.len(), 100);
+        let workers = Workers::default();
+        let mut resources = ServerResources::new();
+        let tasks = own_maintenance(
+            &mut resources,
+            GitMaintenanceTasks::new()
+                .with_spawner(tracked_spawner(&workers))
+                .with_job_runner(failing_jobs(failures)),
+        );
+        let released = own_lock(&mut resources);
+
+        for _ in 0..100 {
+            assert!(tasks.dispatch(&unused_executor()));
+            join_workers(&workers);
+        }
+        assert_eq!(failure_messages(&tasks), ["first maintenance failure"]);
+        assert_eq!(tasks.omitted_failure_count(), 99);
+
+        let events = Events::default();
+        let report = capture_into(&events, outside_warning_state, no_hook(), || {
+            resources.shutdown()
+        });
+
+        assert_eq!(
+            logged(&events),
+            [
+                shutting_down(),
+                warning("auto-maintenance omitted failure observations: 99", ""),
+            ]
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                report.failures(),
+                [failure(CleanupDomain::Drain, "first maintenance failure")]
+            );
+            assert_eq!(failure_messages(&tasks), ["first maintenance failure"]);
+            assert_eq!(tasks.omitted_failure_count(), 99);
+        }
+        assert_eq!(tasks.unfinished_jobs_for_test(), 0);
+        assert_eq!(released.load(Ordering::SeqCst), 1);
+        assert!(report.failed(CleanupDomain::Drain));
+        join_workers(&workers);
+    }
+
+    #[test]
+    fn should_omit_the_count_warning_when_no_observations_were_discarded() {
+        let mut resources = ServerResources::new();
+        let tasks = own_maintenance(&mut resources, GitMaintenanceTasks::inert());
+
+        let events = Events::default();
+        let report = capture_into(&events, outside_warning_state, no_hook(), || {
+            resources.shutdown()
+        });
+
+        assert_eq!(tasks.omitted_failure_count(), 0);
+        assert_eq!(logged(&events), [shutting_down()]);
+        assert!(report.is_clean());
+    }
+
+    #[test]
+    fn should_transfer_drain_before_guarded_omitted_logging_and_still_release_resources_when_logging_throws_error()
+     {
+        // The JVM log appender threw an `Error`; a panicking log subscriber stands in for it.
+        let next =
+            Mutex::new(["first submission failure", "discarded submission failure"].into_iter());
+        let mut resources = ServerResources::new();
+        let tasks = own_maintenance(
+            &mut resources,
+            GitMaintenanceTasks::new().with_spawner(move |_: String, _: MaintenanceWork| {
+                let message = next
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .next()
+                    .expect("one failure per submission");
+                Err(io::Error::other(message))
+            }),
+        );
+        for _ in 0..2 {
+            assert!(!tasks.dispatch(&unused_executor()));
+        }
+        let released = own_lock(&mut resources);
+        let warning_attempted = Arc::new(AtomicBool::new(false));
+        let hook: Hook = {
+            let attempted = Arc::clone(&warning_attempted);
+            Arc::new(move |message: &str| {
+                if message == "auto-maintenance omitted failure observations: 1" {
+                    attempted.store(true, Ordering::SeqCst);
+                    panic!("omitted warning failed");
+                }
+            })
+        };
+
+        let report = capture_into(&Events::default(), outside_warning_state, hook, || {
+            resources.shutdown()
+        });
+
+        assert!(warning_attempted.load(Ordering::SeqCst));
+        assert_eq!(
+            report.failures(),
+            [
+                failure(CleanupDomain::Drain, "first submission failure"),
+                failure(CleanupDomain::Finalization, "omitted warning failed"),
+            ]
+        );
+        assert_eq!(released.load(Ordering::SeqCst), 1);
+    }
+
+    /// The JVM server's two cases were a throwing worker factory and a throwing `Thread.start`; a spawn
+    /// error and a panicking spawner stand in for them.
+    fn wait_for_submission_handling_before_close(fail_start: bool) {
+        let handling = Latch::new(1);
+        let release = Latch::new(1);
+        let hook: Hook = {
+            let (handling, release) = (Arc::clone(&handling), Arc::clone(&release));
+            Arc::new(move |message: &str| {
+                if message == SUBMISSION_WARNING {
+                    handling.count_down();
+                    // A hold the test never releases ends at the bound, and the held-close checks fail.
+                    release.wait(BOUND);
+                }
+            })
+        };
+        let mut resources = ServerResources::new();
+        let tasks = own_maintenance(
+            &mut resources,
+            GitMaintenanceTasks::new().with_spawner(
+                move |_: String, _: MaintenanceWork| -> io::Result<()> {
+                    if fail_start {
+                        panic!("held submission failure");
+                    }
+                    Err(io::Error::other("held submission failure"))
+                },
+            ),
+        );
+        let released = own_lock(&mut resources);
+        let submitter = {
+            let tasks = Arc::clone(&tasks);
+            thread::spawn(move || {
+                capture_into(
+                    &Events::default(),
+                    |_| true,
+                    hook,
+                    || tasks.dispatch(&unused_executor()),
+                )
+            })
+        };
+        assert!(handling.wait(BOUND));
+
+        let closer = thread::spawn(move || resources.shutdown());
+        wait_until("admission to close", || tasks.admission_closed_for_test());
+        // The hold comes after the failure is retained, so it controls completion order, not a lost drain.
+        thread::sleep(Duration::from_millis(200));
+        assert!(!closer.is_finished());
+        assert_eq!(tasks.unfinished_jobs_for_test(), 1);
+        assert_eq!(released.load(Ordering::SeqCst), 0);
+
+        release.count_down();
+        assert!(!join_within(submitter, "the submitter"));
+        let report = join_within(closer, "close");
+        assert_eq!(
+            report.failures(),
+            [failure(CleanupDomain::Drain, "held submission failure")]
+        );
+        assert_eq!(released.load(Ordering::SeqCst), 1);
+        assert_eq!(tasks.unfinished_jobs_for_test(), 0);
+    }
+
+    #[test]
+    fn should_wait_for_submission_handling_before_close_when_fail_start_false() {
+        wait_for_submission_handling_before_close(false);
+    }
+
+    #[test]
+    fn should_wait_for_submission_handling_before_close_when_fail_start_true() {
+        wait_for_submission_handling_before_close(true);
+    }
+
+    #[test]
+    fn owner_owned_maintenance_closes_admission_before_completing_its_held_job() {
+        let entered = Latch::new(1);
+        let release = Latch::new(1);
+        let workers = Workers::default();
+        let mut resources = ServerResources::new();
+        let tasks = own_maintenance(
+            &mut resources,
+            GitMaintenanceTasks::new()
+                .with_spawner(tracked_spawner(&workers))
+                .with_job_runner({
+                    let (entered, release) = (Arc::clone(&entered), Arc::clone(&release));
+                    move |_: &GitExecutor| -> Result<(), BoxError> {
+                        entered.count_down();
+                        if release.wait(BOUND) {
+                            Ok(())
+                        } else {
+                            Err("owned maintenance release timed out".into())
+                        }
+                    }
+                }),
+        );
+        let downstream_entered = Latch::new(1);
+        let downstream_release = Latch::new(1);
+        let downstream_closed = Latch::new(1);
+        // The JVM server's downstream step was its dependency-injection context, which the Rust server does
+        // not have; the HTTP runtime that took its place in the shutdown line closes after maintenance too.
+        resources.own(Phase::Runtime, "downstream", {
+            let (entered, release, closed) = (
+                Arc::clone(&downstream_entered),
+                Arc::clone(&downstream_release),
+                Arc::clone(&downstream_closed),
+            );
+            Closer::new(move || {
+                entered.count_down();
+                if !release.wait(BOUND) {
+                    return Err("downstream release timed out".into());
+                }
+                closed.count_down();
+                Ok(())
+            })
+        });
+        assert!(tasks.dispatch(&unused_executor()));
+        assert!(entered.wait(BOUND));
+
+        let closer = thread::spawn(move || resources.shutdown());
+        wait_until("admission to close", || tasks.admission_closed_for_test());
+        assert!(!closer.is_finished());
+        assert_eq!(tasks.unfinished_jobs_for_test(), 1);
+        assert!(!downstream_entered.wait(Duration::from_millis(500)));
+
+        release.count_down();
+        join_workers(&workers);
+        downstream_release.count_down();
+        let report = join_within(closer, "close");
+        assert_eq!(tasks.unfinished_jobs_for_test(), 0);
+        assert!(downstream_closed.wait(BOUND));
+        assert!(report.is_clean());
+    }
+
+    #[test]
+    fn service_worker_failure_survives_real_worker_completion_and_data_dir_release() {
+        // The JVM sentinel was an `Error`, which has no Rust counterpart; a panic is how a production
+        // maintenance job fails.
+        let entered = Latch::new(1);
+        let mut resources = ServerResources::new();
+        let tasks = own_maintenance(
+            &mut resources,
+            GitMaintenanceTasks::new().with_job_runner({
+                let entered = Arc::clone(&entered);
+                move |_: &GitExecutor| -> Result<(), BoxError> {
+                    entered.count_down();
+                    panic!("owned maintenance worker")
+                }
+            }),
+        );
+        assert!(tasks.dispatch(&unused_executor()));
+        assert!(entered.wait(BOUND));
+        let released = own_lock(&mut resources);
+
+        let report = resources.shutdown();
+
+        assert_eq!(
+            report.failures(),
+            [failure(CleanupDomain::Drain, "owned maintenance worker")]
+        );
+        assert_eq!(tasks.unfinished_jobs_for_test(), 0);
+        assert_eq!(released.load(Ordering::SeqCst), 1);
+        assert!(report.failed(CleanupDomain::Drain));
+    }
+
+    #[test]
+    fn maintenance_forecast_is_read_at_t0_and_refreshed_after_admission_closes() {
+        let now = Arc::new(AtomicI64::new(0));
+        let mut resources = ServerResources::with_warning_state({
+            let now = Arc::clone(&now);
+            CleanupWarningState::with_clock(CleanupWarningState::WARN_AFTER_MILLIS, move || {
+                now.load(Ordering::SeqCst)
+            })
+        });
+        let (watcher_entered, watcher_release) = (Latch::new(1), Latch::new(1));
+        let (phase_entered, phase_release) = (Latch::new(1), Latch::new(1));
+        let (first_job_entered, jobs_entered, jobs_release) =
+            (Latch::new(1), Latch::new(2), Latch::new(1));
+        let workers = Workers::default();
+        resources.own(
+            Phase::Watchers,
+            "watcher",
+            held(
+                &watcher_entered,
+                &watcher_release,
+                "watcher release timed out",
+            ),
+        );
+        resources.own(
+            Phase::Maintenance,
+            "held maintenance entry",
+            held(
+                &phase_entered,
+                &phase_release,
+                "maintenance phase release timed out",
+            ),
+        );
+        let tasks = own_maintenance(
+            &mut resources,
+            GitMaintenanceTasks::new()
+                .with_spawner(tracked_spawner(&workers))
+                .with_job_runner({
+                    let (first, entered, release) = (
+                        Arc::clone(&first_job_entered),
+                        Arc::clone(&jobs_entered),
+                        Arc::clone(&jobs_release),
+                    );
+                    move |_: &GitExecutor| -> Result<(), BoxError> {
+                        first.count_down();
+                        entered.count_down();
+                        if release.wait(BOUND) {
+                            Ok(())
+                        } else {
+                            Err("maintenance release timed out".into())
+                        }
+                    }
+                }),
+        );
+        let executor = unused_executor();
+        assert!(tasks.dispatch(&executor));
+        assert!(first_job_entered.wait(BOUND));
+
+        let events = Events::default();
+        let closer = {
+            let events = Arc::clone(&events);
+            thread::spawn(move || {
+                capture_into(&events, |_| true, no_hook(), || resources.shutdown())
+            })
+        };
+        assert!(watcher_entered.wait(BOUND));
+        assert!(tasks.dispatch(&executor));
+        now.store(5_000_000_000, Ordering::SeqCst);
+        watcher_release.count_down();
+        wait_until("admission to close", || tasks.admission_closed_for_test());
+        assert!(phase_entered.wait(BOUND));
+        assert!(jobs_entered.wait(BOUND));
+
+        now.store(125_000_000_000, Ordering::SeqCst);
+        // The JVM test polled the warnings itself; here the shutdown's own warning ticker logs both while
+        // the phase is still held.
+        let warned = || {
+            let warnings = logged_warnings(&events)
+                .into_iter()
+                .map(|(_, message, _)| message)
+                .collect::<Vec<_>>()
+                .join("\n");
+            warnings.contains("initial aggregate forecast of 65000ms")
+                && warnings.contains("phase 'git maintenance' exceeded its 120000ms forecast")
+        };
+        wait_until("both maintenance warnings", warned);
+        phase_release.count_down();
+        jobs_release.count_down();
+        join_workers(&workers);
+        let report = join_within(closer, "close");
+
+        assert!(report.is_clean());
+        assert!(warned());
+    }
+
+    #[test]
+    fn a_panicking_join_still_records_drain() {
+        let workers = Workers::default();
+        let mut resources = ServerResources::new();
+        let tasks = own_maintenance_closed_by(
+            &mut resources,
+            GitMaintenanceTasks::new()
+                .with_spawner(tracked_spawner(&workers))
+                .with_job_runner(failing_jobs(vec![
+                    "retained before the join",
+                    "counted before the join",
+                ])),
+            |_| panic!("maintenance join panicked"),
+        );
+        for _ in 0..2 {
+            assert!(tasks.dispatch(&unused_executor()));
+            join_workers(&workers);
+        }
+        let released = own_lock(&mut resources);
+
+        let events = Events::default();
+        let report = capture_into(&events, outside_warning_state, no_hook(), || {
+            resources.shutdown()
+        });
+
+        assert_eq!(
+            report.failures(),
+            [
+                failure(CleanupDomain::Drain, "retained before the join"),
+                failure(CleanupDomain::Resource, "maintenance join panicked"),
+            ]
+        );
+        assert_eq!(
+            logged(&events),
+            [
+                shutting_down(),
+                warning("auto-maintenance omitted failure observations: 1", ""),
+                warning(
+                    "closing git maintenance failed: maintenance join panicked",
+                    ""
+                ),
+            ]
+        );
+        assert_eq!(released.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_job_that_fails_after_admission_closes_still_reaches_the_report() {
+        let entered = Latch::new(1);
+        let release = Latch::new(1);
+        let waiting = Latch::new(1);
+        let workers = Workers::default();
+        let mut resources = ServerResources::new();
+        let tasks = own_maintenance_closed_by(
+            &mut resources,
+            GitMaintenanceTasks::new()
+                .with_spawner(tracked_spawner(&workers))
+                .with_job_runner({
+                    let (entered, release) = (Arc::clone(&entered), Arc::clone(&release));
+                    move |_: &GitExecutor| -> Result<(), BoxError> {
+                        entered.count_down();
+                        release.wait(BOUND);
+                        Err("failed after admission closed".into())
+                    }
+                }),
+            {
+                // The production close, signalling first, so the job fails only once the closer has
+                // reached its wait.
+                let waiting = Arc::clone(&waiting);
+                move |tasks: &GitMaintenanceTasks| {
+                    waiting.count_down();
+                    tasks.close();
+                }
+            },
+        );
+        assert!(tasks.dispatch(&unused_executor()));
+        assert!(entered.wait(BOUND));
+
+        let closer = thread::spawn(move || resources.shutdown());
+        wait_until("admission to close", || tasks.admission_closed_for_test());
+        assert!(waiting.wait(BOUND));
+        release.count_down();
+        join_workers(&workers);
+        let report = join_within(closer, "close");
+
+        assert_eq!(
+            report.failures(),
+            [failure(
+                CleanupDomain::Drain,
+                "failed after admission closed"
+            )]
+        );
+        assert_eq!(tasks.unfinished_jobs_for_test(), 0);
     }
 }
