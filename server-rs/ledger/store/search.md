@@ -183,3 +183,16 @@ contract source to scan.
 | --- | --- | --- | --- |
 | search/SearchContractPurityTest.kt | the scan actually sees the contract package (anti-vacuous floor) | not applicable | Counts and names the Kotlin source files of the engine-blind contract package. Rust has no such package: the contract is part of the FTS5 adapter's test module. |
 | search/SearchContractPurityTest.kt | the abstract contract suite is engine-blind: no source in this package imports an engine, a framework, or SQL | not applicable | Asserts on Kotlin import lines. The Rust contract lives in the engine's test module and necessarily uses the engine; the second engine that would inherit an engine-blind contract is deferred with the second search engine. The port's own engine blindness is the crate graph: `plainbase-domain`, which declares `SearchProvider`, has no engine dependency. |
+
+## Search cleanup ownership
+
+`ServerRunOwnershipTest.kt` drives its `OwnedResourceCapture` open and close hooks directly against a real `SearchDb`,
+without running the server. The Rust tests port the capture's search half (a recording connection opener, a once-only
+close delegate and the fallback) and the ownership fixture's completion check. The rest of that fixture (the watchdog
+run thread, cleanup workers and interrupt handling) is not reached by these two tests; nothing in the Rust server
+interrupts threads.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| ServerRunOwnershipTest.kt | search cleanup observes every retained JDBC connection | `plainbase-testkit/tests/search_retirement_recovery.rs::search_cleanup_observes_every_retained_jdbc_connection` | The opener wraps each real connection and records a successful close: five handles (the writer and four readers), not all closed before cleanup. With `SearchDb::close` as the delegate all five close; the fallback (dropping the database) has nothing left, the once-only close completes, and the ownership check finds no incomplete handle and allows deletion. |
+| ServerRunOwnershipTest.kt | search cleanup preserves a retained-reader omission after safe fallback | `plainbase-testkit/tests/search_retirement_recovery.rs::search_cleanup_preserves_a_retained_reader_omission_after_safe_fallback` | The delegate returns success without closing. The JVM hook closed the writer alone; `SearchDb` owns its connections, so a hook cannot reach one of them and leaves all five open. The normal close is observed incomplete, the fallback drop closes every connection through `AcquiredConnection`'s `Drop`, completion stays false, and the ownership check reports `owned search did not prove completion` and refuses deletion. Making that `Drop` skip its close turns the fallback check red. |
