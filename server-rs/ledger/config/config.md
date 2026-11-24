@@ -254,7 +254,7 @@ and desktop frame tests that pass `data_dir_env`, `explicit` or `implicit_home` 
 (`LocalProvisionCliTest.kt:135`, `MigrationProposalContextsTest.kt:60`, `CapturedCompanionInputsTest.kt:133`) or the
 decoder's root selection (`ManagedRootsConfigTest.kt`, `DesktopServeNativeTest.kt:559`); and `BootGatePurityTest.kt`, which builds configs only to run the boot gate.
 `ConfigValuePolicy` outputs are also asserted, through ConfigLoader, by the `PlainbaseConfigTest.kt` storage-warning
-and accessor rows and by `ThemeSelectionConfigTest.kt` (the `PlainbaseConfigTest.kt` rows are ported in `config_load.rs`, `ThemeSelectionConfigTest.kt` is deferred above); `IndexModuleWiringTest.kt:193` uses
+and accessor rows and by `ThemeSelectionConfigTest.kt` (the `PlainbaseConfigTest.kt` rows are ported in `config_load.rs`, the `ThemeSelectionConfigTest.kt` rows in `config_theme_globs.rs`, above); `IndexModuleWiringTest.kt:193` uses
 `agentDirectCommitGlobs` only as the expected value of a Koin wiring check. The desktop ruling retires the two
 `LocalProvisionCandidateTest.kt` screening tests (:60, :71) with the isolated provisioned operator input, and
 `CapturedCompanionInputsTest.kt` with the captured-input path. W3-6 also retires its startup intent and the intent
