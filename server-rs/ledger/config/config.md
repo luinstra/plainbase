@@ -1,7 +1,7 @@
 # Ledger: config/config
 
-Parameterized tests retain their Kotlin name templates. Loader integration rows close against `plainbase-testkit/tests/config_load.rs`; the deferred rest wait for their own test ports or owning
-implementation; the filesystem-only boot-inspector rows below now run against hand-built configurations. `TransportSecurityPolicy` is
+Parameterized tests retain their Kotlin name templates. Loader integration rows close against `plainbase-testkit/tests/config_load.rs`, and the BootGate, boot-inspector freshness and input provenance rows run over configurations the real `ConfigLoader` and decoder load, in plainbase-testkit's `config_boot`; the deferred rest wait for their own test ports or owning
+implementation, and the filesystem-only boot-inspector matrix uses hand-built configurations. `TransportSecurityPolicy` is
 ported; its JVM corpus and Rust-only coverage are described in the managed roots and transport section below.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
