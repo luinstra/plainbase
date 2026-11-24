@@ -441,3 +441,12 @@ space-encoding qualification remain operator-run gates.
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | none (Rust-only) | paths half of InstallationAdmissionTest.kt:607 over the ordinary sidecar states | `paths_command::tests::paths_json_succeeds_without_state_changes_over_the_ordinary_sidecar_states` | Over the five ordinary DB and sidecar states (orphan journal, WAL and SHM, a zero-byte DB and a version-zero DB; `sidecar-states.tsv`) with both lock markers present, `paths --json` exits 0 and every regular file under the state directory keeps its bytes. The prepared and removed-controls states retire with provisioning (designs/desktop-model.md:51-53); the root list and adopt halves stay with the deferred InstallationAdmissionTest row above. |
+
+## Paths command, deferred halves
+
+Two declarations with no earlier row.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| PathsCliTest.kt | malformed secret bearing files and file or URL includes are never parsed or changed | deferred | A child-process test of main: `paths --json` over a malformed operator file, malformed managed roots and backup, and file and URL include lines exits 0 with `configuration: not_checked`; stdout carries no `secret-` text, every file and the tree are unchanged, and no request reaches the listener. Needs main's `paths` dispatch and the child-process harness; deferred to wave 8 Application (`carry:Application`). `PathsCommand` is ported. At cutover the fixture names become `plainbase.toml` and `roots.toml` (W3-1); the include lines are malformed text with no include meaning (W3-2), but the never-parsed, never-changed and zero-request assertions still apply, and a pre-existing backup's bytes must stay unchanged though R4-B2 stops writing one |
+| ServerHomePathsEncodingTest.kt | maintained shell expected paths comparison encodes quote backslash and Unicode from the public paths command | deferred | Calls `PathsCommand.runAsMain` in process with a DATA_DIR holding a quote, a backslash and a non-ASCII letter, and feeds the stdout frame to `expect_paths` in `scripts/ci/server-home-smoke.sh`. Dispatch does not block it; `expect_paths` still expects `plainbase.conf`, `roots.conf` and `managedRootsBackup`. Deferred to the CI cutover with the `.toml` names (W3-1) and the dropped backup field (R4-B2) (`carry:CiCutover`) |
