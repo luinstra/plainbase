@@ -1,0 +1,36 @@
+# configuration	root	action	path	expected
+# local: zeta (local, includes guides/**), docs (local primary, excludes private/**, holds the data dir at state),
+# beta (local, excludes drafts/**). Every root has the ignore rule archive; zeta's include alone already refuses its archive/page.md.
+local	docs	file	page.md	true
+local	docs	file	state/page.md	false
+local	docs	traverse	state	false
+local	docs	file	private/page.md	false
+local	docs	traverse	private	false
+local	docs	metadata	private	false
+local	docs	file	archive/page.md	false
+local	docs	file	guides/page.md	true
+local	docs	file	drafts/page.md	true
+local	docs	metadata	guides	true
+local	zeta	file	guides/page.md	true
+local	zeta	traverse	guides	true
+local	zeta	file	page.md	false
+local	zeta	traverse	other	false
+local	zeta	file	guides/archive/page.md	true
+local	zeta	file	archive/page.md	false
+local	beta	file	page.md	true
+local	beta	file	state/page.md	true
+local	beta	traverse	state	true
+local	beta	file	private/page.md	true
+local	beta	file	drafts/page.md	false
+local	beta	traverse	drafts	false
+local	beta	file	archive/page.md	false
+# object: docs (object primary, the only root); the data dir sits at state under the legacy content directory.
+object	docs	file	state/page.md	true
+object	docs	traverse	state	true
+object	docs	file	archive/page.md	true
+object	docs	metadata	private	true
+# extra-data-dir: docs (local primary), beta (local, holds the data dir at state).
+extra-data-dir	docs	file	state/page.md	true
+extra-data-dir	beta	file	state/page.md	false
+extra-data-dir	beta	traverse	state	false
+extra-data-dir	beta	file	page.md	true

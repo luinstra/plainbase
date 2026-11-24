@@ -26,22 +26,34 @@ pub fn content_policies(
     data_dir: &Path,
     ignore_rules: &IgnoreRules,
 ) -> Result<IndexMap<RootName, Arc<ContentPathPolicy>>, LocalContentPolicyError> {
+    let exclusions = [data_dir.to_owned()];
+    let primary = registry.primary();
     let mut policies = IndexMap::new();
-    for root in std::iter::once(registry.primary()).chain(registry.extras()) {
-        let policy = match &root.backend {
-            RootBackend::Local { path } => Arc::new(local_content_path_policy(
-                root,
-                if registry.is_primary(root) {
-                    main_content_root
-                } else {
-                    path
-                },
+    policies.insert(
+        primary.name.clone(),
+        match &primary.backend {
+            RootBackend::Local { .. } => Arc::new(local_content_path_policy(
+                primary,
+                main_content_root,
                 ignore_rules,
-                &[data_dir.to_owned()],
+                &exclusions,
             )?),
             RootBackend::Object { .. } => ContentPathPolicy::all(),
-        };
-        policies.insert(root.name.clone(), policy);
+        },
+    );
+    for root in registry.extras() {
+        policies.insert(
+            root.name.clone(),
+            match &root.backend {
+                RootBackend::Local { path } => Arc::new(local_content_path_policy(
+                    root,
+                    path,
+                    ignore_rules,
+                    &exclusions,
+                )?),
+                RootBackend::Object { .. } => ContentPathPolicy::all(),
+            },
+        );
     }
     Ok(policies)
 }
@@ -544,6 +556,121 @@ mod tests {
         let path = TreePath::require("state/page.md").unwrap();
         assert!(!policies[&RootName::PRIMARY].allows_file(&path));
         assert!(policies[&RootName::require("notes").unwrap()].allows_file(&path));
+    }
+
+    fn named(name: &str, mut root: Root) -> Root {
+        root.name = RootName::require(name).unwrap();
+        root
+    }
+
+    fn object(name: &str) -> Root {
+        let mut root = named(name, configured(Path::new("unused")));
+        root.backend = RootBackend::Object {
+            bucket: "plainbase".to_owned(),
+            prefix: String::new(),
+        };
+        root
+    }
+
+    /// Checks every decision and object identity before the key order, so a reordered map fails only on order.
+    fn check_policy_map(
+        configuration: &str,
+        roots: Vec<Root>,
+        content_dir: &Path,
+        data_dir: &Path,
+        keys: &[&str],
+        cases: usize,
+    ) {
+        let registry = RootRegistry::of(roots).unwrap();
+        // Production passes the primary's local path, or the legacy content directory for an object primary.
+        let main_content_root = registry.primary().local_path().unwrap_or(content_dir);
+        let ignore_rules = IgnoreRules::new(vec!["archive".to_owned()]).unwrap();
+        let policies =
+            content_policies(&registry, main_content_root, data_dir, &ignore_rules).unwrap();
+        for root in registry.roots() {
+            let all = Arc::ptr_eq(&policies[&root.name], &ContentPathPolicy::all());
+            assert_eq!(
+                all,
+                matches!(root.backend, RootBackend::Object { .. }),
+                "{}",
+                root.name.value()
+            );
+        }
+        let data = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/local_content_policy/policy_map.tsv"
+        ));
+        let mut selected = 0;
+        for line in data.lines().filter(|line| !line.starts_with('#')) {
+            let fields: Vec<_> = line.split('\t').collect();
+            if fields[0] != configuration {
+                continue;
+            }
+            selected += 1;
+            let policy = &policies[&RootName::require(fields[1]).unwrap()];
+            assert_eq!(
+                decision(policy, fields[2], fields[3]),
+                fields[4] == "true",
+                "{line}"
+            );
+        }
+        assert_eq!(selected, cases);
+        assert_eq!(
+            policies.keys().map(RootName::value).collect::<Vec<_>>(),
+            keys
+        );
+    }
+
+    #[test]
+    fn a_local_primary_policy_map_inserts_the_primary_then_the_local_extras_in_declared_order() {
+        let base = tempfile::tempdir().unwrap();
+        let main = base.path().join("main");
+        let mut zeta = named("zeta", configured(&base.path().join("zeta")));
+        zeta.includes = Some(vec!["guides/**".to_owned()]);
+        let mut docs = configured(&main);
+        docs.excludes = vec!["private/**".to_owned()];
+        let mut beta = named("beta", configured(&base.path().join("beta")));
+        beta.excludes = vec!["drafts/**".to_owned()];
+        check_policy_map(
+            "local",
+            vec![zeta, docs, beta],
+            &base.path().join("unused-content"),
+            &main.join("state"),
+            &["docs", "zeta", "beta"],
+            23,
+        );
+    }
+
+    #[test]
+    fn an_object_primary_policy_map_holds_only_the_shared_all_policy_under_the_primary_name() {
+        // Object storage is the synthesized single primary: declared roots cannot be combined with it.
+        let base = tempfile::tempdir().unwrap();
+        let content = base.path().join("content");
+        check_policy_map(
+            "object",
+            vec![object("docs")],
+            &content,
+            &content.join("state"),
+            &["docs"],
+            4,
+        );
+    }
+
+    #[test]
+    fn an_extra_root_holding_the_data_dir_excludes_it_from_that_extras_policy() {
+        let base = tempfile::tempdir().unwrap();
+        let beta = base.path().join("beta");
+        check_policy_map(
+            "extra-data-dir",
+            vec![
+                configured(&base.path().join("main")),
+                named("beta", configured(&beta)),
+            ],
+            &base.path().join("unused-content"),
+            &beta.join("state"),
+            &["docs", "beta"],
+            4,
+        );
     }
 
     #[test]
