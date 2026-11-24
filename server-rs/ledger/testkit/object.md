@@ -67,3 +67,9 @@ The sections below record the ported Kotlin object-store consumer suites and the
 | --- | --- | --- | --- |
 | none (Rust-only) | ambiguous exchange timeout retains the write-ahead mark | `object_transport_pipeline::ambiguous_transport_timeout_retains_the_write_ahead_dirty_mark` | A hydrated cache hit issues one conditional PUT and one HEAD at the public client port. Exchange timeouts leave an outcome_unknown refusal and the exact WRITING row in real SQLite. |
 | none (Rust-only) | definitive connect failure clears the write-ahead mark | `object_transport_pipeline::definitive_connect_failure_clears_the_write_ahead_dirty_mark` | A hydrated cache hit gets a typed connect failure on its first conditional PUT without a HEAD. The write pipeline returns an unreadable outcome and clears the row in real SQLite. |
+
+## Object mode backup source scan
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| server/src/test/kotlin/com/plainbase/frameworks/objectstore/ObjectGitDisabledWarnTest.kt | no snapshot/manifest writer main source exists, and no storage.object.snapshot.* config keys (rev 3.4) | `root_wiring_architecture::object_git_disabled_warn::no_snapshot_manifest_writer_main_source_exists_and_no_storage_object_snapshot_config_keys_rev_3_4` | Raw production lines, comments included as Kotlin read them, never contain `SnapshotWriter`, `ManifestWriter` or `storage.object.snapshot` (file keys are dotted literals in `config_input_catalog.rs`), and `plainbase-config/src/storage_config.rs`, which holds the object storage fields, has no `snapshot` word. It shares the production scanner of the root wiring scans (`ledger/testkit/architecture.md`). The suite's other four tests call `objectModeGitDisabledWarning`, which application.rs does not have yet. |
