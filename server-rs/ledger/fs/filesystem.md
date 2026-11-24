@@ -246,7 +246,7 @@ HELD instead of REFUSED), and the JDK test failed on an ext4 named volume (the J
 | LocalContentPolicyTest.kt | metadata follows folder reachability but honors an explicit sidecar exclusion | `local_content_policy::tests::metadata_follows_folder_reachability_but_honors_an_explicit_sidecar_exclusion` | Same reachable folder and sidecar exclusion. |
 | LocalContentPolicyTest.kt | shared policy construction excludes a DATA_DIR nested under the local root | `local_content_policy::tests::shared_policy_construction_excludes_a_data_dir_nested_under_the_local_root` | Configuration cut takes registry, explicit main path and data directory instead of PlainbaseConfig; same decisions. |
 | LocalContentPolicyTest.kt | shared policy construction maps an object primary to ALL | `local_content_policy::tests::shared_policy_construction_maps_an_object_primary_to_all` | Configuration cut takes explicit paths; same shared ALL instance. |
-| LocalContentPolicyTest.kt | production policy and store exclude a physical DATA_DIR through a symlinked root | deferred | The full test constructs the unported RootStoreFactory. The direct policy/store integration is covered by `local_content_store::write::tests::physical_data_dir_is_excluded_through_a_symlinked_content_root`; factory wiring remains deferred. |
+| LocalContentPolicyTest.kt | production policy and store exclude a physical DATA_DIR through a symlinked root | plainbase-testkit `local_content_policy_factory::production_policy_and_store_exclude_a_physical_data_dir_through_a_symlinked_root` | Ported over the production `content_policies` and `RootStoreFactory::local` with the same alias root, nested DATA_DIR, bytes, size hash and expected outcomes, including the asset write refused with a test edit grant. The configuration cut passes the main content root and data directory explicitly. Kotlin skips when a symlink cannot be created; this port requires one, as macOS and Linux both allow it. |
 | nativeTest/LocalContentPolicyNativeTest.kt | jdk glob semantics are preserved for immediate and top-level files | `local_content_policy::tests::jdk_glob_semantics_are_preserved_for_immediate_and_top_level_files` | Same includes and three paths; cargo test executes native machine code. |
 | nativeTest/LocalContentPolicyNativeTest.kt | bounded traversal keeps an eligible parent but prunes beyond the file boundary | `local_content_policy::tests::bounded_traversal_keeps_an_eligible_parent_but_prunes_beyond_the_file_boundary` | Same includes and six decisions. |
 | CreateGatesTest.kt | resolveParent reports the existing prefix + missing tail without creating anything | `create_gates::tests::resolve_parent_reports_the_existing_prefix_missing_tail_without_creating_anything` | Same a/b/c/page.md tree, existing a, missing b/c, and no directory creation. |
@@ -259,7 +259,7 @@ HELD instead of REFUSED), and the JDK test failed on an ext4 named volume (the J
 The four store-driven CreateGates rows contain five createExclusive call sites and are now ported. No assigned Kotlin row is not applicable.
 The thirteen LocalContentPolicy domain-ledger deferrals that can run without a store are discharged here, and their rows
 in `ledger/domain/content.md` (and the reserved-directory row in `ledger/domain/discussion.md`) point to these tests; the
-combined RootStoreFactory row remains deferred.
+combined RootStoreFactory row is ported in plainbase-testkit.
 
 Configuration glob errors remain LocalContentPolicyError::Glob until boot/offline configuration handling; IO errors
 remain LocalContentPolicyError::Io. Kotlin ConfigDecoder validates globs before RootBootPreparation constructs the
@@ -429,7 +429,7 @@ The write port completes 45 Kotlin rows: CreateGatesTest 4 (five store calls), L
 LocalContentStoreCasTest 4, LocalContentStoreExoticFsTest 10, LocalContentStorePolicyNativeTest 2,
 and LocalContentStoreRootLossNativeTest 9. None of these is deferred or not applicable.
 LocalContentStoreConcurrencyTest's sole row is already ported in read_tests, unchanged; it has no write calls.
-LocalContentPolicyTest's factory integration remains deferred on RootStoreFactory. The two domain/service.md
+LocalContentPolicyTest's factory integration is ported in plainbase-testkit over RootStoreFactory. The two domain/service.md
 CitationFactory deferrals for LocalContentStoreCasTest are discharged by the matching-base and stale-base tests
 listed above, using the real CitationFactory. The domain ledger rows that were deferred on these writes now name
 the tests above: six LocalContentStoreRootLossNativeTest rows and the two CitationFactory rows in

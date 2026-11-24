@@ -16,3 +16,31 @@
 | frameworks/runtime/IndexRuntimeFactoryTest.kt | observed and offline profiles forward real sources and keep authority boundaries distinct | `index_runtime_factory::tests::observed_and_offline_profiles_forward_real_sources_and_keep_authority_boundaries_distinct` | Ported on three real LocalContentStore trees and an initialized app database, with injected live history and manifest providers. Uses disabled history behavior in place of offline JVM singleton identity. The skipped versus scanned root witnesses availability behavior. Three Kotlin spy checks are omitted or coarsened in Rust. The `availability.current()` read count at observed construction has no counterpart. The retirement-call log checks `epochs.establish` only for the primary root. Manifest and topology read counts stand in for the `bindings.proven` call check without comparing its manifest argument. The holder reads leave no observable state, and `RootAvailability` and `BindingLatch` are concrete types with no spy seam. The live epoch, retirement and binding reads stand in for the carried Kotlin spy checks, with `is_open` and the logged revoke call witnessing `establish` for the primary root, topology reads witnessing `protects`, and the retirement call log recording observation, binding-epoch, proof-apply and revoke calls. Checks the exact durable checkpoint rows, two loads and one replace, no live manifest read before that replace, explicit search rebuild and targeted page notification. The store and lock composition remain separate. |
 
 Factory wiring failures retain the missing-root messages and reach serving startup cleanup in `Application.kt:335,527-536`, or the log and exit 1 in `ReindexCommand.kt:109-121`. Alias loading returns `StoreError` at the same boundary. The builder handles a checkpoint publication failure after publishing the snapshot, as on the JVM.
+
+## Root stores, openers, offline operations and deferred object history
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/koin/ContentModuleWiringTest.kt | primary selection evaluates only the selected concrete operation | `root_store_factory::tests::primary_selection_evaluates_only_the_selected_concrete_operation` | Ported over a real local store and a real object store built by `RootStoreFactory`; the unselected constructor panics as Kotlin's `error(...)` throws, so evaluating both fails the test. Instance identity is the store's address (`ptr::addr_eq`) against the selected `Arc`. Seen red with both constructors evaluated. |
+| frameworks/runtime/IndexRuntimeFactoryTest.kt | offline local inputs reuse the caller's ignore rules | `offline_store_operations::tests::offline_local_inputs_reuse_the_callers_ignore_rules` | Same root, config, `drafts/**` rules and policy. Kotlin compares the rules instance; the Rust inputs take the rules by value, so the port observes the same property by behavior: the inputs ignore `drafts/page.md`, which fresh default rules do not. Kotlin's defaulted `path` argument is explicit in Rust, since every production caller passes it; the test passes the root's own path. |
+| frameworks/runtime/RootBootPreparationTest.kt | deferred object history exposes one immutable callback pair | `deferred_object_history::tests::deferred_object_history_exposes_one_immutable_callback_pair` | Same path `café.md`, callbacks, commit count and both messages. The unarmed refusal is the typed `ObjectHistoryNotReady` and the second arm the typed `ObjectHistoryAlreadyArmed`; the armed pair's identity is `Arc::ptr_eq` on both callbacks, and the first pair still resolves after the refused arm. |
+| frameworks/runtime/RootBootPreparationTest.kt | deferred path and ship callbacks preserve their original Throwable identities | `deferred_object_history::tests::deferred_path_and_ship_callbacks_preserve_their_original_throwable_identities` | Each armed callback returns its own sentinel and `repo_path` and `on_commit` return it unwrapped: the boxed error downcasts to the sentinel's `Arc`, which is `Arc::ptr_eq` with the original. |
+
+Rust-only cases in the same files: `root_store_factory::tests::object_roots_carry_a_manifest_source_and_local_roots_none`,
+`root_store_factory::tests::a_failed_rebind_from_the_inputs_is_returned_once_by_the_built_store`,
+`root_store_factory::tests::a_built_store_watches_with_its_state_directory_and_root_name` (its root-name check runs on
+macOS only, where the watch creates the per-root sentinel directory),
+`root_store_factory::tests::a_built_store_publishes_a_lost_root_once_and_refuses_under_its_root_name` (the loss callback
+runs once and the refusal names the input's root on every host; seen red with either wiring removed), and, through the
+production opener over a one-request bucket listing, `offline_store_operations::tests::a_dirty_mark_set_after_construction_protects_its_file_at_hydration`
+and `offline_store_operations::tests::a_dirty_journal_read_failure_fails_hydration`. The object opener drops Kotlin's
+`dirtyPaths` argument: the hydrate seam takes the live dirty-journal reader and reads it once before deleting.
+
+`RootStoreFactory::local` returns the store's `io::Error`, the object opener `ObjectStoreBuildError`, and the hydrate seam
+`ObjectHydrateError`. In serve the JVM server let an opener failure escape `runServer` unwrapped (`Application.kt:144-164`,
+`unwrapOpenerFailure`) and refused serve with a hydrate failure's message (`Application.kt:671-697`); ReindexCommand's
+command catch logs and exits 1 (`ReindexCommand.kt:109-121`), and AdoptCommand's hydrate catch prints `adopt: <message>`
+and exits 1 (`AdoptCommand.kt:221-233`); an AdoptCommand opener failure has no catch and escaped `main` uncaught. The ports
+of those callers handle the `Err` there. `DeferredObjectHistory`'s
+refusals reach serve's object hydrate and history preparation catches (`Application.kt:671-697`, `:709-720`), which
+refuse serve with the message.
