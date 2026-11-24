@@ -458,6 +458,8 @@ fn a_cache_store_failure_still_serves_the_computed_match() {
         Arc::new(FaultingRows::new(&world, RowFault::CacheWrite)),
     );
     let warnings = Warnings::default();
+    // A second registered subscriber: with only one, tracing caches a callsite as off when another test thread reaches it first.
+    let _peer = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
 
     let result = tracing::subscriber::with_default(warnings.clone(), || {
         match_one(&world, &matches, &hash, &row, || page_bytes(RAW))

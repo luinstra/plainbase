@@ -5,14 +5,16 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Record};
-use tracing::subscriber::Interest;
-use tracing::{Event, Id, Level, Metadata, Subscriber};
+use tracing::subscriber::{Interest, NoSubscriber};
+use tracing::{Dispatch, Event, Id, Level, Metadata, Subscriber};
 
 #[derive(Clone)]
 pub struct LogCapture {
     level: Level,
     target_suffix: Option<&'static str>,
     events: Arc<Mutex<Vec<LogEvent>>>,
+    // A second registered subscriber: with only one, tracing caches a callsite as off when another test thread reaches it first.
+    _peer: Dispatch,
 }
 
 impl LogCapture {
@@ -21,6 +23,7 @@ impl LogCapture {
             level,
             target_suffix,
             events: Arc::default(),
+            _peer: Dispatch::new(NoSubscriber::new()),
         }
     }
 

@@ -186,6 +186,13 @@ mod tests {
         fs::write(&source, b"outside").unwrap();
         let escape = root.path().join("escape");
         symlink(&source, &escape).unwrap();
+        // The link really escapes: its canonical target is not under the canonical root (the temp dir itself can sit
+        // behind a symlink, so both sides are canonicalized).
+        assert!(
+            !fs::canonicalize(&escape)
+                .unwrap()
+                .starts_with(fs::canonicalize(root.path()).unwrap())
+        );
         let target = root.path().join("target");
         RealFileAtomics.copy_replace(&escape, &target).unwrap();
         assert_eq!(fs::read(target).unwrap(), b"outside");

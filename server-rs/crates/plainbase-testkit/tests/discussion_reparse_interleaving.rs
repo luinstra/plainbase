@@ -241,8 +241,6 @@ fn one_unreadable_discussion_is_isolated_as_failed() {
 
     let executor = world.executor(DiscussionExecutorOptions::default());
     let logs = LogCapture::new(Level::ERROR, Some("::discussion_reparser"));
-    // Keep parallel tests from caching callsite interest for their thread alone.
-    let _interest_guard = tracing::Dispatch::new(logs.clone());
     tracing::subscriber::with_default(logs.clone(), || {
         executor.discussion_changed(&world.root, &id).unwrap();
         world.alarm.run_next(Some(0)).unwrap();
