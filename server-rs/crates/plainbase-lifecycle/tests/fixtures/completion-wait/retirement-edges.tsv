@@ -1,0 +1,6 @@
+offset_nanos	warning
+-100000000	none
+-1	none
+0	shutdown wait: phase 'drain' exceeded its 500ms forecast after 500ms
+1	shutdown wait: phase 'drain' exceeded its 500ms forecast after 500ms
+100000000	shutdown wait: phase 'drain' exceeded its 500ms forecast after 600ms

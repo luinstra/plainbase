@@ -4,11 +4,15 @@ use std::any::Any;
 use std::error::Error;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+
+use crate::{CleanupWarningState, CompletionWait, Forecast};
 
 type BoxError = Box<dyn Error + Send + Sync>;
 type Step = Box<dyn FnOnce() -> Result<(), BoxError> + Send>;
 type Failures = Vec<(CleanupDomain, BoxError)>;
+type ForecastMillis = Box<dyn FnOnce() -> i64 + Send>;
 
 /// Ownership slots for the server's acquired resources. Declaration order is the teardown order.
 ///
@@ -172,6 +176,9 @@ pub struct ServerResources {
     admission: Vec<Step>,
     entries: Vec<OwnedEntry>,
     failures: FailureSink,
+    warnings: Arc<CleanupWarningState>,
+    bounds: [i64; Phase::ALL.len()],
+    maintenance_forecast: Option<(ForecastMillis, ForecastMillis)>,
 }
 
 impl fmt::Debug for ServerResources {
@@ -189,12 +196,43 @@ impl Default for ServerResources {
 }
 
 impl ServerResources {
+    /// A forecast for a step with no internal wait of its own (a lock release, a transport close).
+    pub const FAST_STEP_BOUND_MILLIS: i64 = 5_000;
+
     pub fn new() -> Self {
+        Self::with_warning_state(CleanupWarningState::new())
+    }
+
+    /// Uses the given warning state, for example one with its own clock or threshold.
+    pub fn with_warning_state(warnings: CleanupWarningState) -> Self {
         Self {
             admission: Vec::new(),
             entries: Vec::new(),
             failures: FailureSink::default(),
+            warnings: Arc::new(warnings),
+            bounds: [Self::FAST_STEP_BOUND_MILLIS; Phase::ALL.len()],
+            maintenance_forecast: None,
         }
+    }
+
+    /// Sets a phase's warning forecast: the sum of its collaborators' own internal timeout
+    /// forecasts. It is diagnostic input only. Nothing interrupts a step, so a forecast that
+    /// undersells its collaborator only makes the warning less useful, and an exceeded forecast
+    /// never lets the walk return while a resource's worker is live; the supervisor owns the
+    /// process deadline. Without one a phase forecasts [`Self::FAST_STEP_BOUND_MILLIS`].
+    pub fn set_phase_bound(&mut self, phase: Phase, bound_millis: i64) {
+        self.bounds[phase as usize] = bound_millis;
+    }
+
+    /// Registers the maintenance phase's dynamic forecast in place of its bound: `initial` is
+    /// read when the warning clock starts and `on_entry` when the phase begins, where the closer
+    /// also stops admitting new work. A later registration replaces an earlier one.
+    pub fn forecast_maintenance(
+        &mut self,
+        initial: impl FnOnce() -> i64 + Send + 'static,
+        on_entry: impl FnOnce() -> i64 + Send + 'static,
+    ) {
+        self.maintenance_forecast = Some((Box::new(initial), Box::new(on_entry)));
     }
 
     /// Takes ownership of an acquired resource's closer. A caller that only borrows an object does
@@ -245,14 +283,47 @@ impl ServerResources {
     /// step still runs: a wedged watcher must not cost the DR bundle ship or the DATA_DIR lock release
     /// behind it. `join` runs whatever `stop` did; a join after a failed stop may wait forever, which
     /// is preferred to releasing the lock under a live worker.
+    ///
+    /// Shutdown warnings run beside the walk: the clock starts with every phase's forecast frozen,
+    /// a ticker thread names a phase that outlives its forecast, and each phase is retired as it
+    /// finishes. They are diagnostics, so their failures are recorded and never skip a step.
     pub fn shutdown(self) -> CleanupReport {
         let Self {
             admission,
             mut entries,
             failures,
+            warnings,
+            bounds,
+            maintenance_forecast,
         } = self;
+        // A stable sort orders entries by phase and keeps acquisition order inside each phase.
+        entries.sort_by_key(|entry| entry.phase);
+        let (initial_forecast, mut entry_forecast) = maintenance_forecast.unzip();
+        diagnostic(&failures, || {
+            let maintenance = initial_forecast.map(|forecast| forecast());
+            warnings.configure(
+                Phase::ALL
+                    .map(|phase| Forecast {
+                        // Phases acquired by now make up the frozen aggregate forecast.
+                        active: entries.iter().any(|entry| entry.phase == phase),
+                        ..Forecast::new(
+                            phase.label(),
+                            match (phase, maintenance) {
+                                (Phase::Maintenance, Some(forecast)) => forecast,
+                                _ => bounds[phase as usize],
+                            },
+                        )
+                    })
+                    .into(),
+            );
+            // Nothing is constructed during the walk, so no construction wait is forecast.
+            warnings.start(false, None);
+        });
         let labels = Phase::ALL.map(Phase::label).join(", ");
         diagnostic(&failures, || tracing::info!("shutting down: {labels}"));
+        let ticker = Ticker::start(&warnings, &failures)
+            .map_err(|failure| failures.record(CleanupDomain::Finalization, failure))
+            .ok();
         for close in admission {
             if let Err(failure) = contained(close) {
                 record_and_log(&failures, CleanupDomain::Admission, failure, |chain| {
@@ -260,17 +331,85 @@ impl ServerResources {
                 });
             }
         }
-        // A stable sort orders entries by phase and keeps acquisition order inside each phase.
-        entries.sort_by_key(|entry| entry.phase);
+        let mut entries = entries.into_iter().peekable();
         // Nothing in the Rust server interrupts threads, so no interrupt is captured between steps.
-        for OwnedEntry { phase, closer, .. } in entries {
-            let Closer { stop, join } = closer;
-            record_close_failure(&failures, phase, contained(stop));
-            if let Some(join) = join {
-                record_close_failure(&failures, phase, contained(join));
+        for phase in Phase::ALL {
+            let owned = entries.peek().is_some_and(|entry| entry.phase == phase);
+            // A failed forecast costs only this phase's warning; its entries still close.
+            if let Err(failure) = contained(|| {
+                let forecast = entry_forecast
+                    .take_if(|_| phase == Phase::Maintenance)
+                    .map_or(bounds[phase as usize], |forecast| forecast());
+                if owned {
+                    warnings.enter_phase(phase.label(), forecast);
+                }
+                Ok(())
+            }) {
+                failures.record(CleanupDomain::Drain, failure);
             }
+            while let Some(OwnedEntry { closer, .. }) =
+                entries.next_if(|entry| entry.phase == phase)
+            {
+                let Closer { stop, join } = closer;
+                record_close_failure(&failures, phase, contained(stop));
+                if let Some(join) = join {
+                    record_close_failure(&failures, phase, contained(join));
+                }
+            }
+            // Retiring logs every warning due by now, so a subscriber failure lands here too.
+            diagnostic(&failures, || warnings.complete_phase(phase.label()));
         }
+        if let Some(Err(failure)) = ticker.map(Ticker::stop) {
+            failures.record(CleanupDomain::Finalization, failure);
+        }
+        // The ticker has stopped, so a warning due since its last poll is logged here, before the
+        // completion line, and none is lost.
+        diagnostic(&failures, || warnings.poll());
+        diagnostic(&failures, || warnings.complete());
         CleanupReport { failures }
+    }
+}
+
+/// Polls the shutdown warnings every wait slice on its own thread, so a closer blocked in a wait
+/// that cannot poll them itself (an alarm join, a domain closer) still has its phase named.
+struct Ticker {
+    stopped: Arc<(Mutex<bool>, Condvar)>,
+    thread: JoinHandle<()>,
+}
+
+impl Ticker {
+    const THREAD_NAME: &'static str = "plainbase-shutdown-warnings";
+
+    fn start(warnings: &Arc<CleanupWarningState>, failures: &FailureSink) -> std::io::Result<Self> {
+        let stopped = Arc::new((Mutex::new(false), Condvar::new()));
+        let (flag, warnings, failures) =
+            (Arc::clone(&stopped), Arc::clone(warnings), failures.clone());
+        // The warnings log from this thread, so it reports to the caller's subscriber.
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        let thread = thread::Builder::new()
+            .name(Self::THREAD_NAME.to_owned())
+            .spawn(move || {
+                tracing::dispatcher::with_default(&dispatch, || {
+                    let (stop, changed) = &*flag;
+                    CompletionWait::await_forever(
+                        stop,
+                        changed,
+                        |stopped| *stopped,
+                        // A failed poll is recorded and later polls still run.
+                        || diagnostic(&failures, || warnings.poll()),
+                    );
+                });
+            })?;
+        Ok(Self { stopped, thread })
+    }
+
+    fn stop(self) -> Result<(), BoxError> {
+        let (stop, changed) = &*self.stopped;
+        *stop.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        changed.notify_all();
+        self.thread
+            .join()
+            .map_err(|payload| Panicked(panic_text(&*payload)).into())
     }
 }
 
@@ -352,8 +491,13 @@ fn error_chain(error: &dyn Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plainbase_domain::service::Alarm;
     use std::cmp::Reverse;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    use crate::scheduling::ExecutorAlarm;
     use tracing::field::{Field, Visit};
     use tracing::span::{Attributes, Id, Record};
     use tracing::{Event, Level, Metadata, Subscriber};
@@ -384,9 +528,11 @@ mod tests {
         (domain, message.to_owned())
     }
 
+    type PanicsOn = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
     struct Capture {
         events: Events,
-        panics: bool,
+        panics_on: PanicsOn,
     }
 
     struct Message(String);
@@ -422,9 +568,9 @@ mod tests {
         fn exit(&self, _: &Id) {}
 
         fn event(&self, event: &Event<'_>) {
-            assert!(!self.panics, "log subscriber panicked");
             let mut message = Message(String::new());
             event.record(&mut message);
+            assert!(!(self.panics_on)(&message.0), "log subscriber panicked");
             self.events
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -434,19 +580,98 @@ mod tests {
 
     fn capture_logs<T>(panics: bool, block: impl FnOnce() -> T) -> (T, Vec<(Level, String)>) {
         let events = Events::default();
+        let value = capture_logs_into(&events, Arc::new(move |_| panics), block);
+        (value, logged(&events))
+    }
+
+    /// Captures into `events`, which a closer can watch while the walk runs, and also the events
+    /// of the threads that carry this dispatcher, such as the warning ticker.
+    fn capture_logs_into<T>(events: &Events, panics_on: PanicsOn, block: impl FnOnce() -> T) -> T {
         let capture = || Capture {
-            events: Arc::clone(&events),
-            panics,
+            events: Arc::clone(events),
+            panics_on: Arc::clone(&panics_on),
         };
         // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
         let interest_guard = tracing::Dispatch::new(capture());
         let value = tracing::subscriber::with_default(capture(), block);
         drop(interest_guard);
-        let events = events
+        value
+    }
+
+    fn logged(events: &Events) -> Vec<(Level, String)> {
+        events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        (value, events)
+            .clone()
+    }
+
+    fn warnings(events: &Events) -> Vec<String> {
+        logged(events)
+            .into_iter()
+            .filter(|(level, _)| *level == Level::WARN)
+            .map(|(_, message)| message)
+            .collect()
+    }
+
+    /// Waits, boundedly, until `condition` holds; a closer calls it to stay blocked until the
+    /// ticker has logged what the test expects.
+    fn eventually(condition: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !condition() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
+    fn never() -> PanicsOn {
+        Arc::new(|_| false)
+    }
+
+    /// A warning state on the default threshold whose clock the test moves.
+    fn clocked() -> (Arc<AtomicI64>, CleanupWarningState) {
+        let now = Arc::new(AtomicI64::new(0));
+        let clock = Arc::clone(&now);
+        let state =
+            CleanupWarningState::with_clock(CleanupWarningState::WARN_AFTER_MILLIS, move || {
+                clock.load(Ordering::SeqCst)
+            });
+        (now, state)
+    }
+
+    /// Like `clocked`, but the warning ticker always reads the starting time, so a deadline the
+    /// test moves past can only be seen from the walk thread.
+    fn walk_clocked() -> (Arc<AtomicI64>, CleanupWarningState) {
+        let now = Arc::new(AtomicI64::new(0));
+        let clock = Arc::clone(&now);
+        let state =
+            CleanupWarningState::with_clock(CleanupWarningState::WARN_AFTER_MILLIS, move || {
+                if thread::current().name() == Some(Ticker::THREAD_NAME) {
+                    0
+                } else {
+                    clock.load(Ordering::SeqCst)
+                }
+            });
+        (now, state)
+    }
+
+    fn info(message: impl Into<String>) -> (Level, String) {
+        (Level::INFO, message.into())
+    }
+
+    fn warn(message: impl Into<String>) -> (Level, String) {
+        (Level::WARN, message.into())
+    }
+
+    fn shutting_down() -> (Level, String) {
+        let line = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/server_resource_owner/shutting-down.log"
+        ));
+        assert_eq!(line.lines().count(), 1);
+        info(line.trim_end_matches('\n'))
     }
 
     #[test]
@@ -667,16 +892,15 @@ mod tests {
         let mut phases: Vec<Phase> = rows.iter().map(|&(phase, _)| phase).collect();
         phases.dedup();
         assert_eq!(phases, Phase::ALL);
-        let shutting_down = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/server_resource_owner/shutting-down.log"
-        ));
-        assert_eq!(shutting_down.lines().count(), 1);
 
         // Acquire the phases in reverse, each phase's entries in their own order.
         let mut acquisition = rows.clone();
         acquisition.sort_by_key(|&(phase, _)| Reverse(phase));
-        let mut resources = ServerResources::new();
+        // A clock that never moves keeps the completion line exact.
+        let mut resources = ServerResources::with_warning_state(CleanupWarningState::with_clock(
+            CleanupWarningState::WARN_AFTER_MILLIS,
+            || 0,
+        ));
         let closed = Log::default();
         for &(phase, label) in &acquisition {
             let stopped = Arc::clone(&closed);
@@ -704,10 +928,7 @@ mod tests {
             .flat_map(|(_, label)| [format!("{label} stop"), format!("{label} join")])
             .collect();
         assert_eq!(entries(&closed), expected);
-        assert_eq!(
-            logs,
-            [(Level::INFO, shutting_down.trim_end_matches('\n').to_owned())]
-        );
+        assert_eq!(logs, [shutting_down(), info("shutdown complete in 0ms")]);
     }
 
     #[test]
@@ -949,6 +1170,551 @@ mod tests {
                 failure(CleanupDomain::Finalization, "log subscriber panicked"),
                 failure(CleanupDomain::Resource, "watcher close failed"),
                 failure(CleanupDomain::Finalization, "log subscriber panicked"),
+                // The completion line.
+                failure(CleanupDomain::Finalization, "log subscriber panicked"),
+            ]
+        );
+    }
+
+    #[test]
+    fn early_owner_close_initializes_aggregate_and_phase_warnings_before_steps_exist() {
+        let expected: Vec<String> = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/server_resource_owner/early-close-warnings.log"
+        ))
+        .lines()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(expected.len(), 2);
+        let (now, state) = clocked();
+        let mut resources = ServerResources::with_warning_state(state);
+        let events = Events::default();
+        let watched = Arc::clone(&events);
+        let warned_while_held = Arc::new(AtomicBool::new(false));
+        let warned = Arc::clone(&warned_while_held);
+        resources.own(
+            Phase::AppDatabase,
+            "app database",
+            Closer::new(move || {
+                now.store(8_000_000_000, Ordering::SeqCst);
+                // While this closer is held, only the ticker can log the two warnings.
+                let both = eventually(|| warnings(&watched).len() >= 2);
+                warned.store(both, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+
+        let report = capture_logs_into(&events, never(), || resources.shutdown());
+
+        assert!(warned_while_held.load(Ordering::SeqCst));
+        assert!(report.is_clean());
+        let mut expected_logs = vec![shutting_down()];
+        expected_logs.extend(expected.into_iter().map(warn));
+        expected_logs.push(info("shutdown complete in 8000ms"));
+        assert_eq!(logged(&events), expected_logs);
+    }
+
+    #[test]
+    fn late_admission_construction_rollback_resource_and_finalization_failures_retain_identity() {
+        let mut owner = ServerResources::new();
+        owner.own(
+            Phase::SearchDatabase,
+            "failed acquired construction",
+            Closer::new(|| Err("rollback".into())),
+        );
+        owner.record(CleanupDomain::Construction, "construction");
+        let report = owner.shutdown();
+        // The first failure that is not a construction failure is the one Kotlin's close() threw.
+        assert_eq!(
+            report.failures(),
+            [
+                failure(CleanupDomain::Construction, "construction"),
+                failure(CleanupDomain::Resource, "rollback"),
+            ]
+        );
+        assert!(report.failed(CleanupDomain::Construction));
+        assert!(report.failed(CleanupDomain::Resource));
+
+        let released = Arc::new(AtomicBool::new(false));
+        let (diagnosed, origin) = (Arc::clone(&released), Instant::now());
+        let state =
+            CleanupWarningState::with_clock(CleanupWarningState::WARN_AFTER_MILLIS, move || {
+                if diagnosed.load(Ordering::SeqCst) {
+                    panic!("final diagnostic");
+                }
+                i64::try_from(origin.elapsed().as_nanos()).unwrap_or(i64::MAX)
+            });
+        let mut final_owner = ServerResources::with_warning_state(state);
+        let lock = Arc::clone(&released);
+        final_owner.own(
+            Phase::DataDirLock,
+            "lock",
+            Closer::new(move || {
+                lock.store(true, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+        let report = final_owner.shutdown();
+        assert!(report.failed(CleanupDomain::Finalization));
+        assert!(released.load(Ordering::SeqCst));
+        // Retiring the lock phase, the final poll and the completion line each read the failing
+        // clock; a ticker poll in that window adds one more.
+        let failures = report.failures();
+        assert!(failures.len() >= 3);
+        assert!(
+            failures
+                .iter()
+                .all(|recorded| *recorded
+                    == failure(CleanupDomain::Finalization, "final diagnostic"))
+        );
+    }
+
+    #[test]
+    fn a_slow_but_live_step_is_warned_about_never_cut_its_successors_still_run() {
+        let mut resources =
+            ServerResources::with_warning_state(CleanupWarningState::with_warning_threshold(50));
+        let ran = Log::default();
+        let log = Arc::clone(&ran);
+        resources.own(
+            Phase::DisasterRecovery,
+            "git bundle DR",
+            Closer::new(move || {
+                thread::sleep(Duration::from_millis(300));
+                push(&log, "git bundle DR");
+                Ok(())
+            }),
+        );
+        resources.own(Phase::DataDirLock, "lock", recording(&ran, "lock"));
+
+        let (report, logs) = capture_logs(false, || resources.shutdown());
+
+        assert!(report.is_clean());
+        assert_eq!(entries(&ran), ["git bundle DR", "lock"]);
+        let warned: Vec<&str> = logs
+            .iter()
+            .filter(|(level, _)| *level == Level::WARN)
+            .map(|(_, message)| message.as_str())
+            .collect();
+        assert_eq!(warned.len(), 1);
+        // On a loaded host the threshold can pass before the DR phase begins, so the pending
+        // phase in the line is not asserted.
+        assert!(warned[0].starts_with("shutdown wait: 50 ms warning"));
+    }
+
+    #[test]
+    fn a_step_that_outlives_its_forecast_still_completes_before_shutdown_returns() {
+        let mut resources = ServerResources::new();
+        resources.set_phase_bound(Phase::Watchers, 50);
+        let (release, released) = mpsc::channel::<()>();
+        resources.own(
+            Phase::Watchers,
+            "slow",
+            Closer::new(move || {
+                released.recv()?;
+                Ok(())
+            }),
+        );
+        let ran = Log::default();
+        resources.own(Phase::DataDirLock, "lock", recording(&ran, "lock"));
+
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            release.send(())
+        });
+        let started_at = Instant::now();
+        let (report, logs) = capture_logs(false, || resources.shutdown());
+        let elapsed = started_at.elapsed();
+        releaser.join().unwrap().unwrap();
+
+        assert!(elapsed >= Duration::from_millis(150));
+        assert_eq!(entries(&ran), ["lock"]);
+        assert!(report.is_clean());
+        let warned: Vec<&str> = logs
+            .iter()
+            .filter(|(level, _)| *level == Level::WARN)
+            .map(|(_, message)| message.as_str())
+            .collect();
+        assert_eq!(warned.len(), 1);
+        assert!(
+            warned[0]
+                .starts_with("shutdown wait: phase 'watchers' exceeded its 50ms forecast after ")
+        );
+    }
+
+    #[test]
+    fn a_closer_blocked_on_a_real_executor_alarm_action_emits_its_phase_warning() {
+        let (now, state) = clocked();
+        let mut resources = ServerResources::with_warning_state(state);
+        let events = Events::default();
+        let watched = Arc::clone(&events);
+        let warned_while_running = Arc::new(AtomicBool::new(false));
+        let warned = Arc::clone(&warned_while_running);
+        let (started_tx, started) = mpsc::channel();
+        let (closing, closing_rx) = mpsc::channel();
+        let alarm = ExecutorAlarm::new().unwrap();
+        alarm
+            .after(
+                0,
+                Box::new(move || {
+                    started_tx.send(()).unwrap();
+                    // Runs on until the walk is waiting on this alarm's close.
+                    closing_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    now.store(6_000_000_000, Ordering::SeqCst);
+                    warned.store(
+                        eventually(|| !warnings(&watched).is_empty()),
+                        Ordering::SeqCst,
+                    );
+                }),
+            )
+            .unwrap();
+        // A running action is joined by close; a queued one would be discarded.
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        resources.own(
+            Phase::Scheduler,
+            "rebuild scheduler",
+            Closer::new(move || {
+                closing.send(())?;
+                alarm.close()
+            }),
+        );
+        // A second phase keeps the frozen aggregate past the scheduler's deadline.
+        resources.own(Phase::DataDirLock, "lock", Closer::new(|| Ok(())));
+
+        let report = capture_logs_into(&events, never(), || resources.shutdown());
+
+        assert!(warned_while_running.load(Ordering::SeqCst));
+        assert!(report.is_clean());
+        assert_eq!(
+            logged(&events),
+            [
+                shutting_down(),
+                warn(
+                    "shutdown wait: phase 'rebuild scheduler' exceeded its 5000ms forecast after 6000ms"
+                ),
+                info("shutdown complete in 6000ms"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_panicking_initial_maintenance_forecast_is_a_finalization_failure_and_every_phase_still_closes()
+     {
+        let mut resources = ServerResources::new();
+        resources.forecast_maintenance(
+            || panic!("initial maintenance forecast panicked"),
+            || 60_000,
+        );
+        let closed = Log::default();
+        for (phase, name) in [
+            (Phase::Http, "http server"),
+            (Phase::Maintenance, "git maintenance"),
+            (Phase::DataDirLock, "lock"),
+        ] {
+            resources.own(phase, name, recording(&closed, name));
+        }
+
+        let report = resources.shutdown();
+
+        assert_eq!(entries(&closed), ["http server", "git maintenance", "lock"]);
+        assert_eq!(
+            report.failures(),
+            [failure(
+                CleanupDomain::Finalization,
+                "initial maintenance forecast panicked"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_panicking_phase_entry_forecast_is_a_drain_failure_and_that_phase_still_closes() {
+        let mut resources = ServerResources::new();
+        resources.forecast_maintenance(|| 60_000, || panic!("maintenance entry forecast panicked"));
+        let closed = Log::default();
+        let (stopped, joined) = (Arc::clone(&closed), Arc::clone(&closed));
+        resources.own(
+            Phase::Maintenance,
+            "git maintenance",
+            Closer::new(move || {
+                push(&stopped, "git maintenance stop");
+                Ok(())
+            })
+            .with_join(move || {
+                push(&joined, "git maintenance join");
+                Ok(())
+            }),
+        );
+        resources.own(Phase::DataDirLock, "lock", recording(&closed, "lock"));
+
+        let report = resources.shutdown();
+
+        assert_eq!(
+            entries(&closed),
+            ["git maintenance stop", "git maintenance join", "lock"]
+        );
+        assert_eq!(
+            report.failures(),
+            [failure(
+                CleanupDomain::Drain,
+                "maintenance entry forecast panicked"
+            )]
+        );
+    }
+
+    #[test]
+    fn the_maintenance_forecast_pair_replaces_the_phase_bound() {
+        let (now, state) = clocked();
+        let mut resources = ServerResources::with_warning_state(state);
+        resources.forecast_maintenance(|| 1_000, || 2_000);
+        resources.own(
+            Phase::Maintenance,
+            "git maintenance",
+            Closer::new(move || {
+                now.store(2_500_000_000, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+
+        let (report, logs) = capture_logs(false, || resources.shutdown());
+
+        assert!(report.is_clean());
+        // The initial forecast is the whole aggregate; the entry forecast is the phase's own.
+        assert_eq!(
+            logs,
+            [
+                shutting_down(),
+                warn(
+                    "shutdown wait: initial aggregate forecast of 1000ms was exceeded after 2500ms while phase 'git maintenance' has been pending for 2500ms"
+                ),
+                warn(
+                    "shutdown wait: phase 'git maintenance' exceeded its 2000ms forecast after 2500ms"
+                ),
+                info("shutdown complete in 2500ms"),
+            ]
+        );
+    }
+
+    #[test]
+    fn deadlines_crossed_between_two_ticks_are_emitted_at_the_next_tick_in_deadline_order() {
+        let (now, state) = clocked();
+        let mut resources = ServerResources::with_warning_state(state);
+        // A long search forecast keeps the frozen aggregate out of the way.
+        resources.set_phase_bound(Phase::SearchDatabase, 20_000);
+        resources.set_phase_bound(Phase::AppDatabase, 3_000);
+        let clock = Arc::clone(&now);
+        resources.own(
+            Phase::SearchDatabase,
+            "search",
+            Closer::new(move || {
+                clock.store(1_000_000_000, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+        let events = Events::default();
+        let watched = Arc::clone(&events);
+        let warned_while_held = Arc::new(AtomicBool::new(false));
+        let warned = Arc::clone(&warned_while_held);
+        resources.own(
+            Phase::AppDatabase,
+            "app database",
+            Closer::new(move || {
+                // One jump crosses this phase's deadline at 4 s and the 8 s threshold.
+                now.store(9_000_000_000, Ordering::SeqCst);
+                let both = eventually(|| warnings(&watched).len() >= 2);
+                warned.store(both, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+
+        let report = capture_logs_into(&events, never(), || resources.shutdown());
+
+        assert!(warned_while_held.load(Ordering::SeqCst));
+        assert!(report.is_clean());
+        // The threshold is selected first, yet the earlier phase deadline prints first.
+        assert_eq!(
+            logged(&events),
+            [
+                shutting_down(),
+                warn(
+                    "shutdown wait: phase 'app database' exceeded its 3000ms forecast after 8000ms"
+                ),
+                warn(
+                    "shutdown wait: 8000 ms warning while phase 'app database' has been pending for 8000ms"
+                ),
+                info("shutdown complete in 9000ms"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_deadline_crossed_and_the_phase_finished_with_no_tick_in_between_still_warns_before_shutdown_complete()
+     {
+        // No ticker poll sees the crossed deadline, so only the phase's retirement can report it.
+        let (now, state) = walk_clocked();
+        let mut resources = ServerResources::with_warning_state(state);
+        resources.own(
+            Phase::AppDatabase,
+            "app database",
+            Closer::new(move || {
+                now.store(6_000_000_000, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+        // A second phase keeps the frozen aggregate past the database's deadline.
+        resources.own(Phase::DataDirLock, "lock", Closer::new(|| Ok(())));
+
+        let (report, logs) = capture_logs(false, || resources.shutdown());
+
+        assert!(report.is_clean());
+        assert_eq!(
+            logs,
+            [
+                shutting_down(),
+                warn(
+                    "shutdown wait: phase 'app database' exceeded its 5000ms forecast after 6000ms"
+                ),
+                info("shutdown complete in 6000ms"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_warn_due_at_the_last_tick_is_logged_before_shutdown_complete() {
+        let now = Arc::new(AtomicI64::new(0));
+        let lock_released = Arc::new(AtomicBool::new(false));
+        let (clock, released) = (Arc::clone(&now), Arc::clone(&lock_released));
+        let state =
+            CleanupWarningState::with_clock(CleanupWarningState::WARN_AFTER_MILLIS, move || {
+                let reading = clock.load(Ordering::SeqCst);
+                // Time passes just after the walk reads the lock phase's completion, so no
+                // retirement sees the threshold; the ticker's own readings never move it.
+                if thread::current().name() != Some(Ticker::THREAD_NAME)
+                    && released.swap(false, Ordering::SeqCst)
+                {
+                    clock.store(8_000_000_000, Ordering::SeqCst);
+                }
+                reading
+            });
+        let mut resources = ServerResources::with_warning_state(state);
+        // A long lock forecast keeps the frozen aggregate out of the way.
+        resources.set_phase_bound(Phase::DataDirLock, 20_000);
+        resources.own(
+            Phase::DataDirLock,
+            "lock",
+            Closer::new(move || {
+                lock_released.store(true, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+
+        let (report, logs) = capture_logs(false, || resources.shutdown());
+
+        assert!(report.is_clean());
+        assert_eq!(
+            logs,
+            [
+                shutting_down(),
+                warn("shutdown wait: 8000 ms warning with no cleanup phase pending"),
+                info("shutdown complete in 8000ms"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_warn_only_the_final_poll_can_see_is_logged_before_shutdown_complete() {
+        let now = Arc::new(AtomicI64::new(0));
+        let lock_released = Arc::new(AtomicBool::new(false));
+        let (clock, released) = (Arc::clone(&now), Arc::clone(&lock_released));
+        let state =
+            CleanupWarningState::with_clock(CleanupWarningState::WARN_AFTER_MILLIS, move || {
+                // The ticker never sees time pass, however it is scheduled.
+                if thread::current().name() == Some(Ticker::THREAD_NAME) {
+                    return 0;
+                }
+                let reading = clock.load(Ordering::SeqCst);
+                // Time passes just after the walk reads the lock phase's completion, so no
+                // retirement sees the threshold either.
+                if released.swap(false, Ordering::SeqCst) {
+                    clock.store(8_000_000_000, Ordering::SeqCst);
+                }
+                reading
+            });
+        let mut resources = ServerResources::with_warning_state(state);
+        // A long lock forecast keeps the frozen aggregate out of the way.
+        resources.set_phase_bound(Phase::DataDirLock, 20_000);
+        resources.own(
+            Phase::DataDirLock,
+            "lock",
+            Closer::new(move || {
+                lock_released.store(true, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+
+        let (report, logs) = capture_logs(false, || resources.shutdown());
+
+        assert!(report.is_clean());
+        assert_eq!(
+            logs,
+            [
+                shutting_down(),
+                warn("shutdown wait: 8000 ms warning with no cleanup phase pending"),
+                info("shutdown complete in 8000ms"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_panicking_poll_is_a_finalization_failure_and_a_later_warn_is_still_emitted_through_the_poison_tolerant_emit_lock()
+     {
+        let (now, state) = clocked();
+        let mut resources = ServerResources::with_warning_state(state);
+        // A long lock forecast keeps the frozen aggregate out of the way.
+        resources.set_phase_bound(Phase::DataDirLock, 20_000);
+        let events = Events::default();
+        let failed = Arc::new(AtomicBool::new(false));
+        let panics_on: PanicsOn = {
+            let failed = Arc::clone(&failed);
+            Arc::new(move |message| {
+                message.contains("exceeded its 5000ms forecast")
+                    && !failed.swap(true, Ordering::SeqCst)
+            })
+        };
+        let watched = Arc::clone(&events);
+        let later_warned = Arc::new(AtomicBool::new(false));
+        let later = Arc::clone(&later_warned);
+        resources.own(
+            Phase::AppDatabase,
+            "app database",
+            Closer::new(move || {
+                now.store(6_000_000_000, Ordering::SeqCst);
+                // The ticker's poll logs the phase warning, and the subscriber panics on it.
+                let poll_failed = eventually(|| failed.load(Ordering::SeqCst));
+                now.store(9_000_000_000, Ordering::SeqCst);
+                let warned = eventually(|| !warnings(&watched).is_empty());
+                later.store(poll_failed && warned, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+        resources.own(Phase::DataDirLock, "lock", Closer::new(|| Ok(())));
+
+        let report = capture_logs_into(&events, panics_on, || resources.shutdown());
+
+        assert!(later_warned.load(Ordering::SeqCst));
+        assert_eq!(
+            report.failures(),
+            [failure(
+                CleanupDomain::Finalization,
+                "log subscriber panicked"
+            )]
+        );
+        assert_eq!(
+            logged(&events),
+            [
+                shutting_down(),
+                warn(
+                    "shutdown wait: 8000 ms warning while phase 'app database' has been pending for 9000ms"
+                ),
+                info("shutdown complete in 9000ms"),
             ]
         );
     }

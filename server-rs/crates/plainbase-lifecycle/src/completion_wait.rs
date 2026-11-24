@@ -145,6 +145,75 @@ impl WarningState {
         };
         self.warning_cap = self.configured.len() + usize::from(pending_construction) + 2;
     }
+
+    /// Marks and returns, grouped by deadline and within the cap, every warning due at `now`.
+    fn select_due(&mut self, now: i64, warn_after_millis: i64) -> Vec<String> {
+        let elapsed = elapsed_millis(now, self.started_at_nanos);
+        let pending_description = self
+            .phases
+            .iter()
+            .find(|phase| !phase.completed)
+            .map(|phase| {
+                format!(
+                    " while phase '{}' has been pending for {}ms",
+                    phase.name,
+                    elapsed_millis(now, phase.entered_at_nanos)
+                )
+            })
+            .unwrap_or_else(|| " with no cleanup phase pending".to_owned());
+        let mut due = Vec::new();
+        if !self.threshold_warned && elapsed >= warn_after_millis {
+            self.threshold_warned = true;
+            due.push(DueWarning {
+                deadline_nanos: millis_deadline(self.started_at_nanos, warn_after_millis),
+                message: format!("{warn_after_millis} ms warning{pending_description}"),
+            });
+        }
+        for phase in &mut self.phases {
+            if !phase.completed && !phase.warned {
+                let elapsed = elapsed_millis(now, phase.entered_at_nanos);
+                if elapsed >= phase.bound_millis {
+                    phase.warned = true;
+                    due.push(DueWarning {
+                        deadline_nanos: millis_deadline(phase.entered_at_nanos, phase.bound_millis),
+                        message: format!(
+                            "phase '{}' exceeded its {}ms forecast after {elapsed}ms",
+                            phase.name, phase.bound_millis
+                        ),
+                    });
+                }
+            }
+        }
+        if !self.aggregate_warned && now >= self.aggregate_deadline_nanos {
+            self.aggregate_warned = true;
+            due.push(DueWarning {
+                deadline_nanos: self.aggregate_deadline_nanos,
+                message: format!(
+                    "initial aggregate forecast of {}ms was exceeded after {elapsed}ms{pending_description}",
+                    self.aggregate_millis
+                ),
+            });
+        }
+        // Stable sorting preserves threshold, phase-entry, aggregate order within a shared deadline.
+        due.sort_by_key(|warning| warning.deadline_nanos);
+        let mut warnings: Vec<String> = Vec::new();
+        let mut last_deadline = None;
+        for warning in due {
+            if let Some(last) = warnings
+                .last_mut()
+                .filter(|_| last_deadline == Some(warning.deadline_nanos))
+            {
+                last.push_str("; ");
+                last.push_str(&warning.message);
+            } else {
+                last_deadline = Some(warning.deadline_nanos);
+                warnings.push(warning.message);
+            }
+        }
+        warnings.truncate(self.warning_cap.saturating_sub(self.warning_count));
+        self.warning_count += warnings.len();
+        warnings
+    }
 }
 
 /// Shared, bounded shutdown diagnostics with a frozen initial aggregate and per-entry phase clocks.
@@ -152,6 +221,8 @@ pub struct CleanupWarningState {
     warn_after_millis: i64,
     now_nanos: Box<dyn Fn() -> i64 + Send + Sync>,
     state: Mutex<WarningState>,
+    // Held from selection through logging, and always taken before the state mutex.
+    emit: Mutex<()>,
 }
 
 impl std::fmt::Debug for CleanupWarningState {
@@ -169,6 +240,18 @@ impl Default for CleanupWarningState {
 
 impl CleanupWarningState {
     pub const CONSTRUCTION_WAIT_FORECAST_MILLIS: i64 = 5_000;
+    /// When to say a teardown is taking unusually long. Comfortably over the sub-second happy path and
+    /// under the tightest default grace an operator is likely to run: `docker stop`'s 10 seconds, not
+    /// Kubernetes' 30. This warning is the one line that tells an operator their runtime is about to
+    /// kill a teardown that needed longer, so a threshold picked against the most generous grace would
+    /// arrive after the tightest one had already killed the process; at 25 seconds, a default
+    /// `docker stop` would kill the server 15 seconds before it said why.
+    ///
+    /// Advisory only: the teardown still waits for completion, and the summed forecasts can be far
+    /// larger than any grace period (a final bundle ship over a slow link honestly takes minutes).
+    /// Cutting the wait short would not make the teardown faster, only kill the process earlier than
+    /// the runtime would have. Fitting the two together is the operator's lever (`docker stop -t`,
+    /// `terminationGracePeriodSeconds`), and `docs/operating-plainbase.md` gives the arithmetic.
     pub const WARN_AFTER_MILLIS: i64 = 8_000;
 
     pub fn new() -> Self {
@@ -184,8 +267,8 @@ impl CleanupWarningState {
         })
     }
 
-    /// The clock returns signed monotonic nanoseconds. It runs under the state mutex and
-    /// must neither block nor re-enter this object.
+    /// The clock returns signed monotonic nanoseconds. It runs under the state mutex or the emit
+    /// lock and must not re-enter this object; while it blocks, every poll and phase completion waits.
     pub fn with_clock(
         warn_after_millis: i64,
         now_nanos: impl Fn() -> i64 + Send + Sync + 'static,
@@ -206,6 +289,7 @@ impl CleanupWarningState {
                 warning_cap: 2,
                 phases: Vec::new(),
             }),
+            emit: Mutex::new(()),
         }
     }
 
@@ -242,97 +326,40 @@ impl CleanupWarningState {
         }
     }
 
+    /// Retires a phase: selects every warning due by its completion time and marks it complete in one
+    /// step. The completion time is read only once the emit lock is held, so no poll falls between
+    /// that reading and the retirement: a deadline crossed before completion is warned, and a phase
+    /// that completed on time is never reported overdue, however late a waiting poll reads the clock.
+    /// The phase is marked before anything is logged, so a failing subscriber cannot leave it pending.
     pub fn complete_phase(&self, name: &str) {
-        if let Some(phase) = self
-            .lock()
-            .phases
-            .iter_mut()
-            .find(|phase| phase.name == name)
-        {
-            phase.completed = true;
-        }
+        let _emitting = self.emit_lock();
+        let completed_at = (self.now_nanos)();
+        let warnings = {
+            let mut state = self.lock();
+            let warnings = if state.started && !state.completed {
+                state.select_due(completed_at, self.warn_after_millis)
+            } else {
+                Vec::new()
+            };
+            if let Some(phase) = state.phases.iter_mut().find(|phase| phase.name == name) {
+                phase.completed = true;
+            }
+            warnings
+        };
+        emit(warnings);
     }
 
     pub fn poll(&self) {
+        let _emitting = self.emit_lock();
         let warnings = {
             let mut state = self.lock();
             if !state.started || state.completed {
                 return;
             }
             let now = (self.now_nanos)();
-            let elapsed = elapsed_millis(now, state.started_at_nanos);
-            let pending_description = state
-                .phases
-                .iter()
-                .find(|phase| !phase.completed)
-                .map(|phase| {
-                    format!(
-                        " while phase '{}' has been pending for {}ms",
-                        phase.name,
-                        elapsed_millis(now, phase.entered_at_nanos)
-                    )
-                })
-                .unwrap_or_else(|| " with no cleanup phase pending".to_owned());
-            let mut due = Vec::new();
-            if !state.threshold_warned && elapsed >= self.warn_after_millis {
-                state.threshold_warned = true;
-                due.push(DueWarning {
-                    deadline_nanos: millis_deadline(state.started_at_nanos, self.warn_after_millis),
-                    message: format!("{} ms warning{pending_description}", self.warn_after_millis),
-                });
-            }
-            for phase in &mut state.phases {
-                if !phase.completed && !phase.warned {
-                    let elapsed = elapsed_millis(now, phase.entered_at_nanos);
-                    if elapsed >= phase.bound_millis {
-                        phase.warned = true;
-                        due.push(DueWarning {
-                            deadline_nanos: millis_deadline(
-                                phase.entered_at_nanos,
-                                phase.bound_millis,
-                            ),
-                            message: format!(
-                                "phase '{}' exceeded its {}ms forecast after {elapsed}ms",
-                                phase.name, phase.bound_millis
-                            ),
-                        });
-                    }
-                }
-            }
-            if !state.aggregate_warned && now >= state.aggregate_deadline_nanos {
-                state.aggregate_warned = true;
-                due.push(DueWarning {
-                    deadline_nanos: state.aggregate_deadline_nanos,
-                    message: format!(
-                        "initial aggregate forecast of {}ms was exceeded after {elapsed}ms{pending_description}",
-                        state.aggregate_millis
-                    ),
-                });
-            }
-            // Stable sorting preserves threshold, phase-entry, aggregate order within a shared deadline.
-            due.sort_by_key(|warning| warning.deadline_nanos);
-            let mut warnings: Vec<String> = Vec::new();
-            let mut last_deadline = None;
-            for warning in due {
-                if let Some(last) = warnings
-                    .last_mut()
-                    .filter(|_| last_deadline == Some(warning.deadline_nanos))
-                {
-                    last.push_str("; ");
-                    last.push_str(&warning.message);
-                } else {
-                    last_deadline = Some(warning.deadline_nanos);
-                    warnings.push(warning.message);
-                }
-            }
-            warnings.truncate(state.warning_cap.saturating_sub(state.warning_count));
-            state.warning_count += warnings.len();
-            warnings
+            state.select_due(now, self.warn_after_millis)
         };
-        // Logging outside the mutex lets a subscriber inspect the state without deadlocking cleanup.
-        for message in warnings {
-            tracing::warn!("shutdown wait: {message}");
-        }
+        emit(warnings);
     }
 
     pub fn complete(&self) {
@@ -358,6 +385,20 @@ impl CleanupWarningState {
     fn lock(&self) -> MutexGuard<'_, WarningState> {
         // A prior panic must not prevent required cleanup diagnostics or subsequent completion.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn emit_lock(&self) -> MutexGuard<'_, ()> {
+        // A subscriber that panicked mid-emission must not silence later warnings.
+        self.emit.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Logs outside the state mutex, so a subscriber can inspect the state, but under the caller's emit
+/// lock, which keeps batches in deadline order. That lock is not reentrant: a subscriber must not
+/// poll or complete a phase itself.
+fn emit(warnings: Vec<String>) {
+    for message in warnings {
+        tracing::warn!("shutdown wait: {message}");
     }
 }
 
@@ -387,16 +428,18 @@ fn millis_deadline(from: i64, millis: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+    use std::sync::{Arc, TryLockError, mpsc};
     use std::thread;
     use tracing::field::{Field, Visit};
     use tracing::span::{Attributes, Id, Record};
     use tracing::{Event, Level, Metadata, Subscriber};
 
     type Events = Arc<Mutex<Vec<(Level, String)>>>;
+    type BeforeEvent = Arc<dyn Fn(&str) + Send + Sync>;
 
-    struct Capture(Events);
+    struct Capture(Events, BeforeEvent);
 
     struct Message(String);
 
@@ -432,6 +475,8 @@ mod tests {
         fn event(&self, event: &Event<'_>) {
             let mut message = Message(String::new());
             event.record(&mut message);
+            // Before the events mutex is taken, so a hook that panics cannot poison it.
+            (self.1)(&message.0);
             self.0
                 .lock()
                 .unwrap()
@@ -440,12 +485,53 @@ mod tests {
     }
 
     fn capture_cleanup_logs(block: impl FnOnce()) -> Vec<(Level, String)> {
+        capture_cleanup_logs_with(Arc::new(|_| {}), block)
+    }
+
+    /// Captures like `capture_cleanup_logs`, running `before` on the emitting thread ahead of each event.
+    fn capture_cleanup_logs_with(
+        before: BeforeEvent,
+        block: impl FnOnce(),
+    ) -> Vec<(Level, String)> {
         let events = Arc::new(Mutex::new(Vec::new()));
         // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
-        let interest_guard = tracing::Dispatch::new(Capture(Arc::clone(&events)));
-        tracing::subscriber::with_default(Capture(Arc::clone(&events)), block);
+        let interest_guard =
+            tracing::Dispatch::new(Capture(Arc::clone(&events), Arc::clone(&before)));
+        tracing::subscriber::with_default(Capture(Arc::clone(&events), before), block);
         drop(interest_guard);
-        Arc::try_unwrap(events).unwrap().into_inner().unwrap()
+        // Another test registering a callsite or dispatcher briefly upgrades this one's registration,
+        // so the events can still be shared here; take them rather than unwrapping the `Arc`.
+        std::mem::take(&mut *events.lock().unwrap())
+    }
+
+    /// Spawns a scoped thread that logs through the caller's capture.
+    fn spawn_logging<'scope>(
+        scope: &'scope thread::Scope<'scope, '_>,
+        work: impl FnOnce() + Send + 'scope,
+    ) -> thread::ScopedJoinHandle<'scope, ()> {
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        scope.spawn(move || tracing::dispatcher::with_default(&dispatch, work))
+    }
+
+    /// Holds the first caller after `arm` until the test releases it, telling the test once it is held.
+    #[derive(Default)]
+    struct Gate(Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>);
+
+    impl Gate {
+        fn arm(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+            let (held_tx, held_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            *self.0.lock().unwrap() = Some((held_tx, release_rx));
+            (held_rx, release_tx)
+        }
+
+        fn pass(&self) {
+            let armed = self.0.lock().unwrap().take();
+            if let Some((held, release)) = armed {
+                let _ = held.send(());
+                let _ = release.recv_timeout(Duration::from_secs(5));
+            }
+        }
     }
 
     fn clocked() -> (Arc<AtomicI64>, CleanupWarningState) {
@@ -869,5 +955,186 @@ mod tests {
         assert_eq!(warnings.warning_count_for_test(), 1);
         assert_eq!(events.len(), 2);
         assert_eq!(events[1], (Level::INFO, "shutdown complete in 1ms".into()));
+    }
+
+    #[test]
+    fn a_phase_completed_before_its_deadline_is_never_warned_and_one_completed_at_or_after_it_is() {
+        let cases: Vec<(i64, Option<&str>)> = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/completion-wait/retirement-edges.tsv"
+        ))
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let fields: Vec<_> = line.split('\t').collect();
+            assert_eq!(fields.len(), 2);
+            let warning = Some(fields[1]).filter(|warning| *warning != "none");
+            (fields[0].parse().unwrap(), warning)
+        })
+        .collect();
+        assert_eq!(cases.len(), 5);
+        for (offset_nanos, warning) in cases {
+            let (now, state) = clocked();
+            let events = capture_cleanup_logs(|| {
+                state.enter_phase("drain", 500);
+                // No poll runs between the deadline and the completion.
+                now.store(500_000_000 + offset_nanos, Ordering::SeqCst);
+                state.complete_phase("drain");
+                now.store(7_999_000_000, Ordering::SeqCst);
+                state.poll();
+            });
+            let expected: Vec<_> = warning
+                .map(|warning| (Level::WARN, warning.to_owned()))
+                .into_iter()
+                .collect();
+            assert_eq!(
+                events, expected,
+                "completed {offset_nanos}ns from the deadline"
+            );
+        }
+    }
+
+    #[test]
+    fn a_poll_that_starts_while_an_on_time_completion_is_read_reports_no_overdue_phase() {
+        let now = Arc::new(AtomicI64::new(0));
+        let gate = Arc::new(Gate::default());
+        let (clock, clock_gate) = (Arc::clone(&now), Arc::clone(&gate));
+        let state =
+            CleanupWarningState::with_clock(CleanupWarningState::WARN_AFTER_MILLIS, move || {
+                // A held call returns its on-time reading late, as a preempted thread would.
+                let reading = clock.load(Ordering::SeqCst);
+                clock_gate.pass();
+                reading
+            });
+        let (mut lock_held, mut poller_returned) = (false, true);
+        let events = capture_cleanup_logs(|| {
+            let state = &state;
+            state.enter_phase("drain", 500);
+            now.store(200_000_000, Ordering::SeqCst);
+            let (capture_held, release_capture) = gate.arm();
+            thread::scope(|scope| {
+                let owner = spawn_logging(scope, || state.complete_phase("drain"));
+                capture_held.recv_timeout(Duration::from_secs(5)).unwrap();
+                now.store(8_000_000_000, Ordering::SeqCst);
+                let (polling_tx, polling_rx) = mpsc::channel();
+                let poller = spawn_logging(scope, move || {
+                    polling_tx.send(()).unwrap();
+                    state.poll();
+                });
+                polling_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                lock_held = matches!(state.emit.try_lock(), Err(TryLockError::WouldBlock));
+                // Ample time for a poller that is not held to finish.
+                thread::sleep(Duration::from_millis(100));
+                poller_returned = poller.is_finished();
+                release_capture.send(()).unwrap();
+                owner.join().unwrap();
+                poller.join().unwrap();
+            });
+        });
+        // The poll read the moved clock after the retirement: the phase is neither pending nor overdue.
+        assert_eq!(
+            events,
+            vec![(
+                Level::WARN,
+                "shutdown wait: 8000 ms warning with no cleanup phase pending".into()
+            )]
+        );
+        assert!(lock_held);
+        assert!(!poller_returned);
+    }
+
+    #[test]
+    fn a_subscriber_that_panics_on_another_warning_during_a_retirement_leaves_the_phase_retired() {
+        let (now, state) = clocked();
+        let failed = AtomicBool::new(false);
+        let before: BeforeEvent = Arc::new(move |message| {
+            if message.contains("8000 ms warning") && !failed.swap(true, Ordering::SeqCst) {
+                panic!("warning subscriber failed");
+            }
+        });
+        let mut retirement = None;
+        let mut emit_poisoned = false;
+        let events = capture_cleanup_logs_with(before, || {
+            // Inactive forecasts raise the warning cap without moving the aggregate.
+            state.configure(vec![
+                Forecast {
+                    active: false,
+                    ..Forecast::new("drain", 10_000)
+                },
+                Forecast {
+                    active: false,
+                    ..Forecast::new("flush", 12_000)
+                },
+            ]);
+            state.enter_phase("drain", 10_000);
+            state.enter_phase("flush", 12_000);
+            // Only the threshold is due; the retiring phase is still on time.
+            now.store(8_000_000_000, Ordering::SeqCst);
+            retirement = Some(catch_unwind(AssertUnwindSafe(|| {
+                state.complete_phase("drain")
+            })));
+            emit_poisoned = state.emit.is_poisoned();
+            now.store(13_000_000_000, Ordering::SeqCst);
+            state.poll();
+        });
+        assert!(retirement.unwrap().is_err());
+        assert!(emit_poisoned);
+        assert_eq!(state.lock().warning_cap, 4);
+        assert_eq!(
+            events,
+            vec![(
+                Level::WARN,
+                "shutdown wait: phase 'flush' exceeded its 12000ms forecast after 13000ms".into()
+            )]
+        );
+    }
+
+    #[test]
+    fn concurrent_polls_emit_their_batches_in_deadline_order() {
+        let (now, state) = clocked();
+        let gate = Arc::new(Gate::default());
+        let event_gate = Arc::clone(&gate);
+        let before: BeforeEvent = Arc::new(move |_| event_gate.pass());
+        let (mut lock_held, mut second_returned) = (false, true);
+        let events = capture_cleanup_logs_with(before, || {
+            let state = &state;
+            state.enter_phase("first", 100);
+            state.enter_phase("second", 200);
+            now.store(150_000_000, Ordering::SeqCst);
+            let (first_held, release_first) = gate.arm();
+            thread::scope(|scope| {
+                let first = spawn_logging(scope, || state.poll());
+                first_held.recv_timeout(Duration::from_secs(5)).unwrap();
+                now.store(250_000_000, Ordering::SeqCst);
+                let (polling_tx, polling_rx) = mpsc::channel();
+                let second = spawn_logging(scope, move || {
+                    polling_tx.send(()).unwrap();
+                    state.poll();
+                });
+                polling_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                lock_held = matches!(state.emit.try_lock(), Err(TryLockError::WouldBlock));
+                // Ample time for a poll that is not held to log first.
+                thread::sleep(Duration::from_millis(100));
+                second_returned = second.is_finished();
+                release_first.send(()).unwrap();
+                first.join().unwrap();
+                second.join().unwrap();
+            });
+        });
+        assert_eq!(
+            events,
+            vec![
+                (
+                    Level::WARN,
+                    "shutdown wait: phase 'first' exceeded its 100ms forecast after 150ms".into()
+                ),
+                (
+                    Level::WARN,
+                    "shutdown wait: phase 'second' exceeded its 200ms forecast after 250ms".into()
+                ),
+            ]
+        );
+        assert!(lock_held);
+        assert!(!second_returned);
     }
 }
