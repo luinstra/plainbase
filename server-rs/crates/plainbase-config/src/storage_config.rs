@@ -7,7 +7,7 @@ use plainbase_domain::kt;
 use crate::PlainbaseConfig;
 
 /// Shared by decoding and retained boot inspection; secrets are environment-only.
-pub const MISSING_S3_CREDENTIALS_MESSAGE: &str = "PLAINBASE_S3_ACCESS_KEY_ID and PLAINBASE_S3_SECRET_ACCESS_KEY are required when storage.backend=object (secrets stay in env, never plainbase.conf)";
+pub const MISSING_S3_CREDENTIALS_MESSAGE: &str = "PLAINBASE_S3_ACCESS_KEY_ID and PLAINBASE_S3_SECRET_ACCESS_KEY are required when storage.backend=object (secrets stay in env, never plainbase.toml)";
 
 /// Which backend holds the authoritative content bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -142,7 +142,7 @@ mod tests {
             MISSING_S3_CREDENTIALS_MESSAGE,
             concat!(
                 "PLAINBASE_S3_ACCESS_KEY_ID and PLAINBASE_S3_SECRET_ACCESS_KEY are required when storage.backend=object ",
-                "(secrets stay in env, never plainbase.conf)"
+                "(secrets stay in env, never plainbase.toml)"
             )
         );
     }

@@ -98,7 +98,7 @@ impl ConfigValuePolicy {
     pub fn ignored_content_dir_warning(config: &PlainbaseConfig) -> Option<String> {
         (config.roots.primary_declared && config.content_dir_source != ConfigSource::Default).then(|| {
             format!(
-                "roots {{}} is configured: the explicitly set CONTENT_DIR/contentDir (via {}) is ignored - \
+                "[roots] is configured: the explicitly set CONTENT_DIR/contentDir (via {}) is ignored - \
                  primary's path comes from roots.docs.path",
                 lowercase_name(config.content_dir_source)
             )
@@ -999,7 +999,11 @@ mod tests {
             );
             assert_eq!(
                 ConfigValuePolicy::ignored_content_dir_warning(&config),
-                expected,
+                expected.map(|warning| warning.replacen(
+                    "roots {} is configured",
+                    "[roots] is configured",
+                    1
+                )),
                 "{spec}"
             );
         }

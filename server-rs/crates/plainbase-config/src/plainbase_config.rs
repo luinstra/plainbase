@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::{AuthConfig, ConfigSource, GitConfig, RootsConfig, StorageConfig, ThemeConfig};
 
-/// Application configuration. Environment overrides defaults; ConfigLoader layers DATA_DIR/plainbase.conf.
+/// Application configuration. Environment overrides defaults; ConfigLoader layers DATA_DIR/plainbase.toml.
 /// Secrets stay in env. The credential-free spike uses env-only loading; the server and state-sharing CLIs
 /// use file loading so their decisions match serve.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,7 +40,9 @@ impl PlainbaseConfig {
     pub const VERSION: &'static str = env!("CARGO_PKG_VERSION");
     pub const DEFAULT_PORT: i32 = 8080;
     /// CLI writes extras only, so an environment-selected primary stays unfrozen.
-    pub const MANAGED_ROOTS_FILE: &'static str = "roots.conf";
+    pub const MANAGED_ROOTS_FILE: &'static str = "roots.toml";
+    /// Pre-conversion roots file kept for rollback and recovery.
+    pub const LEGACY_MANAGED_ROOTS_FILE: &'static str = "roots.conf";
     /// Loopback bind default (ADR-0008).
     pub const DEFAULT_HOST: &'static str = "127.0.0.1";
     /// 1 MiB, configurable; max_bytes in a 413 response is authoritative.
@@ -82,7 +84,7 @@ impl PlainbaseConfig {
         self.data_dir.join("plainbase.db")
     }
 
-    /// Machine-managed roots beside plainbase.conf.
+    /// Machine-managed roots beside plainbase.toml.
     pub fn managed_roots_path(&self) -> PathBuf {
         self.data_dir.join(Self::MANAGED_ROOTS_FILE)
     }
@@ -203,7 +205,7 @@ mod tests {
         );
         assert_eq!(
             config.managed_roots_path().as_os_str(),
-            "/state/../data/roots.conf"
+            "/state/../data/roots.toml"
         );
         assert_eq!(
             config.search_database_path().as_os_str(),

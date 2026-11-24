@@ -1,7 +1,7 @@
-/	/roots.conf.bak
-.	./roots.conf.bak
-..	../roots.conf.bak
-a/..	a/../roots.conf.bak
-	roots.conf.bak
-/tmp/data	/tmp/data/roots.conf.bak
-/tmp/😀	/tmp/😀/roots.conf.bak
+/	/roots.toml.bak
+.	./roots.toml.bak
+..	../roots.toml.bak
+a/..	a/../roots.toml.bak
+	roots.toml.bak
+/tmp/data	/tmp/data/roots.toml.bak
+/tmp/😀	/tmp/😀/roots.toml.bak

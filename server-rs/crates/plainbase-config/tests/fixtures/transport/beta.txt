@@ -1,6 +1,6 @@
 # Managed by `plainbase root` - do not edit by hand.
 # Rewritten in full by every `plainbase root add|remove`; hand edits are lost.
-# Declare hand-written roots in plainbase.conf instead (they merge with these).
+# Declare hand-written roots in plainbase.toml instead (they merge with these).
 roots {
   "beta" {
     backend = local

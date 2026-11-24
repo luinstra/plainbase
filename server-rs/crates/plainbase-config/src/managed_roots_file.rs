@@ -239,6 +239,7 @@ impl ManagedRootsFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PlainbaseConfig;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::sync::Mutex;
 
@@ -328,16 +329,12 @@ mod tests {
         let mut cases = 0;
         for row in rows.lines() {
             let (data, expected) = row.split_once('\t').unwrap();
-            let config = crate::PlainbaseConfig::new(
-                "content".into(),
-                data.into(),
-                "127.0.0.1".into(),
-                8080,
-            );
+            let config =
+                PlainbaseConfig::new("content".into(), data.into(), "127.0.0.1".into(), 8080);
             let path = config.managed_roots_path();
             assert_eq!(
                 path.file_name().unwrap(),
-                crate::PlainbaseConfig::MANAGED_ROOTS_FILE
+                PlainbaseConfig::MANAGED_ROOTS_FILE
             );
             assert_eq!(
                 ManagedRootsFile::backup_path(&path).unwrap().as_os_str(),
@@ -351,7 +348,7 @@ mod tests {
     #[test]
     fn mismatch_message_counts_utf16_units_on_disk_and_in_the_promoted_text() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("roots.conf");
+        let path = dir.path().join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         let landed = include_bytes!("../tests/fixtures/transport/diagnostic-landed.txt");
         let expected = include_bytes!("../tests/fixtures/transport/diagnostic-expected.txt");
         fs::write(&path, landed).unwrap();
@@ -363,7 +360,7 @@ mod tests {
     #[test]
     fn fallback_warning_text_is_exact() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("roots.conf");
+        let path = dir.path().join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         let logs = capture_logs(|| {
             ManagedRootsFile::write_atomically(
                 &path,
@@ -381,7 +378,7 @@ mod tests {
     #[test]
     fn directory_fsync_warning_text_is_exact() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("roots.conf");
+        let path = dir.path().join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         let logs = capture_logs(|| {
             ManagedRootsFile::write_atomically(
                 &path,
@@ -399,7 +396,7 @@ mod tests {
     #[test]
     fn failed_restore_error_text_is_exact() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("roots.conf");
+        let path = dir.path().join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         fs::write(&path, ALPHA).unwrap();
         let logs = capture_logs(|| {
             assert!(
@@ -531,7 +528,10 @@ mod tests {
     #[test]
     fn the_promote_is_atomic_and_a_failed_promote_leaves_the_previous_file_intact() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("data/roots.conf");
+        let target = dir
+            .path()
+            .join("data")
+            .join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         ManagedRootsFile::write_atomically(&target, ALPHA.as_bytes(), &RealFileAtomics).unwrap();
         let before = fs::read(&target).unwrap();
         let failed = TestAtomics {
@@ -546,7 +546,7 @@ mod tests {
     #[test]
     fn a_filesystem_with_no_atomic_move_degrades_to_copy_replace_rather_than_throwing() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("roots.conf");
+        let target = dir.path().join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         let atomics = TestAtomics {
             move_mode: MoveMode::Unsupported,
             ..TestAtomics::default()
@@ -564,7 +564,7 @@ mod tests {
     fn a_copy_fallback_that_fails_mid_write_restores_the_previous_roots_dot_conf_byte_identically()
     {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("roots.conf");
+        let target = dir.path().join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         ManagedRootsFile::write_atomically(&target, ALPHA.as_bytes(), &RealFileAtomics).unwrap();
         let atomics = TestAtomics {
             move_mode: MoveMode::Unsupported,
@@ -581,7 +581,7 @@ mod tests {
     #[test]
     fn a_copy_fallback_that_fails_on_the_first_promote_leaves_no_partial_roots_dot_conf_behind() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("roots.conf");
+        let target = dir.path().join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         let atomics = TestAtomics {
             move_mode: MoveMode::Unsupported,
             copy_mode: CopyMode::PartialFirst,
@@ -596,7 +596,7 @@ mod tests {
     fn a_copy_fallback_that_lands_the_wrong_bytes_while_reporting_success_is_caught_and_the_previous_file_restored()
      {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("roots.conf");
+        let target = dir.path().join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         ManagedRootsFile::write_atomically(&target, ALPHA.as_bytes(), &RealFileAtomics).unwrap();
         let atomics = TestAtomics {
             move_mode: MoveMode::Unsupported,
@@ -613,7 +613,7 @@ mod tests {
     #[test]
     fn failed_restore_keeps_the_last_known_good_backup_and_original_failure() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("roots.conf");
+        let target = dir.path().join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         fs::write(&target, ALPHA).unwrap();
         let atomics = TestAtomics {
             move_mode: MoveMode::Unsupported,
@@ -640,7 +640,7 @@ mod tests {
     #[test]
     fn temp_fsync_and_byte_verification_fail_before_touching_the_previous_file() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("roots.conf");
+        let target = dir.path().join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         for sync_mode in [SyncMode::Failed, SyncMode::Wrong] {
             fs::write(&target, ALPHA).unwrap();
             let atomics = TestAtomics {
@@ -659,7 +659,7 @@ mod tests {
     #[test]
     fn directory_fsync_is_best_effort_after_the_file_is_published() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("roots.conf");
+        let target = dir.path().join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         let atomics = TestAtomics {
             sync_mode: SyncMode::DirectoryFailed,
             ..TestAtomics::default()
@@ -676,7 +676,7 @@ mod tests {
     #[test]
     fn an_atomic_move_reporting_success_is_still_verified() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("roots.conf");
+        let target = dir.path().join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         let atomics = TestAtomics {
             move_mode: MoveMode::Wrong,
             ..TestAtomics::default()
@@ -692,7 +692,7 @@ mod tests {
 
     fn assert_backup_refusal(kind: &str, live: bool) {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("roots.conf");
+        let target = dir.path().join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         let backup = ManagedRootsFile::backup_path(&target).unwrap();
         if live {
             fs::write(&target, ALPHA).unwrap();
@@ -776,7 +776,7 @@ mod tests {
     #[test]
     fn delete_preserves_an_unrelated_nonempty_directory_unlink_failure() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("roots.conf");
+        let target = dir.path().join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         fs::create_dir(&target).unwrap();
         fs::write(target.join("still-here"), "content").unwrap();
         let error = ManagedRootsFile::delete(&target).unwrap_err();
@@ -791,7 +791,7 @@ mod tests {
     #[test]
     fn delete_unlinks_the_file_which_is_what_remove_of_the_last_managed_root_promotes() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("roots.conf");
+        let target = dir.path().join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         ManagedRootsFile::write_atomically(&target, ALPHA.as_bytes(), &RealFileAtomics).unwrap();
         assert!(target.exists());
         ManagedRootsFile::delete(&target).unwrap();
@@ -802,7 +802,7 @@ mod tests {
     #[test]
     fn temp_close_failure_keeps_the_previous_roots_file_and_removes_the_temp() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("roots.conf");
+        let target = dir.path().join(PlainbaseConfig::MANAGED_ROOTS_FILE);
         fs::write(&target, ALPHA).unwrap();
         let atomics = TestAtomics::default();
         let error = ManagedRootsFile::write_atomically_with_close(

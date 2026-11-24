@@ -10,9 +10,10 @@ use plainbase_domain::root::{BootRefusal, Kind, RootName};
 use plainbase_domain::theming::THEMES_DIRECTORY;
 use rustix::fs::{Access, access};
 
+use crate::config_loader::regular_backup;
 use crate::{
-    ConfigValuePolicy, MISSING_S3_CREDENTIALS_MESSAGE, ManagedRootsFile, PlainbaseConfig,
-    RootsOrigin, StorageBackend, TransportSecurityPolicy, invocation_path,
+    ConfigValuePolicy, MISSING_S3_CREDENTIALS_MESSAGE, ManagedRootsFile, ManagedRootsLoadError,
+    PlainbaseConfig, RootsOrigin, StorageBackend, TransportSecurityPolicy, invocation_path,
 };
 
 /// Stateless configuration and filesystem inspection shared by serving and topology commands.
@@ -28,6 +29,9 @@ pub enum ConfigBootInspectionError {
     MissingLocalPath,
     #[error(transparent)]
     Io(#[from] io::Error),
+    /// The installed managed roots backup cannot be inspected.
+    #[error(transparent)]
+    ManagedRoots(#[from] ManagedRootsLoadError),
 }
 
 impl ConfigBootInspector {
@@ -123,7 +127,7 @@ impl ConfigBootInspector {
         };
         if config.roots.origin == RootsOrigin::Explicit {
             refuse(
-                "roots {} cannot be combined with storage.backend=object in this release (ADR-0011 D10)",
+                "[roots] cannot be combined with storage.backend=object in this release (ADR-0011 D10)",
             );
         }
         if config.storage.endpoint.is_none() {
@@ -471,14 +475,17 @@ impl ConfigBootInspector {
         Ok(warnings)
     }
 
-    fn managed_roots_backup_warning(config: &PlainbaseConfig) -> io::Result<Option<String>> {
+    fn managed_roots_backup_warning(
+        config: &PlainbaseConfig,
+    ) -> Result<Option<String>, ConfigBootInspectionError> {
         let managed = config.managed_roots_path();
         let backup = ManagedRootsFile::backup_path(&managed)?;
-        // Follow a symlink to a regular backup, but ignore directories and dangling symlinks.
-        Ok(backup.is_file().then(|| format!(
+        // A link to a regular backup counts. A directory or a broken link (missing target, a loop, or a path
+        // through a regular file) is no backup, and a backup that cannot be inspected refuses.
+        Ok(regular_backup(&backup)?.map(|backup| format!(
             "{} is left over from an interrupted `plainbase root` promote. {} itself is intact and is \
              the topology being served; remove the backup once you have satisfied yourself that is the topology you want.",
-            path_text(&backup), path_text(&managed)
+            path_text(backup), path_text(&managed)
         )))
     }
 }
@@ -1132,7 +1139,7 @@ mod tests {
         let base = temp.path().canonicalize().unwrap();
         let data = mkdir(&base.join("data"));
         let docs = mkdir(&data.join("docs"));
-        fs::write(data.join("roots.conf.bak"), "roots {}").unwrap();
+        fs::write(data.join("roots.toml.bak"), "roots {}").unwrap();
         let mut config = explicit(
             &data,
             &base.join("ignored-content"),
@@ -1172,7 +1179,7 @@ mod tests {
         let temp = base();
         let data = mkdir(&temp.path().join("data"));
         let content = mkdir(&data.join("content"));
-        fs::write(data.join("roots.conf.bak"), "roots {}").unwrap();
+        fs::write(data.join("roots.toml.bak"), "roots {}").unwrap();
         let mut config = legacy(&data, &content);
         let mut roots = config.roots.list().to_vec();
         roots[0].editable = false;
@@ -1283,7 +1290,7 @@ mod tests {
         assert!(
             refusal
                 .message
-                .contains("roots {} cannot be combined with storage.backend=object")
+                .contains("[roots] cannot be combined with storage.backend=object")
         );
     }
 
@@ -1303,10 +1310,10 @@ mod tests {
                 .map(|r| r.message.as_str())
                 .collect::<Vec<_>>(),
             [
-                "roots {} cannot be combined with storage.backend=object in this release (ADR-0011 D10)",
+                "[roots] cannot be combined with storage.backend=object in this release (ADR-0011 D10)",
                 "storage.object.endpoint is required when storage.backend=object (the R2/S3 endpoint URL)",
                 "storage.object.bucket is required when storage.backend=object",
-                "PLAINBASE_S3_ACCESS_KEY_ID and PLAINBASE_S3_SECRET_ACCESS_KEY are required when storage.backend=object (secrets stay in env, never plainbase.conf)",
+                "PLAINBASE_S3_ACCESS_KEY_ID and PLAINBASE_S3_SECRET_ACCESS_KEY are required when storage.backend=object (secrets stay in env, never plainbase.toml)",
             ]
         );
         assert!(
@@ -1769,7 +1776,7 @@ mod tests {
             let temp = base();
             let data = mkdir(&temp.path().join("data"));
             let config = legacy(&data, temp.path());
-            let backup = data.join("roots.conf.bak");
+            let backup = data.join("roots.toml.bak");
             assert!(
                 ConfigBootInspector::roots_warnings(&config)
                     .unwrap()
@@ -1782,6 +1789,19 @@ mod tests {
                     .is_empty()
             );
             fs::remove_dir(&backup).unwrap();
+            fs::write(data.join("regular-file"), "").unwrap();
+            for (kind, target) in [
+                ("through a regular file", data.join("regular-file/saved")),
+                ("to itself", backup.clone()),
+            ] {
+                symlink(&target, &backup).unwrap();
+                let warnings = ConfigBootInspector::roots_warnings(&config);
+                assert!(
+                    matches!(&warnings, Ok(warnings) if warnings.is_empty()),
+                    "backup link {kind}: {warnings:?}"
+                );
+                fs::remove_file(&backup).unwrap();
+            }
             symlink(data.join("absent"), &backup).unwrap();
             assert!(
                 ConfigBootInspector::roots_warnings(&config)
@@ -1806,6 +1826,58 @@ mod tests {
                 ConfigBootInspector::roots_warnings(&config).unwrap().len(),
                 1
             );
+        }
+
+        #[test]
+        fn an_uninspectable_backup_link_refuses_on_loads_that_skip_the_managed_file() {
+            let temp = base();
+            let data = mkdir(&temp.path().join("data"));
+            let content = mkdir(&temp.path().join("content"));
+            let locked = mkdir(&temp.path().join("locked"));
+            fs::write(locked.join("saved"), "[roots]\n").unwrap();
+            let backup = data.join("roots.toml.bak");
+            symlink(locked.join("saved"), &backup).unwrap();
+            let env = indexmap::IndexMap::from([
+                ("DATA_DIR".to_owned(), data.to_str().unwrap().to_owned()),
+                (
+                    "CONTENT_DIR".to_owned(),
+                    content.to_str().unwrap().to_owned(),
+                ),
+            ]);
+            let _restore = PermissionsRestore::set(&locked, 0);
+            // Running as root: the permission drop is inert.
+            if backup.metadata().is_ok() {
+                eprintln!("permission drop did not prevent following the backup link");
+                return;
+            }
+            let loads = [
+                (
+                    "environment-only",
+                    crate::ConfigLoader::from_env(&env, temp.path()).unwrap(),
+                ),
+                (
+                    "candidate",
+                    crate::ConfigLoader::from_env_and_candidate_roots(
+                        None,
+                        &env,
+                        temp.path(),
+                        temp.path(),
+                    )
+                    .unwrap(),
+                ),
+            ];
+            for (load, config) in loads {
+                let Err(error) = ConfigBootInspector::roots_warnings(&config) else {
+                    panic!("the {load} load returned warnings instead of refusing");
+                };
+                let prefix = format!("{} cannot be read: ", backup.to_str().unwrap());
+                assert!(error.to_string().starts_with(&prefix), "{error}");
+                assert!(matches!(
+                    &error,
+                    ConfigBootInspectionError::ManagedRoots(ManagedRootsLoadError::Io { path, source })
+                        if path == &backup && source.kind() == io::ErrorKind::PermissionDenied
+                ));
+            }
         }
     }
 }

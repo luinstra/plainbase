@@ -1526,16 +1526,18 @@ pub enum DecoderInputError {
     MissingDeclaredPrimary,
     /// The managed document cannot declare the primary root.
     #[error(
-        "roots.toml must not declare 'docs': primary's directory comes from CONTENT_DIR, or \
-         from a [roots] block you wrote yourself in plainbase.toml. `plainbase root` never manages docs."
+        "{managed} must not declare 'docs': primary's directory comes from CONTENT_DIR, or \
+         from a [roots] block you wrote yourself in plainbase.toml. `plainbase root` never manages docs.",
+        managed = PlainbaseConfig::MANAGED_ROOTS_FILE
     )]
     ManagedPrimary,
     /// Each root name must belong to only one document.
     #[error(
-        "root(s) {0} are declared BOTH in plainbase.toml and in roots.toml. Declare each root ONCE - \
+        "root(s) {0} are declared BOTH in plainbase.toml and in {managed}. Declare each root ONCE - \
          Plainbase will not guess which declaration you meant, and merging them field-wise could silently take \
          `editable` from one file and `path` from the other. Remove the duplicate from plainbase.toml, or run \
-         `plainbase root remove <name>`."
+         `plainbase root remove <name>`.",
+        managed = PlainbaseConfig::MANAGED_ROOTS_FILE
     )]
     OverlappingRoots(String),
     /// The assembled roots violate a topology invariant.
@@ -1567,8 +1569,9 @@ pub enum DecoderInputError {
     /// A root name cannot claim a reserved URL segment.
     #[error(
         "roots.{0}: '{0}' is a reserved segment - Plainbase owns that top-level URL, or expects to. \
-         Rename this root by editing the file that declares it (plainbase.toml, or DATA_DIR/roots.toml); \
-         plainbase root remove cannot run while the config is refused."
+         Rename this root by editing the file that declares it (plainbase.toml, or DATA_DIR/{managed}); \
+         plainbase root remove cannot run while the config is refused.",
+        managed = PlainbaseConfig::MANAGED_ROOTS_FILE
     )]
     ReservedRootName(String),
     /// A root declaration must be a TOML table.
