@@ -933,3 +933,61 @@ test fail, `_2b_truth_table_incomplete_absent_git_a_404_bucket_clears_a_stale_se
 (`!harness.sentinel_path.exists()`). The other 10 tests of this file, the 14 `git_bundle_dr_core` tests, the 94 crate
 tests (one more ignored) and every other target passed. Restored by editing to the exact bytes (the file's SHA-256
 matched before and after).
+
+## Git bundle DR: ship and lifecycle tests
+
+In plainbase-testkit `tests/git_bundle_dr_ship.rs`, over `tests/support/git_dr.rs` and `tests/support/log_capture.rs`.
+GitBundleDrShipLifecycleTest's `withLifecycleHarness` is `with_lifecycle_harness` (the hybrid mirror without `.git`, the
+DR's default alarm and a capturing ship worker), and its `CapturingExecutorService` is `CapturingDispatcher`: it keeps
+submitted jobs without running them and, once shut down, refuses every submit with `captured executor is shut down` and
+counts the refusals. A captured job holds the DR, which holds the worker, so the harness drops the captured jobs after
+the test body. Debounce and retry schedules are recorded by the testkit's `ManualAlarm`.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/git/GitBundleDrShipTest.kt | ship-vs-commit exclusion: concurrent commits and ships sharing one GitRepoLocks never corrupt the repo (real git fsck, not a mock) | `git_bundle_dr_ship::ship_vs_commit_exclusion_concurrent_commits_and_ships_sharing_one_git_repo_locks_never_corrupt_the_repo_real_git_fsck_not_a_mock` | ported: one `GitRepoLocks` shared by the provider (`with_repo_write_lock`) and the DR, a seed commit, then one thread making 20 commits (`race<i>.md` with `v<i>`) and four threads each calling `ship` five times, every outcome ignored as Kotlin's `runCatching` did; `fsck --no-progress` then succeeds. The fsck runs through raw hermetic git outside the executor where Kotlin used the executor, since the oracle has no fsck. Scoped threads join without Kotlin's 20 s bound |
+| frameworks/git/GitBundleDrShipTest.kt | best-effort shipping contains an out-of-memory transfer failure and schedules one retry | not applicable | its only input is an `OutOfMemoryError` thrown by the fake client. Owner ruling R4-A3, "Accept the abort": "Running out of memory aborts the process on both bundle paths (D3 standing question 1's default); GitBundleDrShipTest:348, whose only input is an injected OOM, is not applicable." The retry and tmp-bundle cleanup it observed are pinned on an ordinary transfer failure (Rust-only test below) |
+| frameworks/git/GitBundleDrShipLifecycleTest.kt | R2: onAlarm reserves-and-dispatches atomically - a second onAlarm while one is reserved dispatches NO second worker | `git_bundle_dr_ship::r2_on_alarm_reserves_and_dispatches_atomically_a_second_on_alarm_while_one_is_reserved_dispatches_no_second_worker` | ported over `with_lifecycle_harness`: the first `on_alarm` reserves and leaves one captured job, the second, with that reservation still held, captures nothing more |
+| frameworks/git/GitBundleDrShipLifecycleTest.kt | R2: a rejected dispatch RELEASES the reservation so the cadence cannot wedge with shipInFlight stuck true | `git_bundle_dr_ship::r2_a_rejected_dispatch_releases_the_reservation_so_the_cadence_cannot_wedge_with_ship_in_flight_stuck_true` | ported over `with_lifecycle_harness`: the capturing worker is shut down, then two `on_alarm` calls make two refused attempts, so the first refusal released the reservation |
+| frameworks/git/GitBundleDrShipLifecycleTest.kt | R1: close() drains and JOINS the owned ship executor before returning (no worker outlives close) | `git_bundle_dr_ship::r1_close_drains_and_joins_the_owned_ship_executor_before_returning_no_worker_outlives_close` | ported: the DR's production `ShipThread`, also held by the test, runs a marker job (signal started, sleep 200 ms, set finished); once it started, `close` returns `Ok` with the job finished, and the worker then refuses a job with `the bundle ship thread is shut down` (Kotlin's `isShutdown`) and reports termination. The mirror has no `.git` (asserted), so no flush could run |
+
+Rust-only tests:
+
+- `git_bundle_dr_ship::an_ordinary_transfer_failure_re_arms_one_retry_and_deletes_the_tmp_bundle`: over a seed commit,
+  a refused connection fails the upload; `ship_best_effort` schedules exactly one 300000 ms retry, the tmp bundle is
+  gone, one streamed upload was attempted (so `bundle create` succeeded), and the one WARN is `bundle ship failed
+  (simulated connection refusal); the next commit or cadence tick retries` with `simulated connection refusal` as its
+  error. This is GitBundleDrShipTest:348's observation on an input Rust can contain.
+- `git_bundle_dr_ship::a_panicking_ship_releases_the_reservation_and_arms_one_retry`: the fake client panics on the
+  upload; `ship_best_effort` returns, logs WARN `bundle ship failed (simulated transport panic); the next commit or
+  cadence tick retries` with the panic text as its error, schedules one 300000 ms retry and removes the tmp bundle, and
+  the next `record_commit` is due, so the reservation was released.
+- `git_bundle_dr_ship::on_commit_async_returns_within_a_bound_while_repo_write_is_held`: with `repo_write` held by the
+  test, `on_commit_async` on another thread returns within 5 s and nothing is uploaded while the lock is held; after
+  release, joining the worker itself shows exactly one upload, counted before `close`. Production calls this hook from
+  a commit that holds `repo_write`, which the ship's `bundle create` also takes and which does not re-enter.
+- `git_bundle_dr_ship::reconcile_removes_a_tip_file_present_on_disk_but_absent_from_the_authority`: a committed tip of
+  `.hidden.md` and `keep.md`, `.hidden.md` also on the mirror disk, `keep.md` the only authority (the content scan skips
+  dot-prefixed entries; both facts asserted after strict hydrate), the sentinel present over a complete `.git`. The
+  reconcile commit's tree is exactly `keep.md`, and `.hidden.md` stays on disk with its bytes. Core's leading-dash test
+  cannot tell an authority key from a disk-absence key, because its removed file is absent on disk too.
+- `git_bundle_dr_ship::a_stale_bundle_lock_is_deleted_and_the_ship_succeeds`: an empty `tmp/history.bundle.lock` before
+  a ship over a seed commit; `ship` returns `Ok`, the lock and the tmp bundle are gone, one upload was made and the
+  bucket's bundle passes `git bundle verify`.
+
+Mutations, each through `logged.py` and restored by editing to the exact bytes (git_bundle_dr.rs's SHA-256 matched
+before and after each):
+- The RED floor, `evidence-gitdr-ship-t/red-reservation-kept-after-rejected-dispatch.log` (every plainbase-git and
+  plainbase-testkit target, `--no-fail-fast`): dropping `dispatch_ship`'s release of `ship_in_flight` after a refused
+  submit made exactly two tests fail: the GitBundleDrShipLifecycleTest:37 port (one refused attempt where two were
+  expected) and `git_bundle_dr_core::a_refused_retry_schedule_after_a_rejected_dispatch_disarms_and_logs_so_the_next_commit_schedules_again`
+  (one schedule where two were expected: the still-reserved cadence skips the second commit's debounce). The other 8
+  ship tests, 13 core tests, 94 crate tests (one more ignored) and every other target passed.
+- `red-stale-lock-not-deleted.log` (the ship and core targets): dropping the stale-lock delete made only the stale-lock
+  test fail, `bundle create` exiting 128 with git's `Unable to create '.../history.bundle.lock': File exists`.
+- `red-reconcile-removes-on-disk-absence.log` (the same targets): keying the remove set on a tip file's absence from
+  the mirror disk made only the on-disk reconcile test fail (no reconcile commit landed); core's leading-dash test
+  passed.
+- `red-on-commit-async-ships-synchronously.log` (the same targets): shipping on the hook's thread instead of
+  dispatching made the bounded hook test time out; in core, the refused-retry-after-rejected-dispatch test failed and
+  the close-joins test deadlocked on the `ship` lock its own thread holds, so that test binary was stopped with SIGTERM.
