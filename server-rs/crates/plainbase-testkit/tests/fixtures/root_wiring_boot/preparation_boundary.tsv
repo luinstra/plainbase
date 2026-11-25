@@ -1,0 +1,4 @@
+plainbase-cli/src/runtime/root_store_factory.rs	pub struct RootStoreFactory
+plainbase-cli/src/runtime/root_store_factory.rs	LocalContentStore::with_options(
+plainbase-cli/src/runtime/server_openers.rs	RootStoreFactory::local(inputs)
+plainbase-cli/src/runtime/root_boot_preparation.rs	open_local(

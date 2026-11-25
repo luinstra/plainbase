@@ -66,3 +66,52 @@ local; boot preparation gives every local extra a resolver). Kotlin let both esc
 from serve (`Application.kt:235`) and the root commands' boot gate (`:877`), whose ports handle the `Err`; its third
 caller, the native MCP spike (`NativeSpike.kt:507`), synthesizes a local config with git off (`auto` main, no extras),
 so neither occurs. `SelectedHistory::provider` widens a selection to the history port for the boot probes.
+
+## Root boot preparation
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/runtime/RootBootPreparationTest.kt | preparation constructs and returns the same LOCAL stores and callbacks | `root_boot_preparation::tests::preparation_constructs_and_returns_the_same_local_stores_and_callbacks` | Same `CONTENT_DIR` and `DATA_DIR` temp directories through `ConfigLoader::from_env`, and the same opener: it builds through `RootStoreFactory::local` and captures each store and its inputs. The prepared stores are exactly `docs`, the prepared store is the captured one (`Arc::ptr_eq`), the captured exclusions are exactly `DATA_DIR`, the primary's probe answers available, and the prepared signals take a break and then an arm. Kotlin's `ignoreRules shouldBeSameInstanceAs` check is not applicable under the round's rule that "identity-only assertions are not applicable quoting F14" (`round-r4-plan.md:250`): `IgnoreRules` is a value the inputs receive by clone, and both sides hold the default rules, so no behavior tells them apart. |
+| frameworks/runtime/RootBootPreparationTest.kt | OBJECT preparation does not construct a local primary | `root_boot_preparation::tests::object_preparation_does_not_construct_a_local_primary` | Same object environment: the five storage settings in `tests/fixtures/root_boot_preparation/object-env.tsv` (5 entries asserted) plus a temp `DATA_DIR`. Kotlin's `contentDirStoreConstructions` counter is dropped; a counting opener that delegates to the production `ServerOpeners` opener stands in, since the opener is the only way preparation builds a local store. No prepared local store, the primary's probe answers available, and zero opener calls. Kotlin's counter counted the primary only; the opener counts every root, and this topology has no extras. Seen red, as the only failure in the crate, with preparation also calling the opener for `CONTENT_DIR` in object mode (`evidence-rt-boot/red-object-open-local.log`). |
+| frameworks/runtime/RootBootPreparationTest.kt | OBJECT boot probe matches the real store before mirror hydration | `root_boot_preparation::tests::object_boot_probe_matches_the_real_store_before_mirror_hydration` | Same two cases, the mirror absent and the mirror holding `already-there.md` (`not hydrated`), over the same object environment and the production openers. The store the object opener builds with the prepared ignore rules, a never-dirty check and no rows at start answers `available` as the prepared probe does, both answer available, and the store is closed. Construction only parses the endpoint and `available` sends no request. Kotlin's `dirtyPaths` opener argument has no counterpart: the hydrate seam takes the live dirty-journal reader. |
+
+Rust-only cases in the same file:
+`root_boot_preparation::tests::an_env_synthesized_object_primary_with_git_on_and_no_local_path_gate_checks_through_the_prepared_probe_before_the_mirror_exists`
+(the component half of ObjectBootNoTransportBeforeLockTest :64: the environment-synthesized object primary has no local
+path, its selection is the Git adapter over the mirror, and the prepared probe's gate check passes while `DATA_DIR/mirror`
+does not exist, before and after; it closes neither test: :28 stays deferred in `ledger/objectstore/objectstore.md`, and :64,
+which waits on the same application graph (later-Application), has no row), `root_boot_preparation::tests::a_replaced_populated_local_root_returns_the_failed_rebind_publication_from_the_prepared_store`
+(the publication path the :147 port skips by calling `broke` directly: after the signals are armed with a failing
+delivery, a populated replacement of the primary's tree makes the gate's probe return, from the prepared store it is bound
+to, `RootStoreError::Other` holding `BootRootSignalsError::Delivery`, whose source is the delivery's own error by
+`Arc::ptr_eq`; the delivery saw `docs` and `IDENTITY_REBIND` once, and the prepared store then answers available; seen red,
+each as the only failure in the crate, with the primary's probe ignoring its store, `evidence-rt-boot/red-probe-ignores-its-store.log`,
+and, in the committed form that read the store directly, with the callback discarding the delivery's error, `evidence-rt-boot/red-rebind-error-dropped.log`)
+and `root_boot_preparation::tests::a_local_mode_root_without_a_local_path_is_refused_as_an_omitted_local_input` (a
+local-mode extra backed by a bucket: only the primary is opened, and preparation returns `no prepared LOCAL store for root 'extra': the required LOCAL input was omitted`). Three more follow, after the error paragraph.
+
+`prepare_root_boot_inputs` returns `RootBootPreparationError` where Kotlin's `prepareRootBootInputs` threw: the
+registry's refusal, a content policy failure, the opener's `io::Error`, the omitted-local-input refusal with Kotlin's
+message, a missing per-root map entry with `Map.getValue`'s message (`Key <name> is missing in the map.`; every such map
+is built from the same registry, so a loaded config never reaches it) and `RootHistorySelectionError` unchanged. Each
+wrapped failure displays as itself. Kotlin let all of them escape uncaught from serve (`Application.kt:235`, into server
+cleanup) and from the root commands' boot gate (`bootGateFor`, `:877`), whose ports handle the `Err`; the native MCP
+spike (`NativeSpike.kt:507`) synthesizes a local config with no extras. A failed identity-rebind publication reaches the
+caller of the prepared store's `available`, or of the watcher's liveness tick that shares its probe, as
+`RootStoreError::Other` holding the `BootRootSignalsError`, as Kotlin's exception escaped `available()`. The boot gate
+loop (`rootGateVerdicts`, `Application.kt:829-850`) calls `probe.available()` outside its `runCatching`, so an `Err` from
+`RootBootProbe::available` escapes serve and `bootGateFor` as the failure itself: it is neither an `Unavailable` verdict
+nor a `Refused` one, and the port of that loop propagates it.
+
+Three more Rust-only cases in `root_boot_preparation.rs` prepare a primary and an `extra` local root, both populated with
+history off, and each was seen red as the only failure in the crate:
+`root_boot_preparation::tests::a_replaced_extra_root_announces_its_own_name_through_its_prepared_probe` (a populated
+replacement of the extra's tree, read through the extra's probe, delivers exactly `extra` and `IDENTITY_REBIND`; red with
+every rebind announcing the primary, `evidence-rt-boot/red-rebind-announces-primary.log`),
+`root_boot_preparation::tests::a_vanished_extra_root_is_marked_vanished_under_its_own_name_by_its_prepared_store` (with the
+extra's directory moved away, a create through its prepared store is refused as unavailable, and the availability
+snapshot then holds exactly `extra` as `VANISHED`; red with the root-unavailable callback marking nothing,
+`evidence-rt-boot/red-vanish-mark-dropped.log`) and
+`root_boot_preparation::tests::every_prepared_local_store_takes_the_configured_data_dir_for_its_watch_state` (the opener
+receives the config's `data_dir` for the primary and then for the extra; red with the inputs taking `content_dir`
+instead, `evidence-rt-boot/red-data-dir-from-content-dir.log`).

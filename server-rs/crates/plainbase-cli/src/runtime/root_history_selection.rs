@@ -320,13 +320,12 @@ mod tests {
     use plainbase_config::{ConfigLoader, RootsConfig, RootsOrigin, StorageConfig};
     use plainbase_domain::content::TreePath;
     use plainbase_domain::root::RootBackend;
-    use plainbase_git::RepoPathError;
 
     use super::git_oracle::GitOracle;
     use super::git_repo::install_script;
     use super::*;
     use crate::lifecycle::MaintenanceWork;
-    use crate::runtime::ObjectHistoryCallbacks;
+    use crate::runtime::{ObjectHistoryCallbacks, deferred_repo_path};
 
     const BOUND: Duration = Duration::from_secs(5);
     /// How long a commit must stay blocked while the test holds the shared lock. An unlocked commit ends well
@@ -820,16 +819,6 @@ mod tests {
             &config.storage,
         ));
         config
-    }
-
-    /// The object history resolver boot preparation passes: the armed callbacks' answer, or their refusal.
-    fn deferred_repo_path(history: &Arc<DeferredObjectHistory>) -> RepoPathResolver {
-        let history = Arc::clone(history);
-        Arc::new(move |path: &TreePath| {
-            history
-                .repo_path(path)
-                .map_err(|failure| RepoPathError::new(failure.to_string()))
-        })
     }
 
     #[test]
