@@ -543,7 +543,7 @@ DiscussionBoot's per-root warning keep receiving a `Result` from the trait. What
   failed (exit 0): HEAD advanced from <old> to <new> during the discussion commit`, an absent one exit 1 `HEAD became
   absent from <old> during the discussion commit`, and an unreadable one propagates its read failure, each
   NotCommitted. A no-op purge logs INFO `purge removed uncommitted file <path> (<message>); no audit commit was
-  created` for each deleted path. No test in this file reaches these; the outcome, unborn and writer suites do.
+  created` for each deleted path. No test in this file reaches these; the outcome and writer suites do.
 - Kotlin's catch arms around the ref read and merge-base handle exceptions thrown by `exec.run`, which has no Rust
   input: the executor returns a `GitResult`.
 
@@ -578,3 +578,39 @@ shell, so no parallel fork can inherit a writable descriptor and fail the script
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | none (Rust-only) | | `script_install_stress::install_script_never_races_etxtbsy_under_fork_load` | ignored: 2000 rounds of `install_script` then an immediate exec of the script (fixture `tests/fixtures/script_install_stress/exit-zero.sh`) while four threads spawn `/usr/bin/true`; no exec may fail with errno 26 (ETXTBSY), and any other spawn error or a failing script fails the test. Slow, and meaningful on Linux only, since macOS never refuses an exec of a file open for writing; run with `--ignored --test-threads=1`. Passed on macOS outside the command sandbox in 109 s (`green-script-install-stress-macos.log`); inside it, and with forkers spinning on the missing `/bin/true`, children were SIGKILLed. The in-process writer is not kept as a test: on Linux it saw ETXTBSY in 116 of 2000 execs under the same load (`red-in-process-script-writer-etxtbsy.log`) |
+
+## Git history provider: discussion commit on an unborn or unreadable HEAD
+
+The unborn and failed-HEAD-read tests of DiscussionCommitTest and the commit tests of the native suite
+DiscussionGitCommitNativeTest, in `tests/discussion_commit_unborn.rs`. The native tests run as ordinary tests over the
+installed `git`; Kotlin's `nativeProvider` (the default test identity, the 1780272000 clock, no maintenance, the path's
+own value as its repo path) is exactly `provider_over`'s defaults. HEAD, commits, trees and blobs are read through the
+raw-git oracle where Kotlin read them through the executor. Each git stand-in is the discussion commit suite's
+`tests/fixtures/discussion_commit/shim-prelude.sh` (the header Kotlin's `installShim` and `installNativeShim` share),
+then the test's values as shell variables, then one behavior fixture from `tests/fixtures/discussion_commit_unborn/`
+with Kotlin's inline script bytes; the installer exports PATH as the discussion commit section's does and writes the
+script with the shared `install_script`. The two failed-HEAD-read tests share one behavior fixture (identical scripts).
+Kotlin's `finally` deletion of the shim is not ported: the shim lives in the test's git-home, removed on drop.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/git/DiscussionCommitTest.kt | a first commit on an unborn head is a root commit | `discussion_commit_unborn::a_first_commit_on_an_unborn_head_is_a_root_commit` | ported, same discussion path, bytes, start message and test identity on a fresh repository. Committed with a SHA whose commit has no parent |
+| frameworks/git/DiscussionCommitTest.kt | a failed initial HEAD read in a born repository is not an unborn delete no-op | `discussion_commit_unborn::a_failed_initial_head_read_in_a_born_repository_is_not_an_unborn_delete_no_op` | ported, same committed comment, then a shim (`failed-combined-head-read.sh`) whose first `rev-parse` carrying `--symbolic-full-name` exits 128 with `transient-head-failure`, and which tallies every update-ref; the purge deletes the committed file. NotCommitted, HEAD unchanged, no update-ref call. Seen red under the mutation below |
+| frameworks/git/DiscussionCommitTest.kt | the page commit refuses a failed combined HEAD read on a born repository | `discussion_commit_unborn::the_page_commit_refuses_a_failed_combined_head_read_on_a_born_repository` | ported, same base page commit and shim, then `next\n` through `commit`. Kotlin's `GitCommandException` is `HistoryError::Command` whose source is the adapter's `GitError::Command` or its unknown-revision variant (Kotlin's subclass); HEAD unchanged, no update-ref call. Seen red under the mutation below |
+| frameworks/git/DiscussionCommitTest.kt | a delete on an unborn head creates a root audit commit | `discussion_commit_unborn::a_delete_on_an_unborn_head_creates_a_root_audit_commit` | ported, same path and purge message on a fresh repository. Committed; HEAD is the SHA, the stored message trimmed is `discussion: purge id` (what `show -s --format=%s` prints for a one-line message), and the commit has no parent |
+| frameworks/git/DiscussionCommitTest.kt | an unborn update ref refusal with no ref is unknown and keeps the file | `discussion_commit_unborn::an_unborn_update_ref_refusal_with_no_ref_is_unknown_and_keeps_the_file` | ported, `marker\n` written to the work tree first, then a shim (`unborn-update-ref-refusal.sh`) that refuses update-ref with `unborn-refused`, exits 128 on any `rev-parse --verify` without `--quiet` and marks one with it. Unknown; HEAD does not resolve (the oracle's read stands in for a failing `rev-parse --verify HEAD`), the quiet-verify marker exists and the file still holds `marker\n` |
+| frameworks/git/DiscussionGitCommitNativeTest.kt | discussionCommitWithPutAndDeleteTouchesOnlyItsPaths | `discussion_commit_unborn::discussion_commit_with_put_and_delete_touches_only_its_paths` | ported as an ordinary test, same paths, bytes and purge message. Committed. For `diff-tree --name-status -r HEAD` the oracle reads exactly the added and the deleted path as changed against the parent, the added one in HEAD's tree and not the parent's (A) and the deleted one the reverse (D); object ids only, so a mode-only change (which diff-tree prints as M, and which no input produces: every staged entry is 100644) is not compared; HEAD's blobs are `keep\n` for the page and `new discussion file\n` for the comment |
+| frameworks/git/DiscussionGitCommitNativeTest.kt | hydrationFailureAfterUpdateRefIsCommitted | `discussion_commit_unborn::hydration_failure_after_update_ref_is_committed` | ported as an ordinary test, the whole provider over a shim (`native-hydration-unavailable.sh`) whose `show` exits 1 with `hydration unavailable`. Committed, and HEAD's blob at the path is `marker\n`. Beyond Kotlin, the outcome carries no hydrated commit, witnessing the hydration `Err` arm |
+| frameworks/git/DiscussionGitCommitNativeTest.kt | refusedUpdateRefIsNotCommitted | `discussion_commit_unborn::refused_update_ref_is_not_committed` | ported as an ordinary test, a base page commit, then a shim (`native-refused-update-ref.sh`) that refuses update-ref with `refused`. NotCommitted, HEAD unchanged |
+
+DiscussionCommitTest's `the noop provider commits nothing` is the no-op provider's row at the top of this file, ported as
+`no_op_history_provider::tests::the_noop_provider_commits_nothing` with the same inputs and outcome; it is not repeated
+here.
+
+Mutation (the RED floor): reading a born HEAD whose combined read failed as unborn (`captured_head` answering no head
+when the quiet re-read resolves) made two tests fail (`red-failed-born-head-read-as-unborn.log`):
+`a_failed_initial_head_read_in_a_born_repository_is_not_an_unborn_delete_no_op` and
+`the_page_commit_refuses_a_failed_combined_head_read_on_a_born_repository`, each on the update-ref tally. The misread
+takes the unborn path, whose zero-oid update-ref runs and is refused by the existing branch, so the outcome
+(NotCommitted, a command failure) and HEAD match and only the tally sees it. The other six passed. Restored by editing
+to the exact bytes.
