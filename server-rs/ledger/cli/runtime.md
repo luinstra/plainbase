@@ -80,7 +80,7 @@ Rust-only cases in the same file:
 (the component half of ObjectBootNoTransportBeforeLockTest :64: the environment-synthesized object primary has no local
 path, its selection is the Git adapter over the mirror, and the prepared probe's gate check passes while `DATA_DIR/mirror`
 does not exist, before and after; it closes neither test: :28 stays deferred in `ledger/objectstore/objectstore.md`, and :64,
-which waits on the same application graph (later-Application), has no row), `root_boot_preparation::tests::a_replaced_populated_local_root_returns_the_failed_rebind_publication_from_the_prepared_store`
+which waits on the same application graph (later-Application), is deferred at the end of that file), `root_boot_preparation::tests::a_replaced_populated_local_root_returns_the_failed_rebind_publication_from_the_prepared_store`
 (the publication path the :147 port skips by calling `broke` directly: after the signals are armed with a failing
 delivery, a populated replacement of the primary's tree makes the gate's probe return, from the prepared store it is bound
 to, `RootStoreError::Other` holding `BootRootSignalsError::Delivery`, whose source is the delivery's own error by
