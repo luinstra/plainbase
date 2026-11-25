@@ -9,6 +9,7 @@ use std::fs::{self, OpenOptions};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -21,9 +22,11 @@ use plainbase_fs::{DirectoryStreamError, GlobError, close_file, with_directory_s
 use plainbase_lifecycle::CompletionWait;
 use plainbase_lifecycle::scheduling::ExecutorAlarm;
 use plainbase_objectstore::{
-    ClientError, ObjectContentStore, ObjectStoreClient, ObjectStoreException,
+    BUNDLE_TRANSFER_TIMEOUT_MILLIS, ClientError, ObjectContentStore, ObjectStoreClient,
+    ObjectStoreException,
 };
 use time::OffsetDateTime;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
@@ -100,7 +103,40 @@ pub struct GitBundleDr<C: ObjectStoreClient + ?Sized> {
     /// in-process single flight the `ship` lock already guarantees, and makes it JOINABLE: close stops and joins it
     /// before the transport closes. Injectable, so a test can drive dispatch deterministically.
     ship_dispatcher: Arc<dyn ShipDispatcher>,
+    /// What close requests once a scheduled ship outlives its grace.
+    ship_stop: ShipStop,
     cadence: Mutex<Cadence>,
+}
+
+/// The scheduled ship's stop. Once requested, a running scheduled `bundle create` is killed and reaped and its upload
+/// is cancelled; restore, the boot reconcile and the final flush never consult it. Only this module can make one, so no
+/// commit, discussion commit, maintenance, restore or rebuild can be handed a stop.
+#[derive(Debug)]
+pub(crate) struct ShipStop {
+    git: AtomicBool,
+    put: CancellationToken,
+}
+
+impl ShipStop {
+    fn new() -> Self {
+        Self {
+            git: AtomicBool::new(false),
+            put: CancellationToken::new(),
+        }
+    }
+
+    /// Dropping the upload's future also covers a stalled body write and the wait for response headers, where a check
+    /// between chunks could never fire.
+    fn request(&self) {
+        self.git.store(true, Ordering::Release);
+        self.put.cancel();
+    }
+
+    /// Whether a running git invocation must be cut short.
+    #[must_use]
+    pub(crate) fn git_stop_requested(&self) -> bool {
+        self.git.load(Ordering::Acquire)
+    }
 }
 
 impl<C: ObjectStoreClient + ?Sized> fmt::Debug for GitBundleDr<C> {
@@ -343,7 +379,8 @@ pub struct GitBundleDrCloseError {
 }
 
 impl GitBundleDrCloseError {
-    /// The first failure: closing the alarm, or else joining the ship worker.
+    /// The first failure: closing the alarm, or else draining and joining the ship worker, or else classifying the
+    /// mirror.
     pub fn primary(&self) -> &(dyn Error + Send + Sync + 'static) {
         &*self.primary
     }
@@ -487,6 +524,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             ports,
             alarm: Arc::new(ExecutorAlarm::with_thread_name(CADENCE_THREAD_NAME)?),
             ship_dispatcher: Arc::new(ShipThread::new()),
+            ship_stop: ShipStop::new(),
             cadence: Mutex::new(Cadence::default()),
         })
     }
@@ -1031,13 +1069,12 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
     /// `ship_in_flight` under the cadence lock, so this is the reserve-and-dispatch pair's second half. A REFUSED submit
     /// (the worker is shutting down in close, or has ended) RELEASES the reservation, so the cadence cannot wedge with
     /// `ship_in_flight` stuck true: the graceful-shutdown flush still ships the latest state, and a re-arm covers owed
-    /// commits.
+    /// commits. The scheduled ship carries the DR's stop, so close can cut it short once its grace runs out.
     fn dispatch_ship(self: &Arc<Self>) {
         let dr = Arc::clone(self);
-        let Err(refused) = self
-            .ship_dispatcher
-            .submit(Box::new(move || dr.ship_best_effort()))
-        else {
+        let Err(refused) = self.ship_dispatcher.submit(Box::new(move || {
+            dr.ship_best_effort_with(Some(&dr.ship_stop))
+        })) else {
             return;
         };
         let unscheduled = {
@@ -1080,24 +1117,31 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
     /// a WARN, escalating to ERROR after [`SHIP_FAILURE_ESCALATION_THRESHOLD`] in a row, and leaves the DR bundle stale
     /// until a ship succeeds. Callable off-thread once `record_commit` or the debounce alarm decided a ship is due. A
     /// panicking ship is contained like a failing one, so the reservation is always released. Allocation failure aborts
-    /// the process instead; the JVM server contained an out-of-memory upload here.
+    /// the process instead; the JVM server contained an out-of-memory upload here. This runs on the caller's thread and
+    /// nothing stops it.
     pub fn ship_best_effort(self: &Arc<Self>) {
+        self.ship_best_effort_with(None);
+    }
+
+    /// [`ship_best_effort`](Self::ship_best_effort), cut short by `stop` when one is given.
+    fn ship_best_effort_with(self: &Arc<Self>, stop: Option<&ShipStop>) {
         {
             let mut cadence = lock_unpoisoned(&self.cadence);
             // Idempotent when a dispatcher reserved it; a direct call sets it here.
             cadence.ship_in_flight = true;
             cadence.pending_commits = 0;
         }
-        let failure: Option<BoxError> = match catch_unwind(AssertUnwindSafe(|| self.ship())) {
-            Ok(Ok(())) => {
-                let mut cadence = lock_unpoisoned(&self.cadence);
-                cadence.ever_shipped = true;
-                cadence.consecutive_ship_failures = 0;
-                None
-            }
-            Ok(Err(failure)) => Some(Box::new(failure)),
-            Err(payload) => Some(Box::new(CaughtPanic::of(&*payload))),
-        };
+        let failure: Option<BoxError> =
+            match catch_unwind(AssertUnwindSafe(|| self.ship_with(stop))) {
+                Ok(Ok(())) => {
+                    let mut cadence = lock_unpoisoned(&self.cadence);
+                    cadence.ever_shipped = true;
+                    cadence.consecutive_ship_failures = 0;
+                    None
+                }
+                Ok(Err(failure)) => Some(Box::new(failure)),
+                Err(payload) => Some(Box::new(CaughtPanic::of(&*payload))),
+            };
         // Releases the reservation and re-arms on every way out from here, a panicking log subscriber included, as the
         // JVM server's `finally` did.
         let _settlement = ShipSettlement {
@@ -1167,8 +1211,14 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
     /// `bundle create --all` under `repo_write` (mutually exclusive with a concurrent commit's ref mutation, so the
     /// bundle is never torn), then the upload OUTSIDE that lock (never hold it across a network call) but still inside
     /// the `ship` lock: whole ships run single-flight, so a slow older ship can never land after a newer one. Only ships
-    /// wait on the `ship` lock; no save ever waits on the network.
+    /// wait on the `ship` lock; no save ever waits on the network. Nothing stops it.
     pub fn ship(&self) -> Result<(), GitBundleDrError> {
+        self.ship_with(None)
+    }
+
+    /// [`ship`](Self::ship); with `stop`, its `bundle create` is killed and its upload cancelled once the stop is
+    /// requested.
+    fn ship_with(&self, stop: Option<&ShipStop>) -> Result<(), GitBundleDrError> {
         let _ship = self.ports.locks.lock_ship();
         fs::create_dir_all(&self.ports.tmp_dir)?;
         let tmp_bundle_path = self.ports.tmp_dir.join(TMP_BUNDLE_FILENAME);
@@ -1179,17 +1229,21 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
         {
             // Once written the bundle is a consistent snapshot, so the upload below streams it OUTSIDE `repo_write`.
             let _repo_write = self.ports.locks.lock_repo_write();
-            self.run_or_throw(
-                &[
-                    OsStr::new("bundle"),
-                    OsStr::new("create"),
-                    tmp_bundle_path.as_os_str(),
-                    OsStr::new("--all"),
-                ],
-                "bundle create",
-                // A full-history bundle can take longer than the default 30 s.
-                Some(BUNDLE_GIT_TIMEOUT_SECONDS),
-            )?;
+            let args = [
+                OsStr::new("bundle"),
+                OsStr::new("create"),
+                tmp_bundle_path.as_os_str(),
+                OsStr::new("--all"),
+            ];
+            // A full-history bundle can take longer than the default 30 s.
+            let timeout = Some(BUNDLE_GIT_TIMEOUT_SECONDS);
+            let result = match stop {
+                Some(stop) => self.ports.exec.run_stoppable(&args, timeout, stop),
+                None => self.ports.exec.run(&args, &[], None, timeout),
+            };
+            if !result.ok() {
+                return Err(command_failure("bundle create", result).into());
+            }
         }
         // STREAM the file to the upload, never read it into memory, so a large bundle cannot exhaust a small host. The
         // upload is unconditional: the bucket is a last-writer store, and bundle monotonicity rests ENTIRELY on one
@@ -1198,29 +1252,86 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
         // an out-of-order unconditional upload regresses it, and the signing itself breaks, since the request's
         // payload hash is computed from the file before its body streams, so a concurrent grow mismatches the hash and
         // a concurrent shrink sends fewer bytes than the declared length. Single writer, always.
-        self.ports
-            .object_store
-            .put_history_bundle_from(&tmp_bundle_path)?;
+        let store = &self.ports.object_store;
+        match stop {
+            Some(stop) => store.put_history_bundle_from_cancellable(&tmp_bundle_path, &stop.put)?,
+            None => store.put_history_bundle_from(&tmp_bundle_path)?,
+        }
         Ok(())
     }
 
-    /// Stops the cadence and drains the owned ship worker: marks the DR closed, so no later commit or alarm dispatches
-    /// a ship, closes the debounce alarm, then stops the worker and joins it without bound, so no scheduled ship
-    /// outlives close. Every step runs even when an earlier one failed or panicked. The alarm's failure is the
-    /// primary; a join failure or a worker panic is the primary when there is none, else a secondary.
+    /// The graceful-shutdown flush: stops accepting new ships, drains the owned ship worker, then makes one best-effort
+    /// final ship through the same `ship` lock before the object-store transport closes.
+    ///
+    /// In order: mark the DR closed, so no later commit or alarm dispatches a ship; close the debounce alarm; stop the
+    /// worker and wait up to the grace for it; if it is still running, warn, stop its ship (the `bundle create` is
+    /// killed and the upload cancelled) and wait one more grace, warning again if it still runs; join the worker without
+    /// bound, so no scheduled ship outlives close; classify the mirror; and only for a complete mirror run the final
+    /// flush, which nothing stops. Each step runs under `catch_unwind`, so a failure or panic never skips a later one.
+    /// The alarm's failure is the primary; a join failure, a worker panic or a panicking classification is the primary
+    /// when there is none, else the next secondary. A failed or panicking final flush only warns and is never part of
+    /// the result.
     pub fn close(&self) -> Result<(), GitBundleDrCloseError> {
         // Released before the steps below: the alarm's running action and a running ship both take this lock.
         lock_unpoisoned(&self.cadence).closed = true;
-        let alarm = catch_unwind(AssertUnwindSafe(|| self.alarm.close()));
-        let drain = catch_unwind(AssertUnwindSafe(|| {
+        let mut failures = Vec::new();
+        guarded_step(&mut failures, || self.alarm.close());
+        // Nothing in the Rust server interrupts threads, so the JVM server's interrupt capture between these steps has
+        // no counterpart; the ship stop is the only way close cuts a running ship short.
+        let mut drained = false;
+        guarded_step(&mut failures, || {
             self.ship_dispatcher.shutdown();
-            self.ship_dispatcher.join()
-        }));
-        let mut failures = [alarm, drain].into_iter().filter_map(|step| match step {
-            Ok(Ok(())) => None,
-            Ok(Err(failure)) => Some(failure),
-            Err(payload) => Some(Box::new(CaughtPanic::of(&*payload)) as BoxError),
+            drained = self.ship_dispatcher.await_termination(SHIP_SHUTDOWN_GRACE);
+            if !drained {
+                tracing::warn!(
+                    "a bundle ship worker did not finish within {SHIP_SHUTDOWN_GRACE_SECONDS}s of shutdown; interrupting it"
+                );
+            }
+            Ok(())
         });
+        if !drained {
+            guarded_step(&mut failures, || {
+                self.ship_stop.request();
+                Ok(())
+            });
+            guarded_step(&mut failures, || {
+                if !self.ship_dispatcher.await_termination(SHIP_SHUTDOWN_GRACE) {
+                    tracing::warn!(
+                        "a bundle ship worker is still running after interrupt; waiting for actual termination before the final flush"
+                    );
+                }
+                Ok(())
+            });
+        }
+        // Every admitted ship is joined before the final attempt and the transport close.
+        guarded_step(&mut failures, || self.ship_dispatcher.join());
+
+        // `bundle create --all` refuses to create an empty bundle in a repo with no commit ("fatal: Refusing to create
+        // empty bundle"), so a mirror that is not complete skips the flush rather than logging a scary but harmless
+        // failure on every clean shutdown of a fresh install that has not committed yet. An UNREADABLE `.git`
+        // (permissions flipped mid-run) is NOT that case, so its skip warns, giving the operator a shutdown-side hint.
+        let state = match catch_unwind(AssertUnwindSafe(|| self.git_state())) {
+            Ok(state) => state,
+            Err(payload) => {
+                failures.push(Box::new(CaughtPanic::of(&*payload)));
+                GitState::Unreadable
+            }
+        };
+        match state {
+            GitState::Complete => {
+                if let Some(failure) = failure_of(catch_unwind(AssertUnwindSafe(|| self.ship()))) {
+                    tracing::warn!(
+                        error = %kt::error_chain(&*failure),
+                        "graceful-shutdown bundle ship failed ({failure}); the DR bundle stays as of the last successful ship"
+                    );
+                }
+            }
+            GitState::Unreadable => tracing::warn!(
+                "graceful-shutdown bundle ship skipped: the mirror .git is UNREADABLE (ownership/permissions?); the DR bundle stays as of the last successful ship"
+            ),
+            GitState::DefinitivelyIncomplete => {}
+        }
+        let mut failures = failures.into_iter();
         match failures.next() {
             None => Ok(()),
             Some(primary) => Err(GitBundleDrCloseError {
@@ -1305,6 +1416,20 @@ impl<C: ObjectStoreClient + ?Sized + 'static> Drop for ShipSettlement<'_, C> {
 }
 
 type BoxError = Box<dyn Error + Send + Sync>;
+
+/// Runs one close step under `catch_unwind`, keeping its failure in the order it happened.
+fn guarded_step(failures: &mut Vec<BoxError>, step: impl FnOnce() -> Result<(), BoxError>) {
+    failures.extend(failure_of(catch_unwind(AssertUnwindSafe(step))));
+}
+
+/// The failure of a step run under `catch_unwind`: its `Err`, or a panic carried in the panic's own words.
+fn failure_of<E: Into<BoxError>>(outcome: thread::Result<Result<(), E>>) -> Option<BoxError> {
+    match outcome {
+        Ok(Ok(())) => None,
+        Ok(Err(failure)) => Some(failure.into()),
+        Err(payload) => Some(Box::new(CaughtPanic::of(&*payload))),
+    }
+}
 
 /// A caught panic, carried as an error in the panic's own words: the bundle fetch's boot refusal cause, a failed
 /// ship's logged cause, or a ship worker's end.
@@ -1429,6 +1554,18 @@ const RECONCILE_MESSAGE: &str = "reconcile: bucket state at boot";
 /// over the network is not then failed by the default 30 s timeout.
 const BUNDLE_GIT_TIMEOUT_SECONDS: i64 = 600;
 
+/// Each grace close gives the ship worker before the final flush: after the first it stops the running ship, after the
+/// second it waits for actual termination.
+const SHIP_SHUTDOWN_GRACE_SECONDS: i64 = 30;
+const SHIP_SHUTDOWN_GRACE: Duration = Duration::from_secs(SHIP_SHUTDOWN_GRACE_SECONDS as u64);
+
+/// The close forecast: the two drain graces plus the final flush's own ship, a size-dependent `bundle create` and
+/// bucket upload, each with its transfer forecast. Diagnostic input for the graceful-shutdown budget; close still waits
+/// for actual termination when a worker outlives it.
+pub const CLOSE_BOUND_MILLIS: i64 = 2 * SHIP_SHUTDOWN_GRACE_SECONDS * 1_000
+    + BUNDLE_GIT_TIMEOUT_SECONDS * 1_000
+    + BUNDLE_TRANSFER_TIMEOUT_MILLIS as i64;
+
 /// The single owner of the rename-aside husk name prefix, shared by the mint and the reap so they cannot drift.
 pub const PRE_RESTORE_HUSK_PREFIX: &str = ".git.pre-restore-";
 
@@ -1454,6 +1591,14 @@ const DEFINITIVELY_INCOMPLETE_STDERR: [&str; 2] =
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git_executor::tests::{FakeGit, LogCapture, install_test_script, process_gone};
+    use rustix::io::Errno;
+    use rustix::process::{
+        Pid, Signal, WaitOptions, kill_process, kill_process_group, test_kill_process_group,
+        waitpid,
+    };
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
 
     fn ok_result() -> GitResult {
         GitResult {
@@ -1623,5 +1768,380 @@ mod tests {
 
         assert_eq!(failure.to_string(), "ship job panicked");
         assert!(ship_thread.await_termination(Duration::ZERO));
+    }
+
+    fn published_pid(home: &Path, name: &str) -> Pid {
+        let path = home.join(name);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            // Publication can be observed between creating the file and writing its complete line.
+            let pid = fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| text.strip_suffix('\n')?.parse().ok())
+                .and_then(Pid::from_raw);
+            if let Some(pid) = pid {
+                return pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the fake git did not publish {name}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Releases the held plain run and kills only this fixture's groups when a case ends early, so a failing case never
+    /// strands the runner or touches another test's processes.
+    struct FixtureCleanup<'a> {
+        home: &'a Path,
+        armed: bool,
+    }
+
+    impl Drop for FixtureCleanup<'_> {
+        fn drop(&mut self) {
+            if !self.armed {
+                return;
+            }
+            let _ = fs::write(self.home.join("release-plain"), b"release\n");
+            for name in ["parent.pid", "plain.pid"] {
+                let group = fs::read_to_string(self.home.join(name))
+                    .ok()
+                    .and_then(|text| text.strip_suffix('\n')?.parse().ok())
+                    .and_then(Pid::from_raw);
+                if let Some(group) = group {
+                    let _ = kill_process_group(group, Signal::KILL);
+                }
+            }
+        }
+    }
+
+    // The JVM suite interrupted the calling thread; here the bundle ship's stop is requested, the only way anything in
+    // the Rust server cuts a git short. Nothing in the Rust server interrupts threads, so the interrupt flag's
+    // restoration has no counterpart. A concurrent plain run on the same executor must not see the stop.
+    #[test]
+    fn interrupting_the_caller_kills_the_entire_git_process_tree_and_restores_its_interrupt_flag() {
+        let fixture = FakeGit::new(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/git_bundle_dr/stoppable-git.sh"
+        )));
+        let mut cleanup = FixtureCleanup {
+            home: &fixture.home,
+            armed: true,
+        };
+        let exec = fixture.options(
+            30,
+            GitExecutor::DEFAULT_MAX_STDOUT_BYTES,
+            GitExecutor::DEFAULT_MAX_STDERR_BYTES,
+        );
+        let stop = Arc::new(ShipStop::new());
+        let (stopped_sent, stopped_result) = mpsc::channel();
+        let stopped = thread::spawn({
+            let (exec, stop) = (exec.clone(), Arc::clone(&stop));
+            move || {
+                let _ = stopped_sent.send(exec.run_stoppable(&["gc"], None, &stop));
+            }
+        });
+        let (plain_sent, plain_result) = mpsc::channel();
+        let plain = thread::spawn(move || {
+            let _ = plain_sent.send(exec.run(&["status"], &[], None, None));
+        });
+        let parent = published_pid(&fixture.home, "parent.pid");
+        let child = published_pid(&fixture.home, "child.pid");
+        let plain_pid = published_pid(&fixture.home, "plain.pid");
+
+        stop.request();
+
+        let result = stopped_result
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the stopped run did not return within ten seconds");
+        stopped.join().unwrap();
+        assert_eq!(result.exit_code, -1, "{result:?}");
+        assert_eq!(
+            result.stderr,
+            "git gc interrupted while completing the invocation"
+        );
+        assert!(process_gone(parent), "the stopped git survived");
+        assert!(process_gone(child), "the stopped git's child survived");
+        assert_eq!(test_kill_process_group(parent), Err(Errno::SRCH));
+
+        assert!(
+            matches!(plain_result.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "the plain run returned while it was still held"
+        );
+        assert!(!process_gone(plain_pid), "the stop reached the plain run");
+        fs::write(fixture.home.join("release-plain"), b"release\n").unwrap();
+        let plain_outcome = plain_result
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the released plain run did not return within ten seconds");
+        plain.join().unwrap();
+        cleanup.armed = false;
+        assert_eq!(
+            plain_outcome,
+            GitResult {
+                exit_code: 0,
+                stdout: b"plain-done\n".to_vec(),
+                stderr: String::new(),
+            }
+        );
+    }
+
+    const ESCAPED_PIPE_OWNER: &str = "PLAINBASE_TEST_ESCAPED_PIPE_OWNER";
+
+    /// In a copy of this test binary the fake git re-executes: starts the pipe holder in a process group of its own,
+    /// which the invocation's group kill cannot reach, so the invocation stays pending after its own group is gone.
+    fn started_escaped_pipe_owner() -> bool {
+        let (Some(_), Some(script)) = (
+            std::env::var_os(ESCAPED_PIPE_OWNER),
+            std::env::var_os("ESCAPED_PIPE_SCRIPT"),
+        ) else {
+            return false;
+        };
+        let holder = Command::new("/bin/sh")
+            .arg(script)
+            .stdin(Stdio::null())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        drop(holder);
+        true
+    }
+
+    /// Releases and kills this fixture's group and pipe holder when a case ends early.
+    struct EscapedPipeCleanup<'a> {
+        home: &'a Path,
+        armed: bool,
+    }
+
+    impl Drop for EscapedPipeCleanup<'_> {
+        fn drop(&mut self) {
+            if !self.armed {
+                return;
+            }
+            let _ = fs::write(self.home.join("start"), b"start\n");
+            let _ = fs::write(self.home.join("release-escaped"), b"release\n");
+            let pid = |name: &str| {
+                fs::read_to_string(self.home.join(name))
+                    .ok()
+                    .and_then(|text| text.strip_suffix('\n')?.parse().ok())
+                    .and_then(Pid::from_raw)
+            };
+            if let Some(group) = pid("group.pid") {
+                let _ = kill_process_group(group, Signal::KILL);
+            }
+            if let Some(escaped) = pid("escaped.pid") {
+                let _ = kill_process(escaped, Signal::KILL);
+            }
+        }
+    }
+
+    /// When a case requests the ship's stop.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum StopAt {
+        /// Only once the first cause has killed the group.
+        AfterTheFirstCause,
+        /// Before the group is killed, so the stop is the first cause, and again once the group is gone.
+        FirstAndAgain,
+    }
+
+    /// Runs `run_stoppable` over a fake git whose group is killed (by an overflow of the stream `mode` names, by the
+    /// deadline for `wait`, or by the stop) while a pipe holder outside that group keeps the invocation pending, and
+    /// requests the ship's stop as `stop_at` says. Returns the result and the log messages of the calling thread.
+    fn stopped_while_a_pipe_holder_keeps_it_pending(
+        test: &str,
+        mode: &str,
+        timeout: i64,
+        stop_at: StopAt,
+    ) -> (GitResult, Vec<String>) {
+        let fixture = FakeGit::new(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/git_bundle_dr/first-cause-before-stop.sh"
+        )));
+        let home = fixture.home.clone();
+        install_test_script(
+            &home.join("escaped-pipe.sh"),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/executor/escaped-pipe.sh"
+            )),
+            None,
+        );
+        let executable = std::env::current_exe().unwrap();
+        fs::write(
+            home.join("test-executable"),
+            executable.as_os_str().as_encoded_bytes(),
+        )
+        .unwrap();
+        fs::write(
+            home.join("test-name"),
+            format!("git_bundle_dr::tests::{test}"),
+        )
+        .unwrap();
+        fs::write(home.join("mode"), mode).unwrap();
+        let mut cleanup = EscapedPipeCleanup {
+            home: &home,
+            armed: true,
+        };
+        let exec = fixture.options(timeout, 64 * 1024, 64 * 1024);
+        let operation = if mode == "wait" { "status" } else { "log" };
+        let stop = Arc::new(ShipStop::new());
+        let logs = LogCapture::default();
+        let (sent, outcome) = mpsc::channel();
+        let caller = thread::spawn({
+            let (stop, logs) = (Arc::clone(&stop), logs.clone());
+            move || {
+                let result = logs.capture(|| exec.run_stoppable(&[operation], None, &stop));
+                let _ = sent.send(result);
+            }
+        });
+        let escaped = published_pid(&home, "escaped.pid");
+        let group = published_pid(&home, "group.pid");
+        fs::write(home.join("start"), b"start\n").unwrap();
+        if stop_at == StopAt::FirstAndAgain {
+            stop.request();
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !process_gone(group) {
+            assert!(
+                Instant::now() < deadline,
+                "the fake git's group was not killed"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            matches!(outcome.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "the invocation returned while its pipe holder was alive"
+        );
+        assert!(!process_gone(escaped));
+
+        stop.request();
+        if stop_at == StopAt::FirstAndAgain {
+            thread::sleep(Duration::from_millis(100));
+            assert!(
+                matches!(outcome.try_recv(), Err(mpsc::TryRecvError::Empty)),
+                "the invocation returned after a repeated stop while its pipe holder was alive"
+            );
+        }
+        fs::write(home.join("release-escaped"), b"release\n").unwrap();
+        let result = outcome
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the released invocation did not return within ten seconds");
+        caller.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !process_gone(escaped) {
+            // A Linux subreaper adopts the escaped holder; macOS leaves it to init.
+            let _ = waitpid(Some(escaped), WaitOptions::NOHANG);
+            assert!(Instant::now() < deadline, "the pipe holder was not reaped");
+            thread::sleep(Duration::from_millis(10));
+        }
+        cleanup.armed = false;
+        let messages = lock_unpoisoned(&logs.0)
+            .iter()
+            .filter_map(|fields| fields.0.get("message").cloned())
+            .collect();
+        (result, messages)
+    }
+
+    fn overflow_wins_before_a_later_stop(test: &str, stream: &str) {
+        let (result, _) = stopped_while_a_pipe_holder_keeps_it_pending(
+            test,
+            stream,
+            30,
+            StopAt::AfterTheFirstCause,
+        );
+        assert_eq!(result.exit_code, -1, "{result:?}");
+        assert!(
+            result.stderr.contains("exceeded the in-memory read cap"),
+            "{result:?}"
+        );
+        assert!(!result.stderr.contains("interrupted"), "{result:?}");
+    }
+
+    // The JVM suite held its overflowing helper thread and then interrupted the caller; here a pipe holder outside the
+    // group keeps the invocation pending after the overflow, and the bundle ship's stop arrives then. Nothing in the
+    // Rust server interrupts threads, so the interrupt flag's restoration has no counterpart.
+    #[test]
+    fn stdout_overflow_wins_before_a_later_interruption() {
+        if started_escaped_pipe_owner() {
+            return;
+        }
+        overflow_wins_before_a_later_stop(
+            "stdout_overflow_wins_before_a_later_interruption",
+            "stdout",
+        );
+    }
+
+    // As the stdout case, with the overflow on stderr while the holder keeps stdout open.
+    #[test]
+    fn stderr_overflow_wins_before_a_later_interruption() {
+        if started_escaped_pipe_owner() {
+            return;
+        }
+        overflow_wins_before_a_later_stop(
+            "stderr_overflow_wins_before_a_later_interruption",
+            "stderr",
+        );
+    }
+
+    // The JVM suite held a completed helper after the deadline and then interrupted the caller; here the pipe holder
+    // keeps the timed-out invocation pending and the bundle ship's stop arrives then. The deadline is ten seconds where
+    // the JVM test used one, so the re-executed holder starts before the deadline kills its group even on a loaded run.
+    // Helper-thread counts have no counterpart: the executor drains its pipes on the calling thread.
+    #[test]
+    fn timeout_wins_before_a_later_interruption() {
+        if started_escaped_pipe_owner() {
+            return;
+        }
+        let (result, messages) = stopped_while_a_pipe_holder_keeps_it_pending(
+            "timeout_wins_before_a_later_interruption",
+            "wait",
+            10,
+            StopAt::AfterTheFirstCause,
+        );
+        assert_eq!(result.exit_code, -1, "{result:?}");
+        assert_eq!(
+            result.stderr,
+            "git status timed out while completing the invocation"
+        );
+        let pending: Vec<_> = messages
+            .iter()
+            .filter(|message| message.contains("git status completion pending"))
+            .collect();
+        assert_eq!(pending.len(), 1, "{messages:?}");
+        assert!(pending[0].ends_with("cause=TIMEOUT"), "{pending:?}");
+    }
+
+    // The JVM suite held a descendant's confirmation through its completion observer and interrupted the caller twice;
+    // here the stop is requested before the group is killed, the pipe holder keeps the invocation pending, and a second
+    // request changes nothing: the invocation keeps waiting for the holder and its one cause is the interruption.
+    // Nothing in the Rust server interrupts threads, so the interrupt flag's restoration has no counterpart.
+    #[test]
+    fn repeated_interruption_keeps_one_sticky_cause_while_confirmation_continues() {
+        if started_escaped_pipe_owner() {
+            return;
+        }
+        let (result, messages) = stopped_while_a_pipe_holder_keeps_it_pending(
+            "repeated_interruption_keeps_one_sticky_cause_while_confirmation_continues",
+            "wait",
+            30,
+            StopAt::FirstAndAgain,
+        );
+        assert_eq!(result.exit_code, -1, "{result:?}");
+        assert_eq!(
+            result.stderr,
+            "git status interrupted while completing the invocation"
+        );
+        let pending: Vec<_> = messages
+            .iter()
+            .filter(|message| message.contains("git status completion pending"))
+            .collect();
+        assert_eq!(pending.len(), 1, "{messages:?}");
+        assert!(pending[0].ends_with("cause=INTERRUPTION"), "{pending:?}");
+    }
+
+    #[test]
+    fn the_close_forecast_is_two_graces_plus_the_bundle_create_and_upload_bounds() {
+        assert_eq!(CLOSE_BOUND_MILLIS, 2 * 30_000 + 600_000 + 600_000);
     }
 }

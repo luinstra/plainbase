@@ -21,6 +21,8 @@ use rustix::process::{
     Pid, Signal, WaitOptions, kill_process_group, test_kill_process_group, waitpgid,
 };
 
+use crate::git_bundle_dr::ShipStop;
+
 static LIVE_GROUPS: Mutex<Vec<(Pid, &'static str)>> = Mutex::new(Vec::new());
 
 fn resolve_git_binary(binary: &OsStr, path: Option<&OsStr>) -> io::Result<PathBuf> {
@@ -152,6 +154,8 @@ pub fn git_operation_category(args: &[impl AsRef<OsStr>]) -> &'static str {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GitAbnormalCause {
     Timeout,
+    /// The bundle ship's stop was requested while the invocation ran.
+    Interruption,
     OutputOverflow,
     HelperFailure,
 }
@@ -160,6 +164,7 @@ impl GitAbnormalCause {
     fn name(self) -> &'static str {
         match self {
             Self::Timeout => "TIMEOUT",
+            Self::Interruption => "INTERRUPTION",
             Self::OutputOverflow => "OUTPUT_OVERFLOW",
             Self::HelperFailure => "HELPER_FAILURE",
         }
@@ -275,7 +280,26 @@ impl GitExecutor {
             args,
             env,
             stdin,
-            true,
+            Target::WorkTree(None),
+            timeout_seconds_override.unwrap_or(self.timeout_seconds),
+            Instant::now,
+        )
+    }
+
+    /// [`run`](Self::run) that a requested ship stop cuts short: the stop becomes the invocation's abnormal cause, so
+    /// the whole group is killed and reaped and the result is exit -1 with the interruption diagnostic. Only the bundle
+    /// ship can make a stop, so no commit, maintenance, restore or rebuild invocation can be cut short this way.
+    pub(crate) fn run_stoppable(
+        &self,
+        args: &[impl AsRef<OsStr>],
+        timeout_seconds_override: Option<i64>,
+        stop: &ShipStop,
+    ) -> GitResult {
+        self.run_internal(
+            args,
+            &[],
+            None,
+            Target::WorkTree(Some(stop)),
             timeout_seconds_override.unwrap_or(self.timeout_seconds),
             Instant::now,
         )
@@ -287,7 +311,7 @@ impl GitExecutor {
             &["--version"],
             &[],
             None,
-            false,
+            Target::VersionProbe,
             self.timeout_seconds,
             Instant::now,
         )
@@ -314,21 +338,20 @@ impl GitExecutor {
         args: &[impl AsRef<OsStr>],
         env: &[(&str, &str)],
         stdin: Option<&[u8]>,
-        include_work_tree: bool,
+        target: Target<'_>,
         timeout_seconds: i64,
         start_clock: impl FnOnce() -> Instant,
     ) -> GitResult {
-        let operation = if include_work_tree {
-            git_operation_category(args)
-        } else {
-            "versionProbe"
+        let (operation, stop) = match target {
+            Target::WorkTree(stop) => (git_operation_category(args), stop),
+            Target::VersionProbe => ("versionProbe", None),
         };
         // Serialize spawn/registration with emergency kills so no started group is missed.
         let mut groups = LIVE_GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
         let spawn = resolve_git_binary(&self.git_binary, std::env::var_os("PATH").as_deref())
             .and_then(|binary| {
                 let mut command = Command::new(binary);
-                if include_work_tree {
+                if let Target::WorkTree(_) = target {
                     command.arg("-C").arg(&self.work_tree);
                 }
                 // Disable repository-controlled hooks and keep maintenance in the foreground.
@@ -392,8 +415,12 @@ impl GitExecutor {
         let mut pending_logged = false;
         let mut group_empty = false;
         let mut termination_warned = false;
-        // Nothing in the Rust server interrupts threads, so interrupt capture and restoration have no counterpart.
+        // Nothing in the Rust server interrupts threads, so interrupt capture and restoration have no counterpart. A
+        // ship stop takes the interruption's place, observed at the same cadence and even when requested before spawn.
         loop {
+            if stop.is_some_and(ShipStop::git_stop_requested) {
+                let _ = causes.latch(GitAbnormalCause::Interruption, None);
+            }
             if started.elapsed() >= budget {
                 let _ = causes.latch(GitAbnormalCause::Timeout, None);
             }
@@ -456,7 +483,12 @@ impl GitExecutor {
             if !group_empty && exit_code.is_some() {
                 group_empty = reap_group(group, &causes, operation);
             }
-            // Check the original deadline again: completion observed after expiry is still a timeout.
+            // A stop requested by now is still the invocation's cause, even when this turn observed completion, and it
+            // wins over a deadline that expired on the same turn, as at the top of the loop. Check the original deadline
+            // again after it: completion observed after expiry is still a timeout.
+            if stop.is_some_and(ShipStop::git_stop_requested) {
+                let _ = causes.latch(GitAbnormalCause::Interruption, None);
+            }
             if started.elapsed() >= budget {
                 let _ = causes.latch(GitAbnormalCause::Timeout, None);
             }
@@ -501,6 +533,9 @@ impl GitExecutor {
             GitAbnormalCause::Timeout => {
                 format!("git {operation} timed out while completing the invocation")
             }
+            GitAbnormalCause::Interruption => {
+                format!("git {operation} interrupted while completing the invocation")
+            }
             GitAbnormalCause::OutputOverflow => format!(
                 "git {operation} output exceeded the in-memory read cap ({} MiB stdout / {} MiB stderr) and was force-killed \u{2014} repo history/diff too large for an in-memory read",
                 self.max_stdout_bytes / (1024 * 1024),
@@ -526,6 +561,15 @@ impl GitExecutor {
             stderr,
         }
     }
+}
+
+/// What an invocation runs against and what may cut it short.
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    /// `git -C <work tree> ...`, cut short only by the ship stop it was given, if any.
+    WorkTree(Option<&'a ShipStop>),
+    /// The binary probe, which must not depend on the work tree existing.
+    VersionProbe,
 }
 
 fn prepare_pipe<T: AsFd>(
@@ -849,10 +893,10 @@ pub(super) mod tests {
     use std::sync::mpsc;
 
     #[derive(Clone, Default)]
-    struct LogCapture(Arc<Mutex<Vec<LogFields>>>);
+    pub(crate) struct LogCapture(pub(crate) Arc<Mutex<Vec<LogFields>>>);
 
     impl LogCapture {
-        fn capture<T>(&self, body: impl FnOnce() -> T) -> T {
+        pub(crate) fn capture<T>(&self, body: impl FnOnce() -> T) -> T {
             // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
             let _interest_guard = tracing::Dispatch::new(self.clone());
             tracing::subscriber::with_default(self.clone(), body)
@@ -860,7 +904,7 @@ pub(super) mod tests {
     }
 
     #[derive(Default)]
-    struct LogFields(BTreeMap<String, String>);
+    pub(crate) struct LogFields(pub(crate) BTreeMap<String, String>);
 
     impl tracing::field::Visit for LogFields {
         fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
@@ -997,15 +1041,15 @@ fi"#,
         );
     }
 
-    struct FakeGit {
+    pub(crate) struct FakeGit {
         _directory: tempfile::TempDir,
         root: PathBuf,
-        home: PathBuf,
+        pub(crate) home: PathBuf,
         binary: PathBuf,
     }
 
     impl FakeGit {
-        fn new(script: &str) -> Self {
+        pub(crate) fn new(script: &str) -> Self {
             // Cargo can be container PID 1 without reaping orphans. Adopt fixture descendants
             // here so each invocation can reap its own group instead of waiting on Cargo.
             #[cfg(target_os = "linux")]
@@ -1032,7 +1076,7 @@ fi"#,
             )
         }
 
-        fn options(&self, timeout: i64, stdout: i64, stderr: i64) -> GitExecutor {
+        pub(crate) fn options(&self, timeout: i64, stdout: i64, stderr: i64) -> GitExecutor {
             GitExecutor::with_options(
                 &self.root,
                 &self.home,
@@ -1640,7 +1684,7 @@ fi"#,
                     args,
                     &env,
                     Some(&stdin),
-                    true,
+                    Target::WorkTree(None),
                     timeout,
                     start_clock,
                 ));
@@ -1776,7 +1820,7 @@ fi"#,
         }
     }
 
-    fn process_gone(pid: Pid) -> bool {
+    pub(crate) fn process_gone(pid: Pid) -> bool {
         matches!(rustix::process::test_kill_process(pid), Err(Errno::SRCH))
     }
 
@@ -2054,10 +2098,32 @@ fi"#,
         }
     }
 
-    // Nothing in the Rust server interrupts threads, so interrupt flags and restoration have no counterpart.
-    // First-cause ordering still matters when timeout, overflow and pipe failures race during cleanup.
+    // The JVM suite's pair: an interruption, here the bundle ship's stop, latched before an output overflow. First-cause
+    // ordering also matters when timeout, overflow and pipe failures race during cleanup.
     #[test]
     fn the_first_abnormal_cause_wins_in_barrier_ordered_races() {
+        let latch = Arc::new(GitAbnormalCauseLatch::default());
+        let (established, first_established) = mpsc::channel();
+        let first = std::thread::spawn({
+            let latch = Arc::clone(&latch);
+            move || {
+                assert!(latch.latch(GitAbnormalCause::Interruption, None));
+                established.send(()).unwrap();
+            }
+        });
+        let second = std::thread::spawn({
+            let latch = Arc::clone(&latch);
+            move || {
+                first_established
+                    .recv_timeout(Duration::from_secs(1))
+                    .unwrap();
+                assert!(!latch.latch(GitAbnormalCause::OutputOverflow, None));
+            }
+        });
+        first.join().unwrap();
+        second.join().unwrap();
+        assert_eq!(latch.cause(), Some(GitAbnormalCause::Interruption));
+
         for first in [
             GitAbnormalCause::Timeout,
             GitAbnormalCause::OutputOverflow,

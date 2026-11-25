@@ -35,7 +35,7 @@ No Kotlin test of this provider is deferred or not applicable.
 | frameworks/git/GitExecutorTest.kt | stderr exceeding its byte cap also force-kills git and fails loud (W5) | `git_executor::tests::stderr_exceeding_its_byte_cap_also_force_kills_git_and_fails_loud_w5` | ported, same infinite producer, 64 KiB stderr cap and fifteen-second bound |
 | frameworks/git/GitExecutorTest.kt | output under the cap is unaffected: a normal-size read returns its full stdout (W5) | `git_executor::tests::output_under_the_cap_is_unaffected_a_normal_size_read_returns_its_full_stdout_w5` | ported, same 1,000 payload lines and 64 KiB cap |
 | frameworks/git/GitExecutorTest.kt | a git that spawns a pipe-holding child and hangs still returns within the bounded timeout (P2-1) | `git_executor::tests::a_git_that_spawns_a_pipe_holding_child_and_hangs_still_returns_within_the_bounded_timeout_p2_1` | ported, same background sleep 60 and wait, two-second budget and ten-second bound; an eight-second receive bound kills only the fixture group on failure so the mutant cannot strand the runner |
-| frameworks/git/GitExecutorTest.kt | interrupting the caller kills the entire git process tree and restores its interrupt flag | deferred | assigned to GitBundleDr's run_stoppable and ShipStop; Rust threads have no interruption flag |
+| frameworks/git/GitExecutorTest.kt | interrupting the caller kills the entire git process tree and restores its interrupt flag | `git_bundle_dr::tests::interrupting_the_caller_kills_the_entire_git_process_tree_and_restores_its_interrupt_flag` | ported through the bundle ship's stop, the Rust input for this interruption: the same fake git (the parent publishes its pid, starts `sleep 60 &`, publishes the child's pid and waits; `tests/fixtures/git_bundle_dr/stoppable-git.sh`) runs `gc` through `run_stoppable` with a 30-second budget, then `ShipStop::request`; within the same ten-second bound the result is exit -1 with exactly `git gc interrupted while completing the invocation`, and the parent, the child and the whole group are gone. Beyond Kotlin, a concurrent plain `run` on the same executor is still held after the stop and exits 0 once released. The interrupt flag's restoration is not applicable: "CompletionWait's interrupt half disappears" (D5:190), and nothing in the Rust server interrupts threads |
 | frameworks/git/GitExecutorProcessNativeTest.kt | real Git normal result and stdin helper complete under the owner | `git_executor::tests::real_git_normal_result_and_stdin_helper_complete_under_the_owner` | ported, installed Git version probe, init and the same native process owner newline content through hash-object stdin; retains empty-stderr assertion |
 | frameworks/git/GitExecutorProcessNativeTest.kt | synthetic bare Z never waives a multi-thread process | `git_executor::tests::proc_stat_records_and_zombie_only_groups` | adapted: a Z leader with two threads remains live; only a single-thread Z record proves completion, and adopted children must still be reaped |
 | frameworks/git/GitExecutorCompletionTest.kt | fake Git PID observation waits for a complete line after '' | not applicable | tests only the JVM fixture awaitPid helper; Rust fixture publication is independently checked before parsing a complete newline-terminated PID |
@@ -44,18 +44,18 @@ No Kotlin test of this provider is deferred or not applicable.
 | frameworks/git/GitExecutorCompletionTest.kt | the Linux stat parser uses the final command close and validates identity fields | `git_executor::tests::proc_stat_records_and_zombie_only_groups` | adapted: 15 stat fixtures check PID, state, group and thread count, final command close, missing and malformed fields, plus live versus zombie-only group decisions and IO errors; cached start-tick identity belongs to ProcessHandle retention and has no counterpart |
 | frameworks/git/GitExecutorCompletionTest.kt | synthetic Linux completion decisions remain pending for live states and sibling zombies | `git_executor::tests::proc_stat_records_and_zombie_only_groups` | adapted to group ownership: a live member retains the group with a zombie sibling; removing the live member completes the zombie-only group; no ProcessHandle identity model exists |
 | frameworks/git/GitExecutorCompletionTest.kt | modeled Linux observation requires known original liveness around stat reads | not applicable | modeled ProcessHandle liveness around stat reads has no production counterpart |
-| frameworks/git/GitExecutorCompletionTest.kt | the first abnormal cause wins in barrier-ordered races | `git_executor::tests::the_first_abnormal_cause_wins_in_barrier_ordered_races` | adapted: barrier-ordered timeout, output overflow and helper failure retain the first cause and error; Rust has no thread interruption |
-| frameworks/git/GitExecutorCompletionTest.kt | an interrupted invocation wins before a later helper setup failure | not applicable | nothing in the Rust server interrupts threads; no interruption flag or helper-thread factory exists |
-| frameworks/git/GitExecutorCompletionTest.kt | stdout overflow wins before a later interruption | not applicable | nothing in the Rust server interrupts threads; real stdout group-overflow coverage is in an_overflow_helper_signals_while_the_invocation_caller_owns_process_observation |
-| frameworks/git/GitExecutorCompletionTest.kt | stderr overflow wins before a later interruption | not applicable | nothing in the Rust server interrupts threads; real stderr group-overflow coverage is in an_overflow_helper_signals_while_the_invocation_caller_owns_process_observation |
-| frameworks/git/GitExecutorCompletionTest.kt | helper setup failure wins before a later interruption | not applicable | nothing in the Rust server interrupts threads; no helper-thread setup factory exists |
-| frameworks/git/GitExecutorCompletionTest.kt | timeout wins before a later interruption | not applicable | nothing in the Rust server interrupts threads; sticky timeout after actual group completion is checked separately |
+| frameworks/git/GitExecutorCompletionTest.kt | the first abnormal cause wins in barrier-ordered races | `git_executor::tests::the_first_abnormal_cause_wins_in_barrier_ordered_races` | ported: Kotlin's barrier-ordered pair, `Interruption` (the bundle ship's stop) latched before `OutputOverflow`, keeps `Interruption`; beyond Kotlin, barrier-ordered timeout, output overflow and helper failure each keep the first cause and its error against a later helper failure |
+| frameworks/git/GitExecutorCompletionTest.kt | an interrupted invocation wins before a later helper setup failure | not applicable | the interruption is re-expressed by the bundle ship's stop (`run_stoppable`), but the later cause is a helper-thread setup failure: Rust has no helper threads, so no setup failure can be injected; the interrupt flag has no counterpart ("CompletionWait's interrupt half disappears", D5:190) |
+| frameworks/git/GitExecutorCompletionTest.kt | stdout overflow wins before a later interruption | `git_bundle_dr::tests::stdout_overflow_wins_before_a_later_interruption` | ported through `run_stoppable` (in the bundle DR module, the only place a `ShipStop` can be made): the fake git (`tests/fixtures/git_bundle_dr/first-cause-before-stop.sh`) starts a pipe holder outside its group, then overflows stdout past a 64 KiB cap; with its group killed and the invocation still pending on the holder, the stop is requested, and once released the result is exit -1 with the read-cap text and no interruption. Where Kotlin held its overflow helper thread, the holder keeps the invocation pending; the interrupt flag has no counterpart (D5:190) |
+| frameworks/git/GitExecutorCompletionTest.kt | stderr overflow wins before a later interruption | `git_bundle_dr::tests::stderr_overflow_wins_before_a_later_interruption` | ported as the stdout row, with stderr overflowing while the holder keeps stdout open: exit -1 with the read-cap text and no interruption; the interrupt flag has no counterpart (D5:190) |
+| frameworks/git/GitExecutorCompletionTest.kt | helper setup failure wins before a later interruption | not applicable | the later interruption is re-expressible by the bundle ship's stop, but the first cause is a helper-thread setup failure, which cannot be injected: Rust has no helper threads |
+| frameworks/git/GitExecutorCompletionTest.kt | timeout wins before a later interruption | `git_bundle_dr::tests::timeout_wins_before_a_later_interruption` | ported through `run_stoppable` over the same pipe-holder fixture in its waiting mode: the deadline kills the group while the holder keeps the invocation pending, then the stop is requested, and once released the result is exit -1 with exactly `git status timed out while completing the invocation`, and the calling thread logged one `git status completion pending` WARN, ending `cause=TIMEOUT`. The deadline is 10 s where Kotlin used 1 s, so the re-executed holder starts before it; the helper-thread counts have no counterpart (the executor drains its pipes on the calling thread), nor has the interrupt flag (D5:190) |
 | frameworks/git/GitExecutorCompletionTest.kt | controlled fake Git parent exits before its child and returns zero | `git_executor::tests::controlled_fake_git_parent_exits_before_its_child_and_returns_zero` | ported: same zero parent exit and independently released pipe-holding child; asserts child and group disappearance; 30-second safety budget replaces two-second budget |
 | frameworks/git/GitExecutorCompletionTest.kt | controlled fake Git parent exits before its child and returns nonzero | `git_executor::tests::controlled_fake_git_parent_exits_before_its_child_and_returns_nonzero` | ported: same exit 23 and independently released pipe-holding child; observer callbacks replaced by OS completion checks; 30-second safety budget replaces two-second budget |
 | frameworks/git/GitExecutorCompletionTest.kt | controlled fake Git parent exit keeps the original deadline for a held child | `git_executor::tests::controlled_fake_git_parent_exit_keeps_the_original_deadline_for_a_held_child` | adapted: Rust uses a two-second budget in place of Kotlin's one second. The test clock starts at fixture readiness. Production starts its clock after spawn. The parent stays alive for the first second. A missed held-child observation window fails with a diagnostic. Completion must occur before 2.75 seconds from readiness, ahead of any reset deadline, with the exact timeout text and both process and group cleanup. Interruption and helper-thread seams have no counterpart. |
 | frameworks/git/GitExecutorCompletionTest.kt | controlled fake Git retains a child that forks after parent exit | `git_executor::tests::controlled_fake_git_retains_a_child_that_forks_after_parent_exit` | ported: release parent, fork grandchild, release intermediate child, then release grandchild; all descendant pipes closed so group membership alone retains the caller; 30-second safety budget replaces two-second budget |
 | frameworks/git/GitExecutorCompletionTest.kt | a child surviving the original deadline produces sticky timeout after confirmation | `git_executor::tests::a_child_surviving_the_original_deadline_produces_sticky_timeout_after_confirmation` | ported: background sleep 60 and wait, one-second deadline; failure remains timeout after group and pipes complete |
-| frameworks/git/GitExecutorCompletionTest.kt | repeated interruption keeps one sticky cause while confirmation continues | not applicable | nothing in the Rust server interrupts threads; modeled completion-observer hold has no counterpart |
+| frameworks/git/GitExecutorCompletionTest.kt | repeated interruption keeps one sticky cause while confirmation continues | `git_bundle_dr::tests::repeated_interruption_keeps_one_sticky_cause_while_confirmation_continues` | ported through `run_stoppable` over the pipe-holder fixture in its waiting mode with a 30 s deadline, where Kotlin held a descendant through its completion observer: the stop is requested, the group is killed while the holder keeps the invocation pending, the stop is requested again, and 100 ms later the invocation is still pending; once released the result is exit -1 with exactly `git status interrupted while completing the invocation`, with one pending WARN ending `cause=INTERRUPTION`. The interrupt flag has no counterpart (D5:190) |
 | frameworks/git/GitExecutorCompletionTest.kt | partial helper setup failure stays inside the acquired process obligation | not applicable | injects failure on creation of the second helper thread; Rust has no helper threads, and its post-spawn pipe setup failure (`prepare_pipe` latches a helper failure, then the group is killed and awaited) has no injection seam |
 | frameworks/git/GitExecutorCompletionTest.kt | a helper body failure after normal parent exit is not suppressed | `git_executor::tests::a_helper_body_failure_after_normal_parent_exit_is_not_suppressed` | ported: controlled zero-exit parent and four MiB of `x` on stdin cause a genuine broken pipe. Rust uses Kotlin's two-second budget and starts it when the test observes the complete parent PID. The test requires caller completion and group disappearance in under two seconds from that start, plus parent disappearance. Helper-thread counts have no counterpart. |
 | frameworks/git/GitExecutorCompletionTest.kt | a nonzero git helper failure retains drained stderr and completed work | `git_executor::tests::a_nonzero_git_helper_failure_retains_drained_stderr_and_completed_work` | adapted: `hash-object --stdin`, four MiB of stdin and controlled exit 23. Asserts exit -1, exact hash-object diagnostic and drained stderr, empty stdout, caller completion and group disappearance in under two seconds from parent PID readiness, and parent disappearance. Helper-thread counts have no counterpart. |
@@ -63,7 +63,7 @@ No Kotlin test of this provider is deferred or not applicable.
 | frameworks/git/GitExecutorCompletionTest.kt | modeled confirmation keeps the actual caller lock and path until released | not applicable | forces a dead ProcessHandle to remain pending through a modeled observer; no such observer exists in Rust |
 | frameworks/git/GitExecutorCompletionTest.kt | modeled helper-only pending work retains the caller after the parent is gone | not applicable | forces a completed helper thread to remain pending through a modeled observer; Rust has no helper threads or observer |
 | frameworks/git/GitExecutorCompletionTest.kt | a final helper completion after the original deadline remains a timeout | `git_executor::tests::a_final_helper_completion_after_the_original_deadline_remains_a_timeout` | adapted: an independently grouped child holds both pipes beyond a one-second deadline after the original group exits; release after 1.2 seconds still yields exact timeout text. Two fixture cases cover immediate and 1.2-second delayed re-exec; the test clock starts only after helper readiness, while production clocks start immediately after spawn. Rust process_group works on both operating systems |
-| frameworks/git/GitExecutorCompletionTest.kt | a pending caller interruption at final completion becomes the invocation cause | not applicable | nothing in the Rust server interrupts threads; final helper observer callback has no counterpart |
+| frameworks/git/GitExecutorCompletionTest.kt | a pending caller interruption at final completion becomes the invocation cause | not applicable | re-expressed in `run_stoppable`, which checks the ship's stop again just before the deadline re-check on the turn that observes completion, so a stop landing as git exits is still `INTERRUPTION`; the window has no deterministic input without the final helper observer callback, which has no counterpart, and a ship fails either way |
 | frameworks/git/GitExecutorCompletionTest.kt | an overflow helper signals while the invocation caller owns process observation | `git_executor::tests::an_overflow_helper_signals_while_the_invocation_caller_owns_process_observation` | adapted: both stdout and stderr run `yes overflow` in separate cases with 64 KiB caps, extending Kotlin's stdout-only producer and cap. Each case checks exit -1, the log cap diagnostic, and producer and held-child disappearance. The caller must return and the group must be gone in under two seconds from held-child PID readiness, before the invocation deadline. Kotlin's observer-thread identity assertion has no counterpart. |
 | frameworks/git/GitExecutorZombieNativeTest.kt | reparentedZombieCompletesInvocation | `git_executor::tests::reparented_zombie_completes_invocation`, `git_executor::tests::an_orphan_zombie_under_a_non_reaping_parent_completes_invocation` | adapted: ignored PID-1 test checks stdin, direct-parent reaping, two adopted children, first reaped while sibling remains live, exact output and group disappearance. The ordinary Linux test runs a server below a non-reaping subreaper, proves a live orphan blocks completion, then completes while its zombie remains unreaped. Both root and non-root Linux runs are coordinator gates; historical PID-1 mutation evidence is below |
 | frameworks/git/GitForegroundSettingsTest.kt | installed Git honors both detach pins over local true values and performs real primary work | `provider_commit_settings::installed_git_honors_both_detach_pins_over_local_true_values_and_performs_real_primary_work` | ported with the same steps and values: a version probe, `init`, local `maintenance.autoDetach` and `gc.autoDetach` `true`, four provider saves, local `maintenance.loose-objects.auto -1`, `maintenance.loose-objects.enabled true` and `maintenance.gc.enabled false`; the effective config holds both local `true` and both command-line `false` values; `maintenance run --auto --quiet` succeeds and its trace2 event log holds `"name":"pack-objects"` and `"child_exit"`; `count-objects -v` shows positive `packs` and `in-pack`. Config, maintenance and counts go through the executor, whose `-c` pins are what the test observes. The JVM fixture is not ported (section "Git history provider: live-index sync, nested, detached and SHA-256 commits") |
@@ -753,9 +753,9 @@ ERROR `bundle ship failed <n> times in a row (<cause>); the DR bundle is stale u
 chain as its `error` field. A drop guard then releases the reservation and re-arms one retry on every way out, a panic
 from a log subscriber included, as Kotlin's `finally` did. A refused dispatch logs WARN `bundle
 ship dispatch rejected (shutting down?); the graceful-shutdown flush covers the latest state`. `close` returns the
-alarm's close failure as the primary and a join failure or worker panic as the primary or the next secondary. The
-composition (wave 8) registers `close` with the resource owner, which records the failure for the DR's teardown phase,
-as Kotlin's owner recorded the thrown primary.
+alarm's close failure as the primary and a join failure, worker panic or classification panic as the primary or the next
+secondary (the close section below). The composition (wave 8) registers `close` with the resource owner, which records
+the failure for the DR's teardown phase, as Kotlin's owner recorded the thrown primary.
 
 Differences:
 - Allocation failure aborts the process (owner ruling R4-A3, accept the abort). The JVM server turned an
@@ -784,8 +784,8 @@ Differences:
   refused (the JVM pool would have started a replacement thread). `ship_best_effort` contains a panic from its ship, so
   a production job panics only when logging its failure does (a panicking log subscriber), and its drop guard has
   settled the reservation and the retry by then.
-- `close` marks the DR closed, closes the alarm, then stops and joins the ship worker without bound, every step under
-  `catch_unwind`; the grace warnings, the stop and the final flush are not in it.
+- `close` marks the DR closed, closes the alarm, drains the ship worker through its two graces, the stop and an
+  unbounded join, classifies the mirror and runs the final flush; "Git bundle DR: close" below has each step.
 
 Mutation (`evidence-gitdr-core/red-classify-needed-single-revision-unreadable-final.log`, on the cadence-and-ship
 tree, every plainbase-git and plainbase-testkit target with `--no-fail-fast`): dropping "Needed a single revision" from the
@@ -1173,3 +1173,120 @@ and `provider_reads::deleted_in_git_rm_shows_d_a_plain_git_mv_shows_only_the_old
 at its `mv` range, each answering `None` where the old path was expected. The `rm` ranges hold no move, so every other
 test passed. Restored by editing to the exact bytes (the file's SHA-256 matched before and after, as it did after each
 probe above).
+
+## Git bundle DR: close
+
+`GitBundleDr::close` now runs Kotlin's whole graceful-shutdown flush (GitBundleDr.kt:510-597), every step under
+`catch_unwind` so a failure or panic never skips a later one: mark the DR closed; close the alarm (its failure is the
+primary); shut the ship worker down and wait up to 30 s; if it still runs, WARN `a bundle ship worker did not finish
+within 30s of shutdown; interrupting it`, request the DR's stop and wait 30 s more; if it still runs, WARN `a bundle ship
+worker is still running after interrupt; waiting for actual termination before the final flush`; join the worker
+without bound (a join failure or ship-thread panic is the primary or the next secondary); classify the mirror (a panic
+is the primary or the next secondary and reads as UNREADABLE); then, for a complete mirror only, the final flush. An
+UNREADABLE mirror skips the flush with WARN `graceful-shutdown bundle ship skipped: the mirror .git is UNREADABLE
+(ownership/permissions?); the DR bundle stays as of the last successful ship`; a mirror with no commit skips it
+silently. The final flush is `ship` on plain `run` and the plain upload: its `Err` or panic logs WARN `graceful-shutdown
+bundle ship failed (<cause>); the DR bundle stays as of the last successful ship`, with the error chain as its `error`
+field, and never enters the result. `GitBundleDrCloseError` keeps the primary and the ordered secondaries.
+
+The stop is `ShipStop`, crate-private in git_bundle_dr.rs: its constructor and `request` are private to the module, so
+no commit, discussion commit, maintenance, restore or rebuild can obtain one; `request` sets a flag and cancels a
+`tokio_util` token. Only the job a dispatched scheduled ship runs carries the DR's stop: its `bundle create` goes
+through the crate-private `GitExecutor::run_stoppable(args, timeout_override, &ShipStop)`, which reads only
+`git_stop_requested`, and its upload through `put_history_bundle_from_cancellable`. `ship`, `ship_best_effort`, the boot
+reconcile's synchronous ship and the final flush stay on plain `run` and the plain upload, so the stop, which stays set
+after close, never reaches them. `run_stoppable` latches the new `GitAbnormalCause::Interruption` (`INTERRUPTION` in
+the pending WARN) at the executor's 25 ms cadence, even for a stop requested before the spawn, then kills and reaps the
+group and returns exit -1 with `git <operation> interrupted while completing the invocation`, as Kotlin's interrupted
+invocation did. `CLOSE_BOUND_MILLIS` (1,260,000: the two 30 s graces, the 600 s bundle git timeout and the 600 s
+bundle transfer timeout) is the forecast the composition (wave 8) gives the DR's teardown phase.
+
+The shutdown tests are in plainbase-testkit `tests/git_bundle_dr_shutdown.rs`. Their graph is the JVM suite's: a
+`ServerResources` owner holding the DR (DISASTER_RECOVERY), the object store's transport (OBJECT_TRANSPORT) and the
+DATA_DIR lock, over an object-mode provider sharing the DR's locks, whose store is built by
+`ObjectContentStoreFactory::build_with_client` around the real `S3ObjectClient` talking to a loopback endpoint
+(`127.0.0.1`, std sockets) that stores each `history.bundle` PUT; a wrapping client captures the first bundle upload's
+file and can hold it in a pending future, and the ship worker is the production `ShipThread` wrapped to record its
+shutdown and termination waits and to stay alive after its job until the test allows it to end. The bounded run is
+a parent deadline over every wait (180 s; 45 s for :629) with no `runServer`. Bundles read back through raw hermetic git
+(`bundle verify`, `bundle list-heads`), HEAD through the oracle. `git_dr.rs`'s helpers are typed to the fake bucket,
+so this graph builds its ports directly; the Rust-only fake-bucket cases use them.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/git/Stage0cW3DrShutdownTest.kt | W3: a real ship is joined before the final PUT and before transport close | `git_bundle_dr_shutdown::w3_a_real_ship_is_joined_before_the_final_put_and_before_transport_close` | partial. The same seed commit (`w3-ship.md`, `ship\n`), held first upload and owner close; with no grace seam close waits the real 30 s, warns, requests the stop and waits 30 s more, and the injected worker stays alive after its job, so the second WARN (the JVM grace callback's moment) comes at least 60 s after shutdown began, exactly once, after the first. Observed then: close still waiting, the client not closed, no transport or DATA_DIR lock close, no bucket PUT, the first bundle file present and non-empty at `tmp/history.bundle`, the DATA_DIR lock HELD. After the worker may end: a clean report, close completed after the release, the lock AVAILABLE, the final upload stored after the worker ended, two bundle uploads entered, the one receipt verifying with the seeded HEAD, the client closed, DR close before transport close before the lock release. Where D5 replaces the held upload with a cancelled one, the stop drops the held upload's future before it delegates (asserted, with the ship's WARN `bundle ship failed (object operation cancelled); the next commit or cadence tick retries`), so the JVM test's delegated first upload, its second receipt and that receipt's bytes have no counterpart. The worker's interrupt flag after its job is not applicable: "CompletionWait's interrupt half disappears" (D5:190) |
+| frameworks/git/Stage0cW3DrShutdownTest.kt | W3: the real cadence callback drains before final flush and transport close | `git_bundle_dr_shutdown::w3_the_real_cadence_callback_drains_before_final_flush_and_transport_close` | partial, keeping the merged alarm's `configure_shutdown_wait_for_test` (100 ms graces, a counting callback): a synchronous warm-up ship of `cadence-1`, then `cadence-2` arms the holding alarm once with 300000 ms, delegated as 0. With the action held, the DR's close is still inside the alarm's close after both alarm graces: no callback run yet, the real alarm live, close waiting, the ship worker not shut down, one receipt, no final upload, no transport or lock close, the lock HELD. After release: the callback ran once without failure (finding the DR closed, it dispatched nothing), the alarm closed after the release with its grace callback run once, the worker shut down and terminated, a clean report, no endpoint failure, the final upload stored after the worker ended, two uploads, the first receipt's bytes equal to the warm-up bundle, the receipts verifying with the first and the final HEAD, the client closed, the lock AVAILABLE, the same close order. Not applicable: the held action's identity against the supplied one ("assertions that exist only for a JVM `Error` or exception identity are not applicable", F14) and the alarm worker's observed interrupts and restored flag (D5:190) |
+| frameworks/git/Stage0cW3DrShutdownTest.kt | W3: repeated interrupts during real executor drain preserve the final attempt | `git_bundle_dr_shutdown::w3_repeated_interrupts_during_real_executor_drain_preserve_the_final_attempt` | partial: the same real alarm thread name, held first upload of `w3-interrupt.md` and owner close. While close drains: one upload entered, no final upload, no receipt, close waiting, no transport or lock close. Released inside the grace, the held upload is stored, the job completes, the worker terminates, the final upload is stored after it ended, the report is clean, the endpoint recorded no failure, two uploads and two receipts, the first equal to the held bundle, both verifying with HEAD, the client closed, the lock AVAILABLE, the same close order; beyond Kotlin, no grace WARN was logged. The two interrupts of the closing thread, their observed waits and the interrupt flag close returned with are not applicable: "CompletionWait's interrupt half disappears" (D5:190) |
+
+Rust-only tests, in `git_bundle_dr_shutdown` unless named:
+
+- `a_stalled_body_scheduled_upload_is_cancelled_after_the_grace_and_the_final_flush_uploads` and
+  `a_withheld_header_scheduled_upload_is_cancelled_after_the_grace_and_the_final_flush_uploads` (D5's T2 and D8's T15
+  final-flush half): the endpoint holds the first bundle PUT, reading the head and never a body of 32 MiB that zlib
+  cannot shrink (larger than both loopback socket buffers), or reading the whole body and never answering. The client's
+  request timeout, which is also its socket gap, is 120 s so the stalled upload is still pending when close stops it.
+  Exactly the first grace runs out and its WARN is logged once, never the second; the ship ends within 10 s of the
+  missed grace, its upload future dropped before completing, with the cancelled-ship WARN; the endpoint then sees the
+  connection closed, having read part of the body, or all of it; the final flush's upload is stored after the worker
+  ended and its one receipt verifies with HEAD; the report is clean and the lock AVAILABLE.
+- `a_failing_alarm_close_and_a_panicking_ship_thread_give_the_alarm_failure_as_primary_and_the_drain_failure_as_the_one_secondary`:
+  over the fake bucket, an alarm whose close fails and a `ShipThread` whose job panicked: close's error reads as the
+  alarm failure and its only secondary is the ship thread's panic text.
+- `a_final_flush_that_returns_an_error_only_warns_and_records_no_cleanup_failure` and
+  `a_final_flush_that_panics_only_warns_and_records_no_cleanup_failure`: over a committed mirror and the fake bucket
+  refusing the connection or panicking on the upload, the owner's walk records no failure and the only flush WARN is
+  `graceful-shutdown bundle ship failed (simulated connection refusal); ...` (one upload attempted) or `...(simulated
+  transport panic); ...`, with the cause in its `error` field.
+- `git_bundle_dr::tests::the_close_forecast_is_two_graces_plus_the_bundle_create_and_upload_bounds` pins
+  `CLOSE_BOUND_MILLIS`.
+
+Differences:
+- Kotlin's test seams `configureShutdownWaitForTest` and `isClosedForTest` are dropped (frameworks-git.md), so the
+  shutdown tests wait the real graces. `formatDuration` goes with the seam: the grace is a fixed 30 s, so the WARN reads
+  `30s` as Kotlin's did. Kotlin's `captureCurrentInterrupt` calls have no counterpart, since nothing in the Rust server
+  interrupts threads.
+- The stop replaces `shutdownNow`'s interrupt with the same WARN texts. A stopped scheduled `bundle create` fails as
+  `git bundle create failed (exit -1): git bundle interrupted while completing the invocation` and a cancelled upload as
+  `object operation cancelled`, each logged by the ship's ordinary failure WARN; Kotlin's interrupted upload surfaced the
+  JVM's interrupt exception there instead. The stop drops the upload's future, so an upload held anywhere, a stalled body
+  write and the wait for response headers included, ends at once.
+- The final flush's `Error` rethrow (GitBundleDr.kt:549-552) has no Rust input (F14): a panic warns like an `Err`.
+- A join failure or ship-thread panic enters close's result; Kotlin's executor gave no such input. A classification
+  panic has no reachable input (`git_state` returns its state), so that branch has no test.
+- The DATA_DIR lock probe runs in the test process: the Rust lock keeps a per-process registry, so `try_acquire`
+  answers HELD while the owner holds the lock and takes and releases it once released. Kotlin probed from a child JVM,
+  because a JVM cannot probe its own file lock.
+- `run_stoppable` checks the stop at the top of each turn and again before the deadline re-check, so a stop that lands
+  on the turn observing completion is still the invocation's cause, and wins over a deadline that expired on that turn,
+  as Kotlin's final interrupt capture, taken before its deadline verdict, made it. No
+  deterministic input reaches that window (Kotlin's case used its final helper-observer callback, which has no
+  counterpart), so it has no test; a scheduled ship fails either way, then or at its upload.
+
+Mutations, each restored by editing to the exact bytes (file SHA-256 matched before and after):
+- `red-final-flush-with-cancelled-token.log` (the RED floor; every plainbase-git and plainbase-testkit target,
+  `--no-fail-fast`): running the final flush with the DR's already requested stop (`ship_with(Some(&self.ship_stop))`)
+  made exactly three tests fail, all in `git_bundle_dr_shutdown`: both stalled-upload tests (no final upload stored)
+  and :58's port (no final upload); the other five shutdown tests and every other target passed.
+- `red-final-flush-failure-counted.log` (the `tests/git_bundle_dr_shutdown.rs` and `tests/git_bundle_dr_core.rs` targets): adding a
+  failed final flush to close's failures made exactly the two flush-failure tests fail (the report held `(Resource,
+  "simulated connection refusal")`).
+- `red-run-stoppable-ignores-stop.log` (the crate's own tests): `run_stoppable` passing no stop made only
+  `interrupting_the_caller_kills_the_entire_git_process_tree_and_restores_its_interrupt_flag` fail (the stopped run did
+  not return within ten seconds); 96 other crate tests passed and one is ignored.
+- `red-released-held-upload-fails-after-receipt.log` (the `tests/git_bundle_dr_shutdown.rs` target): the client's held
+  first upload, once released, returning an error after the endpoint stored its receipt made only :629's port fail, at
+  its new check that the held upload was stored; the control `control-released-held-upload-fails-without-stored-assertion.log`
+  (that test alone, the check removed) passed under the same edit. Both restored to the exact bytes.
+- `red-later-stop-replaces-first-cause.log` (the crate's own tests): the stop replacing an already latched cause at the
+  result made exactly the three later-stop ports fail (stdout overflow, stderr overflow, timeout); T1 and the other 97
+  crate tests passed and one is ignored.
+- `red-later-overflow-replaces-first-cause.log` (the crate's own tests): the latch letting a later output overflow
+  replace an earlier cause made exactly `the_first_abnormal_cause_wins_in_barrier_ordered_races` (Kotlin's interruption
+  then overflow pair) and `first_abnormal_cause_survives_cleanup_failures` fail; 98 other crate tests passed.
+- `red-pending-warning-dropped.log` (the crate's own tests): never logging the completion-pending WARN made exactly
+  `timeout_wins_before_a_later_interruption`, `repeated_interruption_keeps_one_sticky_cause_while_confirmation_continues`
+  and `a_hung_git_is_force_killed_at_the_timeout_and_returns_a_git_result_failure_p1_1` fail; 98 other crate tests passed.
+- `red-stop-abandons-pending-confirmation.log` (the crate's own tests): ending an invocation whose cause is the stop
+  once its group is empty, without waiting for its pipes, made only
+  `repeated_interruption_keeps_one_sticky_cause_while_confirmation_continues` fail (it returned while the pipe holder
+  was alive); T1 and the other 100 crate tests passed.
