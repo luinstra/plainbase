@@ -1,6 +1,8 @@
-//! Port of the repository harness in `server/src/test/kotlin/com/plainbase/frameworks/git/GitTestHarness.kt`.
+//! Port of the repository harness in `server/src/test/kotlin/com/plainbase/frameworks/git/GitTestHarness.kt`, plus the
+//! executable-script installer the provider tests share.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 
 use plainbase_domain::history::CommitIdentity;
@@ -88,6 +90,27 @@ pub fn test_identity() -> CommitIdentity {
         name: "Plainbase".to_owned(),
         email: "plainbase@localhost".to_owned(),
     }
+}
+
+/// Writes an executable (mode 755) script through a child shell, so this process never holds a writable descriptor to
+/// a file that is later executed: a parallel test's fork could inherit one and make that exec fail with ETXTBSY.
+pub fn install_script(path: &Path, script: &str) {
+    let status = Command::new("/bin/sh")
+        .args([
+            "-ec",
+            r#"printf '%s' "$2" > "$1"
+exec /bin/chmod 755 "$1""#,
+            "install-script",
+        ])
+        .arg(path)
+        .arg(script)
+        .status()
+        .expect("/bin/sh can be started");
+    assert!(
+        status.success(),
+        "installing {} failed: {status}",
+        path.display()
+    );
 }
 
 struct FixedClock(OffsetDateTime);

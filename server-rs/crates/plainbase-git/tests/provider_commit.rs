@@ -11,14 +11,13 @@ pub mod git_repo;
 pub mod provider;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use git_oracle::GitOracle;
-use git_repo::{FIXED_EPOCH_SECONDS, GitRepo, fixed_clock, test_identity};
+use git_repo::{FIXED_EPOCH_SECONDS, GitRepo, fixed_clock, install_script, test_identity};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{CommitIdentity, HistoryError};
 use plainbase_domain::kt;
@@ -280,8 +279,7 @@ fn commit_succeeds_despite_a_failing_pre_commit_hook() {
     // /dev/null besides, so the commit still lands.
     let hook = repo.root().join(".git/hooks/pre-commit");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::write(&hook, FAILING_PRE_COMMIT_HOOK).unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    install_script(&hook, FAILING_PRE_COMMIT_HOOK);
 
     provider
         .commit(&path(), b"after hook\n", None, None)

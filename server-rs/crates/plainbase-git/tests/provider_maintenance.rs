@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use git_oracle::GitOracle;
-use git_repo::GitRepo;
+use git_repo::{GitRepo, install_script};
 use plainbase_domain::content::TreePath;
 use plainbase_git::{GitCliHistoryProvider, GitExecutor, run_auto_maintenance};
 use provider::ProviderOver;
@@ -55,27 +55,6 @@ fn counting_provider(repo: &GitRepo) -> (GitCliHistoryProvider, Arc<AtomicUsize>
 
 fn head_commit_count(root: &Path) -> usize {
     GitOracle::open(root).head_commits().len()
-}
-
-/// Writes an executable script. A child process writes it, because a sibling test forking git while this process
-/// held a writable descriptor on the script would make its later exec fail with ETXTBSY.
-fn install_script(path: &Path, script: &str) {
-    let status = Command::new("/bin/sh")
-        .args([
-            "-ec",
-            r#"printf '%s' "$2" > "$1"
-exec /bin/chmod 755 "$1""#,
-            "install-script",
-        ])
-        .arg(path)
-        .arg(script)
-        .status()
-        .expect("the script installer can be started");
-    assert!(
-        status.success(),
-        "installing {} failed: {status}",
-        path.display()
-    );
 }
 
 /// The absolute path of the git this test process would run. The executor clears PATH, so a stand-in that delegates

@@ -24,7 +24,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use git_oracle::GitOracle;
-use git_repo::GitRepo;
+use git_repo::{GitRepo, install_script};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::HistoryError;
 use plainbase_domain::kt;
@@ -152,27 +152,6 @@ fn real_git() -> PathBuf {
         .find(|candidate| candidate.is_file())
         .and_then(|candidate| std::path::absolute(candidate).ok())
         .expect("git is on PATH")
-}
-
-/// Writes an executable script through a child shell, so this process never holds a writable descriptor to a file it
-/// later executes: a parallel test's fork could inherit one and make the exec fail with ETXTBSY.
-fn install_script(path: &Path, script: &str) {
-    let status = Command::new("/bin/sh")
-        .args([
-            "-ec",
-            r#"printf '%s' "$2" > "$1"
-exec /bin/chmod 755 "$1""#,
-            "install-script",
-        ])
-        .arg(path)
-        .arg(script)
-        .status()
-        .expect("/bin/sh can be started");
-    assert!(
-        status.success(),
-        "installing {} failed: {status}",
-        path.display()
-    );
 }
 
 /// Runs a setup step through the executor and requires it to succeed.

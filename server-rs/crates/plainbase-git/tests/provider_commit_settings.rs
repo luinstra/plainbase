@@ -19,7 +19,6 @@ pub mod provider;
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -27,7 +26,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use git_oracle::GitOracle;
-use git_repo::{FIXED_EPOCH_SECONDS, GitRepo, fixed_clock, test_identity};
+use git_repo::{FIXED_EPOCH_SECONDS, GitRepo, fixed_clock, install_script, test_identity};
 use indexmap::{IndexMap, IndexSet};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::kt;
@@ -68,12 +67,18 @@ fn path() -> TreePath {
 /// Raw Git for the live-index reads the oracle does not offer (`status`, `write-tree` and the object format), outside the
 /// executor.
 fn raw_git(root: &Path, args: &[&str]) -> String {
+    raw_git_with_home(root, None, args)
+}
+
+/// `raw_git`, with `HOME` set when given, for a repository hook that writes under it.
+fn raw_git_with_home(root: &Path, home: Option<&Path>, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
         .args(args)
         .env_clear()
         .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
+        .envs(home.map(|home| ("HOME", home)))
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -646,8 +651,7 @@ fn provider_save_and_live_index_sync_preserve_adopted_bytes_while_hook_and_built
 
     let hook = home.join("recording-fsmonitor-hook.sh");
     let receipt = home.join("fsmonitor-receipt");
-    fs::write(&hook, RECORDING_FSMONITOR_HOOK).unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    install_script(&hook, RECORDING_FSMONITOR_HOOK);
     set_local(&exec, "core.fsmonitor", utf8_path(&hook));
     set_local(&exec, "core.fsmonitorHookVersion", "2");
 
@@ -675,6 +679,11 @@ fn provider_save_and_live_index_sync_preserve_adopted_bytes_while_hook_and_built
         Some(new_bytes.to_vec())
     );
     run_ok(&exec, &["write-tree"]);
+    // Control: the same local config without the executor's pins runs the hook, so the absent receipt above means the
+    // pins kept it off, not that the hook could not run or write.
+    raw_git_with_home(root, Some(home), &["status", "--porcelain"]);
+    let receipt_text = fs::read_to_string(&receipt).expect("unpinned git ran the hook");
+    assert!(receipt_text.starts_with("fsmonitor 2 "), "{receipt_text}");
 
     set_local(&exec, "core.fsmonitor", "true");
     if let Err(failure) = fs::remove_file(&receipt) {
@@ -783,8 +792,7 @@ fn is_sha1_object_id(token: &str) -> bool {
 fn install_forced_primary_failure_git(home: &Path) -> PathBuf {
     let shim = home.join("forced-primary-failure-git.sh");
     let script = FORCED_PRIMARY_FAILURE_GIT.replace("@INSTALLED_GIT@", utf8_path(&installed_git()));
-    fs::write(&shim, script).unwrap();
-    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    install_script(&shim, &script);
     shim
 }
 
