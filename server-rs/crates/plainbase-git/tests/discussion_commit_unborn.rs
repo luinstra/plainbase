@@ -75,6 +75,17 @@ fn head(repo: &GitRepo) -> String {
         .expect("HEAD resolves")
 }
 
+/// The commit moved the branch HEAD names rather than detaching HEAD at `sha`. The branch is read from the repository,
+/// never assumed to be git's default name. It is read after the commit because reading it first needs `prepare`, which
+/// would skip the commit's own init; the provider's commit path never rewrites HEAD's symbolic target.
+fn assert_branch_moved(repo: &GitRepo, sha: &str) {
+    let oracle = GitOracle::open(repo.root());
+    let branch = oracle
+        .head_ref()
+        .expect("HEAD is still a symbolic ref, not detached at the commit");
+    assert_eq!(oracle.resolve(&branch).as_deref(), Some(sha));
+}
+
 /// The stand-in that fails the first combined HEAD read (`rev-parse ... --symbolic-full-name ...`) with exit 128 and
 /// tallies every update-ref call.
 fn failed_combined_head_read_shim(repo: &GitRepo, update_ref_tally: &Path) -> PathBuf {
@@ -121,6 +132,7 @@ fn a_first_commit_on_an_unborn_head_is_a_root_commit() {
     };
     let sha = sha.expect("a landed commit has a SHA");
     assert_eq!(GitOracle::open(repo.root()).commit(&sha).parents.len(), 0);
+    assert_branch_moved(&repo, &sha);
 }
 
 #[test]
@@ -190,6 +202,7 @@ fn a_delete_on_an_unborn_head_creates_a_root_audit_commit() {
     };
     let sha = sha.expect("a landed commit has a SHA");
     assert_eq!(head(&repo), sha);
+    assert_branch_moved(&repo, &sha);
     let commit = GitOracle::open(repo.root()).commit(&sha);
     // The subject line, as `git show -s --format=%s` prints it for a one-line message.
     assert_eq!(
