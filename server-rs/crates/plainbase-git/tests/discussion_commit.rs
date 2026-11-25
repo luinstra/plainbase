@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use git_oracle::GitOracle;
-use git_repo::{GitRepo, test_identity};
+use git_repo::{GitRepo, install_script, test_identity};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{CommitIdentity, CommitOutcome, HistoryChange};
 use plainbase_domain::kt;
@@ -50,27 +50,6 @@ fn install_shim(home: &Path, behavior: &str, values: &[(&str, &str)]) -> PathBuf
     let file = home.join("discussion-git-shim.sh");
     install_script(&file, &script);
     file
-}
-
-fn install_script(path: &Path, script: &str) {
-    // A concurrent fork in the test process could inherit a writable script descriptor and make the exec fail with
-    // ETXTBSY, so a child process writes the script.
-    let status = Command::new("/bin/sh")
-        .args([
-            "-ec",
-            r#"printf '%s' "$2" > "$1"
-exec /bin/chmod 755 "$1""#,
-            "install-shim",
-        ])
-        .arg(path)
-        .arg(script)
-        .status()
-        .expect("could not run the shim installer");
-    assert!(
-        status.success(),
-        "installing {} failed: {status}",
-        path.display()
-    );
 }
 
 /// An executor over the repository that runs `shim` as its git.

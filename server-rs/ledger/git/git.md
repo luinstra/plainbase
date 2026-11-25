@@ -491,7 +491,7 @@ leading `-c` and `-C` options), then the test's values as shell variables, then 
 inline script bytes. Two installer differences: the Rust executor clears the child's environment, so the installer adds
 `export PATH='<the test process's PATH>'` after the prelude (without it the shim's own `git` comes from `/bin/sh`'s
 default search path, on macOS the system git rather than the one the executor and oracle run), and it writes the script
-through a child process so a concurrent fork cannot hold a writable descriptor and fail the exec with ETXTBSY. Kotlin's
+with the shared child-shell `install_script` so a concurrent fork cannot hold a writable descriptor and fail the exec with ETXTBSY. Kotlin's
 `finally` deletion of the shim is not ported: the shim lives in the test's git-home, removed on drop.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
