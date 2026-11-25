@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, MutexGuard};
 
 use plainbase_domain::content::TreePath;
-use plainbase_domain::history::{Commit, CommitIdentity, HistoryCommandException, HistoryError};
+use plainbase_domain::history::{
+    Commit, CommitIdentity, CommitOutcome, HistoryChange, HistoryCommandException, HistoryError,
+};
 use plainbase_domain::kt;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -28,7 +30,8 @@ pub type RepoPathResolver = Arc<dyn Fn(&TreePath) -> Result<String, RepoPathErro
 pub type MaintenanceHook = Arc<dyn Fn() -> Result<(), Box<dyn Error + Send + Sync>> + Send + Sync>;
 
 /// A repo path resolver that could not answer, such as object history whose callbacks are not armed yet. It carries
-/// the resolver's message; `commit` returns it as [`HistoryError::Other`].
+/// the resolver's message; `commit` returns it as [`HistoryError::Other`], and `commit_changes` answers
+/// [`CommitOutcome::NotCommitted`] with that as the cause.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct RepoPathError {
@@ -287,6 +290,233 @@ impl GitCliHistoryProvider {
         Ok(commit)
     }
 
+    /// Commits a group of discussion file changes as ONE commit, and never fails the call: a failure before the ref update
+    /// is [`CommitOutcome::NotCommitted`]. A ref update that fails or cannot be confirmed (a non-zero exit, a timeout that
+    /// may still have landed) is reconciled by re-reading the ref and checking ancestry: the commit landed when the ref
+    /// names it or a descendant ([`CommitOutcome::Committed`]), it did not when the ref provably names something else
+    /// ([`CommitOutcome::NotCommitted`]), and anything that cannot tell is [`CommitOutcome::Unknown`]. Once the commit has
+    /// landed, live-index sync, hydration and maintenance are best-effort and cannot change the outcome.
+    ///
+    /// A panic in a step takes that step's failure path: reported as uncertain, a landed commit would make the writer
+    /// answer `discussion_commit_uncertain` and keep files the commit already recorded.
+    #[must_use]
+    pub fn commit_changes(
+        &self,
+        changes: &[HistoryChange],
+        message: &str,
+        author: &CommitIdentity,
+        committer: &CommitIdentity,
+    ) -> CommitOutcome {
+        // The whole operation runs under the shared write lock (object mode). Declared before the temp index, so the
+        // index is deleted before the lock is released.
+        let _repo_write = self.lock_repo_write();
+        let index = match TempIndex::new(&self.git_home) {
+            Ok(index) => index,
+            Err(failure) => {
+                return CommitOutcome::NotCommitted {
+                    cause: Box::new(failure),
+                };
+            }
+        };
+        let prepared = catch_unwind(AssertUnwindSafe(|| {
+            self.prepare_discussion_commit(changes, message, author, committer, &index)
+        }));
+        let prepared = match prepared {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(failure)) => {
+                return CommitOutcome::NotCommitted {
+                    cause: Box::new(failure),
+                };
+            }
+            Err(payload) => {
+                return CommitOutcome::NotCommitted {
+                    cause: panic_cause(&*payload, "discussion commit preparation panicked"),
+                };
+            }
+        };
+        let branch_ref = prepared.branch_ref.as_deref();
+        let no_op = matches!(prepared.commit, PreparedCommit::NoOp(_));
+
+        if no_op && message.starts_with("discussion: purge ") {
+            for change in changes {
+                if let HistoryChange::Delete { path } = change {
+                    tracing::info!(
+                        "purge removed uncommitted file {} ({message}); no audit commit was created",
+                        path.value()
+                    );
+                }
+            }
+        }
+
+        let committed_sha = match prepared.commit {
+            PreparedCommit::NoOp(head) => head,
+            PreparedCommit::New { sha, old_head } => {
+                let updated = catch_unwind(AssertUnwindSafe(|| {
+                    let expected_old = match &old_head {
+                        Some(old_head) => old_head.clone(),
+                        None => self.zero_oid(),
+                    };
+                    GitPlumbing::update_ref(&self.exec, branch_ref, &sha, &expected_old)
+                }));
+                let update_failure = match updated {
+                    Ok(result) if result.ok() => None,
+                    Ok(result) => Some(history_cause(GitError::Command {
+                        step: "update-ref".to_owned(),
+                        exit_code: result.exit_code,
+                        stderr: result.stderr,
+                    })),
+                    Err(payload) => Some(panic_cause(&*payload, "update-ref panicked")),
+                };
+                if let Some(update_failure) = update_failure {
+                    match self.reconcile_discussion_commit(branch_ref, &sha, update_failure) {
+                        CommitOutcome::Committed { .. } => {}
+                        not_landed => return not_landed,
+                    }
+                }
+                sha
+            }
+        };
+
+        for change in &prepared.staged {
+            let synced = catch_unwind(AssertUnwindSafe(|| {
+                self.sync_live_index_change(branch_ref, &committed_sha, change);
+            }));
+            if let Err(payload) = synced {
+                tracing::warn!(
+                    error = %panic_text(&*payload, "live-index sync panicked"),
+                    "live-index sync after discussion commit {committed_sha} failed (commit already landed)"
+                );
+            }
+        }
+        let hydrated = match catch_unwind(AssertUnwindSafe(|| self.show(&committed_sha))) {
+            Ok(Ok(commit)) => Some(commit),
+            Ok(Err(failure)) => {
+                tracing::warn!(
+                    error = %kt::error_chain(&failure),
+                    "commit {committed_sha} landed but could not be read back: {failure}"
+                );
+                None
+            }
+            Err(payload) => {
+                let failure = panic_text(&*payload, "commit read-back panicked");
+                tracing::warn!(
+                    error = %failure,
+                    "commit {committed_sha} landed but could not be read back: {failure}"
+                );
+                None
+            }
+        };
+        // It runs under the write lock, which is not re-entrant, so the hook must never take `repo_write` itself.
+        if !no_op {
+            self.dispatch_maintenance();
+        }
+        CommitOutcome::Committed {
+            sha: Some(committed_sha),
+            commit: hydrated,
+        }
+    }
+
+    /// Stages every change on the temp index, resolving each path just before it is staged, and writes the commit the
+    /// ref update will publish, or finds that the changes leave HEAD as it is.
+    fn prepare_discussion_commit(
+        &self,
+        changes: &[HistoryChange],
+        message: &str,
+        author: &CommitIdentity,
+        committer: &CommitIdentity,
+        index: &TempIndex,
+    ) -> Result<PreparedDiscussionCommit, HistoryError> {
+        self.ensure_repo()?;
+        let head = self.exec.run(
+            &["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"],
+            &[],
+            None,
+            None,
+        );
+        let old_head = self.captured_head(&head)?;
+        let branch_ref = match old_head.as_deref() {
+            None => Some(self.unborn_branch_ref()?),
+            Some(old_head) => parse_head_ref(&head, Some(old_head)),
+        };
+        let index_env = index.env();
+        GitPlumbing::seed_index(&self.exec, &index_env, old_head.as_deref())?;
+        let staged = changes
+            .iter()
+            .map(|change| {
+                let repo_relative_path = (self.repo_path)(change.path())
+                    .map_err(|failure| HistoryError::Other(Box::new(failure)))?;
+                Ok(match change {
+                    HistoryChange::Put { bytes, .. } => {
+                        let blob_sha = GitPlumbing::stage_blob(
+                            &self.exec,
+                            &index_env,
+                            &repo_relative_path,
+                            bytes,
+                        )?;
+                        StagedDiscussionChange::Put {
+                            repo_relative_path,
+                            blob_sha,
+                        }
+                    }
+                    HistoryChange::Delete { .. } => {
+                        GitPlumbing::remove_from_index(
+                            &self.exec,
+                            &index_env,
+                            &repo_relative_path,
+                        )?;
+                        StagedDiscussionChange::Delete { repo_relative_path }
+                    }
+                })
+            })
+            .collect::<Result<Vec<_>, HistoryError>>()?;
+        let new_tree = GitPlumbing::write_tree(&self.exec, &index_env)?;
+        let commit = match old_head {
+            Some(old_head) if self.is_discussion_commit_no_op(&old_head, &new_tree)? => {
+                PreparedCommit::NoOp(old_head)
+            }
+            old_head => {
+                let identity_env = GitPlumbing::identity_env(author, committer, self.clock.now());
+                let sha = GitPlumbing::commit_tree(
+                    &self.exec,
+                    &index_env,
+                    &new_tree,
+                    old_head.as_deref(),
+                    &identity_env,
+                    message,
+                )?;
+                PreparedCommit::New { sha, old_head }
+            }
+        };
+        Ok(PreparedDiscussionCommit {
+            branch_ref,
+            staged,
+            commit,
+        })
+    }
+
+    /// Whether the written tree is the captured head's tree while HEAD still names that head. The same tree under a HEAD
+    /// that moved, vanished or cannot be read is a failure, never a no-op: the changes may be a real diff against the new
+    /// tip, and a reported no-op would let the writer treat them as recorded.
+    fn is_discussion_commit_no_op(&self, old_head: &str, new_tree: &str) -> Result<bool, GitError> {
+        let base_tree = format!("{old_head}^{{tree}}");
+        let base_tree = sha_if_ok(&self.exec.run(&["rev-parse", &base_tree], &[], None, None));
+        if base_tree.as_deref() != Some(new_tree) {
+            return Ok(false);
+        }
+        match self.read_ref("HEAD", false) {
+            RefRead::Resolved(current) if current == old_head => Ok(true),
+            RefRead::Resolved(current) => Err(discussion_no_op_race(
+                format!("HEAD advanced from {old_head} to {current} during the discussion commit"),
+                0,
+            )),
+            RefRead::Absent => Err(discussion_no_op_race(
+                format!("HEAD became absent from {old_head} during the discussion commit"),
+                1,
+            )),
+            RefRead::Failed(failure) => Err(failure),
+        }
+    }
+
     /// Readies the content-root repo at startup: a NESTED `git init` at the work tree when it has no own `.git`, never
     /// advancing an ancestor checkout (the `.git` existence guard in `ensure_repo`). Called AFTER the data-dir lock and
     /// BEFORE the first rebuild's `last_commits` read, so a forced-on content root never aborts serve (plain dir, an
@@ -361,23 +591,63 @@ impl GitCliHistoryProvider {
         Ok(commit_from(&fields)?)
     }
 
-    /// Surgically stages the just-committed blob into the LIVE index after a successful commit (porcelain parity),
-    /// touching ONLY the saved path, so the user's unrelated staged work is left intact. Best-effort, NON-FATAL: the
-    /// commit already landed.
-    ///
-    /// Two guards make the stage safe against external concurrency:
-    /// - branch: the live index belongs to whatever ref HEAD names NOW; if the user `git checkout`ed away from
-    ///   `captured_branch` since the capture, staging here would land our blob on the WRONG branch.
-    /// - HEAD identity: even on the SAME branch, another actor may have advanced HEAD past our commit after update-ref
-    ///   (or before the no-op return). Staging our (now-older) blob against a NEWER HEAD would write a stale revert of
-    ///   the path. So stage ONLY when HEAD still names exactly `expected_head` (the commit whose tree this blob
-    ///   reflects).
+    /// Stages the just-committed blob into the live index, under the guards of [`Self::update_live_index`].
     fn sync_live_index(
         &self,
         captured_branch: Option<&str>,
         expected_head: &str,
         blob_sha: &str,
         repo_relative_path: &str,
+    ) {
+        // Stage the SAME raw repo-relative path the commit recipe used, never the NFC `TreePath` value.
+        let cacheinfo = format!("100644,{blob_sha},{repo_relative_path}");
+        self.update_live_index(
+            captured_branch,
+            expected_head,
+            repo_relative_path,
+            &["update-index", "--add", "--cacheinfo", &cacheinfo],
+        );
+    }
+
+    /// Mirrors one committed discussion change into the live index: a put stages its blob, a delete removes the path
+    /// from the index only, never from the working tree.
+    fn sync_live_index_change(
+        &self,
+        captured_branch: Option<&str>,
+        expected_head: &str,
+        change: &StagedDiscussionChange,
+    ) {
+        match change {
+            StagedDiscussionChange::Put {
+                repo_relative_path,
+                blob_sha,
+            } => self.sync_live_index(captured_branch, expected_head, blob_sha, repo_relative_path),
+            StagedDiscussionChange::Delete { repo_relative_path } => self.update_live_index(
+                captured_branch,
+                expected_head,
+                repo_relative_path,
+                &["update-index", "--force-remove", "--", repo_relative_path],
+            ),
+        }
+    }
+
+    /// Surgically applies a just-committed path to the LIVE index after a successful commit (porcelain parity), touching
+    /// ONLY that path, so the user's unrelated staged work is left intact. Best-effort, NON-FATAL: the commit already
+    /// landed.
+    ///
+    /// Two guards make the update safe against external concurrency:
+    /// - branch: the live index belongs to whatever ref HEAD names NOW; if the user `git checkout`ed away from
+    ///   `captured_branch` since the capture, updating here would land our change on the WRONG branch.
+    /// - HEAD identity: even on the SAME branch, another actor may have advanced HEAD past our commit after update-ref
+    ///   (or before the no-op return). Applying our (now-older) change against a NEWER HEAD would write a stale revert of
+    ///   the path. So update ONLY when HEAD still names exactly `expected_head` (the commit whose tree this change
+    ///   reflects).
+    fn update_live_index(
+        &self,
+        captured_branch: Option<&str>,
+        expected_head: &str,
+        repo_relative_path: &str,
+        update: &[&str],
     ) {
         let head = self.exec.run(
             &["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"],
@@ -398,14 +668,7 @@ impl GitCliHistoryProvider {
             );
             return;
         }
-        // Stage the SAME raw repo-relative path the commit recipe used, never the NFC `TreePath` value.
-        let cacheinfo = format!("100644,{blob_sha},{repo_relative_path}");
-        let result = self.exec.run(
-            &["update-index", "--add", "--cacheinfo", &cacheinfo],
-            &[],
-            None,
-            None,
-        );
+        let result = self.exec.run(update, &[], None, None);
         if !result.ok() {
             tracing::warn!(
                 "live-index sync of {repo_relative_path} failed (commit already landed; non-fatal): {}",
@@ -485,6 +748,62 @@ impl GitCliHistoryProvider {
         })
     }
 
+    /// Settles a failed or unconfirmed discussion ref update by re-reading the ref and checking ancestry, both with
+    /// replace refs ignored. A failure or panic while settling it is Unknown, never a guess either way.
+    fn reconcile_discussion_commit(
+        &self,
+        branch_ref: Option<&str>,
+        new_commit: &str,
+        update_failure: Box<dyn Error + Send + Sync>,
+    ) -> CommitOutcome {
+        let committed = || CommitOutcome::Committed {
+            sha: Some(new_commit.to_owned()),
+            commit: None,
+        };
+        let unknown = |failure: GitError| CommitOutcome::Unknown {
+            cause: history_cause(failure),
+        };
+        let reconciled = catch_unwind(AssertUnwindSafe(move || {
+            let reference = branch_ref.unwrap_or("HEAD");
+            match self.read_ref(reference, true) {
+                RefRead::Absent => unknown(GitError::Command {
+                    step: "reconcile rev-parse".to_owned(),
+                    exit_code: 1,
+                    stderr: format!("ref {reference} did not resolve"),
+                }),
+                RefRead::Failed(failure) => unknown(failure),
+                RefRead::Resolved(current) if current == new_commit => committed(),
+                RefRead::Resolved(current) => {
+                    match self.ancestry_for_reconcile(new_commit, &current) {
+                        ReconcileAncestry::Ancestor => committed(),
+                        ReconcileAncestry::NotAncestor => CommitOutcome::NotCommitted {
+                            cause: update_failure,
+                        },
+                        ReconcileAncestry::Unknown(failure) => unknown(failure),
+                    }
+                }
+            }
+        }));
+        reconciled.unwrap_or_else(|payload| CommitOutcome::Unknown {
+            cause: panic_cause(&*payload, "discussion commit reconcile panicked"),
+        })
+    }
+
+    fn ancestry_for_reconcile(&self, ancestor: &str, descendant: &str) -> ReconcileAncestry {
+        let mut args = NO_REPLACE_REFS.to_vec();
+        args.extend(["merge-base", "--is-ancestor", ancestor, descendant]);
+        let result = self.exec.run(&args, &[], None, None);
+        match result.exit_code {
+            0 => ReconcileAncestry::Ancestor,
+            1 => ReconcileAncestry::NotAncestor,
+            exit_code => ReconcileAncestry::Unknown(GitError::Command {
+                step: "reconcile merge-base".to_owned(),
+                exit_code,
+                stderr: result.stderr,
+            }),
+        }
+    }
+
     /// Runs the maintenance hook (by default [`run_auto_maintenance`]) after a landed commit. The commit stands whatever
     /// the hook does: an `Err` or a panic is logged and dropped.
     fn dispatch_maintenance(&self) {
@@ -498,7 +817,7 @@ impl GitCliHistoryProvider {
         let failure = match outcome {
             Ok(Ok(())) => return,
             Ok(Err(failure)) => kt::error_chain(&*failure),
-            Err(payload) => panic_text(&*payload).to_owned(),
+            Err(payload) => panic_text(&*payload, "auto-maintenance panicked").to_owned(),
         };
         tracing::warn!(error = %failure, "auto-maintenance failed; the save still committed (non-fatal)");
     }
@@ -551,6 +870,45 @@ enum RefRead {
     Resolved(String),
     Absent,
     Failed(GitError),
+}
+
+/// A discussion commit staged on its temp index, ready for the ref update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PreparedDiscussionCommit {
+    /// The branch HEAD named at the capture; `None` when detached.
+    branch_ref: Option<String>,
+    staged: Vec<StagedDiscussionChange>,
+    commit: PreparedCommit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PreparedCommit {
+    /// The changes leave the captured head's tree as it is and HEAD still names that head, so it is the commit.
+    NoOp(String),
+    /// A new commit to move the branch to from `old_head`, which is `None` on an unborn HEAD.
+    New {
+        sha: String,
+        old_head: Option<String>,
+    },
+}
+
+/// One change as staged, at the repo path the resolver gave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StagedDiscussionChange {
+    Put {
+        repo_relative_path: String,
+        blob_sha: String,
+    },
+    Delete {
+        repo_relative_path: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReconcileAncestry {
+    Ancestor,
+    NotAncestor,
+    Unknown(GitError),
 }
 
 /// Parses the fully-qualified HEAD ref from a `rev-parse HEAD --symbolic-full-name HEAD` result: the symbolic name is
@@ -647,12 +1005,30 @@ fn or_null(value: Option<&str>) -> &str {
     value.unwrap_or("null")
 }
 
-fn panic_text(payload: &(dyn Any + Send)) -> &str {
+fn panic_text<'a>(payload: &'a (dyn Any + Send), fallback: &'a str) -> &'a str {
     payload
         .downcast_ref::<&str>()
         .copied()
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("auto-maintenance panicked")
+        .unwrap_or(fallback)
+}
+
+/// A caught panic as a commit outcome's cause, carrying the panic's message.
+fn panic_cause(payload: &(dyn Any + Send), fallback: &str) -> Box<dyn Error + Send + Sync> {
+    panic_text(payload, fallback).into()
+}
+
+/// A failed git step as a commit outcome's cause, in the shape `commit` reports it.
+fn history_cause(failure: GitError) -> Box<dyn Error + Send + Sync> {
+    Box::new(HistoryError::from(failure))
+}
+
+fn discussion_no_op_race(message: String, exit_code: i32) -> GitError {
+    GitError::Command {
+        step: "no-op race".to_owned(),
+        exit_code,
+        stderr: message,
+    }
 }
 
 // NUL-separated fields, `%B` (message) last. NUL is the one byte git forbids in a commit object, so a name, email or

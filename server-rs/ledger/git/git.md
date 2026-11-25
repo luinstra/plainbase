@@ -480,3 +480,92 @@ ran on the settings tests alone, 11 then present: a fallback run as `-c gc.autoD
   route maps to 404. Before the printer skipped a link repeating its parent's text, the same chain printed the message
   twice, joined by `: `. `git_executor`'s process and spawn warnings and the provider's `auto-maintenance failed`
   WARN use the same printer.
+
+## Git history provider: discussion commit
+
+The inherent `GitCliHistoryProvider::commit_changes`, returning `CommitOutcome` with no error channel (the trait
+implementation that lands with the read path wraps it in `Ok`). The tests are in `tests/discussion_commit.rs`; HEAD,
+commits, trees and blobs are read through the raw-git oracle. Each git stand-in is the fixture
+`tests/fixtures/discussion_commit/shim-prelude.sh` (Kotlin's `installShim` header, which finds the subcommand past the
+leading `-c` and `-C` options), then the test's values as shell variables, then one behavior fixture with Kotlin's
+inline script bytes. Two installer differences: the Rust executor clears the child's environment, so the installer adds
+`export PATH='<the test process's PATH>'` after the prelude (without it the shim's own `git` comes from `/bin/sh`'s
+default search path, on macOS the system git rather than the one the executor and oracle run), and it writes the script
+through a child process so a concurrent fork cannot hold a writable descriptor and fail the exec with ETXTBSY. Kotlin's
+`finally` deletion of the shim is not ported: the shim lives in the test's git-home, removed on drop.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/git/DiscussionCommitTest.kt | puts and deletes land in one commit | `discussion_commit::puts_and_deletes_land_in_one_commit` | ported, same page, discussion paths, bytes, purge message and Ada identity. Committed whose SHA equals the hydrated commit's, with the purge message; the commit's first parent is the original HEAD, HEAD is the commit and the HEAD walk grew by one (the oracle's walk from HEAD stands in for `rev-list --count <sha>`, so HEAD is also asserted to be the commit); the tree is exactly the page and the added comment, and the comment's blob is `comment\n`. Beyond Kotlin, it reads the live index with raw `git ls-files`: before the commit it holds the page and the file to be deleted, after it exactly the added comment and the page, so the live-index sync's delete arm ran |
+| frameworks/git/DiscussionCommitTest.kt | a real cas refusal is reconciled to not committed | `discussion_commit::a_real_cas_refusal_is_reconciled_to_not_committed` | ported, same `user.useConfigOnly true` config and shim (`real-cas-refusal.sh`): on update-ref it moves the branch to an external commit, then runs the real CAS update-ref, which refuses. NotCommitted with a non-blank cause, HEAD moved off the old head, exactly one merge-base call |
+| frameworks/git/DiscussionCommitTest.kt | a shimmed refusal is reconciled to not committed | `discussion_commit::a_shimmed_refusal_is_reconciled_to_not_committed` | ported, update-ref exits 1 without running (`shimmed-refusal.sh`). NotCommitted, HEAD unchanged, exactly one merge-base call |
+| frameworks/git/DiscussionCommitTest.kt | an uncertain update ref that landed is committed | `discussion_commit::an_uncertain_update_ref_that_landed_is_committed` | ported, the update lands, then the shim sleeps 3 s past the same 2 s executor timeout (`landed-then-timeout.sh`); Committed |
+| frameworks/git/DiscussionCommitTest.kt | an uncertain update ref under an external descendant is committed | `discussion_commit::an_uncertain_update_ref_under_an_external_descendant_is_committed` | ported, same config and external descendant of the landed commit (`external-descendant.sh`), then exit 1. Committed; HEAD is not the returned SHA, and the SHA is reachable from HEAD (the oracle's HEAD walk stands in for `merge-base --is-ancestor`) |
+| frameworks/git/DiscussionCommitTest.kt | an uncertain update ref that never landed is not committed | `discussion_commit::an_uncertain_update_ref_that_never_landed_is_not_committed` | ported, the shim sleeps 3 s before running update-ref under the same 2 s timeout (`never-landed.sh`); NotCommitted |
+| frameworks/git/DiscussionCommitTest.kt | a nonzero update ref that landed is committed | `discussion_commit::a_nonzero_update_ref_that_landed_is_committed` | ported, update-ref runs, then the shim exits 1 (`nonzero-landed.sh`). Committed with HEAD's SHA, and no merge-base call (no tally file) |
+| frameworks/git/DiscussionCommitTest.kt | a failed ancestry query makes an update ref outcome unknown | `discussion_commit::a_failed_ancestry_query_makes_an_update_ref_outcome_unknown` | ported, update-ref refused with `refused`, merge-base exits 2 with `uncertain` (`failed-ancestry.sh`); Unknown |
+| frameworks/git/DiscussionCommitTest.kt | a failed ref reread makes an update ref outcome unknown | `discussion_commit::a_failed_ref_reread_makes_an_update_ref_outcome_unknown` | ported, update-ref lands and drops a marker in the work tree, after which every `rev-parse --verify` exits 128 (`failed-reread.sh`). Unknown, marker present |
+
+Rust-only tests:
+
+- `discussion_commit::a_failing_resolver_is_not_committed_and_leaves_head_and_no_temp_index`: a resolver answering
+  "object history callbacks are not armed" gives NotCommitted whose cause reads exactly that, HEAD unchanged and no
+  `idx-*` entry left in git-home.
+- `discussion_commit::a_panic_before_the_ref_update_is_not_committed_and_leaves_head_and_no_temp_index`: a panicking
+  resolver gives NotCommitted whose cause is the panic message, HEAD unchanged and no `idx-*` entry left.
+- `discussion_commit::a_panic_after_the_ref_update_keeps_the_landed_commit_committed`: the maintenance hook (the one
+  injectable step after the ref update) counts its dispatch and panics; the outcome is Committed with HEAD's new SHA
+  and the hydrated commit, and the hook ran once.
+
+Kotlin's `commitChanges` lets only two `Exception`s escape: taking the repository monitor and
+`checkNotNull(prepared.sha)`. Neither has a Rust input (the write lock recovers from poisoning; a no-op without a
+captured head is unrepresentable), so `commit_changes` answers every case with an outcome. A JVM `Error`, which every
+`catch (Exception)` there and `dispatchMaintenance`'s rethrow let through, has no Rust input either: a panic takes the
+`Exception` path. DiscussionWriter's mapping of a thrown commit failure to Unknown (DiscussionWriter.kt:482-491) and
+DiscussionBoot's per-root warning keep receiving a `Result` from the trait. What each failure becomes:
+
+- Before the ref update, NotCommitted whose cause is the failure as `commit` reports it: the resolver's
+  `HistoryError::Other` with its message, failed git steps as `HistoryError::Command`, creating git-home as `Io`; a
+  panic there carries its message. A git-home path that is not UTF-8 cannot name the temp index and is NotCommitted
+  (`Other`) before anything runs; Kotlin cannot reach it.
+- A non-zero update-ref (`git update-ref failed (exit N): ...`) or a panic in it is reconciled: the ref (the captured
+  branch, or `HEAD` when detached) is re-read and merge-base runs, both under `-c core.useReplaceRefs=false`. Absent:
+  Unknown, `git reconcile rev-parse failed (exit 1): ref <ref> did not resolve`. Unreadable: Unknown with that read's
+  failure. The ref names the commit or a descendant: Committed. merge-base exit 1: NotCommitted with the update
+  failure. Any other exit: Unknown, `git reconcile merge-base failed (exit N): ...`. A panic while reconciling: Unknown.
+- After the ref lands, each staged change is mirrored into the live index under the page commit's branch and HEAD
+  guards (a put stages its blob, a delete runs `update-index --force-remove --`); a failed update-index WARNs as the page
+  commit's does, and a panic WARNs `live-index sync after discussion commit <sha> failed (commit already landed)`.
+  Hydration that fails or panics WARNs `commit <sha> landed but could not be read back: <message>` with the error
+  (its `kt::error_chain`, or the panic text) as its `error` field and leaves the outcome's commit empty. Maintenance runs only for a real commit, contained as in
+  `commit`.
+- A same-tree write is a no-op only while HEAD still names the captured head: an advanced HEAD is `git no-op race
+  failed (exit 0): HEAD advanced from <old> to <new> during the discussion commit`, an absent one exit 1 `HEAD became
+  absent from <old> during the discussion commit`, and an unreadable one propagates its read failure, each
+  NotCommitted. A no-op purge logs INFO `purge removed uncommitted file <path> (<message>); no audit commit was
+  created` for each deleted path. No test in this file reaches these; the outcome, unborn and writer suites do.
+- Kotlin's catch arms around the ref read and merge-base handle exceptions thrown by `exec.run`, which has no Rust
+  input: the executor returns a `GitResult`.
+
+The page commit's live-index sync and the discussion sync share one guarded update (`update_live_index`): same HEAD
+read, guards, debug line and failure WARN as before.
+
+No seam reaches four panic arms: the update-ref panic, the reconcile panic, the per-change live-index sync panic and the
+hydration panic; nothing here observes them, and their WARN texts above are read from the code. The hydration `Err` arm
+has a seam, a git shim whose `show` fails, and DiscussionCommitTest :475 and :546 drive it in the outcome suite; this
+file does not. The live-index sync's delete arm runs in `puts_and_deletes_land_in_one_commit`, whose live-index
+assertion witnesses it.
+
+Mutation (the RED floor): reading merge-base exit 1 as an ancestor made three tests fail
+(`red-merge-base-exit-1-committed.log`): `a_real_cas_refusal_is_reconciled_to_not_committed`,
+`a_shimmed_refusal_is_reconciled_to_not_committed` and `an_uncertain_update_ref_that_never_landed_is_not_committed`,
+each Committed where NotCommitted was expected; the other nine passed. Restored by editing to the exact bytes. A second
+probe, calling the preparation without catching its unwind, failed only
+`a_panic_before_the_ref_update_is_not_committed_and_leaves_head_and_no_temp_index` with the resolver's panic
+(`red-uncaught-preparation-panic.log`); restored by editing. A third, making the live-index sync's delete arm do
+nothing, failed only `puts_and_deletes_land_in_one_commit`: after the commit the live index still listed
+`old.md` beside the added comment and the page (`red-live-index-delete-arm-no-op.log`); restored by editing to the
+exact bytes.
+
+The shim installer single-quotes the exported PATH (an embedded `'` becomes `'\''`), so no character of it is expanded,
+and skips the export when PATH is unset or not Unicode.
