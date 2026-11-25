@@ -1063,3 +1063,35 @@ file, `red-stop-at-first-touched-path-crate.log` for the crate):
 `\n`-leading path absent) and `last_commits_batches_a_large_path_set_under_the_argv_budget_correct_attributions_o_n_batch_walks`
 (the key set short of the 400 paths). No other test in the crate failed; its two ignored tests stayed ignored, as at the
 base. Restored by editing to the exact bytes (the file's SHA-256 matched before and after).
+
+## Git history provider: startup gate, failed init, log limit and blob id
+
+Tests only, in `tests/provider_gate.rs`, over the provider the earlier sections port. Each gate refusal is
+`HistoryError::Other` holding `GitError::Unavailable` (Kotlin's `GitUnavailableException`). Git stand-ins are installed
+in the test's git-home through the shared child-shell `install_script`, with an exported PATH and single-quoted values as
+in `tests/provider_reads.rs`: `fatal-subcommand.sh` is reused read-only from `tests/fixtures/provider_reads/`, and
+`tests/fixtures/provider_gate/version-banner.sh` answers `--version` with `$banner` (Kotlin's inline banner scripts,
+the banner passed as a value). In the three gate tests over `withGitRepo` (git absent, git present, forced on), Kotlin
+gave the provider a second temp directory as its git-home where these use the repository harness's home, which
+`gate_check` never reads.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/git/HistoryGateCheckTest.kt | git mode on with git absent fails fast with an actionable message and no commit | `provider_gate::git_mode_on_with_git_absent_fails_fast_with_an_actionable_message_and_no_commit` | ported, an executor whose binary is `/nonexistent/git` over an empty tree: the refusal contains `git` and `PLAINBASE_GIT_ENABLED=false`, and no `.git` exists afterwards. Beyond Kotlin, it contains `binary is unavailable`, since every refusal names git |
+| frameworks/git/HistoryGateCheckTest.kt | git mode on with git present passes the gate cleanly | `provider_gate::git_mode_on_with_git_present_passes_the_gate_cleanly` | ported, the real git over an empty tree passes. As in Kotlin (`withGitRepo` never inits), there is no `.git`, so the input equals the forced-on test's and the access probe is skipped |
+| frameworks/git/HistoryGateCheckTest.kt | git mode on with a present but inaccessible repo fails the gate with an actionable message | `provider_gate::git_mode_on_with_a_present_but_inaccessible_repo_fails_the_gate_with_an_actionable_message` | ported, an empty `.git` directory and a stand-in whose `rev-parse` prints `fatal: detected dubious ownership in repository` and exits 128: the refusal contains `not accessible`, `change ownership` (beyond Kotlin's `ownership`, which the injected stderr alone would satisfy) and `PLAINBASE_GIT_ENABLED=false`. Kotlin's stand-in answered `--version` with `git version 2.54.0`; `fatal-subcommand.sh` passes it to the host git, which the suite already requires to be at least 2.31. Beyond Kotlin, the refusal carries the probe's stderr |
+| frameworks/git/HistoryGateCheckTest.kt | git mode forced on without a .git passes the gate (repo init deferred to first commit) | `provider_gate::git_mode_forced_on_without_a_git_passes_the_gate_repo_init_deferred_to_first_commit` | ported, no `.git` (asserted) and the real git: the gate passes |
+| frameworks/git/HistoryGateCheckTest.kt | git mode on with a modern vendor-suffixed git passes the version gate | `provider_gate::git_mode_on_with_a_modern_vendor_suffixed_git_passes_the_version_gate` | ported, `version-banner.sh` with banner `git version 2.39.5 (Apple Git-154)` and no `.git`: the gate passes |
+| frameworks/git/HistoryGateCheckTest.kt | git mode on with an unparseable version banner FAILS the gate - an unreadable version is not a passing one | `provider_gate::git_mode_on_with_an_unparseable_version_banner_fails_the_gate_an_unreadable_version_is_not_a_passing_one` | ported, `version-banner.sh` with banner `totally unexpected banner` and no `.git`: the refusal contains the banner, `2.31` and `PLAINBASE_GIT_ENABLED=false`. Beyond Kotlin, the whole message equals Kotlin's text |
+| frameworks/git/HistoryGateCheckTest.kt | prepare() throws an actionable git failure when the content-root repo cannot be initialized | `provider_gate::prepare_throws_an_actionable_git_failure_when_the_content_root_repo_cannot_be_initialized` | ported, no `.git` and a stand-in whose `init` prints `fatal: could not create work tree dir: Permission denied` and exits 128 (`prepare` runs no other git command, so `fatal-subcommand.sh` passing other calls to the real git changes nothing): where Kotlin asserts `shouldThrow<GitCommandException>` whose message contains `git init`, the error is `HistoryError::Command` whose message contains `git init` and whose source is exactly `GitError::Command { step: "init", exit_code: 128, stderr: "fatal: could not create work tree dir: Permission denied\n" }` |
+| frameworks/git/GitCliHistoryProviderTest.kt | log respects limit | `provider_gate::log_respects_limit` | ported, four saves `v0` to `v3`; `log` with limit 2 has two entries |
+| frameworks/git/GitCliHistoryProviderTest.kt | log of an unbuilt path is empty (no commit, no crash) | `provider_gate::log_of_an_unbuilt_path_is_empty_no_commit_no_crash` | ported, one save of `docs/page.md`; `log` of `docs/never.md` is empty |
+| frameworks/git/DiscussionGitCommitNativeTest.kt | blobIdEqualsHashObjectForSha1AndSha256Repositories | `provider_gate::blob_id_equals_hash_object_for_sha1_and_sha256_repositories` | ported as an ordinary test, the harness provider (the same identity, clock and no-op maintenance as Kotlin's `nativeProvider`) over two fresh repositories, the first readied by `prepare`, the second by `init --object-format=sha256`: `blob_id` of the same bytes equals `hash-object --stdin` run through the executor in each, as in Kotlin (the oracle has no `hash-object` read). Beyond Kotlin, the second id is 64 hex digits, so that half reaches the sha256 digest; the first repository's format is git's default (sha1 on git 2.54.0) and is not asserted, since a git whose default is sha256 would otherwise fail a test of `blob_id` |
+
+Mutation (the RED floor): passing an empty string instead of the observed banner into the unrecognizable-banner refusal
+(the refusal stays) failed only
+`git_mode_on_with_an_unparseable_version_banner_fails_the_gate_an_unreadable_version_is_not_a_passing_one`, at its
+`contains("totally unexpected banner")` assertion; the other nine tests in the file passed
+(`red-banner-dropped-from-refusal.log`), and across the whole crate it was the only failure
+(`red-banner-dropped-from-refusal-crate.log`). Restored by editing to the exact bytes (the file's SHA-256 matched before
+and after).
