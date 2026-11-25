@@ -14,11 +14,13 @@ pub mod provider;
 
 use std::error::Error;
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use git_oracle::GitOracle;
-use git_repo::{FIXED_EPOCH_SECONDS, GitRepo, fixed_clock, install_script, test_identity};
+use git_repo::{
+    FIXED_EPOCH_SECONDS, GitRepo, executor_running, fixed_clock, git_ok, install_git, page,
+    test_identity, utf8,
+};
 use indexmap::IndexSet;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{HistoryError, HistoryProvider};
@@ -38,64 +40,20 @@ macro_rules! stand_in {
     };
 }
 
-fn page() -> TreePath {
-    TreePath::require("docs/page.md").unwrap()
-}
-
-/// Writes a git stand-in into `dir`: `values` become shell variables ahead of `body`. The executor clears the child's
-/// environment, so the test process's PATH is exported first; otherwise the stand-in's own `git` would come from the
-/// shell's default search path (on macOS the system git), not the git the executor and the oracle run. Values are
-/// single-quoted, so no byte of them is expanded; an embedded quote closes, escapes and reopens the quoting.
-fn install_git(dir: &Path, body: &str, values: &[(&str, &str)]) -> PathBuf {
-    let quote = |value: &str| format!("'{}'", value.replace('\'', r"'\''"));
-    let mut script = "#!/bin/sh\n".to_owned();
-    if let Ok(path) = std::env::var("PATH") {
-        script += &format!("export PATH={}\n", quote(&path));
-    }
-    for (name, value) in values {
-        script += &format!("{name}={}\n", quote(value));
-    }
-    script += body;
-    let file = dir.join("provider-reads-git.sh");
-    install_script(&file, &script);
-    file
-}
-
-/// An executor over the repository, homed in its git-home like the harness executor, that runs `git` as its binary.
-fn stand_in_executor(repo: &GitRepo, git: &Path) -> GitExecutor {
-    GitExecutor::with_options(
-        repo.root(),
-        repo.home(),
-        GitExecutor::DEFAULT_TIMEOUT_SECONDS,
-        git,
-        GitExecutor::DEFAULT_MAX_STDOUT_BYTES,
-        GitExecutor::DEFAULT_MAX_STDERR_BYTES,
-    )
-}
-
-/// Runs a setup step through the executor and requires it to succeed.
-fn git_ok(exec: &GitExecutor, args: &[&str]) {
-    let result = exec.run(args, &[], None, None);
-    assert!(result.ok(), "git {args:?} failed: {}", result.stderr);
-}
-
-fn utf8(path: &Path) -> &str {
-    path.to_str().expect("temp paths are UTF-8")
-}
-
 #[test]
 fn a_transient_object_format_probe_failure_is_retried_by_a_later_blob_id() {
     let repo = GitRepo::new();
     let failed_probe = repo.root().join("failed-object-format-probe");
     let git = install_git(
         repo.home(),
+        "provider-reads-git.sh",
         stand_in!("object-format-retry.sh"),
         &[
             ("failed_probe", utf8(&failed_probe)),
             ("root", utf8(repo.root())),
         ],
     );
-    let exec = stand_in_executor(&repo, &git);
+    let exec = executor_running(repo.root(), repo.home(), &git);
     git_ok(&exec, &["init"]);
     let provider = provider_over(exec, repo.root(), repo.home());
     let bytes = b"retry the object format probe\n";
@@ -140,13 +98,18 @@ fn log_surfaces_an_operational_git_failure_instead_of_returning_empty() {
     let repo = GitRepo::new();
     let git = install_git(
         repo.home(),
+        "provider-reads-git.sh",
         stand_in!("fatal-subcommand.sh"),
         &[
             ("subcommand", "log"),
             ("stderr", "fatal: unable to read tree object"),
         ],
     );
-    let provider = provider_over(stand_in_executor(&repo, &git), repo.root(), repo.home());
+    let provider = provider_over(
+        executor_running(repo.root(), repo.home(), &git),
+        repo.root(),
+        repo.home(),
+    );
 
     let failure = provider
         .log(&page(), None)
@@ -209,8 +172,17 @@ fn log_and_diff_round_trip_through_git_cli_history_provider_in_the_native_image(
 fn git_mode_on_with_a_too_old_git_fails_the_gate_with_an_actionable_upgrade_message() {
     // No `.git`, so only the version check applies; the stand-in reports the Ubuntu 20.04 version.
     let repo = GitRepo::new();
-    let git = install_git(repo.home(), stand_in!("too-old-git.sh"), &[]);
-    let provider = provider_over(stand_in_executor(&repo, &git), repo.root(), repo.home());
+    let git = install_git(
+        repo.home(),
+        "provider-reads-git.sh",
+        stand_in!("too-old-git.sh"),
+        &[],
+    );
+    let provider = provider_over(
+        executor_running(repo.root(), repo.home(), &git),
+        repo.root(),
+        repo.home(),
+    );
 
     let failure = provider
         .gate_check()
@@ -322,13 +294,18 @@ fn a_failing_resolver_and_a_panicking_resolver_each_answer_none_with_no_git_proc
     let calls = repo.home().join("calls");
     let git = install_git(
         repo.home(),
+        "provider-reads-git.sh",
         stand_in!("recording-git.sh"),
         &[("calls", utf8(&calls))],
     );
     let dirs = [TreePath::require("docs").unwrap()];
 
     // Control: with the default resolver the same stand-in runs git and the tree verifies.
-    let control = provider_over(stand_in_executor(&repo, &git), repo.root(), repo.home());
+    let control = provider_over(
+        executor_running(repo.root(), repo.home(), &git),
+        repo.root(),
+        repo.home(),
+    );
     assert_eq!(control.head_blobs(&dirs).map(|blobs| blobs.len()), Some(1));
     assert!(calls.exists(), "the stand-in records the calls it runs");
     fs::remove_file(&calls).unwrap();
@@ -341,7 +318,11 @@ fn a_failing_resolver_and_a_panicking_resolver_each_answer_none_with_no_git_proc
             repo_path: Some(resolver),
             ..ProviderOver::default()
         }
-        .build(stand_in_executor(&repo, &git), repo.root(), repo.home());
+        .build(
+            executor_running(repo.root(), repo.home(), &git),
+            repo.root(),
+            repo.home(),
+        );
         assert_eq!(provider.head_blobs(&dirs), None);
         assert!(!calls.exists(), "no git process ran");
     }

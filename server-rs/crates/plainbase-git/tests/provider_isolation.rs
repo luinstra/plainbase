@@ -19,12 +19,13 @@ use std::error::Error;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use git_oracle::GitOracle;
-use git_repo::{GitRepo, install_script};
+use git_repo::{
+    GitRepo, executor_running, git_ok, git_ok_with, install_script, page, raw_git, real_git,
+};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::HistoryError;
 use plainbase_domain::kt;
@@ -49,10 +50,6 @@ const EXTERNAL_IDENTITY: [(&str, &str); 6] = [
     ("GIT_COMMITTER_EMAIL", "ext@example.com"),
     ("GIT_COMMITTER_DATE", "@1780000000 +0000"),
 ];
-
-fn page() -> TreePath {
-    TreePath::require("docs/page.md").unwrap()
-}
 
 /// Whether the provider's git call pauses before it runs the real git or after the real git has returned.
 #[derive(Debug, Clone, Copy)]
@@ -92,14 +89,7 @@ impl PausingGit {
 
     /// An executor over the repository, homed in its git-home like the harness executor, whose git is this stand-in.
     fn executor(&self, repo: &GitRepo) -> GitExecutor {
-        GitExecutor::with_options(
-            repo.root(),
-            repo.home(),
-            GitExecutor::DEFAULT_TIMEOUT_SECONDS,
-            self.control.path().join("git"),
-            GitExecutor::DEFAULT_MAX_STDOUT_BYTES,
-            GitExecutor::DEFAULT_MAX_STDERR_BYTES,
-        )
+        executor_running(repo.root(), repo.home(), self.control.path().join("git"))
     }
 
     /// Runs `operation` on its own thread and, once its git call reaches the pause, runs `act` on this thread before
@@ -144,49 +134,9 @@ impl Drop for Release {
     }
 }
 
-/// The git the default executor runs: the first `git` file on this process's PATH.
-fn real_git() -> PathBuf {
-    let path = std::env::var_os("PATH").expect("PATH names where git is");
-    std::env::split_paths(&path)
-        .map(|directory| directory.join("git"))
-        .find(|candidate| candidate.is_file())
-        .and_then(|candidate| std::path::absolute(candidate).ok())
-        .expect("git is on PATH")
-}
-
-/// Runs a setup step through the executor and requires it to succeed.
-fn git_ok(exec: &GitExecutor, args: &[&str]) {
-    let result = exec.run(args, &[], None, None);
-    assert!(result.ok(), "git {args:?} failed: {}", result.stderr);
-}
-
 /// The out-of-band actor's porcelain commit of whatever the live index holds.
 fn external_commit(exec: &GitExecutor, message: &str) {
-    let result = exec.run(&["commit", "-m", message], &EXTERNAL_IDENTITY, None, None);
-    assert!(result.ok(), "git commit failed: {}", result.stderr);
-}
-
-/// Raw Git for the reads the oracle does not offer (the live index and status), outside the executor.
-fn raw_git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .env_clear()
-        .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .output()
-        .expect("git can be started");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        kt::decode_to_string(&output.stderr)
-    );
-    String::from_utf8(output.stdout).expect("git printed UTF-8")
+    git_ok_with(exec, &["commit", "-m", message], &EXTERNAL_IDENTITY);
 }
 
 /// The live index's stage line for `docs/page.md`, trimmed.

@@ -12,17 +12,20 @@ pub mod provider;
 use std::collections::HashSet;
 use std::error::Error;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::slice;
 use std::sync::Arc;
 
-use git_oracle::GitOracle;
-use git_repo::{GitRepo, install_script};
+use git_oracle::sha_at;
+use git_repo::{
+    GitRepo, IDENTITY_ENV, executor_running, git_ok, git_ok_with, install_git, page, tree_path,
+    utf8,
+};
 use indexmap::IndexMap;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{Commit, HistoryError};
 use plainbase_domain::kt;
-use plainbase_git::{GitError, GitExecutor};
+use plainbase_git::GitError;
 use provider::{ProviderOver, provider_over};
 
 const COUNTING_GIT: &str = include_str!(concat!(
@@ -34,72 +37,9 @@ const FATAL_SUBCOMMAND_GIT: &str = include_str!(concat!(
     "/tests/fixtures/provider_reads/fatal-subcommand.sh"
 ));
 
-// The hermetic executor nulls global and system config, so raw porcelain `git commit` and `merge` have no user identity;
-// this supplies one (the provider sets its own for commit-tree; these commits are test setup).
-const IDENTITY_ENV: [(&str, &str); 6] = [
-    ("GIT_AUTHOR_NAME", "T"),
-    ("GIT_AUTHOR_EMAIL", "t@localhost"),
-    ("GIT_AUTHOR_DATE", "@100 +0000"),
-    ("GIT_COMMITTER_NAME", "T"),
-    ("GIT_COMMITTER_EMAIL", "t@localhost"),
-    ("GIT_COMMITTER_DATE", "@100 +0000"),
-];
-
-fn tree_path(raw: &str) -> TreePath {
-    TreePath::require(raw).unwrap()
-}
-
-fn page() -> TreePath {
-    tree_path("docs/page.md")
-}
-
-/// Runs a setup step through the executor and requires it to succeed.
-fn git_ok(exec: &GitExecutor, args: &[&str], env: &[(&str, &str)]) {
-    let result = exec.run(args, env, None, None);
-    assert!(result.ok(), "git {args:?} failed: {}", result.stderr);
-}
-
-/// The commit `rev` names, read through the oracle.
-fn sha_at(root: &Path, rev: &str) -> String {
-    GitOracle::open(root)
-        .resolve(rev)
-        .unwrap_or_else(|| panic!("{rev} names a commit"))
-}
-
 /// The SHA `last_commits` attributed to `path`, or `None` when the map omits the path.
 fn sha_for<'a>(map: &'a IndexMap<TreePath, Commit>, path: &TreePath) -> Option<&'a str> {
     map.get(path).map(|commit| commit.sha.as_str())
-}
-
-/// Writes a git stand-in into `dir`: `values` become shell variables ahead of `body`. The executor clears the child's
-/// environment, so the test process's PATH is exported first; otherwise the stand-in's own `git` would come from the
-/// shell's default search path (on macOS the system git), not the git the executor and the oracle run. Values are
-/// single-quoted, so no byte of them is expanded; an embedded quote closes, escapes and reopens the quoting.
-fn install_git(dir: &Path, body: &str, values: &[(&str, &str)]) -> PathBuf {
-    let quote = |value: &str| format!("'{}'", value.replace('\'', r"'\''"));
-    let mut script = "#!/bin/sh\n".to_owned();
-    if let Ok(path) = std::env::var("PATH") {
-        script += &format!("export PATH={}\n", quote(&path));
-    }
-    for (name, value) in values {
-        script += &format!("{name}={}\n", quote(value));
-    }
-    script += body;
-    let file = dir.join("provider-last-commits-git.sh");
-    install_script(&file, &script);
-    file
-}
-
-/// An executor over the repository, homed in its git-home like the harness executor, that runs `git` as its binary.
-fn stand_in_executor(repo: &GitRepo, git: &Path) -> GitExecutor {
-    GitExecutor::with_options(
-        repo.root(),
-        repo.home(),
-        GitExecutor::DEFAULT_TIMEOUT_SECONDS,
-        git,
-        GitExecutor::DEFAULT_MAX_STDOUT_BYTES,
-        GitExecutor::DEFAULT_MAX_STDERR_BYTES,
-    )
 }
 
 /// The `log` invocations the counting stand-in recorded in `tally`.
@@ -109,10 +49,6 @@ fn log_walks(tally: &Path) -> usize {
         .split_terminator('\n')
         .filter(|line| *line == "log")
         .count()
-}
-
-fn utf8(path: &Path) -> &str {
-    path.to_str().expect("temp paths are UTF-8")
 }
 
 #[test]
@@ -150,12 +86,12 @@ fn last_commits_maps_all_paths_touched_by_one_commit_to_that_commit_dont_stop_at
     let a = tree_path("docs/a.md");
     let b = tree_path("docs/b.md");
     // One commit staging two paths via the live index (the provider commits one path at a time).
-    git_ok(&exec, &["init"], &[]);
+    git_ok(&exec, &["init"]);
     fs::create_dir_all(repo.root().join("docs")).unwrap();
     fs::write(repo.root().join("docs/a.md"), "a\n").unwrap();
     fs::write(repo.root().join("docs/b.md"), "b\n").unwrap();
-    git_ok(&exec, &["add", "docs/a.md", "docs/b.md"], &[]);
-    git_ok(&exec, &["commit", "-m", "both"], &IDENTITY_ENV);
+    git_ok(&exec, &["add", "docs/a.md", "docs/b.md"]);
+    git_ok_with(&exec, &["commit", "-m", "both"], &IDENTITY_ENV);
     let head = sha_at(repo.root(), "HEAD");
 
     let map = provider.last_commits(&[a.clone(), b.clone()]).unwrap();
@@ -170,23 +106,23 @@ fn last_commits_attributes_a_file_last_changed_by_a_merge_via_first_parent_must_
     let provider = provider_over(repo.executor(), repo.root(), repo.home());
     let file = page();
     let on_disk = repo.root().join("docs/page.md");
-    git_ok(&exec, &["init"], &[]);
+    git_ok(&exec, &["init"]);
     fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
 
     // Build the scenario over a real working tree (raw porcelain) so the merge is genuine: a base commit on main, a side
     // branch that resolves the file, then a no-fast-forward merge back into main. The file's last change on main
     // reaches it via the MERGE along first-parent history.
     let commit_working_tree = |message: &str| {
-        git_ok(&exec, &["add", "docs/page.md"], &[]);
-        git_ok(&exec, &["commit", "-m", message], &IDENTITY_ENV);
+        git_ok(&exec, &["add", "docs/page.md"]);
+        git_ok_with(&exec, &["commit", "-m", message], &IDENTITY_ENV);
     };
     fs::write(&on_disk, "base\n").unwrap();
     commit_working_tree("base");
-    git_ok(&exec, &["checkout", "-b", "side"], &[]);
+    git_ok(&exec, &["checkout", "-b", "side"]);
     fs::write(&on_disk, "from side\n").unwrap();
     commit_working_tree("side edit");
-    git_ok(&exec, &["checkout", "main"], &[]);
-    git_ok(
+    git_ok(&exec, &["checkout", "main"]);
+    git_ok_with(
         &exec,
         &["merge", "--no-ff", "-m", "merge side", "side"],
         &IDENTITY_ENV,
@@ -211,8 +147,17 @@ fn last_commits_issues_one_git_log_process_for_a_normal_batch_of_paths_not_one_p
     // walks (covered by the large-tree test below).
     let repo = GitRepo::new();
     let tally = repo.home().join("git-tally.log");
-    let git = install_git(repo.home(), COUNTING_GIT, &[("tally", utf8(&tally))]);
-    let provider = provider_over(stand_in_executor(&repo, &git), repo.root(), repo.home());
+    let git = install_git(
+        repo.home(),
+        "provider-last-commits-git.sh",
+        COUNTING_GIT,
+        &[("tally", utf8(&tally))],
+    );
+    let provider = provider_over(
+        executor_running(repo.root(), repo.home(), &git),
+        repo.root(),
+        repo.home(),
+    );
     let a = tree_path("docs/a.md");
     let b = tree_path("docs/b.md");
     let c = tree_path("docs/c.md");
@@ -238,10 +183,19 @@ fn last_commits_batches_a_large_path_set_under_the_argv_budget_correct_attributi
     let repo = GitRepo::new();
     let tally = repo.home().join("git-batch-tally.log");
     fs::write(&tally, "").unwrap();
-    let git = install_git(repo.home(), COUNTING_GIT, &[("tally", utf8(&tally))]);
-    let exec = stand_in_executor(&repo, &git);
-    let provider = provider_over(stand_in_executor(&repo, &git), repo.root(), repo.home());
-    git_ok(&exec, &["init"], &[]);
+    let git = install_git(
+        repo.home(),
+        "provider-last-commits-git.sh",
+        COUNTING_GIT,
+        &[("tally", utf8(&tally))],
+    );
+    let exec = executor_running(repo.root(), repo.home(), &git);
+    let provider = provider_over(
+        executor_running(repo.root(), repo.home(), &git),
+        repo.root(),
+        repo.home(),
+    );
+    git_ok(&exec, &["init"]);
 
     // About 400 files, each path about 430 bytes (a deep, long-named directory), so about 170 KiB of pathspecs:
     // comfortably past the 128 KiB per-batch budget, so batching MUST engage (at least 2 walks), yet fast (one big
@@ -255,8 +209,8 @@ fn last_commits_batches_a_large_path_set_under_the_argv_budget_correct_attributi
         fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
         fs::write(on_disk, format!("seed {path}\n")).unwrap();
     }
-    git_ok(&exec, &["add", "-A"], &[]);
-    git_ok(&exec, &["commit", "-m", "seed all"], &IDENTITY_ENV);
+    git_ok(&exec, &["add", "-A"]);
+    git_ok_with(&exec, &["commit", "-m", "seed all"], &IDENTITY_ENV);
     let seed_all = sha_at(repo.root(), "HEAD");
 
     // Re-touch a handful individually so "newest touch per path" is non-trivial across batches.
@@ -265,8 +219,8 @@ fn last_commits_batches_a_large_path_set_under_the_argv_budget_correct_attributi
         .iter()
         .map(|path| {
             fs::write(repo.root().join(path.value()), format!("newest {path}\n")).unwrap();
-            git_ok(&exec, &["add", &path.value()], &[]);
-            git_ok(
+            git_ok(&exec, &["add", &path.value()]);
+            git_ok_with(
                 &exec,
                 &["commit", "-m", &format!("touch {path}")],
                 &IDENTITY_ENV,
@@ -308,7 +262,7 @@ fn last_commits_attributes_a_leading_newline_filename_in_the_second_name_list_sl
     let repo = GitRepo::new();
     let exec = repo.executor();
     let provider = provider_over(repo.executor(), repo.root(), repo.home());
-    git_ok(&exec, &["init"], &[]);
+    git_ok(&exec, &["init"]);
     // The FIRST file must sort BEFORE the leading-newline (0x0A) file so the `\n`-leading one lands in a non-first
     // name-list slot: a leading TAB (0x09) sorts before 0x0A.
     let tab_name = "\ttab.md";
@@ -317,8 +271,8 @@ fn last_commits_attributes_a_leading_newline_filename_in_the_second_name_list_sl
     let nl_path = tree_path(nl_name);
     fs::write(repo.root().join(tab_name), "tab\n").unwrap();
     fs::write(repo.root().join(nl_name), "nl\n").unwrap();
-    git_ok(&exec, &["add", "-A"], &[]);
-    git_ok(
+    git_ok(&exec, &["add", "-A"]);
+    git_ok_with(
         &exec,
         &["commit", "-m", "two files, second leads with newline"],
         &IDENTITY_ENV,
@@ -450,13 +404,18 @@ fn diff_surfaces_an_operational_failure_as_a_plain_git_command_exception_not_unk
     let repo = GitRepo::new();
     let git = install_git(
         repo.home(),
+        "provider-last-commits-git.sh",
         FATAL_SUBCOMMAND_GIT,
         &[
             ("subcommand", "diff"),
             ("stderr", "fatal: unable to read tree object"),
         ],
     );
-    let provider = provider_over(stand_in_executor(&repo, &git), repo.root(), repo.home());
+    let provider = provider_over(
+        executor_running(repo.root(), repo.home(), &git),
+        repo.root(),
+        repo.home(),
+    );
 
     let failure = provider
         .diff("HEAD~1", "HEAD", &page())

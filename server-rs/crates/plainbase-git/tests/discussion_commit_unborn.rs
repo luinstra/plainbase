@@ -4,6 +4,8 @@
 //! ordinary tests over a real `git`, with git shims standing in for a failing or refused step. Stored commits, refs,
 //! trees and blobs are read back through the raw-git oracle.
 
+#[path = "support/discussion.rs"]
+pub mod discussion;
 #[path = "support/git_oracle.rs"]
 pub mod git_oracle;
 #[path = "support/git_repo.rs"]
@@ -15,8 +17,9 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use discussion::{head, install_shim, shim_executor};
 use git_oracle::GitOracle;
-use git_repo::{GitRepo, install_script, test_identity};
+use git_repo::{GitRepo, test_identity};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{CommitOutcome, HistoryChange, HistoryError};
 use plainbase_domain::kt;
@@ -31,48 +34,6 @@ macro_rules! shim {
             $name
         ))
     };
-}
-
-/// Writes a git stand-in into `home`: the prelude finds the subcommand (`$sub`) past the executor's leading `-c` and
-/// `-C` options, `values` become shell variables, and `behavior` decides what each subcommand does.
-fn install_shim(home: &Path, behavior: &str, values: &[(&str, &str)]) -> PathBuf {
-    // The discussion commit suite's prelude: the same header in Kotlin's `installShim` and `installNativeShim`.
-    let mut script = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/discussion_commit/shim-prelude.sh"
-    ))
-    .to_owned();
-    // The executor clears the child's environment, so without this the shim's own `git` would come from the shell's
-    // default search path (on macOS the system git), not the git the executor and the oracle run.
-    // Single-quoted, so no byte of it is expanded; an embedded quote closes, escapes and reopens the quoting.
-    if let Ok(path) = std::env::var("PATH") {
-        script += &format!("export PATH='{}'\n", path.replace('\'', r"'\''"));
-    }
-    for (name, value) in values {
-        script += &format!("{name}=\"{value}\"\n");
-    }
-    script += behavior;
-    let file = home.join("discussion-git-shim.sh");
-    install_script(&file, &script);
-    file
-}
-
-/// An executor over the repository that runs `shim` as its git, with every other option at its default.
-fn shim_executor(repo: &GitRepo, shim: &Path) -> GitExecutor {
-    GitExecutor::with_options(
-        repo.root(),
-        repo.home(),
-        GitExecutor::DEFAULT_TIMEOUT_SECONDS,
-        shim,
-        GitExecutor::DEFAULT_MAX_STDOUT_BYTES,
-        GitExecutor::DEFAULT_MAX_STDERR_BYTES,
-    )
-}
-
-fn head(repo: &GitRepo) -> String {
-    GitOracle::open(repo.root())
-        .resolve("HEAD")
-        .expect("HEAD resolves")
 }
 
 /// The commit moved the branch HEAD names rather than detaching HEAD at `sha`. The branch is read from the repository,
@@ -146,13 +107,17 @@ fn a_failed_initial_head_read_in_a_born_repository_is_not_an_unborn_delete_no_op
     let update_ref_tally = repo.home().join("unexpected-update-ref");
     let shim = failed_combined_head_read_shim(&repo, &update_ref_tally);
 
-    let outcome = provider_over(shim_executor(&repo, &shim), repo.root(), repo.home())
-        .commit_changes(
-            &[HistoryChange::Delete { path }],
-            "discussion: purge id",
-            &test_identity(),
-            &test_identity(),
-        );
+    let outcome = provider_over(
+        shim_executor(&repo, &shim, GitExecutor::DEFAULT_TIMEOUT_SECONDS),
+        repo.root(),
+        repo.home(),
+    )
+    .commit_changes(
+        &[HistoryChange::Delete { path }],
+        "discussion: purge id",
+        &test_identity(),
+        &test_identity(),
+    );
 
     assert!(
         matches!(outcome, CommitOutcome::NotCommitted { .. }),
@@ -173,9 +138,13 @@ fn the_page_commit_refuses_a_failed_combined_head_read_on_a_born_repository() {
     let update_ref_tally = repo.home().join("unexpected-update-ref");
     let shim = failed_combined_head_read_shim(&repo, &update_ref_tally);
 
-    let failure = provider_over(shim_executor(&repo, &shim), repo.root(), repo.home())
-        .commit(&path, b"next\n", None, None)
-        .expect_err("a failed combined HEAD read on a born repository refuses the commit");
+    let failure = provider_over(
+        shim_executor(&repo, &shim, GitExecutor::DEFAULT_TIMEOUT_SECONDS),
+        repo.root(),
+        repo.home(),
+    )
+    .commit(&path, b"next\n", None, None)
+    .expect_err("a failed combined HEAD read on a born repository refuses the commit");
 
     assert!(is_git_command_failure(&failure), "{failure:?}");
     assert_eq!(head(&repo), old_head);
@@ -229,16 +198,20 @@ fn an_unborn_update_ref_refusal_with_no_ref_is_unknown_and_keeps_the_file() {
         ],
     );
 
-    let outcome = provider_over(shim_executor(&repo, &shim), repo.root(), repo.home())
-        .commit_changes(
-            &[HistoryChange::Put {
-                path,
-                bytes: b"marker\n".to_vec(),
-            }],
-            "discussion: start id",
-            &test_identity(),
-            &test_identity(),
-        );
+    let outcome = provider_over(
+        shim_executor(&repo, &shim, GitExecutor::DEFAULT_TIMEOUT_SECONDS),
+        repo.root(),
+        repo.home(),
+    )
+    .commit_changes(
+        &[HistoryChange::Put {
+            path,
+            bytes: b"marker\n".to_vec(),
+        }],
+        "discussion: start id",
+        &test_identity(),
+        &test_identity(),
+    );
 
     assert!(
         matches!(outcome, CommitOutcome::Unknown { .. }),
@@ -309,7 +282,11 @@ fn discussion_commit_with_put_and_delete_touches_only_its_paths() {
 fn hydration_failure_after_update_ref_is_committed() {
     let repo = GitRepo::new();
     let shim = install_shim(repo.home(), shim!("native-hydration-unavailable.sh"), &[]);
-    let provider = provider_over(shim_executor(&repo, &shim), repo.root(), repo.home());
+    let provider = provider_over(
+        shim_executor(&repo, &shim, GitExecutor::DEFAULT_TIMEOUT_SECONDS),
+        repo.root(),
+        repo.home(),
+    );
     let path = TreePath::require(
         ".plainbase/discussions/01900000-0000-7000-8000-000000000001/discussion.md",
     )
@@ -350,7 +327,11 @@ fn refused_update_ref_is_not_committed() {
         .unwrap();
     let old_head = head(&repo);
     let shim = install_shim(repo.home(), shim!("native-refused-update-ref.sh"), &[]);
-    let provider = provider_over(shim_executor(&repo, &shim), repo.root(), repo.home());
+    let provider = provider_over(
+        shim_executor(&repo, &shim, GitExecutor::DEFAULT_TIMEOUT_SECONDS),
+        repo.root(),
+        repo.home(),
+    );
     let added = TreePath::require(
         ".plainbase/discussions/01900000-0000-7000-8000-000000000001/discussion.md",
     )

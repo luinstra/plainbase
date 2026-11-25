@@ -15,15 +15,16 @@ pub mod provider;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Arc;
 
-use git_oracle::GitOracle;
-use git_repo::{FIXED_EPOCH_SECONDS, GitRepo, fixed_clock, install_script, test_identity};
+use git_oracle::{GitOracle, sha_at};
+use git_repo::{
+    GitRepo, IDENTITY_ENV, executor_running, git_ok, git_ok_with, install_script, page, write,
+};
 use indexmap::IndexMap;
 use plainbase_domain::content::TreePath;
-use plainbase_domain::history::{Commit, HistoryError};
-use plainbase_git::{GitCliHistoryProvider, GitError, GitExecutor};
-use provider::provider_over;
+use plainbase_domain::history::Commit;
+use plainbase_git::{GitCliHistoryProvider, GitExecutor};
+use provider::{native_provider, provider_over, unavailable_message};
 
 macro_rules! fixture {
     ($dir:literal, $name:literal) => {
@@ -43,31 +44,6 @@ const EVIL_GPG: &str = fixture!("provider_reads_hardening", "evil-gpg.sh");
 const FAKE_GPG_SIGNER: &str = fixture!("provider_reads_hardening", "fake-gpg-signer.sh");
 const TOO_OLD_GIT: &str = fixture!("provider_reads", "too-old-git.sh");
 
-/// The hermetic executor nulls global and system config, so porcelain `git commit` and `merge` have no user identity;
-/// the test setup supplies one through the environment (the provider sets its own for `commit-tree`).
-const IDENTITY_ENV: [(&str, &str); 6] = [
-    ("GIT_AUTHOR_NAME", "T"),
-    ("GIT_AUTHOR_EMAIL", "t@localhost"),
-    ("GIT_AUTHOR_DATE", "@100 +0000"),
-    ("GIT_COMMITTER_NAME", "T"),
-    ("GIT_COMMITTER_EMAIL", "t@localhost"),
-    ("GIT_COMMITTER_DATE", "@100 +0000"),
-];
-
-fn page() -> TreePath {
-    TreePath::require("docs/page.md").unwrap()
-}
-
-/// Runs a setup step through the executor and requires it to succeed.
-fn git_ok(exec: &GitExecutor, args: &[&str]) {
-    git_ok_with(exec, args, &[]);
-}
-
-fn git_ok_with(exec: &GitExecutor, args: &[&str], env: &[(&str, &str)]) {
-    let result = exec.run(args, env, None, None);
-    assert!(result.ok(), "git {args:?} failed: {}", result.stderr);
-}
-
 /// Raw git over `root`, outside the executor and so without its pinned `-c` configuration.
 fn raw_git(root: &Path, args: &[&str]) -> Output {
     Command::new("git")
@@ -84,18 +60,6 @@ fn raw_git(root: &Path, args: &[&str]) -> Output {
         .expect("git can be started")
 }
 
-fn resolve(root: &Path, rev: &str) -> String {
-    GitOracle::open(root)
-        .resolve(rev)
-        .unwrap_or_else(|| panic!("{rev} names nothing"))
-}
-
-fn write(root: &Path, path: &str, content: &str) {
-    let target = root.join(path);
-    fs::create_dir_all(target.parent().unwrap()).unwrap();
-    fs::write(target, content).unwrap();
-}
-
 fn shas(commits: &[Commit]) -> Vec<&str> {
     commits.iter().map(|commit| commit.sha.as_str()).collect()
 }
@@ -106,37 +70,11 @@ fn last_touch(provider: &GitCliHistoryProvider, path: &TreePath) -> String {
         .clone()
 }
 
-/// A provider built with the constructor as the native suite does: the default identity, the 1780272000 clock and no
-/// maintenance.
-fn native_provider(exec: GitExecutor, work_tree: &Path, home: &Path) -> GitCliHistoryProvider {
-    GitCliHistoryProvider::new(
-        exec,
-        work_tree,
-        home,
-        test_identity(),
-        test_identity(),
-        fixed_clock(FIXED_EPOCH_SECONDS),
-    )
-    .with_maintenance(Arc::new(|| Ok(())))
-}
-
 /// Installs `body` as an executable `/bin/sh` script named `git` in `dir`.
 fn install_stand_in(dir: &Path, body: &str) -> PathBuf {
     let file = dir.join("git");
     install_script(&file, &format!("#!/bin/sh\n{body}"));
     file
-}
-
-/// The operator message of a startup gate refusal, which reaches the port as [`HistoryError::Other`] holding
-/// [`GitError::Unavailable`].
-fn unavailable_message(failure: &HistoryError) -> &str {
-    let HistoryError::Other(other) = failure else {
-        panic!("a gate refusal reaches the port as Other, got {failure:?}");
-    };
-    let Some(GitError::Unavailable(message)) = other.downcast_ref() else {
-        panic!("a gate refusal is the unavailable-git failure, got {other:?}");
-    };
-    message
 }
 
 #[test]
@@ -175,7 +113,7 @@ fn prepare_inits_a_nested_repo_for_a_content_dir_inside_an_ancestor_checkout_rea
     provider_over(outer_exec, outer, home)
         .commit(&page(), b"ancestor version\n", None, None)
         .unwrap();
-    let ancestor_sha = resolve(outer, "HEAD");
+    let ancestor_sha = sha_at(outer, "HEAD");
 
     // CONTENT_DIR is a subdirectory of the ancestor, with no `.git` of its own.
     let content = outer.join("content");
@@ -198,7 +136,7 @@ fn prepare_inits_a_nested_repo_for_a_content_dir_inside_an_ancestor_checkout_rea
     let log = provider.log(&page(), None).unwrap();
     assert!(!shas(&log).contains(&ancestor_sha.as_str()));
     // The ancestor repo is untouched.
-    assert_eq!(resolve(outer, "HEAD"), ancestor_sha);
+    assert_eq!(sha_at(outer, "HEAD"), ancestor_sha);
 }
 
 #[test]
@@ -248,8 +186,8 @@ fn diff_does_not_run_a_repo_local_external_diff_helper_no_ext_diff() {
     provider
         .commit(&page(), b"second line\n", None, None)
         .unwrap();
-    let old = resolve(root, "HEAD~1");
-    let new = resolve(root, "HEAD");
+    let old = sha_at(root, "HEAD~1");
+    let new = sha_at(root, "HEAD");
 
     // A malicious external diff driver and a textconv driver, each leaving a sentinel when run.
     let ext_sentinel = root.join("EXT_RAN");
@@ -305,7 +243,7 @@ fn last_commits_attributes_correctly_when_a_touching_commit_has_an_empty_message
     write(root, "docs/page.md", "base\n");
     git_ok(&exec, &["add", "docs/page.md"]);
     git_ok_with(&exec, &["commit", "-m", "base"], &IDENTITY_ENV);
-    let base = resolve(root, "HEAD");
+    let base = sha_at(root, "HEAD");
 
     // The newest touch carries an empty message.
     write(root, "docs/page.md", "newest\n");
@@ -315,7 +253,7 @@ fn last_commits_attributes_correctly_when_a_touching_commit_has_an_empty_message
         &["commit", "--allow-empty-message", "-m", ""],
         &IDENTITY_ENV,
     );
-    let empty_message_commit = resolve(root, "HEAD");
+    let empty_message_commit = sha_at(root, "HEAD");
 
     assert_eq!(last_touch(&provider, &page()), empty_message_commit);
     // The `log` variant is empty-safe too.
@@ -345,14 +283,14 @@ fn last_commits_log_follow_first_parent_traversal_a_side_branch_only_commit_is_n
     // Mainline establishes the page; record the mainline commit that last touched it.
     write(root, "docs/page.md", "mainline content\n");
     commit_all("base on main");
-    let mainline_touch = resolve(root, "HEAD");
+    let mainline_touch = sha_at(root, "HEAD");
 
     // A side branch off base changes the page, then mainline moves on with an unrelated file, so the side branch is a
     // real side line, not fast-forwardable.
     git_ok(&exec, &["checkout", "-b", "side"]);
     write(root, "docs/page.md", "side content\n");
     commit_all("S: side edit of page");
-    let side_commit = resolve(root, "HEAD");
+    let side_commit = sha_at(root, "HEAD");
     git_ok(&exec, &["checkout", "main"]);
     write(root, "docs/other.md", "unrelated\n");
     commit_all("mainline moves on (unrelated)");
@@ -430,7 +368,7 @@ fn the_pinned_config_keeps_history_reads_from_verifying_a_signed_commit_with_the
         &["-c", &signer_config, "commit", "-S", "-m", "signed"],
         &IDENTITY_ENV,
     );
-    let signed = resolve(root, "HEAD");
+    let signed = sha_at(root, "HEAD");
     let raw = raw_git(root, &["cat-file", "commit", "HEAD"]);
     assert!(
         raw.stdout.windows(8).any(|header| header == b"\ngpgsig "),
@@ -518,14 +456,7 @@ fn gate_check_passes_over_a_present_but_incomplete_object_mode_mirror_dot_git_se
 fn a_real_public_process_with_old_git_preserves_exact_typed_refusal_at_default_logging() {
     let repo = GitRepo::new();
     let git = install_stand_in(repo.home(), TOO_OLD_GIT);
-    let exec = GitExecutor::with_options(
-        repo.root(),
-        repo.home(),
-        GitExecutor::DEFAULT_TIMEOUT_SECONDS,
-        &git,
-        GitExecutor::DEFAULT_MAX_STDOUT_BYTES,
-        GitExecutor::DEFAULT_MAX_STDERR_BYTES,
-    );
+    let exec = executor_running(repo.root(), repo.home(), &git);
     let provider = provider_over(exec, repo.root(), repo.home());
 
     let failure = provider

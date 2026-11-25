@@ -12,12 +12,14 @@ pub mod provider;
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use git_oracle::GitOracle;
-use git_repo::{FIXED_EPOCH_SECONDS, GitRepo, fixed_clock, install_script, test_identity};
+use git_repo::{
+    FIXED_EPOCH_SECONDS, GitRepo, fixed_clock, install_script, page, raw_git, root_page,
+    temp_indexes, test_identity,
+};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{CommitIdentity, HistoryError};
 use plainbase_domain::kt;
@@ -29,45 +31,10 @@ const FAILING_PRE_COMMIT_HOOK: &str = include_str!(concat!(
     "/tests/fixtures/provider_commit/pre-commit.sh"
 ));
 
-/// Raw Git for the reads the oracle does not offer (a path-limited log, the live index), outside the executor.
-fn raw_git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .env_clear()
-        .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .output()
-        .expect("git can be started");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        kt::decode_to_string(&output.stderr)
-    );
-    String::from_utf8(output.stdout).expect("git printed UTF-8")
-}
-
-fn temp_indexes(home: &Path) -> Vec<String> {
-    fs::read_dir(home)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("idx-"))
-        .collect()
-}
-
 // Byte fidelity: the committed blob is EXACTLY the hook bytes, filter-free and disk-independent. `hash-object
 // --no-filters -w --stdin` (no `--path`) means NO attribute lookup fires, so CRLF, a hostile clean filter, an LFS
 // pattern and `working-tree-encoding` are all mooted by construction, and the bytes committed are the hook bytes even
 // when disk bytes differ (poison).
-
-fn page() -> TreePath {
-    TreePath::require("page.md").unwrap()
-}
 
 fn committed_bytes(root: &Path) -> Option<Vec<u8>> {
     let repo = GitOracle::open(root);
@@ -90,7 +57,7 @@ fn crlf_survives_to_the_committed_blob() {
     .unwrap();
     let crlf = b"line one\r\nline two\r\n";
     provider_over(repo.executor(), repo.root(), repo.home())
-        .commit(&page(), crlf, None, None)
+        .commit(&root_page(), crlf, None, None)
         .unwrap();
     assert_eq!(committed_bytes(repo.root()), Some(crlf.to_vec()));
 }
@@ -115,7 +82,7 @@ fn a_hostile_clean_filter_does_not_alter_the_committed_blob() {
     fs::write(repo.root().join(".gitattributes"), "*.md filter=evil\n").unwrap();
     let bytes = b"lowercase content\n";
     provider_over(exec, repo.root(), repo.home())
-        .commit(&page(), bytes, None, None)
+        .commit(&root_page(), bytes, None, None)
         .unwrap();
     // Never uppercased: no attribute lookup ran.
     assert_eq!(committed_bytes(repo.root()), Some(bytes.to_vec()));
@@ -138,7 +105,7 @@ fn a_clean_filter_defined_in_the_repository_does_not_alter_the_committed_blob() 
     assert!(configured.ok(), "{}", configured.stderr);
     fs::write(repo.root().join(".gitattributes"), "*.md filter=evil\n").unwrap();
     let bytes = b"lowercase content\n";
-    provider.commit(&page(), bytes, None, None).unwrap();
+    provider.commit(&root_page(), bytes, None, None).unwrap();
     assert_eq!(committed_bytes(repo.root()), Some(bytes.to_vec()));
 }
 
@@ -152,7 +119,7 @@ fn an_lfs_pattern_does_not_alter_the_committed_blob() {
     .unwrap();
     let bytes = b"real content not an lfs pointer\n";
     provider_over(repo.executor(), repo.root(), repo.home())
-        .commit(&page(), bytes, None, None)
+        .commit(&root_page(), bytes, None, None)
         .unwrap();
     assert_eq!(committed_bytes(repo.root()), Some(bytes.to_vec()));
 }
@@ -167,7 +134,7 @@ fn working_tree_encoding_utf_16_does_not_alter_the_committed_blob() {
     .unwrap();
     let utf8 = b"utf-8 bytes stay utf-8\n";
     provider_over(repo.executor(), repo.root(), repo.home())
-        .commit(&page(), utf8, None, None)
+        .commit(&root_page(), utf8, None, None)
         .unwrap();
     // Never re-encoded to UTF-16.
     assert_eq!(committed_bytes(repo.root()), Some(utf8.to_vec()));
@@ -181,17 +148,13 @@ fn the_committed_blob_is_the_hook_bytes_when_disk_bytes_differ_poison() {
     fs::write(repo.root().join("page.md"), "POISON disk content\n").unwrap();
     let hook_bytes = b"the real hook bytes\n";
     provider_over(repo.executor(), repo.root(), repo.home())
-        .commit(&page(), hook_bytes, None, None)
+        .commit(&root_page(), hook_bytes, None, None)
         .unwrap();
     assert_eq!(committed_bytes(repo.root()), Some(hook_bytes.to_vec()));
 }
 
 // The provider over a real `git`: the author/committer split, N saves giving N commits including the unborn first
 // commit, the failing-pre-commit-hook skip, the SHA-from-commit-tree guarantee and idempotent recovery re-commits.
-
-fn path() -> TreePath {
-    TreePath::require("docs/page.md").unwrap()
-}
 
 #[test]
 fn commit_records_configured_author_and_committer_jgit_oracle() {
@@ -211,7 +174,7 @@ fn commit_records_configured_author_and_committer_jgit_oracle() {
     }
     .build(repo.executor(), repo.root(), repo.home());
 
-    let commit = provider.commit(&path(), b"hello\n", None, None).unwrap();
+    let commit = provider.commit(&page(), b"hello\n", None, None).unwrap();
 
     let commits = GitOracle::open(repo.root()).head_commits();
     assert_eq!(commits.len(), 1);
@@ -228,7 +191,7 @@ fn first_commit_in_a_fresh_unborn_repo_commits_exactly_one_file_no_index_file_sm
  {
     let repo = GitRepo::new();
     let provider = provider_over(repo.executor(), repo.root(), repo.home());
-    provider.commit(&path(), b"first\n", None, None).unwrap();
+    provider.commit(&page(), b"first\n", None, None).unwrap();
 
     let oracle = GitOracle::open(repo.root());
     let commits = oracle.head_commits();
@@ -245,7 +208,7 @@ fn n_consecutive_saves_produce_n_commits() {
     let provider = provider_over(repo.executor(), repo.root(), repo.home());
     for n in 0..5 {
         provider
-            .commit(&path(), format!("version {n}\n").as_bytes(), None, None)
+            .commit(&page(), format!("version {n}\n").as_bytes(), None, None)
             .unwrap();
     }
 
@@ -260,9 +223,9 @@ fn a_re_commit_of_unchanged_bytes_is_a_no_op_idempotent_recovery() {
     let repo = GitRepo::new();
     let provider = provider_over(repo.executor(), repo.root(), repo.home());
     let bytes = b"same\n";
-    let first = provider.commit(&path(), bytes, None, None).unwrap();
+    let first = provider.commit(&page(), bytes, None, None).unwrap();
     // A recovery re-commit of identical bytes.
-    let second = provider.commit(&path(), bytes, None, None).unwrap();
+    let second = provider.commit(&page(), bytes, None, None).unwrap();
 
     assert_eq!(second.sha, first.sha);
     assert_eq!(GitOracle::open(repo.root()).head_commits().len(), 1);
@@ -273,7 +236,7 @@ fn commit_succeeds_despite_a_failing_pre_commit_hook() {
     let repo = GitRepo::new();
     let provider = provider_over(repo.executor(), repo.root(), repo.home());
     // Initializes the repo and .git/hooks.
-    provider.commit(&path(), b"seed\n", None, None).unwrap();
+    provider.commit(&page(), b"seed\n", None, None).unwrap();
 
     // A pre-commit hook that always fails: the plumbing recipe runs no hooks, and core.hooksPath is pinned to
     // /dev/null besides, so the commit still lands.
@@ -282,7 +245,7 @@ fn commit_succeeds_despite_a_failing_pre_commit_hook() {
     install_script(&hook, FAILING_PRE_COMMIT_HOOK);
 
     provider
-        .commit(&path(), b"after hook\n", None, None)
+        .commit(&page(), b"after hook\n", None, None)
         .unwrap();
     assert_eq!(GitOracle::open(repo.root()).head_commits().len(), 2);
 }
@@ -341,8 +304,8 @@ fn the_returned_commit_sha_is_commit_trees_own_sha_never_a_post_update_ref_rev_p
     )
     .with_maintenance(maintenance);
     // Born HEAD.
-    provider.commit(&path(), b"seed\n", None, None).unwrap();
-    let ours = provider.commit(&path(), b"ours\n", None, None).unwrap();
+    provider.commit(&page(), b"seed\n", None, None).unwrap();
+    let ours = provider.commit(&page(), b"ours\n", None, None).unwrap();
     assert_eq!(external_commits.load(Ordering::SeqCst), 2);
 
     // HEAD is now the external commit; our returned SHA is the one we created, a parent of HEAD.
@@ -429,7 +392,7 @@ fn a_failing_resolver_makes_commit_return_other_with_nothing_staged_and_the_temp
         ..ProviderOver::default()
     }
     .build(repo.executor(), repo.root(), repo.home());
-    let first = provider.commit(&path(), b"armed\n", None, None).unwrap();
+    let first = provider.commit(&page(), b"armed\n", None, None).unwrap();
 
     let failure = provider
         .commit(&unarmed, b"never staged\n", None, None)

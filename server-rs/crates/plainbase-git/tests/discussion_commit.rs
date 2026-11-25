@@ -2,6 +2,8 @@
 //! of `server/src/test/kotlin/com/plainbase/frameworks/git/DiscussionCommitTest.kt`, with git shims standing in for a
 //! refused, uncertain or unreadable step, read back through the raw-git oracle.
 
+#[path = "support/discussion.rs"]
+pub mod discussion;
 #[path = "support/git_oracle.rs"]
 pub mod git_oracle;
 #[path = "support/git_repo.rs"]
@@ -10,13 +12,13 @@ pub mod git_repo;
 pub mod provider;
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use discussion::{commit_page, head, install_shim, put, shim_executor};
 use git_oracle::GitOracle;
-use git_repo::{GitRepo, install_script, test_identity};
+use git_repo::{GitRepo, page, raw_git, temp_indexes};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{CommitIdentity, CommitOutcome, HistoryChange};
 use plainbase_domain::kt;
@@ -33,88 +35,18 @@ macro_rules! shim {
     };
 }
 
-/// Writes a git stand-in into `home`: the prelude finds the subcommand (`$sub`) past the executor's leading `-c` and
-/// `-C` options, `values` become shell variables, and `behavior` decides what each subcommand does.
-fn install_shim(home: &Path, behavior: &str, values: &[(&str, &str)]) -> PathBuf {
-    let mut script = shim!("shim-prelude.sh").to_owned();
-    // The executor clears the child's environment, so without this the shim's own `git` would come from the shell's
-    // default search path (on macOS the system git), not the git the executor and the oracle run.
-    // Single-quoted, so no byte of it is expanded; an embedded quote closes, escapes and reopens the quoting.
-    if let Ok(path) = std::env::var("PATH") {
-        script += &format!("export PATH='{}'\n", path.replace('\'', r"'\''"));
-    }
-    for (name, value) in values {
-        script += &format!("{name}=\"{value}\"\n");
-    }
-    script += behavior;
-    let file = home.join("discussion-git-shim.sh");
-    install_script(&file, &script);
-    file
-}
-
-/// An executor over the repository that runs `shim` as its git.
-fn shim_executor(repo: &GitRepo, shim: &Path, timeout_seconds: i64) -> GitExecutor {
-    GitExecutor::with_options(
-        repo.root(),
-        repo.home(),
-        timeout_seconds,
-        shim,
-        GitExecutor::DEFAULT_MAX_STDOUT_BYTES,
-        GitExecutor::DEFAULT_MAX_STDERR_BYTES,
-    )
-}
-
-fn page() -> TreePath {
-    TreePath::require("docs/page.md").unwrap()
-}
-
 fn commit_base(repo: &GitRepo) {
-    provider_over(repo.executor(), repo.root(), repo.home())
-        .commit(&page(), b"base\n", None, None)
-        .unwrap();
+    commit_page(repo, b"base\n");
 }
 
 /// The edit every reconciliation case commits: `next` over the base page.
 fn edit(provider: &GitCliHistoryProvider) -> CommitOutcome {
-    provider.commit_changes(
-        &[HistoryChange::Put {
-            path: page(),
-            bytes: b"next\n".to_vec(),
-        }],
-        "discussion: edit id",
-        &test_identity(),
-        &test_identity(),
-    )
-}
-
-fn head(repo: &GitRepo) -> String {
-    GitOracle::open(repo.root())
-        .resolve("HEAD")
-        .expect("HEAD resolves")
+    put(provider, page(), b"next\n", "discussion: edit id")
 }
 
 /// The live index's paths, read with raw Git outside the executor (the oracle reads stored objects, not the index).
 fn live_index_paths(root: &Path) -> Vec<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .arg("ls-files")
-        .env_clear()
-        .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .output()
-        .expect("git can be started");
-    assert!(
-        output.status.success(),
-        "git ls-files failed: {}",
-        kt::decode_to_string(&output.stderr)
-    );
-    String::from_utf8(output.stdout)
-        .expect("git printed UTF-8")
+    raw_git(root, &["ls-files"])
         .split_terminator('\n')
         .map(str::to_owned)
         .collect()
@@ -122,14 +54,6 @@ fn live_index_paths(root: &Path) -> Vec<String> {
 
 fn tally_lines(tally: &Path) -> usize {
     fs::read_to_string(tally).unwrap().lines().count()
-}
-
-fn temp_indexes(home: &Path) -> Vec<String> {
-    fs::read_dir(home)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("idx-"))
-        .collect()
 }
 
 #[test]

@@ -1,4 +1,5 @@
-//! Port of `providerOver` in `server/src/test/kotlin/com/plainbase/frameworks/git/GitTestHarness.kt`.
+//! Port of `providerOver` in `server/src/test/kotlin/com/plainbase/frameworks/git/GitTestHarness.kt`, plus the
+//! constructor-built provider and the gate refusal reader the provider tests share.
 //!
 //! Include it beside `git_repo.rs` as a sibling module named `git_repo`, which supplies the harness defaults.
 
@@ -6,9 +7,11 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
-use plainbase_domain::history::CommitIdentity;
+use plainbase_domain::history::{CommitIdentity, HistoryError};
 use plainbase_domain::kt::Clock;
-use plainbase_git::{GitCliHistoryProvider, GitExecutor, MaintenanceHook, RepoPathResolver};
+use plainbase_git::{
+    GitCliHistoryProvider, GitError, GitExecutor, MaintenanceHook, RepoPathResolver,
+};
 
 use super::git_repo::{FIXED_EPOCH_SECONDS, fixed_clock, test_identity};
 
@@ -73,4 +76,30 @@ impl ProviderOver {
 /// A provider with every harness default.
 pub fn provider_over(exec: GitExecutor, work_tree: &Path, home: &Path) -> GitCliHistoryProvider {
     ProviderOver::default().build(exec, work_tree, home)
+}
+
+/// A provider built with the constructor as the native suites do: the default identity, the 1780272000 clock and no
+/// maintenance.
+pub fn native_provider(exec: GitExecutor, work_tree: &Path, home: &Path) -> GitCliHistoryProvider {
+    GitCliHistoryProvider::new(
+        exec,
+        work_tree,
+        home,
+        test_identity(),
+        test_identity(),
+        fixed_clock(FIXED_EPOCH_SECONDS),
+    )
+    .with_maintenance(Arc::new(|| Ok(())))
+}
+
+/// The operator message of a startup gate refusal, which reaches the port as [`HistoryError::Other`] holding
+/// [`GitError::Unavailable`].
+pub fn unavailable_message(failure: &HistoryError) -> &str {
+    let HistoryError::Other(other) = failure else {
+        panic!("a gate refusal reaches the port as Other, got {failure:?}");
+    };
+    let Some(GitError::Unavailable(message)) = other.downcast_ref() else {
+        panic!("a gate refusal is the unavailable-git failure, got {other:?}");
+    };
+    message
 }

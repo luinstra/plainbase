@@ -3,6 +3,8 @@
 //! `server/src/test/kotlin/com/plainbase/frameworks/git/DiscussionCommitTest.kt`, with git shims standing in for each
 //! failing or racing step, read back through the raw-git oracle.
 
+#[path = "support/discussion.rs"]
+pub mod discussion;
 #[path = "support/git_oracle.rs"]
 pub mod git_oracle;
 #[path = "support/git_repo.rs"]
@@ -12,17 +14,15 @@ pub mod provider;
 
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use git_oracle::GitOracle;
-use git_repo::{GitRepo, install_script, test_identity};
+use discussion::{commit_page, head, install_shim, put, shim_executor};
+use git_repo::{GitRepo, page, raw_git};
 use plainbase_domain::content::TreePath;
-use plainbase_domain::history::{CommitOutcome, HistoryChange};
-use plainbase_domain::kt;
+use plainbase_domain::history::CommitOutcome;
 use plainbase_git::{GitCliHistoryProvider, GitExecutor};
 use provider::{ProviderOver, provider_over};
 use tracing::field::{Field, Visit};
@@ -44,41 +44,6 @@ macro_rules! shim {
 /// (10 s each). The shims hang for 60 s, so returning inside this bound shows the executor ended the hung process.
 const HUNG_UPDATE_BOUND: Duration = Duration::from_secs(20);
 
-/// Writes a git stand-in into `home`: the prelude finds the subcommand (`$sub`) past the executor's leading `-c` and
-/// `-C` options, `values` become shell variables, and `behavior` decides what each subcommand does.
-fn install_shim(home: &Path, behavior: &str, values: &[(&str, &str)]) -> PathBuf {
-    let mut script = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/discussion_commit/shim-prelude.sh"
-    ))
-    .to_owned();
-    // The executor clears the child's environment, so without this the shim's own `git` would come from the shell's
-    // default search path (on macOS the system git), not the git the executor and the oracle run.
-    // Single-quoted, so no byte of it is expanded; an embedded quote closes, escapes and reopens the quoting.
-    if let Ok(path) = std::env::var("PATH") {
-        script += &format!("export PATH='{}'\n", path.replace('\'', r"'\''"));
-    }
-    for (name, value) in values {
-        script += &format!("{name}=\"{value}\"\n");
-    }
-    script += behavior;
-    let file = home.join("discussion-git-shim.sh");
-    install_script(&file, &script);
-    file
-}
-
-/// An executor over the repository that runs `shim` as its git.
-fn shim_executor(repo: &GitRepo, shim: &Path, timeout_seconds: i64) -> GitExecutor {
-    GitExecutor::with_options(
-        repo.root(),
-        repo.home(),
-        timeout_seconds,
-        shim,
-        GitExecutor::DEFAULT_MAX_STDOUT_BYTES,
-        GitExecutor::DEFAULT_MAX_STDERR_BYTES,
-    )
-}
-
 /// A provider with every harness default over the repository, running `shim` as its git.
 fn shim_provider(repo: &GitRepo, shim: &Path, timeout_seconds: i64) -> GitCliHistoryProvider {
     provider_over(
@@ -88,62 +53,10 @@ fn shim_provider(repo: &GitRepo, shim: &Path, timeout_seconds: i64) -> GitCliHis
     )
 }
 
-fn page() -> TreePath {
-    TreePath::require("docs/page.md").unwrap()
-}
-
-fn commit_page(repo: &GitRepo, bytes: &[u8]) {
-    provider_over(repo.executor(), repo.root(), repo.home())
-        .commit(&page(), bytes, None, None)
-        .unwrap();
-}
-
-/// Commits one put as a discussion commit, with the test identity as author and committer.
-fn put(
-    provider: &GitCliHistoryProvider,
-    path: TreePath,
-    bytes: &[u8],
-    message: &str,
-) -> CommitOutcome {
-    provider.commit_changes(
-        &[HistoryChange::Put {
-            path,
-            bytes: bytes.to_vec(),
-        }],
-        message,
-        &test_identity(),
-        &test_identity(),
-    )
-}
-
-fn head(repo: &GitRepo) -> String {
-    GitOracle::open(repo.root())
-        .resolve("HEAD")
-        .expect("HEAD resolves")
-}
-
 /// `git status --porcelain`, read with raw Git outside the executor (the oracle reads stored objects, not the index or
 /// the working tree).
 fn porcelain_status(root: &Path) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["status", "--porcelain"])
-        .env_clear()
-        .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .output()
-        .expect("git can be started");
-    assert!(
-        output.status.success(),
-        "git status failed: {}",
-        kt::decode_to_string(&output.stderr)
-    );
-    String::from_utf8(output.stdout).expect("git printed UTF-8")
+    raw_git(root, &["status", "--porcelain"])
 }
 
 /// The provider's WARN messages logged while a body runs, as the JVM suite's appender on the provider's logger saw them.

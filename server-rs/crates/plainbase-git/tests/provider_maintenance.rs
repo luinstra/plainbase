@@ -20,9 +20,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use git_oracle::GitOracle;
-use git_repo::{GitRepo, install_script};
+use git_repo::{GitRepo, executor_running, install_script, root_page};
 use plainbase_domain::content::TreePath;
-use plainbase_git::{GitCliHistoryProvider, GitExecutor, run_auto_maintenance};
+use plainbase_git::{GitCliHistoryProvider, run_auto_maintenance};
 use provider::ProviderOver;
 
 const NO_MAINTENANCE_GIT: &str = include_str!(concat!(
@@ -33,10 +33,6 @@ const EVIL_EXT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/provider_maintenance/evil-ext.sh"
 ));
-
-fn page() -> TreePath {
-    TreePath::require("page.md").unwrap()
-}
 
 /// A provider whose maintenance dispatcher only counts its calls, and that count.
 fn counting_provider(repo: &GitRepo) -> (GitCliHistoryProvider, Arc<AtomicUsize>) {
@@ -76,7 +72,7 @@ fn the_maintenance_dispatcher_fires_once_per_successful_commit() {
     let (provider, fired) = counting_provider(&repo);
     for n in 0..4 {
         provider
-            .commit(&page(), format!("v{n}\n").as_bytes(), None, None)
+            .commit(&root_page(), format!("v{n}\n").as_bytes(), None, None)
             .unwrap();
     }
     assert_eq!(fired.load(Ordering::SeqCst), 4);
@@ -87,9 +83,9 @@ fn a_no_op_idempotent_commit_still_returns_and_does_not_over_fire_maintenance() 
     let repo = GitRepo::new();
     let (provider, fired) = counting_provider(&repo);
     let bytes = b"same\n";
-    provider.commit(&page(), bytes, None, None).unwrap();
+    provider.commit(&root_page(), bytes, None, None).unwrap();
     // An idempotent no-op returns early, before the maintenance dispatch.
-    provider.commit(&page(), bytes, None, None).unwrap();
+    provider.commit(&root_page(), bytes, None, None).unwrap();
     assert_eq!(fired.load(Ordering::SeqCst), 1);
 }
 
@@ -102,7 +98,9 @@ fn a_maintenance_dispatcher_that_throws_does_not_fail_the_save_non_fatal() {
     }
     .build(repo.executor(), repo.root(), repo.home());
     // The commit must still succeed and return despite the failing dispatcher.
-    let commit = provider.commit(&page(), b"content\n", None, None).unwrap();
+    let commit = provider
+        .commit(&root_page(), b"content\n", None, None)
+        .unwrap();
     let commits = GitOracle::open(repo.root()).head_commits();
     assert_eq!(commits.len(), 1);
     assert_eq!(commits[0].id, commit.sha);
@@ -122,7 +120,12 @@ fn the_default_dispatcher_runs_git_maintenance_after_every_commit_without_distur
     .build(exec.clone(), repo.root(), repo.home());
     for n in 0..6 {
         provider
-            .commit(&page(), format!("version {n}\n").as_bytes(), None, None)
+            .commit(
+                &root_page(),
+                format!("version {n}\n").as_bytes(),
+                None,
+                None,
+            )
             .unwrap();
     }
     assert_eq!(head_commit_count(repo.root()), 6);
@@ -148,7 +151,12 @@ fn an_explicit_gc_through_the_off_monitor_dispatcher_bounds_loose_object_growth_
     .build(exec, repo.root(), repo.home());
     for n in 0..8 {
         provider
-            .commit(&page(), format!("version {n}\n").as_bytes(), None, None)
+            .commit(
+                &root_page(),
+                format!("version {n}\n").as_bytes(),
+                None,
+                None,
+            )
             .unwrap();
     }
 
@@ -178,14 +186,7 @@ fn auto_maintenance_falls_back_to_gc_auto_when_git_maintenance_is_unavailable_p2
     fs::write(home.join("real-git"), format!("{}\n", real_git())).unwrap();
     let stand_in = home.join("git");
     install_script(&stand_in, NO_MAINTENANCE_GIT);
-    let exec = GitExecutor::with_options(
-        repo.root(),
-        home,
-        GitExecutor::DEFAULT_TIMEOUT_SECONDS,
-        &stand_in,
-        GitExecutor::DEFAULT_MAX_STDOUT_BYTES,
-        GitExecutor::DEFAULT_MAX_STDERR_BYTES,
-    );
+    let exec = executor_running(repo.root(), home, &stand_in);
     // A real repository, so gc --auto has something to run against.
     let init = exec.run(&["init"], &[], None, None);
     assert!(init.ok(), "{}", init.stderr);
@@ -282,7 +283,9 @@ fn a_maintenance_dispatcher_that_panics_does_not_fail_the_save() {
         ..ProviderOver::default()
     }
     .build(repo.executor(), repo.root(), repo.home());
-    let commit = provider.commit(&page(), b"content\n", None, None).unwrap();
+    let commit = provider
+        .commit(&root_page(), b"content\n", None, None)
+        .unwrap();
     let commits = GitOracle::open(repo.root()).head_commits();
     assert_eq!(commits.len(), 1);
     assert_eq!(commits[0].id, commit.sha);

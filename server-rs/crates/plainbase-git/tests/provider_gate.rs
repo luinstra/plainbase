@@ -11,14 +11,14 @@ pub mod provider;
 
 use std::error::Error;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use git_repo::{GitRepo, install_script};
+use git_repo::{GitRepo, executor_running, install_git, page};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::HistoryError;
 use plainbase_domain::kt;
 use plainbase_git::{GitError, GitExecutor};
-use provider::provider_over;
+use provider::{provider_over, unavailable_message};
 
 /// Answers `--version` with `$banner`; every other call prints nothing and exits 0.
 const VERSION_BANNER: &str = include_str!(concat!(
@@ -31,64 +31,18 @@ const FATAL_SUBCOMMAND: &str = include_str!(concat!(
     "/tests/fixtures/provider_reads/fatal-subcommand.sh"
 ));
 
-fn page() -> TreePath {
-    TreePath::require("docs/page.md").unwrap()
-}
-
-/// Writes a git stand-in into `dir`: `values` become shell variables ahead of `body`. The executor clears the child's
-/// environment, so the test process's PATH is exported first; otherwise a stand-in that runs `git` would get the
-/// shell's default search path (on macOS the system git), not the git the other tests run. Values are single-quoted,
-/// so no byte of them is expanded; an embedded quote closes, escapes and reopens the quoting.
-fn install_git(dir: &Path, body: &str, values: &[(&str, &str)]) -> PathBuf {
-    let quote = |value: &str| format!("'{}'", value.replace('\'', r"'\''"));
-    let mut script = "#!/bin/sh\n".to_owned();
-    if let Ok(path) = std::env::var("PATH") {
-        script += &format!("export PATH={}\n", quote(&path));
-    }
-    for (name, value) in values {
-        script += &format!("{name}={}\n", quote(value));
-    }
-    script += body;
-    let file = dir.join("provider-gate-git.sh");
-    install_script(&file, &script);
-    file
-}
-
-/// An executor over the repository, homed in its git-home like the harness executor, that runs `git` as its binary.
-fn stand_in_executor(repo: &GitRepo, git: &Path) -> GitExecutor {
-    GitExecutor::with_options(
-        repo.root(),
-        repo.home(),
-        GitExecutor::DEFAULT_TIMEOUT_SECONDS,
-        git,
-        GitExecutor::DEFAULT_MAX_STDOUT_BYTES,
-        GitExecutor::DEFAULT_MAX_STDERR_BYTES,
-    )
-}
-
-/// The operator message of a gate refusal, which reaches the port as `Other` holding the unavailable-git failure.
-fn refusal(failure: &HistoryError) -> &str {
-    let HistoryError::Other(other) = failure else {
-        panic!("a gate refusal reaches the port as Other, got {failure:?}");
-    };
-    let Some(GitError::Unavailable(message)) = other.downcast_ref() else {
-        panic!("a gate refusal is the unavailable-git failure, got {other:?}");
-    };
-    message
-}
-
 // With Git on but the binary missing, the gate fails fast with an actionable message, and it runs before any commit
 // can fire: it never touches the repository or makes a commit.
 #[test]
 fn git_mode_on_with_git_absent_fails_fast_with_an_actionable_message_and_no_commit() {
     let repo = GitRepo::new();
-    let absent_git = stand_in_executor(&repo, Path::new("/nonexistent/git"));
+    let absent_git = executor_running(repo.root(), repo.home(), Path::new("/nonexistent/git"));
     let provider = provider_over(absent_git, repo.root(), repo.home());
 
     let failure = provider
         .gate_check()
         .expect_err("a missing git binary is refused");
-    let message = refusal(&failure);
+    let message = unavailable_message(&failure);
     assert!(message.contains("git"));
     assert!(message.contains("PLAINBASE_GIT_ENABLED=false"));
     // Every refusal names git, so this pins the missing-binary refusal itself.
@@ -117,18 +71,23 @@ fn git_mode_on_with_a_present_but_inaccessible_repo_fails_the_gate_with_an_actio
     // `rev-parse` fails with git's dubious-ownership fatal (exit 128); `--version` reaches the real git.
     let git = install_git(
         repo.home(),
+        "provider-gate-git.sh",
         FATAL_SUBCOMMAND,
         &[
             ("subcommand", "rev-parse"),
             ("stderr", "fatal: detected dubious ownership in repository"),
         ],
     );
-    let provider = provider_over(stand_in_executor(&repo, &git), repo.root(), repo.home());
+    let provider = provider_over(
+        executor_running(repo.root(), repo.home(), &git),
+        repo.root(),
+        repo.home(),
+    );
 
     let failure = provider
         .gate_check()
         .expect_err("an inaccessible repository is refused");
-    let message = refusal(&failure);
+    let message = unavailable_message(&failure);
     assert!(message.contains("not accessible"));
     // The remediation must be one that ACTUALLY works under the executor's hermetic git config: ownership, not
     // `safe.directory`, which git ignores from local and `-c` config. "change ownership" is the remediation's own
@@ -157,12 +116,17 @@ fn git_mode_on_with_a_modern_vendor_suffixed_git_passes_the_version_gate() {
     let repo = GitRepo::new();
     let git = install_git(
         repo.home(),
+        "provider-gate-git.sh",
         VERSION_BANNER,
         &[("banner", "git version 2.39.5 (Apple Git-154)")],
     );
-    provider_over(stand_in_executor(&repo, &git), repo.root(), repo.home())
-        .gate_check()
-        .unwrap();
+    provider_over(
+        executor_running(repo.root(), repo.home(), &git),
+        repo.root(),
+        repo.home(),
+    )
+    .gate_check()
+    .unwrap();
 }
 
 // An unparseable banner REFUSES. The gate exists to establish the 2.31 floor, and a banner it cannot read establishes
@@ -175,15 +139,20 @@ fn git_mode_on_with_an_unparseable_version_banner_fails_the_gate_an_unreadable_v
     let repo = GitRepo::new();
     let git = install_git(
         repo.home(),
+        "provider-gate-git.sh",
         VERSION_BANNER,
         &[("banner", "totally unexpected banner")],
     );
-    let provider = provider_over(stand_in_executor(&repo, &git), repo.root(), repo.home());
+    let provider = provider_over(
+        executor_running(repo.root(), repo.home(), &git),
+        repo.root(),
+        repo.home(),
+    );
 
     let failure = provider
         .gate_check()
         .expect_err("an unreadable banner is refused");
-    let message = refusal(&failure);
+    let message = unavailable_message(&failure);
     // The operator sees what it actually said.
     assert!(message.contains("totally unexpected banner"));
     assert!(message.contains("2.31"));
@@ -204,6 +173,7 @@ fn prepare_throws_an_actionable_git_failure_when_the_content_root_repo_cannot_be
     // No `.git` present, so `prepare` runs `git init`, which the stand-in fails with exit 128.
     let git = install_git(
         repo.home(),
+        "provider-gate-git.sh",
         FATAL_SUBCOMMAND,
         &[
             ("subcommand", "init"),
@@ -213,7 +183,11 @@ fn prepare_throws_an_actionable_git_failure_when_the_content_root_repo_cannot_be
             ),
         ],
     );
-    let provider = provider_over(stand_in_executor(&repo, &git), repo.root(), repo.home());
+    let provider = provider_over(
+        executor_running(repo.root(), repo.home(), &git),
+        repo.root(),
+        repo.home(),
+    );
 
     let failure = provider
         .prepare()

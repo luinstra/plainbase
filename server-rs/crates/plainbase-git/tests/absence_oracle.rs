@@ -16,12 +16,11 @@ pub mod git_repo;
 pub mod provider;
 
 use std::error::Error;
-use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use git_oracle::GitOracle;
-use git_repo::{GitRepo, install_script};
+use git_repo::{GitRepo, executor_running, git_ok, install_git, tree_path, utf8, write};
 use indexmap::{IndexMap, IndexSet};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::HistoryError;
@@ -58,19 +57,11 @@ impl Repo {
 
     /// Runs a setup step and requires it to succeed.
     fn run(&self, args: &[&str]) {
-        let result = self.exec.run(args, &[], None, None);
-        assert!(
-            result.ok(),
-            "git {} failed: {}",
-            args.join(" "),
-            result.stderr
-        );
+        git_ok(&self.exec, args);
     }
 
     fn write(&self, path: &str, content: &str) {
-        let target = self.work_tree.join(path);
-        fs::create_dir_all(target.parent().unwrap_or(&self.work_tree)).unwrap();
-        fs::write(target, content).unwrap();
+        write(&self.work_tree, path, content);
     }
 
     /// Stages everything and commits with a pinned identity (the executor nulls git's global config), returning the new
@@ -96,47 +87,8 @@ impl Repo {
     }
 }
 
-fn tree_path(raw: &str) -> TreePath {
-    TreePath::require(raw).unwrap()
-}
-
 fn paths(raws: &[&str]) -> Option<IndexSet<TreePath>> {
     Some(raws.iter().map(|raw| tree_path(raw)).collect())
-}
-
-fn utf8(path: &Path) -> &str {
-    path.to_str().expect("temp paths are UTF-8")
-}
-
-/// An executor over `work_tree`, homed in `home`, that runs `binary` as git.
-fn executor_running(work_tree: &Path, home: &Path, binary: impl Into<OsString>) -> GitExecutor {
-    GitExecutor::with_options(
-        work_tree,
-        home,
-        GitExecutor::DEFAULT_TIMEOUT_SECONDS,
-        binary,
-        GitExecutor::DEFAULT_MAX_STDOUT_BYTES,
-        GitExecutor::DEFAULT_MAX_STDERR_BYTES,
-    )
-}
-
-/// Writes a git stand-in into `dir`: `values` become shell variables ahead of `body`. The executor clears the child's
-/// environment, so the test process's PATH is exported first; otherwise the stand-in's own `git` would come from the
-/// shell's default search path (on macOS the system git), not the git the executor and the oracle run. Values are
-/// single-quoted, so no byte of them is expanded; an embedded quote closes, escapes and reopens the quoting.
-fn install_git(dir: &Path, body: &str, values: &[(&str, &str)]) -> PathBuf {
-    let quote = |value: &str| format!("'{}'", value.replace('\'', r"'\''"));
-    let mut script = "#!/bin/sh\n".to_owned();
-    if let Ok(path) = std::env::var("PATH") {
-        script += &format!("export PATH={}\n", quote(&path));
-    }
-    for (name, value) in values {
-        script += &format!("{name}={}\n", quote(value));
-    }
-    script += body;
-    let file = dir.join("absence-oracle-git.sh");
-    install_script(&file, &script);
-    file
 }
 
 #[test]
@@ -356,6 +308,7 @@ fn last_commits_surfaces_an_operational_git_failure_instead_of_returning_empty()
     let repo = GitRepo::new();
     let git = install_git(
         repo.home(),
+        "absence-oracle-git.sh",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/provider_reads/fatal-subcommand.sh"

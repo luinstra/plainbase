@@ -20,18 +20,19 @@ pub mod provider;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use git_oracle::GitOracle;
-use git_repo::{FIXED_EPOCH_SECONDS, GitRepo, fixed_clock, install_script, test_identity};
+use git_repo::{
+    GitRepo, executor_running, git_ok, install_script, page, raw_git, raw_git_with_home, real_git,
+    utf8,
+};
 use indexmap::{IndexMap, IndexSet};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::kt;
-use plainbase_git::{GitCliHistoryProvider, GitExecutor, run_auto_maintenance};
-use provider::provider_over;
+use plainbase_git::{GitExecutor, run_auto_maintenance};
+use provider::{native_provider, provider_over};
 
 const RECORDING_FSMONITOR_HOOK: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -60,62 +61,8 @@ const IDENTITY_ENV: [(&str, &str); 6] = [
     ("GIT_COMMITTER_DATE", "@1780272000 +0000"),
 ];
 
-fn path() -> TreePath {
-    TreePath::require("docs/page.md").unwrap()
-}
-
-/// Raw Git for the live-index reads the oracle does not offer (`status`, `write-tree` and the object format), outside the
-/// executor.
-fn raw_git(root: &Path, args: &[&str]) -> String {
-    raw_git_with_home(root, None, args)
-}
-
-/// `raw_git`, with `HOME` set when given, for a repository hook that writes under it.
-fn raw_git_with_home(root: &Path, home: Option<&Path>, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .env_clear()
-        .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
-        .envs(home.map(|home| ("HOME", home)))
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .output()
-        .expect("git can be started");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        kt::decode_to_string(&output.stderr)
-    );
-    String::from_utf8(output.stdout).expect("git printed UTF-8")
-}
-
-/// Runs `args` through the executor and requires success.
-fn run_ok(exec: &GitExecutor, args: &[&str]) {
-    let result = exec.run(args, &[], None, None);
-    assert!(result.ok(), "git {args:?} failed: {}", result.stderr);
-}
-
 fn set_local(exec: &GitExecutor, key: &str, value: &str) {
-    run_ok(exec, &["config", "--local", key, value]);
-}
-
-/// A provider with the harness identity and clock and no maintenance, built with the constructor as the native suites do.
-fn native_provider(repo: &GitRepo) -> GitCliHistoryProvider {
-    GitCliHistoryProvider::new(
-        repo.executor(),
-        repo.root(),
-        repo.home(),
-        test_identity(),
-        test_identity(),
-        fixed_clock(FIXED_EPOCH_SECONDS),
-    )
-    // No background GC.
-    .with_maintenance(Arc::new(|| Ok(())))
+    git_ok(exec, &["config", "--local", key, value]);
 }
 
 // The staging runs under a per-operation temp index, so the LIVE `.git/index` must be synced to HEAD after the commit:
@@ -133,7 +80,7 @@ fn after_a_commit_on_a_fresh_repo_the_live_index_head_and_git_status_is_clean_no
     fs::create_dir_all(root.join("docs")).unwrap();
     fs::write(root.join("docs/page.md"), bytes).unwrap();
 
-    provider.commit(&path(), bytes, None, None).unwrap();
+    provider.commit(&page(), bytes, None, None).unwrap();
 
     // No phantom staged deletions or modifications: the live index and the working tree both match HEAD.
     assert_eq!(kt::trim(&raw_git(root, &["status", "--porcelain"])), "");
@@ -158,10 +105,10 @@ fn the_idempotent_no_op_recovery_path_repairs_the_live_index_git_status_clean_no
     let bytes = b"recovered bytes\n";
     fs::create_dir_all(root.join("docs")).unwrap();
     fs::write(root.join("docs/page.md"), bytes).unwrap();
-    provider.commit(&path(), bytes, None, None).unwrap();
+    provider.commit(&page(), bytes, None, None).unwrap();
 
     // Stale the live index so the saved path shows as a phantom deletion (the crash-residue state).
-    run_ok(&exec, &["read-tree", "--empty"]);
+    git_ok(&exec, &["read-tree", "--empty"]);
     let staled = raw_git(root, &["status", "--porcelain"]);
     assert!(
         kt::lines(&staled).any(|line| kt::trim(line) == "D  docs/page.md"),
@@ -171,7 +118,7 @@ fn the_idempotent_no_op_recovery_path_repairs_the_live_index_git_status_clean_no
     // Reconcile re-commits the SAME bytes: the no-op branch (tree unchanged) must still repair the index.
     let oracle = GitOracle::open(root);
     let before = oracle.head_commits().len();
-    provider.commit(&path(), bytes, None, None).unwrap();
+    provider.commit(&page(), bytes, None, None).unwrap();
     // No new commit.
     assert_eq!(oracle.head_commits().len(), before);
     // The live index is repaired.
@@ -189,7 +136,7 @@ fn content_dir_nested_in_an_outer_repo_gets_its_own_nested_repo_the_outer_repo_i
     let home = outer_repo.home();
     // An outer checkout with a commit, so it has a real HEAD and log to compare against.
     let outer_exec = outer_repo.executor();
-    run_ok(&outer_exec, &["init"]);
+    git_ok(&outer_exec, &["init"]);
     fs::write(outer.join("outer.md"), "outer\n").unwrap();
     provider_over(outer_exec, outer, home)
         .commit(
@@ -244,15 +191,15 @@ fn a_commit_on_a_detached_head_advances_the_detached_head_itself_not_a_branch() 
     let exec = repo.executor();
     let provider = provider_over(exec.clone(), repo.root(), repo.home());
     // Born `main`.
-    provider.commit(&path(), b"on main\n", None, None).unwrap();
+    provider.commit(&page(), b"on main\n", None, None).unwrap();
     let oracle = GitOracle::open(repo.root());
     let main_tip_before = oracle.resolve("main").expect("main is born");
-    run_ok(&exec, &["checkout", "--detach"]);
+    git_ok(&exec, &["checkout", "--detach"]);
     // Sanity: HEAD is detached.
     assert_eq!(oracle.head_ref(), None);
 
     let ours = provider
-        .commit(&path(), b"while detached\n", None, None)
+        .commit(&page(), b"while detached\n", None, None)
         .unwrap();
 
     // HEAD now names our commit and stays detached; `main` did NOT move.
@@ -272,7 +219,7 @@ fn a_sha256_repo_round_trips_a_commit_first_commit_a_second_64_hex_ids_throughou
     let repo = GitRepo::new();
     let exec = repo.executor();
     // The object format is fixed at init time.
-    run_ok(
+    git_ok(
         &exec,
         &["init", "--object-format=sha256", "-b", "main", "."],
     );
@@ -287,11 +234,11 @@ fn a_sha256_repo_round_trips_a_commit_first_commit_a_second_64_hex_ids_throughou
     let provider = provider_over(exec, repo.root(), repo.home());
     // Unborn: the create-compare-and-swap expects 64 zeros.
     let first = provider
-        .commit(&path(), b"sha256 first\n", None, None)
+        .commit(&page(), b"sha256 first\n", None, None)
         .unwrap();
     assert_eq!(kt::utf16_len(&first.sha), 64);
     let second = provider
-        .commit(&path(), b"sha256 second\n", None, None)
+        .commit(&page(), b"sha256 second\n", None, None)
         .unwrap();
     assert_eq!(kt::utf16_len(&second.sha), 64);
 
@@ -311,10 +258,10 @@ fn a_sha256_repo_round_trips_a_commit_first_commit_a_second_64_hex_ids_throughou
 #[test]
 fn a_real_commit_round_trips_through_git_cli_history_provider_in_the_native_image() {
     let repo = GitRepo::new();
-    let provider = native_provider(&repo);
+    let provider = native_provider(repo.executor(), repo.root(), repo.home());
     let bytes = b"native round-trip\n";
     // Unborn HEAD: a root commit through `read-tree --empty`, no -p.
-    let commit = provider.commit(&path(), bytes, None, None).unwrap();
+    let commit = provider.commit(&page(), bytes, None, None).unwrap();
 
     // One commit reachable from HEAD, and it is the one we created.
     let oracle = GitOracle::open(repo.root());
@@ -342,8 +289,8 @@ fn a_no_op_re_commit_over_a_head_with_a_non_utf_8_author_name_returns_it_lenient
     let bytes = b"adopted from another writer\n";
     fs::create_dir_all(root.join("docs")).unwrap();
     fs::write(root.join("docs/page.md"), bytes).unwrap();
-    run_ok(&exec, &["init"]);
-    run_ok(&exec, &["add", "--", "docs/page.md"]);
+    git_ok(&exec, &["init"]);
+    git_ok(&exec, &["add", "--", "docs/page.md"]);
     let tree = exec.run(&["write-tree"], &[], None, None);
     assert!(tree.ok(), "{}", tree.stderr);
     // `git commit` and `commit-tree` read identity bytes that are not UTF-8 as Latin-1 and store them re-encoded as
@@ -363,12 +310,12 @@ fn a_no_op_re_commit_over_a_head_with_a_non_utf_8_author_name_returns_it_lenient
     );
     assert!(written.ok(), "{}", written.stderr);
     let seed = kt::trim(&written.stdout_text()).to_owned();
-    run_ok(&exec, &["update-ref", "HEAD", seed.as_str()]);
+    git_ok(&exec, &["update-ref", "HEAD", seed.as_str()]);
     let oracle = GitOracle::open(root);
     assert_eq!(oracle.resolve("HEAD").as_deref(), Some(seed.as_str()));
 
     let commit = provider_over(exec, root, repo.home())
-        .commit(&path(), bytes, None, None)
+        .commit(&page(), bytes, None, None)
         .unwrap();
 
     // The same bytes: the no-op path returned the existing HEAD commit.
@@ -419,7 +366,7 @@ fn real_git_provider_save_preserves_bytes_and_a_clean_live_index_with_foreground
     let bytes = b"native foreground save\n";
     fs::create_dir_all(root.join("docs")).unwrap();
     fs::write(root.join(path.value()), bytes).unwrap();
-    let commit = native_provider(&repo)
+    let commit = native_provider(repo.executor(), repo.root(), repo.home())
         .commit(&path, bytes, None, None)
         .unwrap();
 
@@ -441,7 +388,7 @@ fn installed_git_honors_both_detach_pins_over_local_true_values_and_performs_rea
     let (root, home) = (repo.root(), repo.home());
     let exec = repo.executor();
     assert!(exec.version_probe().ok());
-    run_ok(&exec, &["init"]);
+    git_ok(&exec, &["init"]);
     set_local(&exec, "maintenance.autoDetach", "true");
     set_local(&exec, "gc.autoDetach", "true");
 
@@ -482,7 +429,7 @@ fn installed_git_honors_both_detach_pins_over_local_true_values_and_performs_rea
     let trace = home.join("primary-trace.json");
     let primary = exec.run(
         &["maintenance", "run", "--auto", "--quiet"],
-        &[("GIT_TRACE2_EVENT", utf8_path(&trace))],
+        &[("GIT_TRACE2_EVENT", utf8(&trace))],
         None,
         None,
     );
@@ -501,7 +448,7 @@ fn forced_primary_failure_delegates_fallback_to_real_git_and_records_automatic_p
     let repo = GitRepo::new();
     let (root, home) = (repo.root(), repo.home());
     let exec = repo.executor();
-    run_ok(&exec, &["init"]);
+    git_ok(&exec, &["init"]);
     set_local(&exec, "maintenance.autoDetach", "true");
     set_local(&exec, "gc.autoDetach", "true");
 
@@ -562,7 +509,7 @@ fn forced_primary_failure_delegates_fallback_to_real_git_and_records_automatic_p
             .commit(&page, format!("packed-{n}\n").as_bytes(), None, None)
             .unwrap();
     }
-    run_ok(&exec, &["repack", "-ad"]);
+    git_ok(&exec, &["repack", "-ad"]);
     for n in 0..4 {
         let page = TreePath::require(&format!("docs/loose-{n}.md")).unwrap();
         provider
@@ -606,14 +553,7 @@ fn forced_primary_failure_delegates_fallback_to_real_git_and_records_automatic_p
     // The executor has no seam to stub one call, so a stand-in git binary forces the primary failure: it records each
     // maintenance call made with exactly the executor's pinned options, fails `maintenance run --auto --quiet` with exit
     // 17, and runs `gc --auto` through the installed git with a trace2 event log at `fallback-trace.json`.
-    let observed = GitExecutor::with_options(
-        root,
-        home,
-        GitExecutor::DEFAULT_TIMEOUT_SECONDS,
-        install_forced_primary_failure_git(home),
-        GitExecutor::DEFAULT_MAX_STDOUT_BYTES,
-        GitExecutor::DEFAULT_MAX_STDERR_BYTES,
-    );
+    let observed = executor_running(root, home, install_forced_primary_failure_git(home));
 
     run_auto_maintenance(&observed);
 
@@ -644,15 +584,15 @@ fn provider_save_and_live_index_sync_preserve_adopted_bytes_while_hook_and_built
     let file = root.join(path.value());
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, b"adopted before\n").unwrap();
-    run_ok(&exec, &["init"]);
-    run_ok(&exec, &["add", "--", path.value().as_str()]);
+    git_ok(&exec, &["init"]);
+    git_ok(&exec, &["add", "--", path.value().as_str()]);
     let seeded = exec.run(&["commit", "-m", "adopted seed"], &IDENTITY_ENV, None, None);
     assert!(seeded.ok(), "{}", seeded.stderr);
 
     let hook = home.join("recording-fsmonitor-hook.sh");
     let receipt = home.join("fsmonitor-receipt");
     install_script(&hook, RECORDING_FSMONITOR_HOOK);
-    set_local(&exec, "core.fsmonitor", utf8_path(&hook));
+    set_local(&exec, "core.fsmonitor", utf8(&hook));
     set_local(&exec, "core.fsmonitorHookVersion", "2");
 
     let new_bytes = b"adopted after\n";
@@ -678,7 +618,7 @@ fn provider_save_and_live_index_sync_preserve_adopted_bytes_while_hook_and_built
         oracle.blob_bytes(&commits[0], &path.value()),
         Some(new_bytes.to_vec())
     );
-    run_ok(&exec, &["write-tree"]);
+    git_ok(&exec, &["write-tree"]);
     // Control: the same local config without the executor's pins runs the hook, so the absent receipt above means the
     // pins kept it off, not that the hook could not run or write.
     raw_git_with_home(root, Some(home), &["status", "--porcelain"]);
@@ -791,21 +731,7 @@ fn is_sha1_object_id(token: &str) -> bool {
 /// Writes the stand-in git into `home` with the installed git's absolute path filled in, and returns its path.
 fn install_forced_primary_failure_git(home: &Path) -> PathBuf {
     let shim = home.join("forced-primary-failure-git.sh");
-    let script = FORCED_PRIMARY_FAILURE_GIT.replace("@INSTALLED_GIT@", utf8_path(&installed_git()));
+    let script = FORCED_PRIMARY_FAILURE_GIT.replace("@INSTALLED_GIT@", utf8(&real_git()));
     install_script(&shim, &script);
     shim
-}
-
-/// The `git` the executor would run, found on this process's PATH.
-fn installed_git() -> PathBuf {
-    let search = std::env::var_os("PATH").expect("PATH is set");
-    std::env::split_paths(&search)
-        .map(|directory| directory.join("git"))
-        .find(|candidate| candidate.is_file())
-        .map(|git| std::path::absolute(git).unwrap())
-        .expect("git is on PATH")
-}
-
-fn utf8_path(path: &Path) -> &str {
-    path.to_str().expect("temp paths are UTF-8")
 }

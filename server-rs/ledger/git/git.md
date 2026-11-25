@@ -588,7 +588,7 @@ own value as its repo path) is exactly `provider_over`'s defaults. HEAD, commits
 raw-git oracle where Kotlin read them through the executor. Each git stand-in is the discussion commit suite's
 `tests/fixtures/discussion_commit/shim-prelude.sh` (the header Kotlin's `installShim` and `installNativeShim` share),
 then the test's values as shell variables, then one behavior fixture from `tests/fixtures/discussion_commit_unborn/`
-with Kotlin's inline script bytes; the installer exports PATH as the discussion commit section's does and writes the
+with Kotlin's inline script bytes; the shared `install_shim` in `tests/support/discussion.rs` exports PATH and writes the
 script with the shared `install_script`. The two failed-HEAD-read tests share one behavior fixture (identical scripts).
 Kotlin's `finally` deletion of the shim is not ported: the shim lives in the test's git-home, removed on drop.
 
@@ -618,8 +618,8 @@ to the exact bytes.
 ## Git history provider: discussion commit outcomes
 
 The rest of DiscussionCommitTest's outcome tests (the hung ref update, a failure before the ref update, hydration, the
-same-tree no-op and its HEAD races) are in `tests/discussion_commit_outcomes.rs`. Its shims are built as in
-`discussion_commit.rs`: that file's prelude (`tests/fixtures/discussion_commit/shim-prelude.sh`, the one copy), the
+same-tree no-op and its HEAD races) are in `tests/discussion_commit_outcomes.rs`. Its shims come from the shared
+`install_shim` in `tests/support/discussion.rs`: the prelude (`tests/fixtures/discussion_commit/shim-prelude.sh`), the
 exported PATH, the test's values, then one behavior fixture with Kotlin's inline script bytes, written through the
 shared `install_script`. The two hydration-failure tests share `show-fails.sh` and the three race tests share `no-op-head-race.sh`
 with `readOutcome` as a value, since Kotlin's scripts are byte-identical. HEAD is read through the raw-git oracle and

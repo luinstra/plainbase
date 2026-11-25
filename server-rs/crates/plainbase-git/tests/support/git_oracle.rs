@@ -231,6 +231,13 @@ impl GitOracle {
     }
 }
 
+/// The object id `rev` names in the repository at `root/.git`, which must name something.
+pub fn sha_at(root: &Path, rev: &str) -> String {
+    GitOracle::open(root)
+        .resolve(rev)
+        .unwrap_or_else(|| panic!("{rev} names nothing"))
+}
+
 struct TreeEntry {
     path: String,
     kind: String,
