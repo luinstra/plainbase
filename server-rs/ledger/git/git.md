@@ -1278,7 +1278,7 @@ Mutations, each restored by editing to the exact bytes (file SHA-256 matched bef
   its new check that the held upload was stored; the control `control-released-held-upload-fails-without-stored-assertion.log`
   (that test alone, the check removed) passed under the same edit. Both restored to the exact bytes.
 - `red-later-stop-replaces-first-cause.log` (the crate's own tests): the stop replacing an already latched cause at the
-  result made exactly the three later-stop ports fail (stdout overflow, stderr overflow, timeout); T1 and the other 97
+  result made exactly the three later-stop ports fail (stdout overflow, stderr overflow, timeout); the other 97
   crate tests passed and one is ignored.
 - `red-later-overflow-replaces-first-cause.log` (the crate's own tests): the latch letting a later output overflow
   replace an earlier cause made exactly `the_first_abnormal_cause_wins_in_barrier_ordered_races` (Kotlin's interruption
@@ -1289,4 +1289,4 @@ Mutations, each restored by editing to the exact bytes (file SHA-256 matched bef
 - `red-stop-abandons-pending-confirmation.log` (the crate's own tests): ending an invocation whose cause is the stop
   once its group is empty, without waiting for its pipes, made only
   `repeated_interruption_keeps_one_sticky_cause_while_confirmation_continues` fail (it returned while the pipe holder
-  was alive); T1 and the other 100 crate tests passed.
+  was alive); the other 100 crate tests passed.
