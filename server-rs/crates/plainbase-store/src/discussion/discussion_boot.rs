@@ -1,6 +1,5 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/discussion/DiscussionBoot.kt`.
 
-use std::error::Error;
 use std::fmt;
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -17,7 +16,7 @@ use plainbase_domain::history::{
     CommitIdentity, CommitOutcome, HistoryChange, HistoryError, HistoryProvider, HistoryProviders,
     MissingHistoryProvider,
 };
-use plainbase_domain::kt::Clock;
+use plainbase_domain::kt::{Clock, error_chain};
 use plainbase_domain::root::{RootAvailability, RootName, RootRegistry};
 use plainbase_domain::service::{
     ContentWriteMonitor, DiscussionFullReads, DiscussionReparser, DiscussionSyncState,
@@ -411,17 +410,6 @@ fn log_restoration(target: &TreePath, outcome: StoreWrite) {
         "could not restore committed discussion entry {}: {detail}",
         target.value()
     );
-}
-
-fn error_chain(error: &dyn Error) -> String {
-    let mut text = error.to_string();
-    let mut cause = error.source();
-    while let Some(error) = cause {
-        text.push_str(": ");
-        text.push_str(&error.to_string());
-        cause = error.source();
-    }
-    text
 }
 
 #[cfg(test)]

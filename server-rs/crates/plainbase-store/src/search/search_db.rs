@@ -3,11 +3,11 @@
 use crate::sqldelight::rows::store_error;
 
 use std::collections::{HashMap, VecDeque};
-use std::error::Error;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
+use plainbase_domain::kt::error_chain;
 use plainbase_domain::repository::StoreError;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -338,14 +338,7 @@ fn collect_close_failure(
 }
 
 fn log_cleanup(failure: &StoreError, message: &str) {
-    let mut chain = failure.to_string();
-    let mut source = failure.source();
-    while let Some(failure) = source {
-        chain.push_str(": ");
-        chain.push_str(&failure.to_string());
-        source = failure.source();
-    }
-    tracing::warn!(error = %chain, "{message}");
+    tracing::warn!(error = %error_chain(failure), "{message}");
 }
 
 fn open_connection(
@@ -544,6 +537,7 @@ pub fn transaction<T, E: From<StoreError>>(
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc;

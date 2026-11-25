@@ -9,6 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 
+use plainbase_domain::kt::error_chain;
 use plainbase_domain::repository::StoreError;
 use rusqlite::{Connection, Statement, TransactionBehavior};
 
@@ -127,19 +128,10 @@ impl AppDb {
             Ok(Err(primary)) => Err(with_cleanup(primary, close(&self))),
             Err(panic) => {
                 if let Err(cleanup) = close(&self) {
-                    let primary = cleanup.to_string();
-                    let mut chain = primary.clone();
-                    let mut source = cleanup.source();
-                    let close_failure =
-                        source.and_then(|error| error.downcast_ref::<CloseFailure>());
-                    while let Some(error) = source {
-                        let message = error.to_string();
-                        if message != primary {
-                            chain.push_str(": ");
-                            chain.push_str(&message);
-                        }
-                        source = error.source();
-                    }
+                    let mut chain = error_chain(&cleanup);
+                    let close_failure = cleanup
+                        .source()
+                        .and_then(|error| error.downcast_ref::<CloseFailure>());
                     if let Some(failure) = close_failure {
                         for error in &failure.suppressed {
                             chain.push_str("; suppressed: ");

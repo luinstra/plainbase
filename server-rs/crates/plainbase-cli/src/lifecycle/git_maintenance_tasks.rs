@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
+use plainbase_domain::kt::error_chain;
 use plainbase_git::{GitExecutor, run_auto_maintenance};
 use plainbase_lifecycle::{
     CleanupDomain, Closer, CompletionWait, FailureSink, Phase, ServerResources,
@@ -332,17 +333,6 @@ fn panic_error(payload: &(dyn Any + Send)) -> BoxError {
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
         .unwrap_or("maintenance panicked without a message")
         .into()
-}
-
-fn error_chain(error: &dyn Error) -> String {
-    let mut text = error.to_string();
-    let mut cause = error.source();
-    while let Some(source) = cause {
-        text.push_str(": ");
-        text.push_str(&source.to_string());
-        cause = source.source();
-    }
-    text
 }
 
 #[cfg(test)]

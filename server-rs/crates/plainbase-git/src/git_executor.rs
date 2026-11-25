@@ -1,8 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/git/GitExecutor.kt`.
 
-use std::error::Error;
 use std::ffi::{OsStr, OsString};
-use std::fmt;
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -84,7 +82,7 @@ pub fn kill_live_groups() {
                 Err(failure) => {
                     pending = true;
                     if !warned.contains(&group) {
-                        tracing::warn!(error = %FailureChain(&failure), "git {operation} process group observation was unavailable");
+                        tracing::warn!(error = %kt::error_chain(&failure), "git {operation} process group observation was unavailable");
                         warned.push(group);
                     }
                 }
@@ -111,7 +109,7 @@ fn terminate_group(group: Pid) -> Result<(), Errno> {
 }
 
 fn warn_termination_unavailable(operation: &str, failure: Errno) {
-    tracing::warn!(error = %FailureChain(&failure), "git {operation} process termination was unavailable");
+    tracing::warn!(error = %kt::error_chain(&failure), "git {operation} process termination was unavailable");
 }
 
 /// Returns a fixed diagnostic category without echoing untrusted arguments.
@@ -168,20 +166,6 @@ impl GitAbnormalCause {
     }
 }
 
-pub(crate) struct FailureChain<'a>(pub(crate) &'a dyn Error);
-
-impl fmt::Display for FailureChain<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}", self.0)?;
-        let mut source = self.0.source();
-        while let Some(failure) = source {
-            write!(formatter, ": {failure}")?;
-            source = failure.source();
-        }
-        Ok(())
-    }
-}
-
 /// Preserves the first abnormal cause; cleanup fallout cannot replace it.
 #[derive(Debug, Default)]
 pub struct GitAbnormalCauseLatch {
@@ -213,18 +197,14 @@ impl GitAbnormalCauseLatch {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .and_then(|(_, failure)| {
-                failure
-                    .as_ref()
-                    .map(|failure| FailureChain(failure).to_string())
-            })
+            .and_then(|(_, failure)| failure.as_ref().map(|failure| kt::error_chain(failure)))
     }
 
     fn helper_failed(&self, failure: io::Error, operation: &str) {
         // IO failures after escalation are expected cleanup, not a replacement cause.
         if self.cause().is_some() {
             tracing::debug!(
-                error = %FailureChain(&failure),
+                error = %kt::error_chain(&failure),
                 "git {operation} helper ended during expected cleanup"
             );
         } else {
@@ -377,7 +357,7 @@ impl GitExecutor {
             Ok(child) => child,
             Err(failure) => {
                 tracing::warn!(
-                    error = %FailureChain(&failure),
+                    error = %kt::error_chain(&failure),
                     "git {operation} could not be started (is git installed?)"
                 );
                 return GitResult {
@@ -862,6 +842,7 @@ impl GitResult {
 pub(super) mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::fmt;
     use std::fs;
     use std::path::Path;
     use std::sync::Arc;

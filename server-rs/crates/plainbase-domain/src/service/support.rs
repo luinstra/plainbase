@@ -1,14 +1,6 @@
 use std::any::Any;
-use std::error::Error;
 use std::fmt::Display;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-
-pub(crate) fn source_chain(error: &(dyn Error + 'static)) -> String {
-    std::iter::successors(Some(error), |&error| error.source())
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(": ")
-}
 
 pub(crate) fn panic_text<'a>(payload: &'a (dyn Any + Send), fallback: &'a str) -> &'a str {
     payload

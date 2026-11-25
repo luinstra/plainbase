@@ -9,8 +9,8 @@ use std::time::Instant;
 use indexmap::{IndexMap, IndexSet};
 
 use super::rebuild_scheduler::panic_message;
-use super::support::source_chain;
 use crate::discussion::{DiscussionId, DiscussionWatchSink, RowWriteError};
+use crate::kt::error_chain;
 use crate::root::{RootAvailability, RootName};
 use crate::service::{
     Alarm, AlarmAction, DiscussionReparser, DiscussionSyncState, DiscussionSyncStateError,
@@ -243,7 +243,7 @@ impl DiscussionReparseExecutor {
         let closing = panic::catch_unwind(AssertUnwindSafe(|| self.ports.alarm.close()))
             .unwrap_or_else(|payload| Err(panic_message(payload)));
         if let Err(failure) = closing {
-            tracing::warn!(error = %source_chain(&*failure), "closing the discussion re-parse alarm failed");
+            tracing::warn!(error = %error_chain(&*failure), "closing the discussion re-parse alarm failed");
         }
     }
 
@@ -365,7 +365,7 @@ impl DiscussionReparseExecutor {
                     state.one_drain_tasks.shift_remove(root);
                 }
             }
-            tracing::error!(error = %source_chain(&*failure), "could not schedule discussion re-parse work");
+            tracing::error!(error = %error_chain(&*failure), "could not schedule discussion re-parse work");
         }
     }
 
@@ -384,7 +384,7 @@ impl DiscussionReparseExecutor {
                     task.dirty = false;
                 }
             }
-            tracing::error!(error = %source_chain(&*failure), "could not schedule discussion collection re-parse");
+            tracing::error!(error = %error_chain(&*failure), "could not schedule discussion collection re-parse");
         }
     }
 
@@ -638,7 +638,7 @@ impl DiscussionReparseExecutor {
                     state.check_tasks.shift_remove(root);
                 }
             }
-            tracing::error!(error = %source_chain(&*failure), "could not schedule discussion re-parse check");
+            tracing::error!(error = %error_chain(&*failure), "could not schedule discussion re-parse check");
         }
     }
 
@@ -756,7 +756,7 @@ impl DiscussionReparseExecutor {
         let scheduled = match self.schedule_on(delay, action) {
             Ok(()) => true,
             Err(failure) => {
-                tracing::error!(error = %source_chain(&*failure), "could not schedule discussion recovery");
+                tracing::error!(error = %error_chain(&*failure), "could not schedule discussion recovery");
                 false
             }
         };
@@ -796,7 +796,7 @@ impl DiscussionReparseExecutor {
                     slot.state = RecoveryState::Idle;
                 }
             }
-            tracing::error!(error = %source_chain(&*failure), "could not re-post discussion recovery");
+            tracing::error!(error = %error_chain(&*failure), "could not re-post discussion recovery");
         }
     }
 

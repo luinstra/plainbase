@@ -194,3 +194,14 @@ The shared `FakeContentStore` lives in `service/absence_classifier.rs`'s tests m
 
 - `kt::tests::epoch_millis_floors_fractional_milliseconds_before_1970` checks that 1 ns and 1 ms plus 1 ns before
   the Unix epoch floor to -1 and -2 ms. Truncating toward zero returned 0 and -1 before the floor was restored.
+
+## Rust-only error chain text
+
+- `kt::tests::error_chain_prints_a_link_that_repeats_its_parent_once_and_every_distinct_link` checks `kt::error_chain`,
+  the shared cause-chain printer the log lines of domain, store, lifecycle, config, git, guard, fs and cli call: a
+  three-link run of one text prints once, distinct links all print, a distinct cause below one or two repeated runs
+  still prints (`A -> A -> B` gives `A: B`), and a text that returns below a different link prints again, because only
+  the parent counts. Without the repeat rule the run printed three times; comparing each link with the head instead
+  dropped the returning link; stopping at the first repeat dropped `SQLITE_BUSY` below the `database is locked` run. The JVM logged a git command failure once because it was one
+  throwable (`GitCommandException` extends `HistoryCommandException`); the Rust port error keeps the adapter error as
+  its `source()` under the same text, which the diff route still downcasts for its 404.

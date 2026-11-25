@@ -178,7 +178,7 @@ impl ManagedRootsFile {
             // The name is already visible. A directory fsync failure can only warn that it
             // might not survive a power cut; it cannot undo the published file.
             if let Err(error) = atomics.fsync(parent) {
-                tracing::warn!(error = %Self::error_chain(&error), "could not fsync {}: {} is written, but its directory entry is not flushed", parent.display(), path.display());
+                tracing::warn!(error = %kt::error_chain(&error), "could not fsync {}: {} is written, but its directory entry is not flushed", parent.display(), path.display());
             }
             Ok(())
         })();
@@ -230,17 +230,6 @@ impl ManagedRootsFile {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             outcome => outcome,
         }
-    }
-
-    fn error_chain(error: &dyn std::error::Error) -> String {
-        let mut message = error.to_string();
-        let mut source = error.source();
-        while let Some(cause) = source {
-            message.push_str(": ");
-            message.push_str(&cause.to_string());
-            source = cause.source();
-        }
-        message
     }
 }
 

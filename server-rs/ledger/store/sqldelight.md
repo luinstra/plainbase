@@ -544,7 +544,7 @@ A discarded memory handle returns a typed unavailable error on the next checkout
 release both autocommit and write reservations, allowing a new checkout and close on the same thread. A busy timeout
 beyond the signed 32-bit millisecond limit returns `StoreError`.
 
-On initialization unwind, the warning logs the primary close failure once and each suppressed failure once in order.
+On initialization unwind, the warning logs the primary close failure once and each suppressed failure once in order (`initialization_unwind_logs_each_close_failure_once` pins the text). Its chain part now goes through `kt::error_chain`, which compares each link with its parent where the old walk compared with the head. No reachable output changes: `store_error` gives the outer `StoreError`, the `CloseFailure` and the primary close failure one text, and a rusqlite error under the primary, when there is one, has that text too, so every repeat is a contiguous run from the head.
 The initialization and close failure seams are crate-visible for factory tests.
 
 - Kotlin's file driver makes `close` a no-op and later statements reopen connections, and Rust waits for outstanding leases, closes the handles, refuses later leases with `Connection is closed`, and returns the completed close result on repeated calls.

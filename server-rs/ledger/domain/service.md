@@ -2087,7 +2087,7 @@ source:
 - `index_source_reader::tests::read_reprobes_a_history_command_or_io_failure_and_marks_only_a_gone_root`: :60-61
 - `index_source_reader::tests::read_returns_every_other_failure_without_probing_again_or_marking`: :62
 - `index_source_reader::tests::read_returns_a_failing_probe_at_the_entry_the_exit_and_the_reprobe`: :40, :46, :72
-- `index_source_reader::tests::the_source_chain_joins_every_cause`: the containment log renders the whole chain
+- `index_source_reader::tests::the_source_chain_joins_every_cause`: the containment log renders every cause, a link repeating its parent's text once
 - `index_snapshot_assembler::tests::each_root_renders_from_its_own_url_complete_view_and_keeps_that_render`: a renderer
   that borrows its view; lossy decode at :78
 - `index_snapshot_assembler::tests::a_skipped_root_carries_its_previous_section_and_a_scan_always_wins`: :55-60

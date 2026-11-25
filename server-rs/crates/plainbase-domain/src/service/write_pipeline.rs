@@ -7,13 +7,12 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 
-use super::support::source_chain;
 use crate::content::{
     CasResult, ContentPathPolicy, ContentRead, ContentStore, CreateResult, TreePath,
     allows_rooted_file,
 };
 use crate::history::{CommitIdentity, HistoryError};
-use crate::kt;
+use crate::kt::{self, error_chain};
 use crate::model::{Conflict, WriteOutcome};
 use crate::page::{FrontmatterParser, PageId, PageIndex, RootSection};
 use crate::principal::{CreateGrant, EditGrant};
@@ -446,7 +445,7 @@ impl WritePipeline {
         self.mark_if_root_gone(&intent.root)?;
         // Log the failure with its cause chain, matching the JVM server.
         tracing::error!(
-            error = %source_chain(&failure),
+            error = %error_chain(&failure),
             "create wrote {} but a post-write step failed; left dirty for reconcile",
             intent.path.value()
         );
@@ -596,7 +595,7 @@ impl WritePipeline {
             self.mark_if_root_gone(root)?;
             // Log the failure with its cause chain, matching the JVM server.
             tracing::error!(
-                error = %source_chain(&failure),
+                error = %error_chain(&failure),
                 "reconciliation of {} failed; leaving it dirty for the next startup",
                 page.path.path.value()
             );
@@ -783,7 +782,7 @@ impl WritePipeline {
         self.mark_if_root_gone(&intent.root)?;
         // Log the failure with its cause chain, matching the JVM server.
         tracing::error!(
-            error = %source_chain(&failure),
+            error = %error_chain(&failure),
             "save wrote {} but a post-write step failed; left dirty for reconcile",
             intent.path.value()
         );

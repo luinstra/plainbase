@@ -2,12 +2,12 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
-use std::error::Error;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, TryLockError};
 
 use plainbase_domain::discussion::DiscussionPersistenceFailure;
+use plainbase_domain::kt::error_chain;
 use plainbase_domain::repository::StoreError;
 use rusqlite::Connection;
 
@@ -338,14 +338,7 @@ fn collect_close_failure(
 }
 
 fn log_cleanup(failure: &StoreError, message: &str) {
-    let mut chain = failure.to_string();
-    let mut source = failure.source();
-    while let Some(failure) = source {
-        chain.push_str(": ");
-        chain.push_str(&failure.to_string());
-        source = failure.source();
-    }
-    tracing::warn!(error = %chain, "{message}");
+    tracing::warn!(error = %error_chain(failure), "{message}");
 }
 
 fn connection_misuse(message: &str) -> DiscussionPersistenceFailure {
@@ -478,6 +471,7 @@ fn create_schema(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::error::Error;
     use std::path::PathBuf;
     use std::sync::mpsc;
     use std::thread;

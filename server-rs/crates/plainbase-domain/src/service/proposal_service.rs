@@ -7,10 +7,9 @@ use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
-use super::support::source_chain;
 use crate::content::{ContentRead, TreePath};
 use crate::history::CommitIdentity;
-use crate::kt;
+use crate::kt::{self, error_chain};
 use crate::model::WriteOutcome;
 use crate::page::{PageId, ProposalId};
 use crate::principal::{ApproveGrant, CreateGrant, EditGrant};
@@ -360,7 +359,7 @@ impl ProposalService {
                 tracing::error!(
                     "apply {id}: the post-claim write/stamp threw \u{2014} running single-row recovery so the row is not \
                      wedged in APPLYING: {}",
-                    source_chain(&failure)
+                    error_chain(&failure)
                 );
                 self.recover_applying_row(&row)?;
                 return Err(failure);

@@ -1702,11 +1702,14 @@ fn warn_poll_cycle_failure(failure: &(dyn Error + 'static)) {
 }
 
 fn poll_failure_sources(error: &(dyn Error + 'static)) -> String {
-    // Keep the retry message stable and attach lower-level causes as structured log context.
-    std::iter::successors(error.source(), |&source| source.source())
+    // Keep the retry message stable and attach lower-level causes as structured log context. The message prints
+    // `error` itself, so its text is left out here; a link repeating its parent's text is printed once, as
+    // `kt::error_chain` does.
+    let mut links: Vec<String> = std::iter::successors(Some(error), |&source| source.source())
         .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(": ")
+        .collect();
+    links.dedup();
+    links[1..].join(": ")
 }
 
 fn strip_os_error_suffix(message: &mut String, error: &io::Error) {
@@ -2372,5 +2375,42 @@ pub(crate) mod tests {
             matches!(store.scan(), Err(RootStoreError::Io(error)) if error.kind() == io::ErrorKind::NotFound)
         );
         assert_eq!(store.read_classified(&path).unwrap(), StoreRead::RootDown);
+    }
+
+    // Not in the Kotlin suite. The warning's message already prints the failure, so `causes` leaves out a first
+    // cause that repeats it, and any cause that repeats its own parent.
+    #[test]
+    fn poll_causes_leave_out_a_link_that_repeats_its_parent() {
+        let repeated = ObjectStoreException::with_source(
+            "list failed",
+            ObjectStoreException::with_source("list failed", io::Error::other("connection reset")),
+        );
+        assert_eq!(poll_failure_sources(&repeated), "connection reset");
+        let distinct = ObjectStoreException::with_source(
+            "list failed",
+            ObjectStoreException::with_source(
+                "transport failed",
+                io::Error::other("connection reset"),
+            ),
+        );
+        assert_eq!(
+            poll_failure_sources(&distinct),
+            "transport failed: connection reset"
+        );
+        let repeated_below = ObjectStoreException::with_source(
+            "list failed",
+            ObjectStoreException::with_source(
+                "transport failed",
+                ObjectStoreException::with_source(
+                    "transport failed",
+                    io::Error::other("connection reset"),
+                ),
+            ),
+        );
+        assert_eq!(
+            poll_failure_sources(&repeated_below),
+            "transport failed: connection reset"
+        );
+        assert_eq!(poll_failure_sources(&io::Error::other("EIO")), "");
     }
 }

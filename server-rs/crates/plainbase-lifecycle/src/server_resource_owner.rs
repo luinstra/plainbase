@@ -7,6 +7,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
+use plainbase_domain::kt::error_chain;
+
 use crate::{CleanupWarningState, CompletionWait, Forecast};
 
 type BoxError = Box<dyn Error + Send + Sync>;
@@ -475,17 +477,6 @@ fn record_close_failure(failures: &FailureSink, phase: Phase, result: Result<(),
             tracing::warn!("closing {} failed: {chain}", phase.label());
         });
     }
-}
-
-fn error_chain(error: &dyn Error) -> String {
-    let mut text = error.to_string();
-    let mut cause = error.source();
-    while let Some(source) = cause {
-        text.push_str(": ");
-        text.push_str(&source.to_string());
-        cause = source.source();
-    }
-    text
 }
 
 #[cfg(test)]

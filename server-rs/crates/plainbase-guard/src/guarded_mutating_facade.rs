@@ -1,7 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/GuardedMutatingFacade.kt`.
 
-use std::error::Error;
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,6 +11,7 @@ use plainbase_domain::content::{
     allows_root_file,
 };
 use plainbase_domain::history::CommitIdentity;
+use plainbase_domain::kt::error_chain;
 use plainbase_domain::model::{Conflict, WriteOutcome};
 use plainbase_domain::page::{IndexedPage, PageId, PageIndex};
 use plainbase_domain::principal::{EditGrant, Principal};
@@ -696,16 +696,6 @@ impl Drop for ReindexFlight<'_> {
         // Reindex can fail or unwind. Either way, the next authorized call must be able to run.
         self.0.store(false, Ordering::SeqCst);
     }
-}
-
-fn error_chain(failure: &dyn Error) -> String {
-    let mut message = failure.to_string();
-    let mut source = failure.source();
-    while let Some(cause) = source {
-        let _ = write!(message, ": {cause}");
-        source = cause.source();
-    }
-    message
 }
 
 fn gone_or_not_found(claims: Option<&ResolvedClaimants>) -> SaveResult {

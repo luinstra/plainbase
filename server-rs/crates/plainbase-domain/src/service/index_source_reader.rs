@@ -5,10 +5,9 @@ use std::sync::Arc;
 
 use indexmap::IndexSet;
 
-use super::support::source_chain;
 use crate::content::{ContentFile, ContentRead, ContentStore, ScanIssue, TreePath};
 use crate::history::{HistoryCommandException, HistoryError, HistoryProvider};
-use crate::kt;
+use crate::kt::{self, error_chain};
 use crate::model::{IdentityIssue, PathCollision};
 use crate::page::FrontmatterParser;
 use crate::root::{Root, RootAvailability, RootName, RootedPath, UnavailableCause};
@@ -281,7 +280,7 @@ fn skip_on_live_failure(root: &Root, failure: &(dyn Error + 'static)) -> Option<
         .unwrap_or_default();
     tracing::warn!(
         target: LOG_TARGET,
-        error = %source_chain(failure),
+        error = %error_chain(failure),
         "root '{}'{at} is still there but its scan FAILED ({failure}); skipping it and carrying its last-good section \
          forward - the failed scan grants no new deletion authority; current durable retired-unbound search identities \
          may still be reconciled, the other roots still index, and the next pass retries it",
@@ -297,7 +296,7 @@ fn skip_and_carry(
     detail: &str,
     failure: Option<&(dyn Error + 'static)>,
 ) -> Option<SourceScan> {
-    let chain = failure.map(source_chain);
+    let chain = failure.map(error_chain);
     tracing::warn!(
         target: LOG_TARGET,
         error = chain.as_deref(),
@@ -943,9 +942,9 @@ mod tests {
         let failure =
             HistoryCommandException::with_source("git log failed", "fatal: not a git repository");
         assert_eq!(
-            source_chain(&failure),
+            error_chain(&failure),
             "git log failed: fatal: not a git repository"
         );
-        assert_eq!(source_chain(&std::io::Error::other("EIO")), "EIO");
+        assert_eq!(error_chain(&std::io::Error::other("EIO")), "EIO");
     }
 }

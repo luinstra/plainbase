@@ -12,10 +12,9 @@ use arc_swap::ArcSwap;
 use indexmap::{IndexMap, IndexSet};
 
 use super::rebuild_scheduler::panic_message;
-use super::support::source_chain;
 use crate::content::{ContentPathPolicy, ContentRead, ContentStore, TreePath, allows_rooted_file};
 use crate::history::{HistoryError, HistoryProvider};
-use crate::kt;
+use crate::kt::{self, error_chain};
 use crate::model::{IdentityIssue, RedirectConflict};
 use crate::page::{FrontmatterParser, IndexedPage, PageIndex, RootSection};
 use crate::principal::ManageGrant;
@@ -809,7 +808,7 @@ impl IndexBuilder {
             match panic::catch_unwind(AssertUnwindSafe(|| listener.published(snapshot, retired))) {
                 Ok(Ok(())) => {}
                 Ok(Err(failure)) => tracing::error!(
-                    error = %source_chain(&*failure),
+                    error = %error_chain(&*failure),
                     "publication listener failed; the published snapshot stands"
                 ),
                 Err(payload) => tracing::error!(

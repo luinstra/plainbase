@@ -1,10 +1,10 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightPageCheckpointRepository.kt`.
 
-use std::error::Error;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
 use plainbase_domain::content::TreePath;
+use plainbase_domain::kt::error_chain;
 use plainbase_domain::repository::{PageCheckpointRepository, StoreError};
 use plainbase_domain::root::RootedPageId;
 use rusqlite::{Connection, Row, named_params};
@@ -56,7 +56,7 @@ impl PageCheckpointRepository for SqlDelightPageCheckpointRepository {
             Err(failure) => {
                 // Logged after the connection is back in the pool.
                 tracing::warn!(
-                    error = %source_chain(&failure),
+                    error = %error_chain(&failure),
                     "page_checkpoint unreadable; continuing without down-time move aliases (advisory, §B3)"
                 );
                 IndexMap::new()
@@ -102,16 +102,6 @@ fn read_row(c: &Connection, row: &Row<'_>) -> Result<(RootedPageId, Option<TreeP
         .transpose()
         .map_err(store_error)?;
     Ok((RootedPageId { root, id }, url_path))
-}
-
-/// `failure` and every `source()` below it, joined by `: `, as a Kotlin logger given the throwable prints its causes.
-/// A wrapper whose text repeats its cause's is printed once.
-fn source_chain(failure: &(dyn Error + 'static)) -> String {
-    let mut chain: Vec<String> = std::iter::successors(Some(failure), |&e| e.source())
-        .map(ToString::to_string)
-        .collect();
-    chain.dedup();
-    chain.join(": ")
 }
 
 #[cfg(test)]

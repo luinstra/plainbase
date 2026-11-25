@@ -5,8 +5,7 @@ use std::error::Error;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use super::support::source_chain;
-use crate::kt::{self, Clock};
+use crate::kt::{self, Clock, error_chain};
 
 /// The work an [`Alarm`] runs once its delay has passed.
 pub type AlarmAction = Box<dyn FnOnce() + Send>;
@@ -166,7 +165,7 @@ impl RebuildScheduler {
                     && let Err(failure) = this.on_alarm()
                 {
                     tracing::warn!(
-                        error = %source_chain(&*failure),
+                        error = %error_chain(&*failure),
                         "could not schedule the next rebuild; the next change schedules it again"
                     );
                 }
@@ -211,7 +210,7 @@ impl RebuildScheduler {
         match panic::catch_unwind(AssertUnwindSafe(|| (self.rebuild)())) {
             Ok(Ok(())) => {}
             Ok(Err(failure)) => tracing::error!(
-                error = %source_chain(&*failure),
+                error = %error_chain(&*failure),
                 "scheduled rebuild failed; the next change schedules another full pass"
             ),
             Err(payload) => tracing::error!(
@@ -666,11 +665,11 @@ mod tests {
             std::io::Error::other("disk I/O error"),
         );
         assert_eq!(
-            source_chain(&failure),
+            error_chain(&failure),
             "discussion read failed for root docs: marker failed: disk I/O error"
         );
         assert_eq!(
-            source_chain(&*Box::<dyn Error + Send + Sync>::from("alone")),
+            error_chain(&*Box::<dyn Error + Send + Sync>::from("alone")),
             "alone"
         );
     }

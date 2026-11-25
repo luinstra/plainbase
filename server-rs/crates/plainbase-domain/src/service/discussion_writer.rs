@@ -7,7 +7,6 @@ use std::sync::Arc;
 use indexmap::IndexSet;
 use time::OffsetDateTime;
 
-use super::support::source_chain;
 use crate::content::{ContentRead, TreePath};
 use crate::discussion::{
     Anchor, Author, Comment, CommentId, CommentRecord, Decoded, DiscussionAssembly,
@@ -18,7 +17,7 @@ use crate::discussion::{
     Reattachment, Retraction, StatusChange, StoreWrite, Stored, Tombstone, Written,
 };
 use crate::history::{CommitIdentity, CommitOutcome, HistoryChange, HistoryProvider};
-use crate::kt;
+use crate::kt::{self, error_chain};
 use crate::principal::{DiscussionGrant, SubjectKey};
 use crate::root::{RootName, UnavailableCause};
 use crate::service::{
@@ -873,7 +872,7 @@ impl DiscussionWriter {
             // The commit may have landed, so the files stay as they are; the write answers that it is uncertain.
             CommitOutcome::Unknown { cause } => {
                 tracing::warn!(
-                    error = %source_chain(&**cause),
+                    error = %error_chain(&**cause),
                     "commit outcome for discussion {} is unknown",
                     mutation.id.value()
                 );
@@ -882,12 +881,12 @@ impl DiscussionWriter {
             CommitOutcome::NotCommitted { cause } => {
                 match self.undo(root, mutation, stored)? {
                     Some(failure) => tracing::error!(
-                        error = %source_chain(&*failure),
+                        error = %error_chain(&*failure),
                         "undo of {} failed; files left uncommitted",
                         mutation.id.value()
                     ),
                     None => tracing::warn!(
-                        error = %source_chain(&**cause),
+                        error = %error_chain(&**cause),
                         "discussion commit failed for root {}, discussion {}; changes were undone",
                         root.value(),
                         mutation.id.value()
@@ -922,7 +921,7 @@ impl DiscussionWriter {
             Err(failure) => failure,
         };
         tracing::warn!(
-            error = %source_chain(&*failure),
+            error = %error_chain(&*failure),
             "purged discussion comment remains as a tombstone for {}",
             id.value()
         );

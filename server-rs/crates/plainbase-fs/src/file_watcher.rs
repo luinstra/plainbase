@@ -8,6 +8,7 @@ use plainbase_domain::content::{
     ContentPathPolicy, ContentStore, TreePath, WatchCallbackResult, WatchCallbacks, WatchCoverage,
     WatchHandle,
 };
+use plainbase_domain::kt::error_chain;
 use plainbase_domain::root::BreakCause;
 use plainbase_domain::service::RootStoreError;
 use plainbase_lifecycle::{CleanupWarningState, CompletionWait};
@@ -1128,17 +1129,6 @@ fn deadline_after(interval: Duration) -> Result<Instant, RootStoreError> {
             "watch interval exceeds the monotonic clock range",
         ))
     })
-}
-
-pub(crate) fn error_chain(error: &dyn Error) -> String {
-    let mut text = error.to_string();
-    let mut cause = error.source();
-    while let Some(source) = cause {
-        text.push_str(": ");
-        text.push_str(&source.to_string());
-        cause = source.source();
-    }
-    text
 }
 
 #[cfg(test)]

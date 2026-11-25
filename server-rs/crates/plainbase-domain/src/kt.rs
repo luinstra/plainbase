@@ -1,4 +1,5 @@
-//! Kotlin standard library behavior the port relies on: text helpers, UUID parsing and the clock.
+//! Kotlin standard library behavior the port relies on: text helpers, UUID parsing, the clock and the text a JVM
+//! logger prints for a failure's causes.
 //!
 //! Kotlin strings are UTF-16 and its text functions follow the JDK character tables. The Rust standard
 //! library differs on every point below without failing to compile. Ported code calls these instead of the
@@ -582,9 +583,72 @@ pub(crate) fn epoch_millis(instant: time::OffsetDateTime) -> i64 {
     instant.unix_timestamp() * 1_000 + i64::from(instant.nanosecond() / 1_000_000)
 }
 
+/// `error` and every `source()` below it, joined by `: `, as a JVM logger given the throwable prints its causes.
+///
+/// A link whose text equals its parent's is printed once. A port error that keeps the adapter's error as its
+/// `source` under the same message (the git command failure inside a `HistoryCommandException`) is one throwable
+/// on the JVM, which logged that message once.
+pub fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut links = vec![error.to_string()];
+    links.extend(
+        std::iter::successors(error.source(), |&source| source.source()).map(ToString::to_string),
+    );
+    links.dedup();
+    links.join(": ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history::HistoryCommandException;
+
+    #[test]
+    fn error_chain_prints_a_link_that_repeats_its_parent_once_and_every_distinct_link() {
+        let repeated = HistoryCommandException::with_source(
+            "git commit failed",
+            HistoryCommandException::with_source("git commit failed", "git commit failed"),
+        );
+        assert_eq!(error_chain(&repeated), "git commit failed");
+        let distinct =
+            HistoryCommandException::with_source("git log failed", "fatal: not a git repository");
+        assert_eq!(
+            error_chain(&distinct),
+            "git log failed: fatal: not a git repository"
+        );
+        // A distinct cause below a repeated run still prints, after every run.
+        let run_then_cause = HistoryCommandException::with_source(
+            "database is locked",
+            HistoryCommandException::with_source("database is locked", "SQLITE_BUSY"),
+        );
+        assert_eq!(
+            error_chain(&run_then_cause),
+            "database is locked: SQLITE_BUSY"
+        );
+        let two_runs = HistoryCommandException::with_source(
+            "write failed",
+            HistoryCommandException::with_source(
+                "write failed",
+                HistoryCommandException::with_source(
+                    "database is locked",
+                    HistoryCommandException::with_source("database is locked", "SQLITE_BUSY"),
+                ),
+            ),
+        );
+        assert_eq!(
+            error_chain(&two_runs),
+            "write failed: database is locked: SQLITE_BUSY"
+        );
+        // Only the parent counts: a text seen further up the chain is printed again.
+        let returning = HistoryCommandException::with_source(
+            "close failed",
+            HistoryCommandException::with_source("disk I/O error", "close failed"),
+        );
+        assert_eq!(
+            error_chain(&returning),
+            "close failed: disk I/O error: close failed"
+        );
+        assert_eq!(error_chain(&std::io::Error::other("EIO")), "EIO");
+    }
 
     #[test]
     fn epoch_millis_floors_fractional_milliseconds_before_1970() {

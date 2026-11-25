@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use indexmap::IndexSet;
 
-use super::support::source_chain;
 use crate::discussion::{
     ApplicableUpdate, CollectionVisit, DiscussionId, DiscussionPersistenceFailure,
     DiscussionRowWriter, DiscussionRows, DiscussionStore, EntriesRead, RowDerivation, RowReadError,
     RowUpdate, RowWriteError, Stamp,
 };
+use crate::kt::error_chain;
 use crate::root::RootName;
 use crate::service::{DiscussionFullReads, RootStoreError, RootUnavailable, ServiceError};
 
@@ -183,7 +183,7 @@ impl DiscussionReparser {
             // error has a message, so the JVM server's fallback "discussion re-parse failed" is unnecessary here.
             Err(failure) => {
                 tracing::warn!(
-                    error = %source_chain(&failure),
+                    error = %error_chain(&failure),
                     "discussion re-parse failed for root {}",
                     root.value()
                 );

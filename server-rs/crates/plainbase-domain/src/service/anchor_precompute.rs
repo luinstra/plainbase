@@ -7,13 +7,13 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use indexmap::{IndexMap, IndexSet};
 
 use super::rebuild_scheduler::panic_message;
-use super::support::source_chain;
 use crate::content::{ContentRead, ContentStore};
 use crate::discussion::{
     DiscussionAssembly, DiscussionId, DiscussionPersistenceFailure, DiscussionRead, DiscussionRow,
     DiscussionRows, DiscussionStore, EntryName, PageAttachment, PageBytes, Reanchor, RowReadError,
     RowWriteError, UnreadableReason, effective_anchor,
 };
+use crate::kt::error_chain;
 use crate::page::{IndexedPage, PageIndex};
 use crate::root::{RootAvailability, RootName, RootedPageId, RootedPath};
 use crate::service::{
@@ -305,7 +305,7 @@ impl AnchorPrecompute {
             if state.wake_token == token {
                 state.wake_delay = None;
             }
-            tracing::error!(error = %source_chain(&*failure), "could not schedule anchor pre-compute work");
+            tracing::error!(error = %error_chain(&*failure), "could not schedule anchor pre-compute work");
         }
     }
 
@@ -689,7 +689,7 @@ impl AnchorPrecompute {
             failures: prior_failures,
         } = work;
         tracing::warn!(
-            error = %source_chain(failure),
+            error = %error_chain(failure),
             "anchor pre-compute failed for root {}, page {}",
             key.root.value(),
             page.id.value()
@@ -741,7 +741,7 @@ impl AnchorPrecompute {
                 }
             }
             tracing::error!(
-                error = %source_chain(&*schedule_failure),
+                error = %error_chain(&*schedule_failure),
                 "could not schedule anchor pre-compute retry for page {}",
                 page.id.value()
             );

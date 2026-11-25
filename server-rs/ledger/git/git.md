@@ -471,3 +471,12 @@ After the stand-in was anchored on the executor's last pin, a third mutation of 
 ran on the settings tests alone, 11 then present: a fallback run as `-c gc.autoDetach=true gc --auto`
 (`red-gc-fallback-undoes-detach-pin.log`) failed only
 `forced_primary_failure_delegates_fallback_to_real_git_and_records_automatic_pack_work`, at the `gc --auto` count (0).
+
+## Rust-only command failure log text
+
+- `git_cli_history_provider::tests::a_command_failure_logs_its_message_once_and_keeps_the_adapter_error_as_its_source`:
+  a `HistoryError` built from `GitError::UnknownRevision` renders through `kt::error_chain` as the git message once, as
+  the JVM's single `GitCommandException` was logged, and its `source()` still downcasts to the `GitError` that the diff
+  route maps to 404. Before the printer skipped a link repeating its parent's text, the same chain printed the message
+  twice, joined by `: `. `git_executor`'s process and spawn warnings and the provider's `auto-maintenance failed`
+  WARN use the same printer.

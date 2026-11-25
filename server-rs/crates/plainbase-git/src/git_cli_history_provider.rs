@@ -15,7 +15,6 @@ use plainbase_domain::kt;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::git_executor::FailureChain;
 use crate::{GitExecutor, GitPlumbing, GitRepoLocks, GitResult};
 
 /// The repo-relative path to STAGE in git for a [`TreePath`]: raw-on-disk-name-preserving, so a non-NFC on-disk file
@@ -498,7 +497,7 @@ impl GitCliHistoryProvider {
         }));
         let failure = match outcome {
             Ok(Ok(())) => return,
-            Ok(Err(failure)) => FailureChain(&*failure).to_string(),
+            Ok(Err(failure)) => kt::error_chain(&*failure),
             Err(payload) => panic_text(&*payload).to_owned(),
         };
         tracing::warn!(error = %failure, "auto-maintenance failed; the save still committed (non-fatal)");
@@ -941,5 +940,25 @@ mod tests {
             assert_eq!(other.to_string(), failure.to_string());
             assert_eq!(other.downcast_ref(), Some(&failure));
         }
+    }
+
+    // Not in the Kotlin suite. The JVM's command failure was one throwable, so its message was logged once; here
+    // the port error repeats the adapter error's text above it, and the shared printer must not print it twice.
+    #[test]
+    fn a_command_failure_logs_its_message_once_and_keeps_the_adapter_error_as_its_source() {
+        let failure = GitError::UnknownRevision {
+            step: "diff a..b".to_owned(),
+            exit_code: 128,
+            stderr: "fatal: bad revision 'a..b'\n".to_owned(),
+        };
+        let port = HistoryError::from(failure.clone());
+        assert_eq!(
+            plainbase_domain::kt::error_chain(&port),
+            "git diff a..b failed (exit 128): fatal: bad revision 'a..b'\n"
+        );
+        assert_eq!(
+            port.source().and_then(|source| source.downcast_ref()),
+            Some(&failure)
+        );
     }
 }
