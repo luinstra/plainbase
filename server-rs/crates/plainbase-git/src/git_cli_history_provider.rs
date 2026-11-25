@@ -7,17 +7,21 @@ use std::fs;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use indexmap::{IndexMap, IndexSet};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{
-    Commit, CommitIdentity, CommitOutcome, HistoryChange, HistoryCommandException, HistoryError,
+    Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryCommandException,
+    HistoryError, HistoryProvider,
 };
 use plainbase_domain::kt;
-use time::OffsetDateTime;
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use time::{OffsetDateTime, PrimitiveDateTime, UtcDateTime};
 use uuid::Uuid;
 
-use crate::{GitExecutor, GitPlumbing, GitRepoLocks, GitResult};
+use crate::{GitExecutor, GitPlumbing, GitRepoLocks, GitResult, native_root_guard_failure};
 
 /// The repo-relative path to STAGE in git for a [`TreePath`]: raw-on-disk-name-preserving, so a non-NFC on-disk file
 /// is committed at its real path, not the NFC phantom `path.value()`. Injected as a function (loose coupling, like the
@@ -43,6 +47,13 @@ impl RepoPathError {
         Self {
             message: message.into(),
         }
+    }
+}
+
+/// A resolver failure is not a git command failure, so a root-loss check does not re-probe it.
+impl From<RepoPathError> for HistoryError {
+    fn from(failure: RepoPathError) -> Self {
+        Self::Other(Box::new(failure))
     }
 }
 
@@ -77,6 +88,16 @@ pub struct GitCliHistoryProvider {
     /// False for the grandfathered AUTO detection (which may init, and deliberately tolerates a `.git`-as-a-file
     /// worktree) and for the object-mode mirror, which Plainbase owns outright.
     claimed_repo: bool,
+    /// True ONLY for the object-mode wiring, whose `.git` lives at the mirror root and is expected to be transiently
+    /// MISSING or INCOMPLETE (a fresh boot, a crash mid-restore): the bundle DR's restore owns diagnosing and repairing
+    /// that INSIDE the data-dir lock (delete and refetch). When true, the startup gate skips the repo-access probe
+    /// entirely (never touches `.git`), so a pre-lock hard failure can never pre-empt the restore's self-heal. LOCAL
+    /// mode (false) keeps the full access probe: a Docker uid-mismatch or dubious-ownership `.git` there has no
+    /// self-heal path and must still fail loud at the gate.
+    object_mode: bool,
+    /// The repository's object format once a probe has read it. A failed probe is not cached, so a later blob id
+    /// retries it.
+    object_format: Mutex<Option<ObjectFormat>>,
 }
 
 impl fmt::Debug for GitCliHistoryProvider {
@@ -90,6 +111,7 @@ impl fmt::Debug for GitCliHistoryProvider {
             .field("default_committer", &self.default_committer)
             .field("repo_locks", &self.repo_locks)
             .field("claimed_repo", &self.claimed_repo)
+            .field("object_mode", &self.object_mode)
             .finish_non_exhaustive()
     }
 }
@@ -114,6 +136,8 @@ impl GitCliHistoryProvider {
             maintenance: None,
             repo_locks: None,
             claimed_repo: false,
+            object_mode: false,
+            object_format: Mutex::new(None),
         }
     }
 
@@ -138,6 +162,12 @@ impl GitCliHistoryProvider {
     /// Marks the root's repository as claimed by the operator (`history = native`).
     pub fn with_claimed_repo(mut self, claimed: bool) -> Self {
         self.claimed_repo = claimed;
+        self
+    }
+
+    /// Marks the provider as the object-mode mirror's, whose startup gate skips the repository access probe.
+    pub fn with_object_mode(mut self, object_mode: bool) -> Self {
+        self.object_mode = object_mode;
         self
     }
 
@@ -517,6 +547,319 @@ impl GitCliHistoryProvider {
         }
     }
 
+    /// The newest commit touching each requested path, batched into as few `git log` walks as the argv budget allows
+    /// (never one query per path): each walk runs `--name-only` over a BATCH of paths, newest to oldest along
+    /// first-parent history, recording the first commit seen to touch each still-unresolved path in that batch and
+    /// stopping once the batch is resolved. A path with no commit is simply absent. The keys are the requested
+    /// [`TreePath`]s; the on-disk repo path (raw-name-preserving) bridges a `git log` filename to the [`TreePath`] the
+    /// caller asked for. Unborn HEAD or an empty repo gives an empty map.
+    ///
+    /// Why BATCH and not one walk: the index rebuild passes the WHOLE corpus, so a single `git log ... -- <every page
+    /// path>` puts every path on argv and a large content tree blows the OS `ARG_MAX` (`Argument list too long`, and
+    /// Git-mode startup or rescan dies). Git 2.54.x `git log` does NOT accept `--pathspec-from-file` (empirically
+    /// verified: `fatal: unrecognized argument`), so the pathspecs cannot move to stdin; instead each invocation caps
+    /// its total pathspec bytes at [`MAX_PATHSPEC_BYTES_PER_BATCH`], far under any `ARG_MAX`. The result is
+    /// O(ceil(N / batch)) processes, independent of per-PAGE count for normal trees (a few thousand `.md` paths fit in
+    /// one batch); the "never one query per path" intent stands. Each batch's paths are disjoint, so per-batch walks
+    /// resolve independently and the merged map is exactly the single-walk result.
+    pub fn last_commits(
+        &self,
+        paths: &[TreePath],
+    ) -> Result<IndexMap<TreePath, Commit>, HistoryError> {
+        if paths.is_empty() {
+            return Ok(IndexMap::new());
+        }
+        // A repeated repo path keeps its first position and its last requested path.
+        let mut by_repo_path = IndexMap::new();
+        for path in paths {
+            by_repo_path.insert((self.repo_path)(path)?, path.clone());
+        }
+        let format = format!("--format={LOG_FORMAT}");
+        let mut resolved = IndexMap::new();
+        for batch in batch_pathspecs(by_repo_path.keys()) {
+            let mut args = vec!["log", "-z"];
+            args.extend(FIRST_PARENT);
+            args.extend(["--name-only", format.as_str(), "--"]);
+            args.extend(&batch);
+            let result = self.exec.run(&args, &[], None, None);
+            if !result.ok() {
+                no_history_or_failure(result, "lastCommits")?;
+                return Ok(IndexMap::new());
+            }
+            // Signed: a filename from another batch can match a directory pathspec in this one, and a count below zero
+            // never ends the walk early.
+            let mut pending_in_batch = batch.len() as i64;
+            for (commit, files) in parse_log_with_names(&result.stdout_text())? {
+                for file in files {
+                    let Some(touched) = by_repo_path.get(file) else {
+                        continue;
+                    };
+                    if !resolved.contains_key(touched) {
+                        resolved.insert(touched.clone(), commit.clone());
+                        pending_in_batch -= 1;
+                    }
+                }
+                // Parse-only early exit: git has ALREADY produced the full walk (the executor buffers all of stdout
+                // before we parse), so this stops iterating parsed records; it does NOT truncate git's walk. The full
+                // read is intentional: an old, infrequently-touched page's last commit may be deep in history, so the
+                // walk cannot be safely capped without missing it.
+                if pending_in_batch == 0 {
+                    break;
+                }
+            }
+        }
+        Ok(resolved)
+    }
+
+    /// The commit history of `path`, newest first (along first-parent history), capped at `limit` when given.
+    pub fn log(&self, path: &TreePath, limit: Option<i32>) -> Result<Vec<Commit>, HistoryError> {
+        let repo_path = (self.repo_path)(path)?;
+        let max_count = limit.map(|limit| format!("--max-count={limit}"));
+        let format = format!("--format={LOG_FORMAT}");
+        let mut args = vec!["log", "-z"];
+        args.extend(FIRST_PARENT);
+        args.extend(max_count.as_deref());
+        args.extend([format.as_str(), "--", repo_path.as_str()]);
+        let result = self.exec.run(&args, &[], None, None);
+        if !result.ok() {
+            no_history_or_failure(result, "log")?;
+            return Ok(Vec::new());
+        }
+        Ok(chunk_fields(&result.stdout_text())?)
+    }
+
+    /// The unified diff of `path` between commits `from` and `to`. A ref that does not resolve is
+    /// [`GitError::UnknownRevision`] inside the command failure, which the history routes answer with 404; every other
+    /// failed diff is a plain command failure, answered with 500.
+    pub fn diff(&self, from: &str, to: &str, path: &TreePath) -> Result<FileDiff, HistoryError> {
+        let repo_path = (self.repo_path)(path)?;
+        // `--no-ext-diff --no-textconv` (before the refs) disarm a repo-local `diff.external`, custom diff driver or
+        // `textconv` from `.git/config` or `.gitattributes`: otherwise hitting the diff read path would run that helper
+        // as the server user (the read-path analog of the commit path's hostile-`.gitattributes` paranoia: arbitrary
+        // command execution from attacker-controlled repo config).
+        let result = self.exec.run(
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                from,
+                to,
+                "--",
+                &repo_path,
+            ],
+            &[],
+            None,
+            None,
+        );
+        let step = format!("diff {from}..{to}");
+        // A bad or unknown ref is a CLIENT error the route maps to 404: distinguish it from an OPERATIONAL failure
+        // (timeout, corrupt or inaccessible repo, unsupported flag) by git's bad-object stderr signature, and let every
+        // OTHER non-zero exit propagate as a command failure (a 500 via the route's default error path). Collapsing
+        // operational failures to 404 would hide them as "no diff".
+        if !result.ok() && is_unknown_revision(&result) {
+            return Err(GitError::UnknownRevision {
+                step,
+                exit_code: result.exit_code,
+                stderr: result.stderr,
+            }
+            .into());
+        }
+        let result = or_throw(result, &step)?;
+        Ok(FileDiff {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            path: path.clone(),
+            unified_diff: result.stdout_text(),
+        })
+    }
+
+    /// The git absence oracle's HEAD read, fail-closed at every step. A SHALLOW repo is disabled OUTRIGHT: its history
+    /// is truncated, so a `checkpoint..HEAD` range could miss the very commit that deleted a page. The gate is STRICT:
+    /// proceed ONLY when the shallow probe ran ok AND printed exactly `false`; `true`, a failed probe, or garbage all
+    /// return `None`, because "I do not know whether this repo is shallow" is never a licence to trust a range from it.
+    /// Then `rev-parse HEAD`; a non-ok exit or no sha (unborn HEAD, empty repo) is `None`. Both reads carry
+    /// `-c core.useReplaceRefs=false` so a hostile replace ref cannot rewrite what HEAD resolves to.
+    #[must_use]
+    pub fn current_head(&self) -> Option<String> {
+        let shallow = self.exec.run(
+            &[
+                NO_REPLACE_REFS.as_slice(),
+                &["rev-parse", "--is-shallow-repository"],
+            ]
+            .concat(),
+            &[],
+            None,
+            None,
+        );
+        if !shallow.ok() || kt::trim(&shallow.stdout_text()) != "false" {
+            return None;
+        }
+        let head = self.exec.run(
+            &[NO_REPLACE_REFS.as_slice(), &["rev-parse", "HEAD"]].concat(),
+            &[],
+            None,
+            None,
+        );
+        sha_if_ok(&head)
+    }
+
+    /// Whether `ancestor` is an ancestor of `descendant`, via `merge-base --is-ancestor`: exit 0 is the ONLY true. Exit
+    /// 1 is "not an ancestor"; exit 128 (unknown object) and every other non-zero (a missing binary comes back exit -1
+    /// from the executor) collapse to false, so every failure is "no". A shallow repo never reaches here, because
+    /// [`Self::current_head`] already answered `None` for it. `-c core.useReplaceRefs=false` seals the ancestry check
+    /// against a replace ref that grafts an unrelated parent.
+    #[must_use]
+    pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> bool {
+        self.exec
+            .run(
+                &[
+                    NO_REPLACE_REFS.as_slice(),
+                    &["merge-base", "--is-ancestor", ancestor, descendant],
+                ]
+                .concat(),
+                &[],
+                None,
+                None,
+            )
+            .ok()
+    }
+
+    /// The `.md` tree paths DELETED across `from..to`, or `None` on ANY failure. `--no-renames` is DELIBERATE: a rename
+    /// surfaces as `D old` + `A new`, and the `D` becomes a proof candidate that the pass's own witness (which read the
+    /// file under its new name) refutes in the apply transaction; rename safety comes from the refutation, never from
+    /// git's similarity-scored rename heuristic. `--no-ext-diff --no-textconv` disarm a hostile repo-local
+    /// `diff.external` or `textconv` (the command-execution class caught on the diff route); `--relative` (with the
+    /// executor's `-C <work tree>`) scopes and filters paths to the content root in one flag;
+    /// `-c core.useReplaceRefs=false` seals the range against a replace ref. The page filter lives HERE (the absence
+    /// proof's mint re-checks defensively); any record the pure parser cannot frame or convert fails the whole diff.
+    #[must_use]
+    pub fn deleted_in(&self, from: &str, to: &str) -> Option<IndexSet<TreePath>> {
+        let result = self.exec.run(
+            &[
+                NO_REPLACE_REFS.as_slice(),
+                &[
+                    "diff",
+                    "--name-status",
+                    "-z",
+                    "--no-renames",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--relative",
+                    from,
+                    to,
+                ],
+            ]
+            .concat(),
+            &[],
+            None,
+            None,
+        );
+        if !result.ok() {
+            return None;
+        }
+        let records = parse_name_status_records(&result.stdout)?;
+        Some(
+            records
+                .into_iter()
+                .filter(|record| record.status == "D" && record.path.name().ends_with(".md"))
+                .map(|record| record.path)
+                .collect(),
+        )
+    }
+
+    /// The regular blob ids under `dirs` at HEAD, or `None` when the tree cannot be verified. An unborn HEAD is a
+    /// verified empty tree.
+    ///
+    /// Every dir resolves before Git runs, and a resolver that fails or panics answers `None`: discussion boot then
+    /// keeps its tombstones and skips reconciliation instead of trusting a listing it could not scope.
+    #[must_use]
+    pub fn head_blobs(&self, dirs: &[TreePath]) -> Option<IndexMap<TreePath, String>> {
+        if dirs.is_empty() {
+            return Some(IndexMap::new());
+        }
+        let repo_paths = catch_unwind(AssertUnwindSafe(|| {
+            dirs.iter()
+                .map(|dir| (self.repo_path)(dir))
+                .collect::<Result<Vec<_>, _>>()
+        }))
+        .ok()?
+        .ok()?;
+        let mut args = [
+            NO_REPLACE_REFS.as_slice(),
+            &["ls-tree", "-r", "-z", "--full-tree", "HEAD", "--"],
+        ]
+        .concat();
+        args.extend(repo_paths.iter().map(String::as_str));
+        let result = self.exec.run(&args, &[], None, None);
+        if result.ok() {
+            return parse_head_blobs(&result.stdout);
+        }
+
+        // `ls-tree HEAD` fails on an unborn HEAD. The tree is verifiably empty only when HEAD names a branch that does
+        // not exist yet.
+        let branch = self
+            .exec
+            .run(&["symbolic-ref", "-q", "HEAD"], &[], None, None);
+        let text = branch.stdout_text();
+        let branch_name = kt::trim(&text);
+        let names_a_branch = branch_name
+            .strip_prefix("refs/heads/")
+            .is_some_and(|name| !name.is_empty());
+        if !branch.ok() || !names_a_branch {
+            return None;
+        }
+        let refs = self.exec.run(
+            &["for-each-ref", "--format=%(refname)", branch_name],
+            &[],
+            None,
+            None,
+        );
+        if !refs.ok() || !refs.stdout.is_empty() {
+            return None;
+        }
+        Some(IndexMap::new())
+    }
+
+    /// The object id Git would assign to `bytes` as a blob in this repository's object format, or `None` when the
+    /// format cannot be read or is neither sha1 nor sha256.
+    #[must_use]
+    pub fn blob_id(&self, bytes: &[u8]) -> Option<String> {
+        let header = format!("blob {}\0", bytes.len());
+        Some(match self.object_format()? {
+            ObjectFormat::Sha1 => hex_digest::<Sha1>(header.as_bytes(), bytes),
+            ObjectFormat::Sha256 => hex_digest::<Sha256>(header.as_bytes(), bytes),
+        })
+    }
+
+    /// The repository's object format, probed once it is first needed and cached only once a probe succeeds.
+    fn object_format(&self) -> Option<ObjectFormat> {
+        let mut cache = self
+            .object_format
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(format) = *cache {
+            return Some(format);
+        }
+        let result = self.exec.run(
+            &[
+                NO_REPLACE_REFS.as_slice(),
+                &["rev-parse", "--show-object-format"],
+            ]
+            .concat(),
+            &[],
+            None,
+            None,
+        );
+        let text = result.stdout_text();
+        let format = match kt::trim(&text) {
+            "sha1" if result.ok() => Some(ObjectFormat::Sha1),
+            "sha256" if result.ok() => Some(ObjectFormat::Sha256),
+            _ => None,
+        };
+        *cache = format;
+        format
+    }
+
     /// Readies the content-root repo at startup: a NESTED `git init` at the work tree when it has no own `.git`, never
     /// advancing an ancestor checkout (the `.git` existence guard in `ensure_repo`). Called AFTER the data-dir lock and
     /// BEFORE the first rebuild's `last_commits` read, so a forced-on content root never aborts serve (plain dir, an
@@ -529,6 +872,65 @@ impl GitCliHistoryProvider {
             return fs::create_dir_all(&self.git_home).map_err(HistoryError::Io);
         }
         self.ensure_repo()
+    }
+
+    /// Fails fast, with an operator-actionable [`GitError::Unavailable`], when this provider cannot operate: the `git`
+    /// binary is missing, older than the read path's floor or unidentifiable, the existing repository cannot be opened,
+    /// or a claimed repository fails the strict guard. Run at startup BEFORE any commit can fire.
+    pub fn gate_check(&self) -> Result<(), HistoryError> {
+        // The `--version` probe never runs with `-C <work tree>`, so this passes even when the object-mode mirror
+        // directory does not exist yet (the gate runs before the data-dir lock, before hydration creates it).
+        let version = self.exec.version_probe();
+        require_git_available(&version)?;
+        require_supported_version(&version)?;
+        self.require_repository_access()?;
+        self.require_claimed_repository()?;
+        Ok(())
+    }
+
+    fn require_repository_access(&self) -> Result<(), GitError> {
+        // The binary is present, but `--version` never opens the worktree. When a repo IS present, validate ACCESS to it
+        // so an inaccessible repo (Docker uid-mismatch `fatal: detected dubious ownership`, permissions, a corrupt
+        // `.git`) aborts at startup, BEFORE any save writes content and then errors in the hook, leaving the page dirty.
+        // Skip when `.git` is absent (force-on; the repo is created at the first commit, so there is nothing to validate
+        // yet).
+        //
+        // Object mode skips this probe ENTIRELY. A missing OR present-but-INCOMPLETE mirror `.git` (a fresh boot, or a
+        // killed mid-init or mid-restore) is expected transient state on that path: `rev-parse --is-inside-work-tree`
+        // fails loud on an incomplete `.git` (empirically verified: exit 128, "fatal: not a git repository"), and
+        // running it before the data-dir lock would hard-fail the gate before the bundle DR's restore (which runs after
+        // the lock) ever gets the chance to delete and rebuild it, defeating the whole self-heal path. Object-mode
+        // `.git` completeness and repair is entirely the restore's job; LOCAL mode keeps this probe.
+        if self.object_mode || !self.work_tree.join(".git").exists() {
+            return Ok(());
+        }
+        let access = self
+            .exec
+            .run(&["rev-parse", "--is-inside-work-tree"], &[], None, None);
+        if access.ok() && kt::trim(&access.stdout_text()) == "true" {
+            return Ok(());
+        }
+        let work_tree = self.work_tree.display();
+        Err(GitError::Unavailable(format!(
+            "Git mode is on but the repository at {work_tree} is not accessible ({}). Plainbase runs git with a hermetic \
+             config (global/system config nulled), so `safe.directory` cannot fix this \u{2014} instead change \
+             ownership so the server process's user owns {work_tree} (clears git's dubious-ownership check; the usual \
+             cause is a container/host UID mismatch), or set PLAINBASE_GIT_ENABLED=false to run without history.",
+            stderr_or_exit(&access)
+        )))
+    }
+
+    fn require_claimed_repository(&self) -> Result<(), GitError> {
+        // The strict guard, for a root whose repo the operator CLAIMED. It runs after the shared version and access
+        // probes above, so it can assume a working git; it refuses the boot loudly rather than degrading, because a
+        // root that silently commits into the WRONG repository is worse than one that will not start.
+        if !self.claimed_repo {
+            return Ok(());
+        }
+        match native_root_guard_failure(&self.exec, &self.work_tree) {
+            Some(failure) => Err(GitError::Unavailable(failure)),
+            None => Ok(()),
+        }
     }
 
     /// Ensures a repo rooted EXACTLY at the work tree and the git-home (the temp-index parent) are present (lazy, at the
@@ -828,6 +1230,325 @@ impl GitCliHistoryProvider {
     }
 }
 
+/// The port over the inherent methods. `commit` always answers a commit here (only the no-op adapter answers none), and
+/// `commit_changes` answers every failure with an outcome, so its error channel stays empty.
+impl HistoryProvider for GitCliHistoryProvider {
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn commit(
+        &self,
+        path: &TreePath,
+        bytes: &[u8],
+        author: Option<&CommitIdentity>,
+        committer: Option<&CommitIdentity>,
+    ) -> Result<Option<Commit>, HistoryError> {
+        Self::commit(self, path, bytes, author, committer).map(Some)
+    }
+
+    fn commit_changes(
+        &self,
+        changes: &[HistoryChange],
+        message: &str,
+        author: &CommitIdentity,
+        committer: &CommitIdentity,
+    ) -> Result<CommitOutcome, HistoryError> {
+        Ok(Self::commit_changes(
+            self, changes, message, author, committer,
+        ))
+    }
+
+    fn last_commits(&self, paths: &[TreePath]) -> Result<IndexMap<TreePath, Commit>, HistoryError> {
+        Self::last_commits(self, paths)
+    }
+
+    fn log(&self, path: &TreePath, limit: Option<i32>) -> Result<Vec<Commit>, HistoryError> {
+        Self::log(self, path, limit)
+    }
+
+    fn diff(&self, from: &str, to: &str, path: &TreePath) -> Result<FileDiff, HistoryError> {
+        Self::diff(self, from, to, path)
+    }
+
+    fn prepare(&self) -> Result<(), HistoryError> {
+        Self::prepare(self)
+    }
+
+    fn gate_check(&self) -> Result<(), HistoryError> {
+        Self::gate_check(self)
+    }
+
+    fn current_head(&self) -> Option<String> {
+        Self::current_head(self)
+    }
+
+    fn is_ancestor(&self, ancestor: &str, descendant: &str) -> bool {
+        Self::is_ancestor(self, ancestor, descendant)
+    }
+
+    fn deleted_in(&self, from: &str, to: &str) -> Option<IndexSet<TreePath>> {
+        Self::deleted_in(self, from, to)
+    }
+
+    fn head_blobs(&self, dirs: &[TreePath]) -> Option<IndexMap<TreePath, String>> {
+        Self::head_blobs(self, dirs)
+    }
+
+    fn blob_id(&self, bytes: &[u8]) -> Option<String> {
+        Self::blob_id(self, bytes)
+    }
+}
+
+/// The object formats a blob id can be computed for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ObjectFormat {
+    Sha1,
+    Sha256,
+}
+
+/// Splits repo-relative paths into batches whose total pathspec bytes stay under [`MAX_PATHSPEC_BYTES_PER_BATCH`], so
+/// no single `git log ... -- <paths>` invocation overflows the OS `ARG_MAX`. A path longer than the budget on its own
+/// gets its own (over-budget) batch rather than being silently dropped: git itself, not us, enforces the hard ceiling
+/// for that pathological case.
+fn batch_pathspecs<'a>(repo_paths: impl IntoIterator<Item = &'a String>) -> Vec<Vec<&'a str>> {
+    let mut batches = Vec::new();
+    let mut current = Vec::new();
+    let mut current_bytes = 0;
+    for path in repo_paths {
+        // UTF-8 bytes, what the OS counts, plus the NUL that ends each argv entry.
+        let bytes = path.len() + 1;
+        if !current.is_empty() && current_bytes + bytes > MAX_PATHSPEC_BYTES_PER_BATCH {
+            batches.push(std::mem::take(&mut current));
+            current_bytes = 0;
+        }
+        current.push(path.as_str());
+        current_bytes += bytes;
+    }
+    if !current.is_empty() {
+        batches.push(current);
+    }
+    batches
+}
+
+/// Classifies a failed read-path `git log`: an unborn HEAD or empty repo is the one BENIGN non-zero exit ("no history
+/// yet", so `Ok` and the caller answers empty), but a timeout, corrupt or inaccessible repo, or an unsupported flag is
+/// an OPERATIONAL failure that must surface as a command failure, never collapse to empty. Collapsing the latter would
+/// persist a false "no commit" for a page that genuinely has history (the index rebuild takes the first entry of a
+/// one-entry `log`) and report a false empty history. A born repo asked for a never-committed path exits 0 with empty
+/// stdout, so it never reaches here; the only non-zero "no history" is the unborn case, recognized by its stderr.
+fn no_history_or_failure(result: GitResult, step: &str) -> Result<(), GitError> {
+    if is_unborn_head(&result) {
+        return Ok(());
+    }
+    or_throw(result, step).map(drop)
+}
+
+/// True only for the unborn-HEAD or empty-repo failure (the executor pins `LC_ALL=C`, so the English signature is
+/// stable): modern git says "does not have any commits yet"; older git or a missing HEAD says "bad default revision
+/// 'HEAD'" or "unknown revision ... HEAD". Anything else (timeout, corrupt repo, unknown flag, permission) is
+/// operational and must fail the read.
+fn is_unborn_head(result: &GitResult) -> bool {
+    UNBORN_HEAD_STDERR
+        .iter()
+        .any(|signature| result.stderr.contains(signature))
+}
+
+/// True for a `git diff` failure caused by an UNRESOLVABLE `from` or `to` ref: the client error the route maps to 404
+/// ("no such commit"), distinct from an operational failure. Stable under the pinned `LC_ALL=C`: git reports a bad ref
+/// as "fatal: bad object <sha>", "unknown revision or path not in the working tree", "bad revision <ref>", or "ambiguous
+/// argument '<ref>': unknown revision". Anything else (timeout, corrupt repo, permission, unsupported flag) is
+/// operational and must surface as 500.
+fn is_unknown_revision(result: &GitResult) -> bool {
+    UNKNOWN_REVISION_STDERR
+        .iter()
+        .any(|signature| result.stderr.contains(signature))
+}
+
+fn require_git_available(version: &GitResult) -> Result<(), GitError> {
+    if version.ok() {
+        return Ok(());
+    }
+    Err(GitError::Unavailable(format!(
+        "Git mode is on but the `git` binary is unavailable ({}). Install git and ensure it is on PATH, or set \
+         PLAINBASE_GIT_ENABLED=false to run without history.",
+        stderr_or_exit(version)
+    )))
+}
+
+fn require_supported_version(version: &GitResult) -> Result<(), GitError> {
+    // The read path (`log` and `last_commits`) passes `--diff-merges=first-parent`, which git only learned in 2.31.0;
+    // on an older-but-present git every read exits non-zero and Git-mode startup (the rebuild's `last_commits`) aborts
+    // serve AFTER this gate passes. Validate the version floor here so it fails LOUD and actionable at the gate instead,
+    // INCLUDING when the banner does not parse. A gate that cannot establish the property it exists to establish must
+    // refuse, not shrug: an unrecognized banner is most likely a WRAPPER script standing where git should be, and
+    // passing it just moves the failure to the first rebuild, where it surfaces as a doomed command's exit code instead
+    // of an actionable message.
+    let banner = version.stdout_text();
+    let Some((major, minor)) = parse_git_version(&banner) else {
+        return Err(GitError::Unavailable(format!(
+            "Git mode is on but the `git --version` banner is unrecognizable ('{}'), so the required version (git >= \
+             {MIN_GIT_MAJOR}.{MIN_GIT_MINOR}, for --diff-merges=first-parent, used by Plainbase history reads) cannot be \
+             established. Point PATH at a real git, or set PLAINBASE_GIT_ENABLED=false to run without history.",
+            kt::trim(&banner)
+        )));
+    };
+    if major < MIN_GIT_MAJOR || (major == MIN_GIT_MAJOR && minor < MIN_GIT_MINOR) {
+        return Err(GitError::Unavailable(format!(
+            "Git mode requires git >= {MIN_GIT_MAJOR}.{MIN_GIT_MINOR} (for --diff-merges=first-parent, used by \
+             Plainbase history reads); found {major}.{minor}. Upgrade git, or set PLAINBASE_GIT_ENABLED=false to run \
+             without history."
+        )));
+    }
+    Ok(())
+}
+
+/// Extracts (major, minor) from a `git --version` banner, tolerant of vendor suffixes: `git version 2.54.0` gives (2,
+/// 54); `git version 2.39.5 (Apple Git-154)` gives (2, 39); `git version 2.25.1` gives (2, 25). Anything that does not
+/// match the `git version <major>.<minor>` shape gives `None`, and the gate REFUSES on it: an unreadable version is an
+/// unestablished floor, not a passing grade.
+///
+/// The first `git version ` followed by ASCII digits, a dot and ASCII digits is the version, matched anywhere in the
+/// banner with the patch component ignored. Tolerant of what real gits PRINT, and of nothing else: a banner it cannot
+/// read yields `None`, and the gate refuses rather than assuming a modern git behind it. A number too large for an
+/// `i32` is unreadable too.
+fn parse_git_version(banner: &str) -> Option<(i32, i32)> {
+    const PREFIX: &str = "git version ";
+    let (major, minor) = banner.match_indices(PREFIX).find_map(|(start, _)| {
+        let rest = &banner[start + PREFIX.len()..];
+        let major_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let after_dot = rest[major_len..].strip_prefix('.')?;
+        let minor_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        (major_len > 0 && minor_len > 0).then(|| (&rest[..major_len], &after_dot[..minor_len]))
+    })?;
+    Some((kt::to_int_or_null(major)?, kt::to_int_or_null(minor)?))
+}
+
+/// A failed probe's stderr for an operator message, or its exit code when it printed nothing.
+fn stderr_or_exit(result: &GitResult) -> String {
+    if kt::is_blank(&result.stderr) {
+        format!("exit {}", result.exit_code)
+    } else {
+        result.stderr.clone()
+    }
+}
+
+/// Tokenizes a `git log -z --format=<LOG_FORMAT>` stream (no `--name-only`) into commits. `-z` NUL-terminates each
+/// record AND `%x00` separates fields, so the whole stream is NUL-delimited tokens that chunk cleanly into
+/// [`COMMIT_FIELD_COUNT`]-field records. The trailing empty token (after the final record's terminator) leaves a short
+/// final chunk, which is dropped. Empty history gives no records.
+fn chunk_fields(stdout: &str) -> Result<Vec<Commit>, GitError> {
+    let tokens: Vec<&str> = stdout.split('\0').collect();
+    let (records, _short_final_chunk) = tokens.as_chunks::<COMMIT_FIELD_COUNT>();
+    records.iter().map(|record| commit_from(record)).collect()
+}
+
+/// Parses a `git log -z --name-only` stream into (commit, touched-files) pairs. Under `-z`, each record is its
+/// [`COMMIT_FIELD_COUNT`] NUL-separated fields, then a SINGLE separator `\n` (the format/name-list boundary git emits
+/// once per record), then the touched filenames as further NUL-separated tokens. So ONLY the FIRST filename token
+/// carries that leading `\n`; every later filename token is the raw path. A record ends where the next full object-id
+/// token begins, so we read the fields, then consume filename tokens until the next SHA: robust to a body that itself
+/// contains control bytes (NUL excepted, which git forbids).
+///
+/// The separator `\n` is stripped from the FIRST filename token ONLY, never from every token, which would corrupt the
+/// legitimate leading `\n` of a control-character filename (in scope for byte fidelity) that is NOT the first file of a
+/// multi-file commit.
+///
+/// Empties are NOT filtered at the split: an empty message (`--allow-empty-message`) or a blank identity field emits
+/// an empty token, and dropping it at the root would shift every later field and misattribute commits. The fixed
+/// [`COMMIT_FIELD_COUNT`] stride keeps every metadata field intact; empty tokens are skipped ONLY in the inner filename
+/// walk (a real filename is never empty). A content path always contains `/` or `.` (never bare hex), so
+/// [`is_object_id`] can never mistake a filename for the next record boundary.
+///
+/// Every record is parsed before any is used, so an unreadable commit anywhere in the walk fails the read.
+fn parse_log_with_names(stdout: &str) -> Result<Vec<(Commit, Vec<&str>)>, GitError> {
+    let tokens: Vec<&str> = stdout.split('\0').collect();
+    let mut records = Vec::new();
+    let mut rest = tokens.as_slice();
+    while rest.len() >= COMMIT_FIELD_COUNT && is_object_id(rest[0]) {
+        let (fields, after) = rest.split_at(COMMIT_FIELD_COUNT);
+        let commit = commit_from(fields)?;
+        let names_end = after
+            .iter()
+            .position(|token| is_object_id(token))
+            .unwrap_or(after.len());
+        let (names, after) = after.split_at(names_end);
+        let mut files = Vec::new();
+        for token in names {
+            // The format/name-list separator `\n` prefixes the FIRST filename token only; later tokens are raw, so a
+            // filename legitimately starting with `\n` keeps it (strip the separator, not the name's own leading byte).
+            let name = if files.is_empty() {
+                token.strip_prefix('\n').unwrap_or(token)
+            } else {
+                token
+            };
+            if !name.is_empty() {
+                files.push(name);
+            }
+        }
+        records.push((commit, files));
+        rest = after;
+    }
+    Ok(records)
+}
+
+/// Parses an `ls-tree -r -z` listing into the regular blobs it names, or `None` when any entry cannot be fully
+/// understood: a missing final NUL, an empty or tab-less entry, metadata that is not exactly mode, type and id, a path
+/// that is not UTF-8 or not a valid [`TreePath`] (checked for every entry, a symlink or submodule included), a regular
+/// blob whose id is not a full object id, or two regular blobs at one [`TreePath`].
+fn parse_head_blobs(output: &[u8]) -> Option<IndexMap<TreePath, String>> {
+    let entries: Vec<&[u8]> = output.split(|&byte| byte == 0).collect();
+    // Splitting always yields at least one piece; a complete listing ends in NUL, which leaves the last one empty.
+    let (last, entries) = entries.split_last()?;
+    if !last.is_empty() {
+        return None;
+    }
+    let mut blobs = IndexMap::new();
+    for entry in entries {
+        let tab = entry.iter().position(|&byte| byte == b'\t')?;
+        let metadata = kt::decode_to_string(&entry[..tab]);
+        let mut fields = metadata.split(' ');
+        let (Some(mode), Some(kind), Some(oid), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return None;
+        };
+        let path = kt::decode_to_string_strict(&entry[tab + 1..]).ok()?;
+        let path = TreePath::require(&path).ok()?;
+        if kind != "blob" || !REGULAR_BLOB_MODES.contains(&mode) {
+            continue;
+        }
+        if !is_object_id(oid) || blobs.insert(path, oid.to_owned()).is_some() {
+            return None;
+        }
+    }
+    Some(blobs)
+}
+
+/// Whether `token` is a full object id: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits and nothing else.
+///
+/// In a `--name-only -z` token stream it marks the start of the next record. That relies on an invariant: a content
+/// path always contains `/` or `.` (page paths are `.md`, and every queried path is a content path), so it can never be
+/// bare hex and is never misread as a record boundary. A future generalization to arbitrary (extensionless top-level)
+/// paths would need a stronger record delimiter than "next bare object-id token".
+fn is_object_id(token: &str) -> bool {
+    matches!(token.len(), 40 | 64)
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// The lowercase hex digest of `header` followed by `bytes`.
+fn hex_digest<D: Digest>(header: &[u8], bytes: &[u8]) -> String {
+    D::new()
+        .chain_update(header)
+        .chain_update(bytes)
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// A per-operation temp index under git-home, `idx-<random UUID>`, deleted when dropped so every path out of the
 /// operation (an error or an unwind included) removes it. A failed delete is ignored: the commit's outcome stands.
 struct TempIndex {
@@ -964,17 +1685,28 @@ fn commit_from(fields: &[&str]) -> Result<Commit, GitError> {
     })
 }
 
-// The JVM server held any such time; a commit time outside the years -9999..9999 is refused here rather than misdated.
+// Git stores any epoch-seconds time. One outside the years -9999..9999 is pinned to the nearest representable whole
+// second, so a foreign commit dated there is still listed and never fails a history read.
 fn epoch_seconds(field: &str) -> Result<OffsetDateTime, GitError> {
     let seconds = kt::to_long_or_null(field).ok_or_else(|| {
         GitError::OutputNotUnderstood(format!("git printed an unreadable commit time '{field}'"))
     })?;
-    OffsetDateTime::from_unix_timestamp(seconds).map_err(|_| {
-        GitError::OutputNotUnderstood(format!(
-            "git printed a commit time outside the supported range: {seconds}"
-        ))
-    })
+    let nearest = if seconds < 0 {
+        EARLIEST_COMMIT_TIME
+    } else {
+        LATEST_COMMIT_TIME
+    };
+    Ok(OffsetDateTime::from_unix_timestamp(seconds).unwrap_or(nearest))
 }
+
+const EARLIEST_COMMIT_TIME: OffsetDateTime = PrimitiveDateTime::MIN.assume_utc();
+// The last whole second, 9999-12-31T23:59:59Z: the type's own maximum carries a fraction no git time has. Evaluated at
+// compile time, so the panic arm can only fail the build.
+const LATEST_COMMIT_TIME: OffsetDateTime =
+    match OffsetDateTime::from_unix_timestamp(UtcDateTime::MAX.unix_timestamp()) {
+        Ok(latest) => latest,
+        Err(_) => panic!("the latest representable whole second is representable"),
+    };
 
 fn commit_message(repo_relative_path: &str) -> String {
     format!("Update {repo_relative_path}")
@@ -1036,11 +1768,58 @@ fn discussion_no_op_race(message: String, exit_code: i32) -> GitError {
 // `-z`, which reuses NUL as the record terminator too: collision-proof, no printable record separator the body could
 // mimic.
 const SHOW_FORMAT: &str = "%H%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%B";
+const LOG_FORMAT: &str = SHOW_FORMAT;
+const COMMIT_FIELD_COUNT: usize = 8;
 
-// Leading `-c` seal for the absence-oracle reads (`current_head`, `is_ancestor`, `deleted_in`) and the discussion
-// commit's reconcile read: a repo-local replace ref CAN rewrite ancestry and what HEAD resolves to, which would let a
-// hostile repo steer them. The executor prepends its own pinned `-c` flags, so extra leading `-c` args before the
-// subcommand are legal and precede it.
+// First-parent history flags applied to `log` and `last_commits` alike. `--first-parent` is the TRAVERSAL flag: it walks
+// only the first parent of each merge, so a side-branch-only commit is never reported as a path's last touch.
+// `--diff-merges=first-parent` is the DISPLAY flag: a merge that resolves the path against its first parent still shows
+// (and thus attributes) the change. Together they realize the documented semantic: "the last commit that touched the
+// file along first-parent history". One without the other is a half-measure (traversal alone hides merge-resolved
+// changes; display alone leaks side-branch commits).
+const FIRST_PARENT: [&str; 2] = ["--first-parent", "--diff-merges=first-parent"];
+
+// The git version floor for the read path: `--diff-merges=first-parent` (in `FIRST_PARENT`) is only a valid value since
+// git 2.31.0, the release that taught `--diff-merges` the named convenience values (`first-parent`, `m`, `c`, `cc`,
+// `on`, `off`); 2.30 accepted only `off` and `none`. Source: git 2.31.0 release notes (Documentation/RelNotes/2.31.0.txt,
+// "the --diff-merges option learned ..."). An older-but-present git (Ubuntu 20.04 ships 2.25, Debian 11 2.30) would
+// fail every read, so the gate rejects it loudly. The other read flags (`--first-parent`, `-z`, `--name-only`,
+// `--max-count`, `--no-ext-diff`, `--no-textconv`, GIT_LITERAL_PATHSPECS) predate 2.31, so 2.31 is the binding floor.
+const MIN_GIT_MAJOR: i32 = 2;
+const MIN_GIT_MINOR: i32 = 31;
+
+// Per-`git log` pathspec-byte budget for `last_commits` batching. 128 KiB is far under the smallest realistic OS
+// `ARG_MAX` (macOS about 1 MiB, Linux about 2 MiB) once the environment and the rest of argv are accounted for, yet large
+// enough that normal trees (thousands of 40-byte `.md` paths) fit in one invocation, so the common case is still ONE
+// process, with batching kicking in only for huge trees.
+const MAX_PATHSPEC_BYTES_PER_BATCH: usize = 128 * 1024;
+
+const REGULAR_BLOB_MODES: [&str; 2] = ["100644", "100755"];
+
+// The git stderr signatures for an unborn HEAD or empty repo across versions: the one BENIGN non-zero read exit (it maps
+// to empty). Stable under the executor's pinned `LC_ALL=C`: modern git emits "does not have any commits yet"; older git
+// or a missing-ref HEAD emits "bad default revision 'HEAD'" or "unknown revision or path not in the working tree" for
+// HEAD.
+const UNBORN_HEAD_STDERR: [&str; 3] = [
+    "does not have any commits yet",
+    "bad default revision 'HEAD'",
+    "ambiguous argument 'HEAD': unknown revision",
+];
+
+// The git stderr signatures for an UNRESOLVABLE diff ref: a client 404, not an operational 500. Stable under
+// `LC_ALL=C` across versions: a bad object id, an unknown revision, a bad revision, or an ambiguous-argument unknown
+// revision. Anything else (timeout, corrupt repo, unsupported flag) is operational and propagates as a command failure.
+const UNKNOWN_REVISION_STDERR: [&str; 4] = [
+    "fatal: bad object",
+    "unknown revision or path not in the working tree",
+    "fatal: bad revision",
+    "unknown revision",
+];
+
+// Leading `-c` seal for the absence-oracle reads (`current_head`, `is_ancestor`, `deleted_in`), `head_blobs`, the
+// object-format probe and the discussion commit's reconcile read: a repo-local replace ref CAN rewrite ancestry and
+// what HEAD resolves to, which would let a hostile repo steer them. The executor prepends its own pinned `-c` flags,
+// so extra leading `-c` args before the subcommand are legal and precede it.
 const NO_REPLACE_REFS: [&str; 2] = ["-c", "core.useReplaceRefs=false"];
 
 const SHA1_HEX_LENGTH: usize = 40;
@@ -1335,6 +2114,34 @@ mod tests {
         assert_eq!(
             port.source().and_then(|source| source.downcast_ref()),
             Some(&failure)
+        );
+    }
+
+    // Not in the Kotlin suite. Git's own date parser refuses a negative epoch date, so no committed history reaches the
+    // lower bound; both bounds are pinned here at the parser.
+    #[test]
+    fn a_commit_time_outside_the_representable_years_is_clamped_to_the_nearest_whole_second() {
+        let utc = |year, month, day, (hour, minute, second)| {
+            time::Date::from_calendar_date(year, month, day)
+                .unwrap()
+                .with_hms(hour, minute, second)
+                .unwrap()
+                .assume_utc()
+        };
+        let latest = utc(9999, time::Month::December, 31, (23, 59, 59));
+        let earliest = utc(-9999, time::Month::January, 1, (0, 0, 0));
+        assert_eq!(epoch_seconds("253402300799"), Ok(latest));
+        assert_eq!(epoch_seconds("253402300800"), Ok(latest));
+        assert_eq!(epoch_seconds("9223372036854775807"), Ok(latest));
+        assert_eq!(epoch_seconds("-377705116800"), Ok(earliest));
+        assert_eq!(epoch_seconds("-377705116801"), Ok(earliest));
+        assert_eq!(epoch_seconds("-9223372036854775808"), Ok(earliest));
+        // One past the i64 range stays unreadable, as the JVM's `toLong` threw.
+        assert_eq!(
+            epoch_seconds("9223372036854775808"),
+            Err(GitError::OutputNotUnderstood(
+                "git printed an unreadable commit time '9223372036854775808'".to_owned()
+            ))
         );
     }
 }

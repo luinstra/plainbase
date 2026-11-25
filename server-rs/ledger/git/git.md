@@ -325,9 +325,9 @@ Kotlin catches it:
   committed (non-fatal)` with the error chain or panic text as its `error` field, and the commit is returned. Kotlin's
   rethrow of a JVM `Error` from the hook is not ported: a panic takes the `Exception` path.
 
-Differences: a commit time outside years -9999 to 9999 is `Other` where Kotlin's `Instant` held it, the recorded
-fail-closed deviation for stored timestamps (00-conventions, idiom mapping, 2026-11-13); only an external commit can
-carry one, reached through the no-op path's read of the existing HEAD. An unreadable `show -s` record says so in plain
+Differences: a commit time outside years -9999 to 9999 is clamped to -9999-01-01T00:00:00Z or 9999-12-31T23:59:59Z
+(owner ruling R4-B5, 2026-11-25) where Kotlin's `Instant` held it; only an external commit can carry one, reached here
+through the no-op path's read of the existing HEAD. An unreadable `show -s` record says so in plain
 words instead of the JVM's `NumberFormatException` or index-out-of-bounds text. A git-home path that is not UTF-8
 cannot name a temp index in the executor's text environment and is `Other`, not `Io`, so no root-loss re-probe runs
 (Kotlin cannot reach it; production git-home comes from the text DATA_DIR). A failed `git init` reads
@@ -816,3 +816,92 @@ Mutations for the cadence and ship, each restored by editing to the exact bytes:
   test fail, with one submission where none was expected.
 - `red-ship-settled-after-logging.log` (the same target): settling the ship after its failure log instead of through
   the drop guard made only the panicking-subscriber test fail (no retry scheduled).
+
+## Git history provider: reads, startup gate and the history port
+
+`GitCliHistoryProvider::with_object_mode`; the inherent `last_commits`, `log`, `diff`, `current_head`, `is_ancestor`,
+`deleted_in`, `head_blobs`, `blob_id` and `gate_check`; and `impl HistoryProvider`, which delegates to the inherent
+methods (`commit` wrapped in `Some`, `commit_changes` in `Ok`), so the earlier test files compile unchanged. The tests
+are in `tests/provider_reads.rs`; commits are read back through the raw-git oracle. Each git stand-in is a fixture under
+`tests/fixtures/provider_reads/` holding Kotlin's inline script, with Kotlin's interpolated values passed as
+single-quoted shell variables after an exported PATH (the executor clears the child's environment, so the stand-in's
+own `git` would otherwise be `/bin/sh`'s default, on macOS the system git), written by the shared child-shell
+`install_script` so a concurrent fork cannot hold a writable descriptor and fail the exec with ETXTBSY. They live in the test's
+git-home, removed on drop, where Kotlin deleted temp files in `finally`.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/git/GitCliHistoryProviderTest.kt | a transient object format probe failure is retried by a later blob id | `provider_reads::a_transient_object_format_probe_failure_is_retried_by_a_later_blob_id` | ported, the same stand-in (`object-format-retry.sh`: the first `--show-object-format` call leaves the marker in the work tree and exits 128, every call runs real git with `-C <root>`), `init` through it and the same bytes: the first `blob_id` is `None`, the second is not. Beyond Kotlin, the marker exists after the first call, so that probe ran and failed |
+| frameworks/git/GitCliHistoryProviderTest.kt | log returns the file's commits newest-first, one record per commit (JGit oracle) | `provider_reads::log_returns_the_files_commits_newest_first_one_record_per_commit_jgit_oracle` | ported, three saves `version 0` to `version 2`; three entries whose SHAs equal the oracle's HEAD walk, in order |
+| frameworks/git/GitCliHistoryProviderTest.kt | log of an unborn repo is empty | `provider_reads::log_of_an_unborn_repo_is_empty` | ported, `init`, then `log` of `docs/page.md` is empty |
+| frameworks/git/GitCliHistoryProviderTest.kt | log surfaces an operational git failure instead of returning empty | `provider_reads::log_surfaces_an_operational_git_failure_instead_of_returning_empty` | ported, the same stand-in (`fatal-subcommand.sh`: `log` prints `fatal: unable to read tree object` and exits 128, other calls run real git) over an empty work tree. Where Kotlin asserts `shouldThrow<GitCommandException>`, the error is `HistoryError::Command` whose source is exactly `GitError::Command { step: "log", exit_code: 128, stderr: "fatal: unable to read tree object\n" }` |
+| frameworks/git/GitHistoryReadNativeSmokeTest.kt | log and diff round-trip through GitCliHistoryProvider in the native image | `provider_reads::log_and_diff_round_trip_through_git_cli_history_provider_in_the_native_image` | ported as an ordinary test, the provider built with the constructor (the default identity, the 1780272000 clock, a no-op maintenance hook): two saves; two log entries, the first of which is HEAD (read through the oracle where Kotlin ran `rev-parse HEAD` through the executor), and the diff from the older to the newer contains `-first line` and `+second line` |
+| frameworks/git/HistoryGateCheckTest.kt | git mode on with a too-old git fails the gate with an actionable upgrade message | `provider_reads::git_mode_on_with_a_too_old_git_fails_the_gate_with_an_actionable_upgrade_message` | ported, the same stand-in (`too-old-git.sh`, banner `git version 2.25.1`) and no `.git`: `HistoryError::Other` holding `GitError::Unavailable` whose message contains `2.31`, `2.25` and `PLAINBASE_GIT_ENABLED=false`. Beyond Kotlin, the whole message equals Kotlin's text |
+| frameworks/git/GitAbsenceOracleNativeTest.kt | deletedIn - git rm shows D, a plain git mv shows ONLY the old md path, non-md deletions are dropped | `provider_reads::deleted_in_git_rm_shows_d_a_plain_git_mv_shows_only_the_old_md_path_non_md_deletions_are_dropped` | ported as an ordinary test, the same files, `rm`, `mv`, `add -A` and pinned-identity commits through the executor: `{guides/a.md}` (`note.txt` dropped), then `{guides/keep.md}`. The provider's git-home is the executor's home where Kotlin passed a second temp directory, which `deleted_in` never reads |
+| frameworks/git/DiscussionGitCommitNativeTest.kt | headBlobsListsCommittedFilesAndVerifiesAnUnbornHead | `provider_reads::head_blobs_lists_committed_files_and_verifies_an_unborn_head` | ported as an ordinary test, the harness provider (the same identity, clock and no-op maintenance as Kotlin's `nativeProvider`): after `prepare`, the unborn HEAD answers an empty map for the discussion directory; after committing `discussion.md` under it, one blob, keyed by that path |
+
+Rust-only tests:
+
+- `provider_reads::a_failing_resolver_and_a_panicking_resolver_each_answer_none_with_no_git_process_started`: over a
+  born repository and a stand-in that records every call (`recording-git.sh`), the default resolver's `head_blobs` of
+  `docs` answers one blob and records calls (the control); then a resolver answering "object history callbacks are not
+  armed" and one that panics each answer `None` with nothing recorded.
+- `provider_reads::the_history_port_reaches_the_providers_own_commit_and_reads`: through `&dyn HistoryProvider`,
+  `enabled` is true, `commit` answers the commit, `log` equals it, `current_head` is its SHA, `head_blobs` answers one
+  blob and `blob_id` equals the committed blob's id read through the oracle (`HEAD:docs/page.md`); the last two would be
+  the port's `None` defaults if the impl missed them.
+- `provider_reads::a_commit_dated_past_the_year_9999_is_listed_with_its_times_clamped_to_the_last_whole_second`: a
+  porcelain commit with `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` `@253402300800 +0000` (the oracle reads both stored
+  times as 253402300800, the control); `log` lists that one commit, HEAD's SHA and message, with both times
+  9999-12-31T23:59:59Z. No below-range case: git 2.54.0 refuses `@-377705116801 +0000` with `fatal: invalid date
+  format` (`probe-negative-epoch-refused.log`).
+- `git_cli_history_provider::tests::a_commit_time_outside_the_representable_years_is_clamped_to_the_nearest_whole_second`:
+  the parser alone, since no committed history reaches the lower bound: 253402300799, 253402300800 and `i64::MAX`
+  give 9999-12-31T23:59:59Z; -377705116800, -377705116801 and `i64::MIN` give -9999-01-01T00:00:00Z; one past
+  `i64::MAX` stays `OutputNotUnderstood` with the unreadable-time message.
+
+What each read returns, and where its callers catch it:
+
+- `last_commits`, `log`, `diff`: a resolver failure is `HistoryError::Other` with the resolver's message, before any git
+  process. A failed `git log` whose stderr carries an unborn-HEAD signature is empty; any other is `HistoryError::Command`
+  (`git log failed (exit N): ...`, or `git lastCommits failed ...` for the batched read, Kotlin's step names). A diff over
+  a ref git cannot resolve is `HistoryError::Command` whose source is `GitError::UnknownRevision` (the history routes'
+  404), any other failed diff `GitError::Command` (500). An unreadable commit time fails the whole read as
+  `HistoryError::Other` (`GitError::OutputNotUnderstood`), as Kotlin's `toLong` throw did; `last_commits` parses every
+  record of a walk before using any. The Kotlin callers that catch these are the trait's documented consumers:
+  IndexSourceReader and `RootLossClassifier.guarding` (IndexBuilder, GuardedReadFacade) re-probe `Command` and `Io` and
+  pass `Other` on; HistoryRoutes finds the unknown revision in the source chain.
+- `current_head`, `is_ancestor`, `deleted_in`: `None` or false on any failure, under `-c core.useReplaceRefs=false`.
+- `head_blobs` (a containment site): empty dirs answer an empty map; every dir resolves inside one `catch_unwind` before
+  git runs, and a resolver `Err` or panic answers `None`, so discussion boot keeps tombstones and skips reconciliation.
+  Any listing entry that cannot be fully understood answers `None`; a failed `ls-tree` is a verified empty tree only
+  when `symbolic-ref -q HEAD` names a `refs/heads/` branch that `for-each-ref` does not list.
+- `blob_id`: `None` when the object-format probe fails or names neither sha1 nor sha256; only a successful probe is
+  cached, under a poison-tolerant mutex held across the probe as Kotlin's `synchronized` was.
+- `gate_check`: the four refusals (no binary, unreadable banner, a version below 2.31, an inaccessible repository outside
+  object mode) and the claimed-repository guard's refusal are `GitError::Unavailable` with Kotlin's text, reaching the
+  port as `HistoryError::Other`; Application turns them into a refused root gate verdict.
+- Kotlin's catch arms around `exec.run` in `headBlobs` and the object-format probe have no Rust input: the executor
+  returns a `GitResult`.
+
+A commit time outside the years -9999..9999 (owner ruling R4-B5, 2026-11-25, "Clamp the date"): `commit_from` keeps the
+commit and clamps the time to `time`'s range at whole seconds, 9999-12-31T23:59:59Z above and -9999-01-01T00:00:00Z
+below, with no feature change. Every reader of the shared parser gets it: `log`, `last_commits`, `show`, so `commit`'s
+no-op return over such a HEAD and `commit_changes`' hydration list the commit instead of failing. A time that does not
+fit an i64 stays the parse failure (`HistoryError::Other`), as Kotlin's `toLong` threw. Client-visible difference: Kotlin
+returns the real instant (kotlin-stdlib 2.4.20's `Instant.fromEpochSeconds` clamps only near its own bounds, about a
+billion years), so a commit dated in the year 10000 or later shows as 9999-12-31T23:59:59Z here. Git 2.54.0 accepts such
+a time (`GIT_AUTHOR_DATE='@253402300800 +0000'` commits, and `log --format=%at` prints `253402300800`); it refuses a
+negative epoch date, so only the upper clamp is reachable through git's own date parser.
+
+Mutation (the RED floor): returning empty for every non-zero `log` exit failed only
+`log_surfaces_an_operational_git_failure_instead_of_returning_empty` (the expected error came back as an empty list);
+`log_of_an_unborn_repo_is_empty` and the other eight tests then in the file passed (`red-log-nonzero-exit-empty.log`), and
+across the whole crate that test was the only failure (`red-log-nonzero-exit-empty-crate.log`). Restored by editing to
+the exact bytes (the file's SHA-256 matched before and after). A second probe, resolving `head_blobs`' dirs without
+catching the unwind, failed only `a_failing_resolver_and_a_panicking_resolver_each_answer_none_with_no_git_process_started`
+with the resolver's panic (`red-head-blobs-uncaught-resolver-panic.log`); restored to the same bytes. With the clamp
+removed (the earlier out-of-range refusal put back), exactly two tests in the crate failed
+(`red-commit-time-unclamped.log`): `a_commit_dated_past_the_year_9999_is_listed_with_its_times_clamped_to_the_last_whole_second`,
+whose `log` returned `Other` (`git printed a commit time outside the supported range: 253402300800`), and the parser
+bound test, whose first out-of-range case got that error; restored to the exact bytes (SHA-256 matched).
