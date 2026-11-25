@@ -543,7 +543,7 @@ DiscussionBoot's per-root warning keep receiving a `Result` from the trait. What
   failed (exit 0): HEAD advanced from <old> to <new> during the discussion commit`, an absent one exit 1 `HEAD became
   absent from <old> during the discussion commit`, and an unreadable one propagates its read failure, each
   NotCommitted. A no-op purge logs INFO `purge removed uncommitted file <path> (<message>); no audit commit was
-  created` for each deleted path. No test in this file reaches these; the outcome and writer suites do.
+  created` for each deleted path. No test in this file reaches these: the three same-tree HEAD race tests of `discussion_commit_outcomes.rs` (section at the end of this file) reach the race arms, and the purge INFO is left to DiscussionWriterGitTest's "purging an uncommitted file logs that there is no audit commit".
 - Kotlin's catch arms around the ref read and merge-base handle exceptions thrown by `exec.run`, which has no Rust
   input: the executor returns a `GitResult`.
 
@@ -552,8 +552,8 @@ read, guards, debug line and failure WARN as before.
 
 No seam reaches four panic arms: the update-ref panic, the reconcile panic, the per-change live-index sync panic and the
 hydration panic; nothing here observes them, and their WARN texts above are read from the code. The hydration `Err` arm
-has a seam, a git shim whose `show` fails, and DiscussionCommitTest :475 and :546 drive it in the outcome suite; this
-file does not. The live-index sync's delete arm runs in `puts_and_deletes_land_in_one_commit`, whose live-index
+has a seam, a git shim whose `show` fails, and DiscussionCommitTest :475 and :546 drive it in the outcome suite
+(`discussion_commit_outcomes::hydration_failure_after_exit_zero_stays_committed` and `discussion_commit_outcomes::a_no_op_hydration_failure_stays_committed`); this file does not. The live-index sync's delete arm runs in `puts_and_deletes_land_in_one_commit`, whose live-index
 assertion witnesses it.
 
 Mutation (the RED floor): reading merge-base exit 1 as an ancestor made three tests fail
@@ -614,3 +614,38 @@ when the quiet re-read resolves) made two tests fail (`red-failed-born-head-read
 takes the unborn path, whose zero-oid update-ref runs and is refused by the existing branch, so the outcome
 (NotCommitted, a command failure) and HEAD match and only the tally sees it. The other six passed. Restored by editing
 to the exact bytes.
+
+## Git history provider: discussion commit outcomes
+
+The rest of DiscussionCommitTest's outcome tests (the hung ref update, a failure before the ref update, hydration, the
+same-tree no-op and its HEAD races) are in `tests/discussion_commit_outcomes.rs`. Its shims are built as in
+`discussion_commit.rs`: that file's prelude (`tests/fixtures/discussion_commit/shim-prelude.sh`, the one copy), the
+exported PATH, the test's values, then one behavior fixture with Kotlin's inline script bytes, written through the
+shared `install_script`. The two hydration-failure tests share `show-fails.sh` and the three race tests share `no-op-head-race.sh`
+with `readOutcome` as a value, since Kotlin's scripts are byte-identical. HEAD is read through the raw-git oracle and
+`status --porcelain` through raw Git outside the executor. Kotlin's ListAppender on the provider's logger becomes a
+tracing subscriber local to the file that keeps WARN messages whose target is the provider's module. Kotlin's `finally`
+deletion of the shim and detach of the appender are not ported: the shim lives in the test's git-home, removed on drop,
+and the capture ends with its scope.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/git/DiscussionCommitTest.kt | an interrupted commit after update ref is unknown when reconciliation cannot read the ref | `discussion_commit_outcomes::an_interrupted_commit_after_update_ref_is_unknown_when_reconciliation_cannot_read_the_ref` | adapted: nothing in the Rust server interrupts threads, so the executor's timeout (2 s) ends the update-ref that lands, drops a git-home marker and sleeps 60 s (`hung-unreadable-ref.sh`), where Kotlin interrupted the committing thread under a 30 s timeout; once the marker exists every `rev-parse --verify` exits 2 with `interrupted-ref-read`. Unknown, marker present, and the call returns within 20 s (Kotlin's two 10 s waits, for the marker and for the interrupted call to finish). Kotlin's `interruptedOnReturn` has no Rust input: there is no interrupt flag. Seen red with Kotlin's 30 s timeout in place of 2 s: the call took 30.4 s, past the bound (`red-hung-update-bound-30s-timeout.log`), so the bound shows the timeout ended the hung update |
+| frameworks/git/DiscussionCommitTest.kt | an interrupt after update ref is unknown without a verify shim | not applicable | D5:190: "CompletionWait's interrupt half disappears; what remains is `wait_timeout` with the 100 ms warning poll". Traced: every `exec.run` goes through `CompletionWait.run` (GitExecutor.kt:369), which restores the interrupt in its `finally` after the interrupted update-ref and latches an interruption at entry when the flag is already set (CompletionWait.kt:69-79); so the reconcile reread, a plain `exec.run` through `readRef` (GitCliHistoryProvider.kt:895-914), fails too and the outcome is Unknown (DiscussionCommitTest.kt:399-440). The Rust-only counterpart is the next row |
+| none (Rust-only) | | `discussion_commit_outcomes::an_update_ref_timed_out_after_the_ref_landed_is_committed_after_the_ref_reread` | the :399 shim (`hung-after-landing.sh`: the update lands, drops the git-home marker and sleeps 60 s, with no verify arm) under a 2 s timeout: the update times out after the ref landed and the reread finds the new commit, so Committed with HEAD's SHA, marker present, and the call returns within 20 s |
+| frameworks/git/DiscussionCommitTest.kt | a failure before update ref is not committed | `discussion_commit_outcomes::a_failure_before_update_ref_is_not_committed` | ported, `base\n` committed, then commit-tree exits 2 with `commit-tree-failed` (`commit-tree-fails.sh`). NotCommitted, HEAD unchanged |
+| frameworks/git/DiscussionCommitTest.kt | hydration failure after exit zero stays committed | `discussion_commit_outcomes::hydration_failure_after_exit_zero_stays_committed` | ported, a fresh repository with no base commit, `show` exits 128 with `hydration-failed` (`show-fails.sh`), `new\n` as `discussion: start id`. Committed with HEAD's SHA and no hydrated commit, and a provider WARN whose message contains `landed but could not be read back` (the message only, as Kotlin's `formattedMessage`; the `error` field is not pinned) |
+| frameworks/git/DiscussionCommitTest.kt | an unchanged tree resyncs the live index without maintenance | `discussion_commit_outcomes::an_unchanged_tree_resyncs_the_live_index_without_maintenance` | ported, `same\n` written to `docs/page.md` on disk and committed through the page commit with a counting maintenance hook, the count reset to 0, then `update-index --force-remove -- docs/page.md` through the executor (succeeds). The same bytes as a discussion edit: Committed with HEAD's SHA, the hook ran 0 times, and `status --porcelain` is empty |
+| frameworks/git/DiscussionCommitTest.kt | a moved HEAD during a same-tree write is not accepted as a no-op | `discussion_commit_outcomes::a_moved_head_during_a_same_tree_write_is_not_accepted_as_a_no_op` | ported, `same\n` committed; on the first `write-tree` the shim (`no-op-head-race.sh`) moves the branch to an external commit with the same tree and drops a git-home marker, then `rev-parse --verify --quiet` passes through. Re-committing `same\n`: NotCommitted, marker present, HEAD off the old head, no update-ref call (no tally file). The RED below |
+| frameworks/git/DiscussionCommitTest.kt | an absent HEAD during a same-tree write is not accepted as a no-op | `discussion_commit_outcomes::an_absent_head_during_a_same_tree_write_is_not_accepted_as_a_no_op` | ported, the same race with `rev-parse --verify --quiet` exiting 1 after the marker; the same four assertions |
+| frameworks/git/DiscussionCommitTest.kt | a failed HEAD read during a same-tree write is not accepted as a no-op | `discussion_commit_outcomes::a_failed_head_read_during_a_same_tree_write_is_not_accepted_as_a_no_op` | ported, the same race with `rev-parse --verify --quiet` exiting 128 with `head-read-failed` after the marker; the same four assertions |
+| frameworks/git/DiscussionCommitTest.kt | a no-op hydration failure stays committed | `discussion_commit_outcomes::a_no_op_hydration_failure_stays_committed` | ported, `same\n` committed, then the same bytes as a discussion edit with `show` exiting 128 (`show-fails.sh`). Committed with the old HEAD's SHA, no hydrated commit, and the `landed but could not be read back` WARN |
+| frameworks/git/DiscussionCommitTest.kt | hydration reports the created commit when HEAD advances first | `discussion_commit_outcomes::hydration_reports_the_created_commit_when_head_advances_first` | ported, a fresh repository, `.plainbase/discussions/id/discussion.md` as `marker\n`; on the first `show` the shim (`external-before-hydration.sh`) moves the branch to an external child of the landed commit and drops a work-tree marker. Committed whose hydrated commit's SHA is the returned SHA and not the final HEAD; marker present |
+
+Mutation (the RED floor): in `is_discussion_commit_no_op`, answering a resolved HEAD that differs from the captured head
+with `Ok(true)`, so a same-tree write is accepted as a no-op after HEAD moved, failed exactly one test in the whole-crate
+run (`red-same-tree-no-op-after-head-moved.log`): `a_moved_head_during_a_same_tree_write_is_not_accepted_as_a_no_op`,
+Committed with the old head where NotCommitted was expected. The other 9 tests of this file, the 12 of
+`discussion_commit.rs`, 16 oracle, 14 provider_commit, 11 settings, 10 isolation, 9 maintenance and 84 crate tests passed
+(1 crate test ignored, the PID-1 one). Restored by editing to the exact bytes (the file's SHA-256 matched before and
+after).
