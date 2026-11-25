@@ -254,7 +254,7 @@ catches it:
   and answers `NotCommitted`; `update_ref` returns its `GitResult`, which the caller reconciles (:232-243).
 - The bundle DR's boot reconcile (`reconcileCommit`, GitBundleDr.kt:251-295) propagates them through
   `reconcileBootCommit` to Application.kt:694-698, which logs `serve object hydrate or bundle restore failed` and
-  refuses `serve: <message>`.
+  refuses `serve: <message>`; `GitBundleDr::reconcile_boot_commit` returns them as `GitBundleDrError::Git`.
 - `GitError::UnknownRevision` is the diff route's 404 (HistoryRoutes.kt:83), found on the source chain;
   `GitError::Unavailable` is the startup gate refusal, which Application turns into a refused root gate verdict.
 
@@ -649,3 +649,170 @@ Committed with the old head where NotCommitted was expected. The other 9 tests o
 `discussion_commit.rs`, 16 oracle, 14 provider_commit, 11 settings, 10 isolation, 9 maintenance and 84 crate tests passed
 (1 crate test ignored, the PID-1 one). Restored by editing to the exact bytes (the file's SHA-256 matched before and
 after).
+
+## Git bundle DR: restore, reconcile, cadence and ship
+
+`GitBundleDr::new(GitBundleDrPorts)` takes Kotlin's ten required constructor inputs as fields (ten positional
+parameters fail the `too_many_arguments` lint), with the repo path as the same fallible `RepoPathResolver` the provider
+takes. It fills Kotlin's two defaults, an `ExecutorAlarm` named `plainbase-bundle-dr-cadence` and a `ShipThread`, and
+returns `io::Result` because that alarm's thread can fail to start; `with_alarm` and `with_ship_dispatcher` replace them.
+It has `git_state`, `sentinel_present`, `restore`, `reconcile_boot_commit` (which ships after a landed reconcile
+commit), the cadence (`record_commit`, `on_commit`, `on_commit_async`, `on_alarm`, `ship_best_effort`), `ship` and
+`close`. The cadence entry points and `reconcile_boot_commit` take `self: &Arc<Self>`, because the debounce alarm's
+action (holding a weak handle) and the ship worker's job (holding a strong one) run on the DR's behalf later. Kotlin's
+companion `classify` is `GitState::classify`. `Restored` (`NOT_RESTORED`, `is_restored`, `tip`) keeps its tip in a
+private `Option`, so "restored without a tip" cannot be built and Kotlin's `requireNotNull` has no counterpart. The boot
+abort is `GitMirrorUnreadableException`; `restore`, `reconcile_boot_commit` and `ship` return `GitBundleDrError`; `close`
+returns `GitBundleDrCloseError` (a primary and ordered secondaries). The ship worker is the `ShipDispatcher` trait
+(`submit`, `shutdown`, `await_termination`, `join`) over `ShipJob`, refusing with `ShipRejected`; `ShipThread` is the
+production worker, one thread named `plainbase-bundle-dr-ship` fed by a channel, started by its first job and carrying
+the tracing dispatcher of the caller that built it. The constants are `PRE_RESTORE_HUSK_PREFIX`, `HUSK_KEEP_COUNT`,
+`SHIP_COMMIT_THRESHOLD` (20), `SHIP_MAX_LATENCY_MILLIS` (300000) and `SHIP_FAILURE_ESCALATION_THRESHOLD` (5). The
+classifier and `ShipThread` tests are in the crate's test module. The others are in plainbase-testkit
+`tests/git_bundle_dr_core.rs` over `tests/support/git_dr.rs`, which ports GitBundleDrShipTest's `providerFor`
+(`provider_for`: the mirror as work tree, the mirror's resolver, no object mode and no write lock), `bundleDrFor`
+(`bundle_dr_ports`, and `bundle_dr_for`, which returns an `Arc`; a test overrides `locks` or the resolver with struct
+update syntax) and `huskDirs` (`husk_dirs`); its `withHarness` is `git_repo::DataDirHarness`. Trees are read through the
+raw-git oracle.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/git/GitBundleDrGitStateTest.kt | classify: an ok result is COMPLETE regardless of .git presence | `git_bundle_dr::tests::classify_an_ok_result_is_complete_regardless_of_git_presence` | ported, exit 0 with `deadbeef` stdout and `.git` present gives `Complete` |
+| frameworks/git/GitBundleDrGitStateTest.kt | classify: .git absent entirely is DEFINITIVELY_INCOMPLETE even if stderr looks unreadable | `git_bundle_dr::tests::classify_git_absent_entirely_is_definitively_incomplete_even_if_stderr_looks_unreadable` | ported, exit 128 with the same dubious-ownership stderr and `.git` absent gives `DefinitivelyIncomplete` |
+| frameworks/git/GitBundleDrGitStateTest.kt | classify: exit 128 + dubious-ownership stderr is UNREADABLE, never DEFINITIVELY_INCOMPLETE | `git_bundle_dr::tests::classify_exit_128_dubious_ownership_stderr_is_unreadable_never_definitively_incomplete` | ported, the same stderr naming `/data/mirror` with `.git` present gives `Unreadable` |
+| frameworks/git/GitBundleDrGitStateTest.kt | classify: exit 128 + "not a git repository" (a non-repo dir) is DEFINITIVELY_INCOMPLETE | `git_bundle_dr::tests::classify_exit_128_not_a_git_repository_a_non_repo_dir_is_definitively_incomplete` | ported, the same stderr gives `DefinitivelyIncomplete` |
+| frameworks/git/GitBundleDrGitStateTest.kt | classify: exit 128 + "Needed a single revision" (unborn HEAD) is DEFINITIVELY_INCOMPLETE | `git_bundle_dr::tests::classify_exit_128_needed_a_single_revision_unborn_head_is_definitively_incomplete` | ported, the same stderr gives `DefinitivelyIncomplete` |
+| frameworks/git/GitBundleDrGitStateTest.kt | classify: permission-denied (a non-definitive failure) is UNREADABLE - fail closed | `git_bundle_dr::tests::classify_permission_denied_a_non_definitive_failure_is_unreadable_fail_closed` | ported, the same `Permission denied` stderr gives `Unreadable` |
+| frameworks/git/GitBundleDrGitStateTest.kt | classify: a timeout (exit -1, no definitive stderr signature) is UNREADABLE - fail closed | `git_bundle_dr::tests::classify_a_timeout_exit_1_no_definitive_stderr_signature_is_unreadable_fail_closed` | ported, exit -1 with the same timeout stderr gives `Unreadable` |
+| frameworks/git/GitBundleDrGitStateTest.kt | gitState(): a real genuinely-absent .git classifies DEFINITIVELY_INCOMPLETE | `git_bundle_dr_core::git_state_a_real_genuinely_absent_git_classifies_definitively_incomplete` | ported, a real executor over the hybrid mirror with no `.git` (asserted) gives `DefinitivelyIncomplete` |
+| frameworks/git/GitBundleDrGitStateTest.kt | gitState(): a real complete repo (an actual commit) classifies COMPLETE | `git_bundle_dr_core::git_state_a_real_complete_repo_an_actual_commit_classifies_complete` | ported, one provider commit of `a.md` with `v1`, then `Complete`. Kotlin calls `providerOver` with the mirror as work tree and the mirror's resolver, which is exactly what `provider_for` builds |
+| frameworks/git/GitBundleDrGitStateTest.kt | restore(): a complete-but-UNREADABLE mirror (dubious ownership) ABORTS the boot, never deletes .git, and never GETs the bucket bundle | `git_bundle_dr_core::restore_a_complete_but_unreadable_mirror_dubious_ownership_aborts_the_boot_never_deletes_git_and_never_gets_the_bucket_bundle` | ported, the same fake git (fixture `tests/fixtures/git_bundle_dr_core/dubious-ownership-git.sh`) over a present `.git`: `GitBundleDrError::MirrorUnreadable` whose message contains `ownership`, `.git` kept, zero GETs. Rust also pins the whole refusal (fixture `unreadable-mirror-refusal.txt`, Kotlin's text with the mirror root substituted). The fake git is written by the shared `git_repo::install_script` (a child shell), so the test process never holds a writable descriptor to a file a forked git child then executes |
+| frameworks/git/GitBundleDrShipTest.kt | HOLE A / BLOCKING #4: reconcile force-removes a tip file absent from authority (incl. a leading-dash hostile name), and BLOCKING #3: the live index matches the new tip afterward | `git_bundle_dr_core::hole_a_blocking_4_reconcile_force_removes_a_tip_file_absent_from_authority_incl_a_leading_dash_hostile_name_and_blocking_3_the_live_index_matches_the_new_tip_afterward` | ported, the same two source commits (`keep.md`, then the hostile `--stdin.md`) through a provider whose work tree is the mirror and whose resolver is the path's value, as the Kotlin helper call builds it; the bundle put in the bucket, `keep.md` seeded as the only authority, then restore, strict hydrate and reconcile. The HEAD tree read through the oracle is exactly `keep.md`, and `git status --porcelain` trims to empty; that read uses raw hermetic git outside the executor where Kotlin used the executor, since the oracle reads no worktree |
+| frameworks/git/GitBundleDrShipTest.kt | cadence: recordCommit ships on the FIRST commit, defers 2..19, ships at the 20-commit threshold (resetting the pending alarm), and the 300s debounce alarm path never throws | `git_bundle_dr_core::cadence_record_commit_ships_on_the_first_commit_defers_2_19_ships_at_the_20_commit_threshold_resetting_the_pending_alarm_and_the_300s_debounce_alarm_path_never_throws` | ported over a seed commit with a fake alarm recording every schedule: the first commit is due with nothing scheduled; after `ship_best_effort`, commits 2 to 19 defer with exactly one schedule of 300000 ms; the 19th deferred commit schedules nothing more, where Kotlin compared the stored action's identity (one schedule in all is the same observation); the 20th is due; running the captured action does not panic. Rust then closes the DR, so the ship that action dispatched is joined before the fixture is removed |
+
+Rust-only tests:
+
+- `git_bundle_dr_core::a_panicking_bundle_fetch_deletes_the_tmp_bundle_and_refuses_the_boot_with_the_panic_text`: a
+  bucket client that panics on the bundle GET, over a mirror without `.git` and a stale `tmp/history.bundle`. `restore`
+  returns `GitBundleDrError::BootRefusal` reading exactly `object storage self-check failed: simulated transport panic.
+  Check the endpoint, bucket, credentials, and this host's clock (SigV4); never disable certificate validation to fix
+  this.`, the stale tmp bundle is gone and no `.git` was created.
+- `git_bundle_dr_core::a_failing_reconcile_resolver_propagates_with_the_temp_index_deleted_and_the_sentinel_kept`: a
+  committed mirror with the restore-pending sentinel present restores to its HEAD; after strict hydrate, a resolver
+  refusing with "object history callbacks are not armed" makes `reconcile_boot_commit` return
+  `GitBundleDrError::RepoPath` with exactly that text, HEAD unmoved, the sentinel kept and no `idx-*` left in git-home.
+- `git_bundle_dr_core::a_landed_reconcile_commit_ships_the_refreshed_bundle_before_reconcile_returns`: a bundle tip of
+  `keep.md` and `drop.md` against an authority of `keep.md` alone; `reconcile_boot_commit` lands the reconcile commit,
+  logs the INFO `boot reconcile committed; shipping the refreshed DR bundle synchronously before serving (a slow upload
+  here is not a hang)` and makes exactly one streamed bundle upload before it returns, and the bucket's bundle lists the
+  new HEAD, whose message is `reconcile: bucket state at boot`.
+- `git_bundle_dr_core::close_joins_an_in_flight_scheduled_ship_and_a_later_commit_is_not_dispatched`: a scheduled ship
+  started on the production worker (wrapped to count submissions and flag a job's end) is held on the `ship` lock; close,
+  on another thread, has not returned 300 ms later and the job has not ended; after the lock is released close returns
+  `Ok` only once the job ended. Then `SHIP_COMMIT_THRESHOLD` (20) `on_commit_async` calls, which would reach the
+  threshold on an open DR, submit nothing (one submission in all), and `record_commit` answers false. No upload count is
+  asserted.
+- `git_bundle_dr_core::an_alarm_action_that_runs_after_close_dispatches_no_ship`: after a shipped first commit, the
+  second commit's debounce action is captured; the DR is closed; running the action then submits nothing.
+- `git_bundle_dr_core::a_panicking_log_subscriber_on_a_failed_ship_still_releases_the_reservation_and_arms_the_retry`: a
+  ship over a mirror with no repository fails, and a subscriber that panics on any warning panics on its failure
+  WARN; the retry is still scheduled (one accepted action) and the next `record_commit` is due, so the reservation was
+  released.
+- Refused alarm schedules (owner ruling R4-A2, "Disarm and log"), each with a fake alarm and a WARN capture:
+  `a_refused_debounce_schedule_on_a_commit_disarms_and_logs_so_the_next_commit_schedules_again` (after a shipped first
+  commit, a refused debounce schedule, then the next commit schedules again: two schedules, one accepted, one WARN);
+  `a_refused_retry_schedule_after_a_rejected_dispatch_disarms_and_logs_so_the_next_commit_schedules_again` (a shut-down
+  `ShipThread` refuses the first commit's ship, the reservation is released and the retry schedule refused, then the
+  next commit schedules again; the rejection WARN, with `the bundle ship thread is shut down` as its error, precedes the
+  scheduling WARN); and
+  `a_refused_retry_schedule_after_a_failed_ship_disarms_and_logs_and_an_earlier_debounce_action_still_ships` (a threshold
+  ship fails on a refused connection and its retry schedule is refused; the WARNs are `bundle ship failed (simulated
+  connection refusal); the next commit or cadence tick retries` and the scheduling WARN; the next commit schedules again;
+  the debounce action accepted before the refusal then runs and its ship uploads once, counted after joining the worker
+  itself, so the count does not depend on what close does). Under Kotlin's order the next commit schedules nothing.
+- `git_bundle_dr::tests::ship_thread_runs_jobs_in_order_on_its_named_thread_under_the_builders_dispatcher`,
+  `ship_thread_refuses_jobs_after_shutdown_and_terminates_only_when_its_running_job_ends` and
+  `ship_thread_join_returns_a_panicking_jobs_text` pin the production worker: submission order, the thread name, the
+  builder's dispatcher, the refusal after shutdown, the timed termination query before and after a held job ends (and at
+  once for a worker that never started), and a panicking job's text from `join`.
+
+Kotlin throws where `restore` and `reconcile_boot_commit` return `GitBundleDrError`. Application.kt:671-697 catches every
+failure of the restore, hydrate and reconcile block, logs `serve object hydrate or bundle restore failed` and refuses
+`serve: <message>`; each variant shows the Kotlin message unchanged. `MirrorUnreadable` is
+`GitMirrorUnreadableException`; `BootRefusal` the object store's boot refusal for a fetch `Err` or panic; `Git` a failed
+step, `git <step> failed (exit N): ...`, including a step whose stdout held no SHA (`no SHA parsed from: <stdout>`);
+`Io` creating tmp, git-home or the mirror, writing or clearing the sentinel, the fallback delete of a `.git` that could
+not be renamed aside, or reading a mirror file; `Store` enumerating the hydrated mirror; `RepoPath` the resolver; and
+`Glob` the husk listing's glob, a constant that always compiles. The restore fetch runs under `catch_unwind`: an `Err`
+or a panic deletes the tmp bundle and becomes the boot refusal, with a panic's text as the cause.
+
+`ship` returns `Io` (creating tmp, deleting a stale lock file), `Git` (`bundle create`) or `Transfer` (the upload's
+`ClientError`). `ship_best_effort` contains the ship's `Err` or panic, as Kotlin's catch did: the failure is counted
+and logged as WARN `bundle ship failed (<cause>); the next commit or cadence tick retries`, or from the fifth in a row
+ERROR `bundle ship failed <n> times in a row (<cause>); the DR bundle is stale until a ship succeeds`, with the error
+chain as its `error` field. A drop guard then releases the reservation and re-arms one retry on every way out, a panic
+from a log subscriber included, as Kotlin's `finally` did. A refused dispatch logs WARN `bundle
+ship dispatch rejected (shutting down?); the graceful-shutdown flush covers the latest state`. `close` returns the
+alarm's close failure as the primary and a join failure or worker panic as the primary or the next secondary. The
+composition (wave 8) registers `close` with the resource owner, which records the failure for the DR's teardown phase,
+as Kotlin's owner recorded the thrown primary.
+
+Differences:
+- Allocation failure aborts the process (owner ruling R4-A3, accept the abort). The JVM server turned an
+  `OutOfMemoryError` in the bundle fetch into the boot refusal and rethrew any other JVM `Error`, which has no Rust input.
+- The rename-aside checks for an existing target without following links and then renames, as the JVM's non-replacing
+  move does, because `std::fs::rename` replaces; a failed rename warns and deletes, as in Kotlin. Deletes follow the JVM
+  helpers: the recursive delete (a `.git`, a husk) removes a directory tree or any other entry by itself, never
+  following a link, and delete-if-exists (the sentinel, the tmp bundle) removes a file, a link or an empty directory.
+  The reconcile's temp index also goes through delete-if-exists where Kotlin used the recursive delete; the outcome is
+  the same, because git always writes the index as a file. Kotlin's recursive delete attempts every entry and reports
+  all failures, while `remove_dir_all` stops at the first; either leaves a partial delete and the same warning or
+  error.
+- A git-home path that is not UTF-8 cannot name a temp index in the executor's text environment and is `Io` with
+  `InvalidInput`, worded as the provider's commit words it; Kotlin cannot reach it.
+- A refused alarm schedule (owner ruling R4-A2, "Disarm and log") leaves the cadence disarmed and logs WARN `could not
+  schedule the next bundle ship; the next commit schedules it again`, with the refusal as its `error` field, at all
+  three schedule sites: the commit's debounce, the retry after a refused dispatch and the retry after a ship. Kotlin set
+  `armed` before scheduling and threw the refusal to its caller with `armed` still set.
+- A ship that fails by running out of memory aborts the process (R4-A3); Kotlin contained it and re-armed. Kotlin's
+  rethrow of any other JVM `Error` from a ship has no Rust input: a panic is contained like an ordinary failure.
+- Before each `bundle create`, the ship deletes a stale `history.bundle.lock` beside the tmp bundle under the `ship`
+  lock: a `bundle create` killed mid-run leaves it, and every later create would refuse to start. Kotlin had no such
+  step.
+- The production ship worker starts its thread with the first job, as the JVM's single-thread executor did, and logs
+  through the tracing dispatcher captured when it was built. A job that panics ends the worker; later submissions are
+  refused (the JVM pool would have started a replacement thread). `ship_best_effort` contains a panic from its ship, so
+  a production job panics only when logging its failure does (a panicking log subscriber), and its drop guard has
+  settled the reservation and the retry by then.
+- `close` marks the DR closed, closes the alarm, then stops and joins the ship worker without bound, every step under
+  `catch_unwind`; the grace warnings, the stop and the final flush are not in it.
+
+Mutation (`evidence-gitdr-core/red-classify-needed-single-revision-unreadable-final.log`, on the cadence-and-ship
+tree, every plainbase-git and plainbase-testkit target with `--no-fail-fast`): dropping "Needed a single revision" from the
+definitive signatures, so that stderr classifies as unreadable, made only
+`git_bundle_dr::tests::classify_exit_128_needed_a_single_revision_unborn_head_is_definitively_incomplete` fail; 92
+other crate tests (one more is ignored), the 12 `git_bundle_dr_core` tests and every other target passed. The same
+mutation on the restore-and-reconcile tree (`red-classify-needed-single-revision-unreadable.log`) failed the same single
+test. A second probe on that tree (`red-reconcile-temp-index-kept.log`, the `git_bundle_dr_core` target) kept the
+reconcile's temp index instead of deleting it, and only the failing-resolver test failed, naming the leftover `idx-*`.
+Each restored by editing to the exact bytes.
+
+Mutations for the cadence and ship, each restored by editing to the exact bytes:
+- `red-a2-armed-kept-after-refused-schedule.log` (every plainbase-git and plainbase-testkit target; bound to an earlier
+  tree whose `arm` was the same): Kotlin's order, setting `armed` before scheduling and keeping it after a refusal,
+  made exactly the three refused-schedule tests fail (one schedule where two were expected, two where three were); the
+  other 9 `git_bundle_dr_core` tests, the 93 crate tests (one more ignored) and every other target passed.
+- `red-reconcile-commit-not-shipped.log` (the `git_bundle_dr_core` target; bound to the same earlier tree): dropping
+  `on_commit` after a landed reconcile commit, the INFO kept, made only the reconcile-ship test fail (zero uploads where
+  one was expected).
+- `red-close-skips-ship-join-final.log` (the `git_bundle_dr_core` target, on the cadence-and-ship tree before the
+  closed-state tests below were added): stopping the ship worker without joining it made only the close-joins test fail
+  (`close returned while the scheduled ship was still running`).
+- `red-record-commit-ignores-closed.log` (the `git_bundle_dr_core` target): dropping `record_commit`'s closed check
+  made only the close-joins test fail, with two submissions where one was expected.
+- `red-close-never-marks-closed.log` (the same target): dropping close's write of the closed flag made exactly the
+  close-joins test and the alarm-after-close test fail.
+- `red-on-alarm-ignores-closed.log` (the same target): dropping `on_alarm`'s closed check made only the alarm-after-close
+  test fail, with one submission where none was expected.
+- `red-ship-settled-after-logging.log` (the same target): settling the ship after its failure log instead of through
+  the drop guard made only the panicking-subscriber test fail (no retry scheduled).
