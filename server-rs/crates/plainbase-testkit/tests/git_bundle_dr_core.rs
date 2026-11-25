@@ -1,7 +1,8 @@
 //! Ports of the bundle DR tests over a real git and the hybrid object fixture, from
 //! `server/src/test/kotlin/com/plainbase/frameworks/git/GitBundleDrGitStateTest.kt` and `GitBundleDrShipTest.kt`, with
 //! Rust-only tests for the restore fetch's panic path, a failing reconcile resolver, the reconcile's ship, close
-//! joining a running scheduled ship, and refused alarm schedules.
+//! joining a running scheduled ship, an alarm action that runs after close, refused alarm schedules, and a failed ship
+//! whose log subscriber panics.
 
 #[path = "../../plainbase-objectstore/tests/support/fake_object_store.rs"]
 pub mod fake_object_store;

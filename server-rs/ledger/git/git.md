@@ -543,7 +543,7 @@ DiscussionBoot's per-root warning keep receiving a `Result` from the trait. What
   failed (exit 0): HEAD advanced from <old> to <new> during the discussion commit`, an absent one exit 1 `HEAD became
   absent from <old> during the discussion commit`, and an unreadable one propagates its read failure, each
   NotCommitted. A no-op purge logs INFO `purge removed uncommitted file <path> (<message>); no audit commit was
-  created` for each deleted path. No test in this file reaches these: the three same-tree HEAD race tests of `discussion_commit_outcomes.rs` (section at the end of this file) reach the race arms, and the purge INFO is left to DiscussionWriterGitTest's "purging an uncommitted file logs that there is no audit commit".
+  created` for each deleted path. No test in this file reaches these: the three same-tree HEAD race tests of `discussion_commit_outcomes.rs` (section "Git history provider: discussion commit outcomes") reach the race arms, and the purge INFO is left to DiscussionWriterGitTest's "purging an uncommitted file logs that there is no audit commit".
 - Kotlin's catch arms around the ref read and merge-base handle exceptions thrown by `exec.run`, which has no Rust
   input: the executor returns a `GitResult`.
 
