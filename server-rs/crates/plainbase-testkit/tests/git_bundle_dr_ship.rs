@@ -22,14 +22,12 @@ use std::error::Error;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use plainbase_domain::content::TreePath;
 use plainbase_domain::service::Alarm;
 use plainbase_git::{
     GitBundleDr, GitBundleDrPorts, GitExecutor, GitRepoLocks, SHIP_MAX_LATENCY_MILLIS,
@@ -39,49 +37,20 @@ use plainbase_testkit::ManualAlarm;
 use tracing::Level;
 
 use fake_object_store::FakeObjectStore;
-use git_dr::{bundle_dr_for, bundle_dr_ports, provider_for};
+use git_dr::{bundle_dr_for, bundle_dr_ports, path, provider_for, raw_git_command, seed_commit};
 use git_oracle::GitOracle;
 use git_repo::DataDirHarness;
 use hybrid_fixture::HybridFixture;
-use log_capture::LogCapture;
-
-fn path(value: &str) -> TreePath {
-    TreePath::require(value).unwrap()
-}
-
-/// One commit in the mirror, so `bundle create` has something to bundle.
-fn seed_commit(exec: &GitExecutor, hybrid: &HybridFixture, harness: &DataDirHarness) {
-    provider_for(exec.clone(), hybrid, &harness.git_home_dir)
-        .commit(&path("seed.md"), b"seed", None, None)
-        .unwrap();
-}
+use log_capture::{LogCapture, captured};
 
 /// Raw hermetic git in `root`, outside the executor under test, for what the oracle does not check: whether the
 /// repository or a bundle verifies. True when git exits 0.
 fn raw_git_succeeds(root: &Path, args: &[&OsStr]) -> bool {
-    Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .env_clear()
-        .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
+    raw_git_command(root, args)
         .output()
         .expect("git can be started")
         .status
         .success()
-}
-
-/// Each captured event's message and error field, in order.
-fn captured(capture: &LogCapture) -> Vec<(String, String)> {
-    capture
-        .events()
-        .iter()
-        .map(|event| (event.message.clone(), event.error.clone()))
-        .collect()
 }
 
 fn bundle_dr_with_alarm(

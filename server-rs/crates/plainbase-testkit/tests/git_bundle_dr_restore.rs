@@ -16,28 +16,19 @@ pub mod hybrid_fixture;
 #[path = "../../plainbase-git/tests/support/provider.rs"]
 pub mod provider;
 
-use std::ffi::OsStr;
 use std::fs;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use plainbase_domain::content::TreePath;
 use plainbase_git::{
     GitBundleDr, GitBundleDrError, GitBundleDrPorts, GitExecutor, GitPlumbing, GitState, Restored,
 };
 
-use git_dr::{bundle_dr_for, bundle_dr_ports, husk_dirs, provider_for};
+use git_dr::{
+    bundle_dr_for, bundle_dr_ports, husk_dirs, path, provider_for, put_source_bundle, temp_dir,
+};
 use git_oracle::GitOracle;
 use git_repo::{DataDirHarness, FIXED_EPOCH_SECONDS, fixed_clock, test_identity};
 use hybrid_fixture::HybridFixture;
-
-fn path(value: &str) -> TreePath {
-    TreePath::require(value).unwrap()
-}
-
-fn temp_dir(prefix: &str) -> tempfile::TempDir {
-    tempfile::Builder::new().prefix(prefix).tempdir().unwrap()
-}
 
 #[test]
 fn _2b_truth_table_complete_git_no_sentinel_not_restored_warm_restart_no_get_issued() {
@@ -98,34 +89,7 @@ fn _2b_truth_table_incomplete_absent_git_a_present_bundle_performs_init_fetch_re
  {
     let hybrid = HybridFixture::default();
     let harness = DataDirHarness::new();
-    let source_root = temp_dir("plainbase-bundledr-source");
-    let source_home = temp_dir("plainbase-bundledr-source-home");
-    let source_exec = GitExecutor::new(source_root.path(), source_home.path());
-    let source_provider = provider_for(source_exec.clone(), &hybrid, source_home.path())
-        .with_repo_path(Arc::new(|path| Ok(path.value())));
-    source_provider
-        .commit(&path("history.md"), b"from the bundle", None, None)
-        .unwrap();
-    let source_bundle = source_root.path().join("src.bundle");
-    assert!(
-        source_exec
-            .run(
-                &[
-                    OsStr::new("bundle"),
-                    OsStr::new("create"),
-                    source_bundle.as_os_str(),
-                    OsStr::new("--all"),
-                ],
-                &[],
-                None,
-                None,
-            )
-            .ok()
-    );
-    hybrid
-        .store
-        .put_history_bundle(&fs::read(&source_bundle).unwrap())
-        .unwrap();
+    put_source_bundle(&hybrid, &[("history.md", b"from the bundle")]);
 
     let exec = GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir);
     let bundle_dr = bundle_dr_for(exec, &hybrid, &harness);

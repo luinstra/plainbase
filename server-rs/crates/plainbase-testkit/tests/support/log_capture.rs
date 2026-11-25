@@ -32,6 +32,15 @@ impl LogCapture {
     }
 }
 
+/// Each captured event's message and error field, in order.
+pub fn captured(capture: &LogCapture) -> Vec<(String, String)> {
+    capture
+        .events()
+        .iter()
+        .map(|event| (event.message.clone(), event.error.clone()))
+        .collect()
+}
+
 impl Subscriber for LogCapture {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         *metadata.level() == self.level

@@ -23,14 +23,12 @@ use std::error::Error;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use plainbase_domain::content::TreePath;
 use plainbase_domain::kt;
 use plainbase_domain::service::{Alarm, AlarmAction};
 use plainbase_git::{
@@ -41,11 +39,14 @@ use plainbase_git::{
 use tracing::Level;
 
 use fake_object_store::FakeObjectStore;
-use git_dr::{bundle_dr_for, bundle_dr_ports, provider_for};
+use git_dr::{
+    bundle_dr_for, bundle_dr_ports, path, provider_for, put_source_bundle, raw_git_command,
+    seed_commit, temp_dir,
+};
 use git_oracle::GitOracle;
 use git_repo::DataDirHarness;
 use hybrid_fixture::HybridFixture;
-use log_capture::LogCapture;
+use log_capture::{LogCapture, captured};
 
 const DUBIOUS_OWNERSHIP_GIT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -57,14 +58,6 @@ const UNREADABLE_MIRROR_REFUSAL: &str = include_str!(concat!(
     "/tests/fixtures/git_bundle_dr_core/unreadable-mirror-refusal.txt"
 ));
 
-fn path(value: &str) -> TreePath {
-    TreePath::require(value).unwrap()
-}
-
-fn temp_dir(prefix: &str) -> tempfile::TempDir {
-    tempfile::Builder::new().prefix(prefix).tempdir().unwrap()
-}
-
 /// Writes an executable fake `git` in `dir`.
 fn install_fake_git(dir: &Path, script: &str) -> PathBuf {
     let fake_git = dir.join("fake-git-bundledr.sh");
@@ -74,66 +67,13 @@ fn install_fake_git(dir: &Path, script: &str) -> PathBuf {
 
 /// Raw hermetic git in `root`, for what the oracle does not read: the worktree's status and a bundle file's heads.
 fn raw_git(root: &Path, args: &[&OsStr]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .env_clear()
-        .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
-        .output()
-        .unwrap();
+    let output = raw_git_command(root, args).output().unwrap();
     assert!(output.status.success(), "git {args:?} failed: {output:?}");
     kt::decode_to_string(&output.stdout)
 }
 
 fn porcelain_status(root: &Path) -> String {
     raw_git(root, &[OsStr::new("status"), OsStr::new("--porcelain")])
-}
-
-/// Commits `files` in order in a fresh source repository, bundles every ref and puts the bundle in the bucket. The
-/// source provider's work tree is the mirror and its resolver the path's own value, as the JVM helper call builds it.
-fn put_source_bundle(hybrid: &HybridFixture, files: &[(&str, &[u8])]) {
-    let source_root = temp_dir("plainbase-bundledr-source");
-    let source_home = temp_dir("plainbase-bundledr-source-home");
-    let source_exec = GitExecutor::new(source_root.path(), source_home.path());
-    let source_provider = provider_for(source_exec.clone(), hybrid, source_home.path())
-        .with_repo_path(Arc::new(|path| Ok(path.value())));
-    for (name, bytes) in files {
-        source_provider
-            .commit(&path(name), bytes, None, None)
-            .unwrap();
-    }
-    let source_bundle = source_root.path().join("src.bundle");
-    assert!(
-        source_exec
-            .run(
-                &[
-                    OsStr::new("bundle"),
-                    OsStr::new("create"),
-                    source_bundle.as_os_str(),
-                    OsStr::new("--all"),
-                ],
-                &[],
-                None,
-                None,
-            )
-            .ok()
-    );
-    hybrid
-        .store
-        .put_history_bundle(&fs::read(&source_bundle).unwrap())
-        .unwrap();
-}
-
-/// One commit in the mirror, so `bundle create` has something to bundle.
-fn seed_commit(exec: &GitExecutor, hybrid: &HybridFixture, harness: &DataDirHarness) {
-    provider_for(exec.clone(), hybrid, &harness.git_home_dir)
-        .commit(&path("seed.md"), b"seed", None, None)
-        .unwrap();
 }
 
 /// Records every schedule and keeps each accepted action for the test to run; refuses the next `refusals` schedules.
@@ -230,15 +170,6 @@ impl ShipDispatcher for RecordingDispatcher {
     fn join(&self) -> Result<(), Box<dyn Error + Send + Sync>> {
         self.inner.join()
     }
-}
-
-/// Each captured event's message and error field, in order.
-fn captured(capture: &LogCapture) -> Vec<(String, String)> {
-    capture
-        .events()
-        .iter()
-        .map(|event| (event.message.clone(), event.error.clone()))
-        .collect()
 }
 
 const UNSCHEDULED_WARN: &str =

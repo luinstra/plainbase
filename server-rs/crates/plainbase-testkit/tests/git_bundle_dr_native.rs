@@ -36,7 +36,7 @@ use plainbase_git::{
 use plainbase_objectstore::{MirrorState, ObjectContentStore, ObjectContentStoreOptions, ObjectIo};
 
 use fake_object_store::FakeObjectStore;
-use git_dr::husk_dirs;
+use git_dr::{husk_dirs, path, temp_dir};
 use git_oracle::GitOracle;
 use git_repo::{FIXED_EPOCH_SECONDS, fixed_clock, test_identity};
 use provider::ProviderOver;
@@ -46,14 +46,6 @@ use provider::ProviderOver;
 const HUSK_PREFIX: &str = ".git.pre-restore-";
 
 const PAGE_TWO: &[u8] = b"page two (never committed before the crash)\n";
-
-fn path(value: &str) -> TreePath {
-    TreePath::require(value).unwrap()
-}
-
-fn temp_dir(prefix: &str) -> tempfile::TempDir {
-    tempfile::Builder::new().prefix(prefix).tempdir().unwrap()
-}
 
 fn new_dir(parent: &Path, name: &str) -> PathBuf {
     let dir = parent.join(name);
