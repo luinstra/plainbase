@@ -991,3 +991,39 @@ before and after each):
 - `red-on-commit-async-ships-synchronously.log` (the same targets): shipping on the hook's thread instead of
   dispatching made the bounded hook test time out; in core, the refused-retry-after-rejected-dispatch test failed and
   the close-joins test deadlocked on the `ship` lock its own thread holds, so that test binary was stopped with SIGTERM.
+
+## Git bundle DR: native ship and restore, and lost DATA_DIR recovery
+
+The Kotlin native suite GitBundleDrNativeTest (its census `@Test` lines :48, :113, :142, :177, :234) and the object-mode
+test of LostDataDirRecoveryTest are in plainbase-testkit `tests/git_bundle_dr_native.rs`. Its `Harness` ports the native
+suite's private harness: one boot over a caller-owned mirror root and sentinel path and a bucket shared across boots,
+with its own git-home and tmp directories (removed with it, as Kotlin's `close` deleted them), a `LocalContentStore` and
+an `ObjectContentStore` over the mirror (binding `https://fake|bucket|`, no key prefix, a 3600 s poll, no dirty paths,
+the mirror state under its tmp directory), an executor, a provider built through `ProviderOver` with the mirror's
+resolver and the harness's write lock, and a `GitBundleDr` sharing that lock pair. Dropping a harness closes its object
+store, as Kotlin's `close` did. It does not use `git_dr::bundle_dr_for`, `bundle_dr_ports` or `provider_for`: the
+`HybridFixture` those read always builds its own bucket and keeps its mirror in its own temp tree, while these tests
+share one bucket across several mirrors and reuse one mirror across boots. The bucket is the testkit `FakeObjectStore`.
+Kotlin's native source set defined its own minimal map-backed client only because it cannot see the JVM test fakes;
+LostDataDirRecoveryTest used the JVM `FakeObjectStore` itself. Git state is read through the raw-git oracle. The
+executor runs only setup (`config`, `init`, `symbolic-ref`), each asserted to succeed, where Kotlin ignored the result
+of `init` and `symbolic-ref`.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/git/GitBundleDrNativeTest.kt | restore + reconcile recovers content and history after a total DATA_DIR wipe, capturing exactly the divergence | `git_bundle_dr_native::restore_reconcile_recovers_content_and_history_after_a_total_data_dir_wipe_capturing_exactly_the_divergence` | ported: day 1 seeds `page1.md` (`page one\n`), hydrates, commits the mirror's bytes and ships; day 2 seeds `page2.md` with no commit; the mirror is removed and a fresh mirror over the same bucket and sentinel restores (restored, its tip the shipped tip), hydrates strictly, sets the clean filter `tr a-z A-Z` and `*.md filter=evil` in `.gitattributes`, and reconciles. Both pages read back byte for byte from the mirror; HEAD has exactly two commits, its one parent is the shipped tip, its message is `reconcile: bucket state at boot` (Kotlin read the `%s` subject; the oracle reads the whole message, that line and its newline), HEAD resolves to the same id, the committed `page2.md` blob is the bucket bytes, and the sentinel is gone. Kotlin's `rev-list --count HEAD` is the oracle's HEAD commit count |
+| frameworks/git/GitBundleDrNativeTest.kt | a crash mid-fetch (a partial dot-git from an earlier interrupted restore) self-heals on the next restore | `git_bundle_dr_native::a_crash_mid_fetch_a_partial_dot_git_from_an_earlier_interrupted_restore_self_heals_on_the_next_restore` | ported: a source mirror ships `page.md` (`content\n`); a fresh mirror whose `.git` holds only `HEAD` (`ref: refs/heads/main\n`) restores (restored) and `HEAD^{commit}` resolves |
+| frameworks/git/GitBundleDrNativeTest.kt | a crash between restore and reconcile is recovered via the FORK-2 sentinel on the next boot | `git_bundle_dr_native::a_crash_between_restore_and_reconcile_is_recovered_via_the_fork_2_sentinel_on_the_next_boot` | ported: the source ships `page.md`; boot 1 restores (restored) and its harness is dropped before any reconcile, leaving the sentinel; boot 2 over the same mirror and sentinel restores again (restored, the same tip), hydrates strictly and reconciles, and the sentinel is gone |
+| frameworks/git/GitBundleDrNativeTest.kt | husk reap A - the rename-aside mints a husk and the reap keeps only the newest HUSK_KEEP_COUNT | `git_bundle_dr_native::husk_reap_a_the_rename_aside_mints_a_husk_and_the_reap_keeps_only_the_newest_husk_keep_count` | ported: the source ships `page1.md`; the fresh mirror holds husks at epochs 1000, 2000, 3000 and 4000 ms and a `.git.pre-restore-not-an-epoch` sibling, each with a marker file; `seed.md` is written, `git init` runs, the provider commits `seed.md` (`x\n`) and HEAD is retargeted to `refs/heads/unborn`. Restore is restored with a resolvable `HEAD^{commit}`; exactly one husk starts with `.git.pre-restore-1780272000000-` and holds `HEAD`; 4000 and 3000 remain, 2000 and 1000 are gone, and the sibling remains. Kotlin named each seeded husk with a random UUID; testkit has no `uuid` dependency, so each name carries fixed UUID text of the minted shape (`00000000-0000-4000-8000-` and the epoch in 12 digits), which the reap matches by shape and orders by epoch. The prefix is a test literal, as in Kotlin; the listing is `git_dr::husk_dirs` |
+| frameworks/git/GitBundleDrNativeTest.kt | husk reap B - the absent-git clear-branch bounds legacy husks even when none are minted | `git_bundle_dr_native::husk_reap_b_the_absent_git_clear_branch_bounds_legacy_husks_even_when_none_are_minted` | ported: the source ships `page.md`; the fresh mirror holds the same four husks and no `.git`; restore is restored; 4000, 3000 and 2000 remain and 1000 is gone. Beyond the JVM test, a `.git.pre-restore-5000-not-a-uuid` sibling (a newer-looking epoch with no UUID after it) is also seeded and survives with its marker, which observes the UUID half of the reap's shape check: with only the digits checked it counts as the newest husk and 2000 is reaped (`evidence-gitdr-native-t/red-reap-uuid-shape-unchecked.log`) |
+| frameworks/cli/LostDataDirRecoveryTest.kt | object mode + git.enabled: a lost DATA_DIR recovers commit-grained history via the bundle DR restore | `git_bundle_dr_native::object_mode_git_enabled_a_lost_data_dir_recovers_commit_grained_history_via_the_bundle_dr_restore` | ported over the same harness: mirror A seeds `deploy-guide.md` (`# Deploy Guide\n\nRolling deploy checklist.\n`), hydrates, commits and ships, and its HEAD is read; mirror A, its git-home and tmp are removed. Mirror B over the same bucket and sentinel restores (restored, its tip the shipped tip), hydrates strictly and reconciles: `HEAD^{commit}` resolves, HEAD is the shipped tip, its message is `Update deploy-guide.md` (Kotlin's `%s`), and the mirror reads the page bytes. Kotlin built this provider with no write lock and gave the DR fresh locks, where the harness gives both one lock pair; nothing runs concurrently in this test, so no outcome depends on it |
+
+No Rust-only test; nothing deferred or not applicable.
+
+Mutation (`evidence-gitdr-native-t/red-sentinel-kept-after-reconcile-commit.log`, the `git_bundle_dr_native` and
+`git_bundle_dr_core` targets with `--no-fail-fast`): clearing the restore-pending sentinel only after a reconcile that
+did not commit made only the wipe-recovery test fail, at its final `!sentinel_path.exists()`; the other 5
+`git_bundle_dr_native` tests and the 14 `git_bundle_dr_core` tests passed. The FORK-2 sentinel test and the lost
+DATA_DIR test reconcile a tip that matches the bucket, a clean no-op whose clear the mutation keeps; the lost DATA_DIR
+test never checks the sentinel, and the husk and mid-fetch tests never reconcile. Restored by editing to the exact bytes
+(commit 647f6819 leaves `git_bundle_dr.rs` byte-identical to the base 95194830).
