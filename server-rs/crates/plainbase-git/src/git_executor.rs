@@ -903,8 +903,11 @@ pub(super) mod tests {
         }
     }
 
-    #[derive(Default)]
-    pub(crate) struct LogFields(pub(crate) BTreeMap<String, String>);
+    /// One captured event's fields by name, and its level.
+    pub(crate) struct LogFields(
+        pub(crate) BTreeMap<String, String>,
+        pub(crate) tracing::Level,
+    );
 
     impl tracing::field::Visit for LogFields {
         fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
@@ -929,7 +932,7 @@ pub(super) mod tests {
         fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
         fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
         fn event(&self, event: &tracing::Event<'_>) {
-            let mut fields = LogFields::default();
+            let mut fields = LogFields(BTreeMap::new(), *event.metadata().level());
             event.record(&mut fields);
             self.0.lock().unwrap().push(fields);
         }

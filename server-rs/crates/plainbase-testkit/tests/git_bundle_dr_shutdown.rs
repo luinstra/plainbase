@@ -27,13 +27,13 @@ pub mod log_capture;
 #[path = "../../plainbase-git/tests/support/provider.rs"]
 pub mod provider;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::future::poll_fn;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -43,7 +43,6 @@ use std::time::{Duration, Instant};
 
 use indexmap::{IndexMap, IndexSet};
 use plainbase_config::{ConfigLoader, PlainbaseConfig};
-use plainbase_domain::content::TreePath;
 use plainbase_domain::kt;
 use plainbase_domain::root::{BindingEpoch, RowsAtStart};
 use plainbase_domain::service::{Alarm, AlarmAction};
@@ -61,7 +60,7 @@ use plainbase_objectstore::{
 use tracing::Level;
 
 use fake_object_store::FakeObjectStore;
-use git_dr::{bundle_dr_for, bundle_dr_ports, provider_for};
+use git_dr::{bundle_dr_for, bundle_dr_ports, path, provider_for, raw_git_command, temp_dir};
 use git_oracle::GitOracle;
 use git_repo::{DataDirHarness, FIXED_EPOCH_SECONDS, fixed_clock, test_identity};
 use hybrid_fixture::HybridFixture;
@@ -93,10 +92,6 @@ const STALLED_BODY_BYTES: usize = 32 * 1024 * 1024;
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // Cleanup runs after a failed assertion too, so a poisoned fixture lock must not hide the first failure.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn path(value: &str) -> TreePath {
-    TreePath::require(value).unwrap()
 }
 
 /// A one-shot latch that threads wait on and futures await, so a held upload stays a pending future the stop can drop.
@@ -760,10 +755,6 @@ struct Graph {
     _data: tempfile::TempDir,
 }
 
-fn temp_dir(prefix: &str) -> tempfile::TempDir {
-    tempfile::Builder::new().prefix(prefix).tempdir().unwrap()
-}
-
 fn object_config(content: &Path, data: &Path, endpoint: &str) -> PlainbaseConfig {
     let env: IndexMap<String, String> = [
         ("CONTENT_DIR", content.to_str().unwrap()),
@@ -1069,17 +1060,9 @@ impl Drop for Graph {
 
 /// Raw hermetic git in `root` with `target` appended, for what the oracle does not read: a bundle file.
 fn raw_git(root: &Path, args: &[&str], target: &Path) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
+    let os_args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    let output = raw_git_command(root, &os_args)
         .arg(target)
-        .env_clear()
-        .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
         .output()
         .unwrap();
     assert!(output.status.success(), "git {args:?} failed: {output:?}");

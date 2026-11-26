@@ -1947,13 +1947,14 @@ mod tests {
 
     /// Runs `run_stoppable` over a fake git whose group is killed (by an overflow of the stream `mode` names, by the
     /// deadline for `wait`, or by the stop) while a pipe holder outside that group keeps the invocation pending, and
-    /// requests the ship's stop as `stop_at` says. Returns the result and the log messages of the calling thread.
+    /// requests the ship's stop as `stop_at` says. Returns the result and the calling thread's log messages with their
+    /// levels.
     fn stopped_while_a_pipe_holder_keeps_it_pending(
         test: &str,
         mode: &str,
         timeout: i64,
         stop_at: StopAt,
-    ) -> (GitResult, Vec<String>) {
+    ) -> (GitResult, Vec<(tracing::Level, String)>) {
         let fixture = FakeGit::new(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/git_bundle_dr/first-cause-before-stop.sh"
@@ -2038,7 +2039,7 @@ mod tests {
         cleanup.armed = false;
         let messages = lock_unpoisoned(&logs.0)
             .iter()
-            .filter_map(|fields| fields.0.get("message").cloned())
+            .filter_map(|fields| Some((fields.1, fields.0.get("message")?.clone())))
             .collect();
         (result, messages)
     }
@@ -2106,10 +2107,11 @@ mod tests {
         );
         let pending: Vec<_> = messages
             .iter()
-            .filter(|message| message.contains("git status completion pending"))
+            .filter(|(_, message)| message.contains("git status completion pending"))
             .collect();
         assert_eq!(pending.len(), 1, "{messages:?}");
-        assert!(pending[0].ends_with("cause=TIMEOUT"), "{pending:?}");
+        assert_eq!(pending[0].0, tracing::Level::WARN, "{pending:?}");
+        assert!(pending[0].1.ends_with("cause=TIMEOUT"), "{pending:?}");
     }
 
     // The JVM suite held a descendant's confirmation through its completion observer and interrupted the caller twice;
@@ -2134,10 +2136,11 @@ mod tests {
         );
         let pending: Vec<_> = messages
             .iter()
-            .filter(|message| message.contains("git status completion pending"))
+            .filter(|(_, message)| message.contains("git status completion pending"))
             .collect();
         assert_eq!(pending.len(), 1, "{messages:?}");
-        assert!(pending[0].ends_with("cause=INTERRUPTION"), "{pending:?}");
+        assert_eq!(pending[0].0, tracing::Level::WARN, "{pending:?}");
+        assert!(pending[0].1.ends_with("cause=INTERRUPTION"), "{pending:?}");
     }
 
     #[test]
