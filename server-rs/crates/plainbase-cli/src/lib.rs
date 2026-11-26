@@ -6,5 +6,4 @@ pub mod runtime;
 
 mod application;
 
-#[allow(unused_imports)]
 pub use application::*;

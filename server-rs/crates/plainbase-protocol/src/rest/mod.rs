@@ -9,17 +9,11 @@ mod proposal_dtos;
 mod rest_dtos;
 mod write_dtos;
 
-#[allow(unused_imports)]
 pub use auth_dtos::*;
-#[allow(unused_imports)]
 pub use history_dtos::*;
-#[allow(unused_imports)]
 pub use preview_dtos::*;
-#[allow(unused_imports)]
 pub use proposal_dtos::*;
-#[allow(unused_imports)]
 pub use rest_dtos::*;
-#[allow(unused_imports)]
 pub use write_dtos::*;
 
 #[cfg(test)]

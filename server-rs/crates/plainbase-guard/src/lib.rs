@@ -14,7 +14,6 @@ mod tree_json_cache;
 
 pub use discussion_read_projection::*;
 pub use guarded_admin_facade::*;
-#[allow(unused_imports)]
 pub use guarded_discussion_facade::*;
 pub use guarded_mutating_facade::*;
 pub use guarded_proposal_facade::*;

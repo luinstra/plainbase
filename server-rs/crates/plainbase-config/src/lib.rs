@@ -40,7 +40,6 @@ pub use config_value_policy::*;
 
 pub use git_config::*;
 
-#[allow(unused_imports)]
 pub use invocation_inputs::*;
 
 pub use managed_roots_file::*;

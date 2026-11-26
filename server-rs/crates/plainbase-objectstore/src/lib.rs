@@ -20,7 +20,6 @@ pub use list_response_parser::*;
 pub use mirror_key_funnel::*;
 pub use mirror_state::*;
 pub use object_content_store::*;
-#[allow(unused_imports)]
 pub use object_content_store_factory::*;
 pub use object_io::*;
 pub use object_mirror_support::*;

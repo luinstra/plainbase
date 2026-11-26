@@ -43,9 +43,7 @@ pub use asset_route::*;
 pub use auth_routes::*;
 #[allow(unused_imports)]
 pub use browse_redirect_route::*;
-#[allow(unused_imports)]
 pub use create_document_composer::*;
-#[allow(unused_imports)]
 pub use create_document_validation::*;
 #[allow(unused_imports)]
 pub use discussion_routes::*;
@@ -59,7 +57,6 @@ pub use history_routes::*;
 pub use markdown_negotiation::*;
 #[allow(unused_imports)]
 pub use page_create_routes::*;
-#[allow(unused_imports)]
 pub use page_representation::*;
 #[allow(unused_imports)]
 pub use page_routes::*;
