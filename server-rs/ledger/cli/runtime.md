@@ -101,7 +101,7 @@ caller of the prepared store's `available`, or of the watcher's liveness tick th
 `RootStoreError::Other` holding the `BootRootSignalsError`, as Kotlin's exception escaped `available()`. The boot gate
 loop (`rootGateVerdicts`, `Application.kt:829-850`) calls `probe.available()` outside its `runCatching`, so an `Err` from
 `RootBootProbe::available` escapes serve and `bootGateFor` as the failure itself: it is neither an `Unavailable` verdict
-nor a `Refused` one, and the port of that loop propagates it.
+nor a `Refused` one, and `application::root_gate_verdicts` returns it as `RootGateError::Availability` (section below).
 
 Three more Rust-only cases in `root_boot_preparation.rs` prepare a primary and an `extra` local root, both populated with
 history off, and each was seen red as the only failure in the crate:
@@ -115,3 +115,35 @@ snapshot then holds exactly `extra` as `VANISHED`; red with the root-unavailable
 `root_boot_preparation::tests::every_prepared_local_store_takes_the_configured_data_dir_for_its_watch_state` (the opener
 receives the config's `data_dir` for the primary and then for the extra; red with the inputs taking `content_dir`
 instead, `evidence-rt-boot/red-data-dir-from-content-dir.log`).
+
+## Root boot gate verdicts and the object-mode git-disabled warning
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/runtime/RootBootPreparationTest.kt | availability is checked before history and all ranked roots are evaluated | `application::tests::availability_is_checked_before_history_and_all_ranked_roots_are_evaluated` | Same registry, `extra` then `docs`, both local temp directories with `history = auto`, and the same recording probes: `extra` answers unavailable, `docs` answers available and its gate check fails with `git gate failed`. The verdict roots are exactly `extra`, `docs`; `extra` is `Unavailable` with its registered local path, `docs` is `Refused` with exactly that message, and the calls are exactly `extra:available`, `docs:available`, so the unavailable root's gate check never ran. Also red when the loop walks the registry in reverse (`evidence-app-gate/red-verdict-order-reversed.log`). |
+| frameworks/runtime/RootBootPreparationTest.kt | a refused earlier root does not prevent evaluation of a later root | `application::tests::a_refused_earlier_root_does_not_prevent_evaluation_of_a_later_root` | Same registry, `docs` at `/roots/docs` then `extra` at `/roots/extra`, and the same probes: `docs` records `docs:refused` and fails with `docs refused`, `extra` records `extra:gate`. The verdicts are exactly `Refused(docs, "docs refused")`, `Ready(extra)`, and the calls exactly `docs:available`, `docs:refused`, `extra:available`, `extra:gate`. Seen red at the verdict list assertion with the loop walking the registry in reverse, every root still checked (`evidence-app-gate/red-verdict-order-reversed.log`). |
+| frameworks/runtime/RootBootPreparationTest.kt | a root gate Error escapes with the exact instance | not applicable | Its only input is a JVM `Error` (an `AssertionError` thrown by the gate check) and its only assertion is that instance's identity. The round's rule: "`Error`-only and identity-only assertions are not applicable quoting F14" (`round-r4-plan.md:250`); F14 quotes D3:182-183, "an unwind catch matches Kotlin's `RuntimeException` branch exactly". |
+| frameworks/runtime/RootBootPreparationTest.kt | OBJECT gate evaluation does not call deferred history callbacks | `application::tests::object_gate_evaluation_does_not_call_deferred_history_callbacks` | Same object environment: the five storage settings in `tests/fixtures/root_boot_preparation/object-env.tsv` (read where the boot preparation tests keep them, 5 entries asserted) plus `PLAINBASE_GIT_ENABLED=true` and a temp `DATA_DIR`, prepared through the production `ServerOpeners` opener. Unarmed, the loop answers exactly `Ready(docs)`; over a second preparation whose deferred object history is armed with counting path and ship callbacks, it again answers exactly `Ready(docs)` and both counts stay zero. |
+| frameworks/objectstore/ObjectGitDisabledWarnTest.kt | object mode + NoOp history (every C4-era object boot) => the WARN fires, naming the exposure | `application::tests::object_mode_no_op_history_every_c4_era_object_boot_the_warn_fires_naming_the_exposure` | Same configuration: loaded from the environment alone with `DATA_DIR=/plainbase-config-test-unused`, then given object storage (endpoint `https://acct.example.com`, bucket `docs`, keys `k` and `s`), with the no-op history adapter. The warning is present and contains `object mode`, `git disabled` and `backup`; the Rust test also pins its whole text. |
+| frameworks/objectstore/ObjectGitDisabledWarnTest.kt | object mode + an ENABLED history provider => no WARN (git-over-the-mirror, once it exists) | `application::tests::object_mode_an_enabled_history_provider_no_warn_git_over_the_mirror_once_it_exists` | Same object configuration with a stub whose `enabled` answers true (its other answers are the no-op adapter's, where the Kotlin stub's are empty or unused): no warning. |
+| frameworks/objectstore/ObjectGitDisabledWarnTest.kt | LOCAL mode never warns, git enabled or not | `application::tests::local_mode_never_warns_git_enabled_or_not` | The environment-only local configuration with the no-op adapter, then with the enabled stub: no warning either time. |
+| frameworks/objectstore/ObjectGitDisabledWarnTest.kt | the accessor result, fed through the facade exactly as serve() does, logs EXACTLY ONE backup WARN | `application::tests::the_accessor_result_fed_through_the_facade_exactly_as_serve_does_logs_exactly_one_backup_warn` | The accessor's result for the object configuration and the no-op adapter is logged as one `tracing` WARN, as Kotlin's serve does, under the testkit's shared WARN capture (`plainbase-testkit/tests/support/log_capture.rs`, included by path); exactly one captured WARN contains `backup`. As in Kotlin, this reproduces that single emit step, not a whole serve boot. |
+
+Rust-only cases in `application.rs`:
+`application::tests::a_failed_availability_check_stops_the_loop_as_an_error_and_never_becomes_a_verdict` (a `docs` probe
+whose availability check fails, as a failed identity-rebind publication does through the prepared store, makes the loop
+return `RootGateError::Availability` holding that failure, which displays as itself; no gate check runs and the later
+`extra` is never probed, as Kotlin's escaping exception ended its `map`; seen red with the failure read as unavailable,
+`evidence-app-gate/red-availability-failure-read-as-unavailable.log`) and
+`application::tests::a_root_without_a_probe_stops_the_loop_with_the_missing_key_message` (probes built without `extra`
+make the loop return `RootGateError::MissingProbe`, displayed as Kotlin's `Map.getValue` message
+`Key extra is missing in the map.`, after `docs` was probed and gate-checked).
+
+`root_gate_verdicts` returns `RootGateError` where Kotlin's `rootGateVerdicts` threw: the probe's availability failure,
+raised outside its `runCatching`, and a root with no probe (`Map.getValue`; boot preparation builds the probes from the
+same registry, so a prepared boot never reaches it). Kotlin let both escape uncaught from serve (`consumeRootBootGate`,
+`Application.kt:236`, into server cleanup) and from the root commands' boot gate (`bootGateFor`, `:890`); the ports of
+those callers handle the `Err` there. A gate check's own failure is a `Refused` verdict carrying the failure's `Display`
+text, Kotlin's `message`, which serve prints as its refusal. The loop neither marks availability nor logs: serve does
+both for an `Unavailable` verdict (`Application.kt:637-655`). `object_mode_git_disabled_warning` returns the warning text
+and its serve-time WARN (`Application.kt:244-246`) lands with serve, later-Application.
