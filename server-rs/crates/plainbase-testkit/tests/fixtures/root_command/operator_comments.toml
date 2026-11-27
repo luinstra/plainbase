@@ -1,0 +1,5 @@
+# an operator's hand-written file, with comments they care about
+host = "127.0.0.1"   # trailing comment
+
+[roots.docs]
+path = "CONTENT"
