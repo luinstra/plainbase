@@ -832,7 +832,7 @@ Left out, because no assertion reads the report's content:
 - `frameworks/mcp/McpSurfaceTest.kt` "the six read/list/get tools are BYTE-identical to their REST endpoints (same fixture +
   input)" (MCP against REST, one report through two transports), "the tool surface has the seven existing and four
   discussion tools" and "page tools reject missing, non-string, and non-canonical ids with the frozen invalid_page_id
-  envelope"; `McpServerEnforcedTest.kt` "READ_ONLY agent: the read tools SUCCEED but propose_change is FORBIDDEN";
+  envelope"; `McpServerEnforcedTest.kt` "READ_ONLY agent: the read tools SUCCEED but propose_change is FORBIDDEN" ([HTTP MCP ledger](../http/mcp.md#tool-result-containment));
   `McpRootPinTest.kt` "get_page_metadata + validate_links honor the same root pin (root=ghost -> invalid_root)".
 - `frameworks/ktor/ReadAuthzRouteTest.kt` "enforced: an unauthorized $suffix read DENIES present and absent ALIKE (no
   existence leak)" for `validate-links` (status only) and "routing precedence: GET /{id}/metadata + /{id}/validate-links
@@ -1822,7 +1822,7 @@ ledger and in `model.md` that named `ProposalService` or `PageRootResolver` as t
 | nativeTest/frameworks/sqldelight/DualRootIdentitySurvivalTest.kt | a cross-root duplicate id survives displacement and reclaim in-image | plainbase-store `sql_delight_id_map_repository::tests::a_cross_root_duplicate_id_survives_displacement_and_reclaim_in_image` | Ported in the store crate over the real identity map adapter and `PageRootResolver`; asserts `IdResolution::Ambiguous` with a retired candidate. See `ledger/store/sqldelight.md` |
 | nativeTest/frameworks/cli/ForceRetireCommandNativeTest.kt | force-retire un-wedges the id - a fresh resolver over the same file reads it as gone | `force_retire_command_native::force_retire_un_wedges_the_id_a_fresh_resolver_over_the_same_file_reads_it_as_gone` | Reopening the app database after command exit preserves the tombstone. The fresh `PageRootResolver` returns `IdResolution::None` and answers false for `binds_live` in `extra`. |
 | frameworks/mcp/McpRootPinTest.kt | propose_change edit pin: root=docs (holds it) proceeds; root=ghost (non-owner) is stale_base, never a re-resolve | deferred | Needs the MCP server harness (T3), which in Kotlin runs `plainbaseModule` on CIO with `testRouteContext`. `IndexHarness` (T1) is ported. The MCP twin of the `EditProposalRootPinTest` rows. The pin validation is `PageRootResolver::resolve_pinned`, which is ported. |
-| frameworks/mcp/McpServerEnforcedTest.kt | PROPOSE agent: propose_change SUCCEEDS (a PENDING proposal) and the reads succeed too | deferred | Needs the MCP server harness (T3), which in Kotlin runs `plainbaseModule` on CIO with `testRouteContext`. `IndexHarness` (T1) is ported. `ProposalService` is ported. The MCP twin of the `ProposalAuthzRouteTest` allowed-propose row. |
+| frameworks/mcp/McpServerEnforcedTest.kt | PROPOSE agent: propose_change SUCCEEDS (a PENDING proposal) and the reads succeed too | [`mcp_server_enforced::propose_agent_propose_change_succeeds_a_pending_proposal_and_the_reads_succeed_too_in_process`](../../crates/plainbase-testkit/tests/mcp_server_enforced.rs) | Passed through the enforced production router with the original seeded page read, edit and persisted PROPOSE bearer. Both tools returned successful results and the edit result contained `PENDING`. The socket variant uses the same assertions and is pending the coordinator's rerun after the macOS sandbox refused loopback bind with `PermissionDenied`. This is the MCP twin of the `ProposalAuthzRouteTest` allowed-propose row. |
 | frameworks/mcp/McpSurfaceTest.kt | proposed_content round-trips as UTF-8 bytes (no base64): multi-byte content stores verbatim | deferred | Needs the MCP server harness (T3), which in Kotlin runs `plainbaseModule` on CIO with `testRouteContext`. `IndexHarness` (T1) is ported. `ProposalService` is ported. Asserts the stored `proposed_content` bytes. |
 | frameworks/mcp/McpSurfaceTest.kt | propose_change maps malformed argument shapes and stale bases to stable client errors | deferred | Needs the MCP server harness (T3), which in Kotlin runs `plainbaseModule` on CIO with `testRouteContext`. `IndexHarness` (T1) is ported. `ProposalService` is ported. Its stale half is `ProposeOutcome::StaleBase` from a base-hash mismatch, the service half of `an_edit_base_hash_mismatch_is_stale_base_and_persists_nothing_hole_2_mismatch_branch`. |
 
@@ -1864,8 +1864,8 @@ Left out (fixture use; not rows):
   is the auth gate's order; the resolver is fixture), `ServerRunTest.kt` "H2 real MCP proposal keeps the SSE GET and POST
   ordered through engine cancellation" (its subject is the engine's cancellation ordering; a fake facade returns the
   `ProposeOutcome`), `frameworks/mcp/McpErrorContainmentTest.kt` "list_changes recovers after one repository failure and
-  checks revocation before repository access" (its subject is the MCP containment and the token check; the service only
-  passes the repository's failure on) and `McpAvailabilityResultTest.kt` "propose_change maps a root outage inside the outer
+  checks revocation before repository access" ([HTTP MCP ledger](../http/mcp.md#http-tool-result-containment)) and
+  `McpAvailabilityResultTest.kt` "propose_change maps a root outage inside the outer
   MCP error boundary" (the facade's availability gate answers before the service is called).
 - Source and wiring inventories: `IndexCollaboratorAuthorityTest.kt` (:4421-4423, :4466-4468, :4583-4603, already recorded
   as the service declaration inventories), `GrantUnforgeabilityTest.kt:57` (not applicable under the grant mint, round 6
