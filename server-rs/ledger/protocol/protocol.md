@@ -269,8 +269,8 @@ Search response encoding coverage:
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
-| frameworks/ktor/SearchGoldenTest.kt | GET /api/v1/search matches the frozen sentinel single-hit golden (score-normalized) | deferred | Needs the search route and REST harness (the FTS5 engine is ported); a DTO-only test cannot reproduce sentinel selection or the live content hash. |
-| frameworks/ktor/SearchGoldenTest.kt | GET /api/v1/search matches the frozen zero-hit golden (empty result is success, §A1) | deferred | Needs the search route and REST harness; the JVM corpus separately pins an empty DTO. |
+| frameworks/ktor/SearchGoldenTest.kt | GET /api/v1/search matches the frozen sentinel single-hit golden (score-normalized) | `search_golden::get_api_v1_search_matches_the_frozen_sentinel_single_hit_golden_score_normalized` | The real search hit has a finite JSON number for its score, and its normalized tree matches the golden with the live content hash and present-null commit. |
+| frameworks/ktor/SearchGoldenTest.kt | GET /api/v1/search matches the frozen zero-hit golden (empty result is success, §A1) | `search_golden::get_api_v1_search_matches_the_frozen_zero_hit_golden_empty_result_is_success_a1` | The real HTTP response preserves the empty result shape and 200 status. |
 | frameworks/ktor/SearchGoldenTest.kt | invalid_query error envelopes match the frozen goldens (§A1/§A5; messages name the rule) | not applicable | Asserts query validation and ErrorEnvelope, not SearchDtos. |
 | frameworks/ktor/SearchGoldenTest.kt | the malformed-percent-encoding envelope matches the frozen golden (§A1 family; raw socket : never a 500) | not applicable | Asserts HTTP query decoding and ErrorEnvelope, not SearchDtos. |
 | frameworks/ktor/SearchGoldenTest.kt | nullable hit fields serialize present-and-NULL on the wire (§A2: url, heading_id, heading_text, commit) | deferred | Needs the search route and REST harness to reach the slug-collision hit; the JVM corpus separately pins these present-null fields. |

@@ -202,6 +202,12 @@ impl RouteParts {
         Self { inputs, services }
     }
 
+    /// A test harness can replace the read facade before sealing the guarded route graph.
+    pub fn with_read(mut self, read: Box<dyn ReadFacade>) -> Self {
+        self.services.read = read;
+        self
+    }
+
     /// A test harness can supply a fixed principal while retaining the production facade gates.
     pub fn with_extract(
         mut self,
