@@ -103,7 +103,7 @@ units and are not rows here.
 - frameworks/mcp (plainbase-http): McpFacadeIdentityTest, McpHarness.
 - frameworks/local (plainbase-local): CompanionAttachmentTest, CompanionClientIsolationObservation,
   CompanionProtectedRoutingTest.
-- frameworks/cli and the root package (plainbase-cli): GrantRoleCommandTest, ServerRunTest.
+- frameworks/cli (plainbase-testkit): GrantRoleCommandTest, with the cases in `ledger/store/sqldelight.md` and `ledger/cli/cli.md`. Root package (plainbase-cli): ServerRunTest.
 - frameworks/koin (not applicable, Koin is dropped): DiscussionConfigWiringTest. See `ledger/cli/runtime.md` for `RepositoryModuleWiringTest`.
 - nativeTest (the native tier is dropped; scenarios move with their units): ServerLifecycleLauncher,
   frameworks/cli/MintTokenCommandNativeTest, frameworks/ktor/AgentDirectCommitNativeTest, BearerExtractionTest,

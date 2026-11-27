@@ -109,6 +109,15 @@ pub fn lowercase(s: &str) -> String {
     out
 }
 
+/// Kotlin `String.uppercase()`: the JDK's `toUpperCase(Locale.ROOT)`.
+///
+/// Root-locale uppercase has no contextual mappings, but one code point can expand to several.
+pub fn uppercase(s: &str) -> String {
+    CaseMapper::new()
+        .uppercase_to_string(s, &LanguageIdentifier::UNKNOWN)
+        .into_owned()
+}
+
 /// For each capital sigma in `text`, in order: whether it lowercases to final U+03C2 rather than U+03C3.
 ///
 /// This is the one place the final-sigma rule lives. It reproduces the JDK, not Unicode's Final_Sigma: a
@@ -705,6 +714,14 @@ mod tests {
         for (input, expected) in cases {
             assert_eq!(lowercase(input), *expected, "{input:?}");
         }
+    }
+
+    #[test]
+    fn uppercase_uses_the_full_root_locale_mapping() {
+        assert_eq!(uppercase("admın"), "ADMIN");
+        assert_eq!(uppercase("straße"), "STRASSE");
+        assert_eq!(uppercase("ﬁ"), "FI");
+        assert_eq!(uppercase("READ_ONLY"), "READ_ONLY");
     }
 
     #[test]
