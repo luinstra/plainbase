@@ -1,0 +1,9 @@
+absent	-	-	-	172.31.7.5	plainbase	8080	true
+malformed	::::not a url	-	-	172.31.7.5	plainbase	8080	false
+proxy	https://docs.example.com	docs.example.com	https	172.31.7.5	plainbase	8080	true
+proxy_with_port	https://docs.example.com	docs.example.com:443	https	172.31.7.5	plainbase	8080	true
+proxy_wrong_host	https://evil.example.com	docs.example.com	https	172.31.7.5	plainbase	8080	false
+proxy_wrong_scheme	http://docs.example.com	docs.example.com	https	172.31.7.5	plainbase	8080	false
+untrusted	https://docs.example.com	docs.example.com	https	203.0.113.9	plainbase	8080	false
+direct	http://plainbase:8080	-	-	203.0.113.9	plainbase	8080	true
+direct_wrong_host	http://evil:8080	-	-	203.0.113.9	plainbase	8080	false

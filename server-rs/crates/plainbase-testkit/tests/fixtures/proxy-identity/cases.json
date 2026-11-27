@@ -1,0 +1,15 @@
+{
+  "secure": [["alice@idp"], ["the-shared-secret"]],
+  "trimmed": [["  bob  "], ["the-shared-secret"]],
+  "outside_cidr": [["attacker"], ["the-shared-secret"]],
+  "missing_proto": [["alice"], ["the-shared-secret"]],
+  "wrong_secret": [["alice"], ["wrong-secret"]],
+  "missing_secret": [["alice"], []],
+  "odd_length_secret": [["alice"], ["x"]],
+  "duplicate_correct_secret": [["alice"], ["the-shared-secret", "the-shared-secret"]],
+  "duplicate_mixed_secret": [["alice"], ["the-shared-secret", "garbage"]],
+  "duplicate_identity": [["alice", "mallory"], ["the-shared-secret"]],
+  "blank_identity": [["   "], ["the-shared-secret"]],
+  "control_char_identity": [["a\u0000b"], ["the-shared-secret"]],
+  "oversized_identity": [["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"], ["the-shared-secret"]]
+}

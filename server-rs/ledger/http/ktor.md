@@ -106,3 +106,48 @@ barrier and test-cleanup arms have no counterpart. No JVM oracle is needed for s
 | n/a | Rust-only D1 case 4 | `http_call_admission::tests::force_skips_a_queued_save_and_retires_its_ticket` | With one blocking worker held, force skips the queued save, the first save still completes, and both tickets retire. |
 | n/a | Rust-only D1 case 7 | `http_call_admission::tests::a_full_blocking_pool_queues_a_save_and_answers_success_after_release` | A second save waits for the one blocking worker, then runs and yields HTTP 200. Both tickets retire. |
 | n/a | Rust-only D1 case 8 | `http_call_admission::tests::hop_panic_answers_the_frozen_500_and_retires_its_ticket` | A panic yields the typed hop failure and the frozen HTTP 500 JSON bytes from Ktor's catch-all contract. The ticket retires during cleanup. |
+
+## CSRF Origin verdict
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| CsrfOriginVerdictTest.kt:30 | an ABSENT Origin/Referer is allowed (fail-closed-WHEN-PRESENT) | `csrf_origin_verdict::an_absent_origin_referer_is_allowed_fail_closed_when_present` | Same pure verdict inputs and result. An absent value permits the request to proceed. |
+| CsrfOriginVerdictTest.kt:34 | a malformed present Origin is rejected | `csrf_origin_verdict::a_malformed_present_origin_is_rejected` | Same malformed URL and false verdict. |
+| CsrfOriginVerdictTest.kt:38 | behind a trusted proxy, Origin matching X-Forwarded-Host (https) is accepted port-agnostically | `csrf_origin_verdict::behind_a_trusted_proxy_origin_matching_x_forwarded_host_https_is_accepted_port_agnostically` | Same trusted peer, HTTPS, external host and different hop port. |
+| CsrfOriginVerdictTest.kt:43 | behind a trusted proxy, an X-Forwarded-Host carrying an explicit :443 still matches port-agnostically | `csrf_origin_verdict::behind_a_trusted_proxy_an_x_forwarded_host_carrying_an_explicit_443_still_matches_port_agnostically` | Same forwarded authority with explicit port and true verdict. |
+| CsrfOriginVerdictTest.kt:47 | behind a trusted proxy, a CROSS-origin Origin (not the X-Forwarded-Host) is rejected | `csrf_origin_verdict::behind_a_trusted_proxy_a_cross_origin_origin_not_the_x_forwarded_host_is_rejected` | Same trusted peer and cross-origin host refusal. |
+| CsrfOriginVerdictTest.kt:51 | behind a trusted proxy, an http Origin with X-Forwarded-Proto: https is a scheme mismatch → rejected | `csrf_origin_verdict::behind_a_trusted_proxy_an_http_origin_with_x_forwarded_proto_https_is_a_scheme_mismatch_rejected` | Same matching external host and HTTP/HTTPS mismatch refusal. |
+| CsrfOriginVerdictTest.kt:55 | X-Forwarded-Host from a NON-allowlisted peer is ignored: the strict host:port compare applies | `csrf_origin_verdict::x_forwarded_host_from_a_non_allowlisted_peer_is_ignored_the_strict_host_port_compare_applies` | Same routable peer outside the CIDR. The forwarded host has no effect on the direct refusal. |
+| CsrfOriginVerdictTest.kt:66 | a direct request with a matching host:port is accepted (the original strict path) | `csrf_origin_verdict::a_direct_request_with_a_matching_host_port_is_accepted_the_original_strict_path` | Same direct peer, host and explicit port with a true verdict. |
+| CsrfOriginVerdictTest.kt:70 | a direct request with a mismatched host is rejected (cross-origin) | `csrf_origin_verdict::a_direct_request_with_a_mismatched_host_is_rejected_cross_origin` | Same direct peer, mismatched host and matching port with a false verdict. |
+
+`origin_and_referer_verdicts_match_the_captured_cio_requests` replays the header inputs and request
+authority of 20 captured CIO requests through the Rust Origin guard. The raw scheme-relative capture
+reached asset filename validation with 400 `invalid_asset_request`. Ktor 3.5.2's string URL parser
+also resolves the same scheme-relative authority, so the fixture expects the guard to pass.
+
+## Proxy identity extraction
+
+The HTTP layer should map `PrincipalExtractionError::SessionCookie` to the Kotlin
+[`URLDecodeException` handler](../../../server/src/main/kotlin/com/plainbase/frameworks/ktor/KtorServer.kt#L581),
+which returns 400 `invalid_query` with `malformedQueryMessage(call.request.rawQueryParameters)`.
+The Rust error text `malformed percent escape in session cookie` omits the Ktor exception detail
+logged at DEBUG. Map `PrincipalExtractionError::Store` to the Kotlin
+[`Throwable` catch-all](../../../server/src/main/kotlin/com/plainbase/frameworks/ktor/KtorServer.kt#L605),
+which returns 500 `internal_error`.
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| ProxyIdentityExtractionTest.kt:46 | secure context + right secret + a clean identity → Human(proxy, value), Source.PROXY | `proxy_identity_extraction::secure_context_right_secret_a_clean_identity_human_proxy_value_source_proxy` | With proxy auth enabled, the trusted HTTPS hop and matching secret resolve `Human("proxy", "alice@idp")` with proxy source and no seam CSRF token. |
+| ProxyIdentityExtractionTest.kt:53 | the identity value is trimmed | `proxy_identity_extraction::the_identity_value_is_trimmed` | The same space-padded subject and correct secret resolve `Human("proxy", "bob")`. |
+| ProxyIdentityExtractionTest.kt:58 | a forged identity from a NON-allowlisted peer → InsecureTransportRefused (gate fails before secret/header) | `proxy_identity_extraction::a_forged_identity_from_a_non_allowlisted_peer_insecure_transport_refused_gate_fails_before_secret_header` | The same peer outside the configured CIDR receives the transport refusal despite HTTPS and the correct secret. |
+| ProxyIdentityExtractionTest.kt:63 | an in-CIDR peer without X-Forwarded-Proto: https → InsecureTransportRefused (gate fails before secret) | `proxy_identity_extraction::an_in_cidr_peer_without_x_forwarded_proto_https_insecure_transport_refused_gate_fails_before_secret` | The same in-CIDR peer with no forwarded proto value receives the transport refusal despite the correct secret. |
+| ProxyIdentityExtractionTest.kt:68 | a WRONG secret over a trusted transport → Resolved(Anonymous), never a Human, never a 400 | `proxy_identity_extraction::a_wrong_secret_over_a_trusted_transport_resolved_anonymous_never_a_human_never_a_400` | The same wrong secret resolves an anonymous principal over trusted HTTPS. |
+| ProxyIdentityExtractionTest.kt:73 | a MISSING secret over a trusted transport → Resolved(Anonymous) (constant-time, no early-out) | `proxy_identity_extraction::a_missing_secret_over_a_trusted_transport_resolved_anonymous_constant_time_no_early_out` | The same empty secret list resolves an anonymous principal. The assertion covers the verdict. |
+| ProxyIdentityExtractionTest.kt:78 | an odd-length secret → Resolved(Anonymous) (fixed-length digest compare, no length leak) | `proxy_identity_extraction::an_odd_length_secret_resolved_anonymous_fixed_length_digest_compare_no_length_leak` | The same one-character secret resolves an anonymous principal. The assertion covers the verdict. |
+| ProxyIdentityExtractionTest.kt:83 | a DUPLICATE secret header → not authenticated, even when one copy is correct (BLOCKING-1) | `proxy_identity_extraction::a_duplicate_secret_header_not_authenticated_even_when_one_copy_is_correct_blocking_1` | Both original lists resolve anonymously: two correct values and one correct value followed by garbage. |
+| ProxyIdentityExtractionTest.kt:90 | a multi-value/duplicate identity header (with the right secret) → ProxyIdentityRejected(MULTI_VALUE) | `proxy_identity_extraction::a_multi_value_duplicate_identity_header_with_the_right_secret_proxy_identity_rejected_multi_value` | The same ordered subject list and correct secret yield the multi-value rejection. |
+| ProxyIdentityExtractionTest.kt:95 | a blank identity header (right secret) → ProxyIdentityRejected(BLANK) | `proxy_identity_extraction::a_blank_identity_header_right_secret_proxy_identity_rejected_blank` | The same three spaces and correct secret yield the blank rejection. |
+| ProxyIdentityExtractionTest.kt:100 | a control-char identity (right secret) → ProxyIdentityRejected(CONTROL_CHARS) | `proxy_identity_extraction::a_control_char_identity_right_secret_proxy_identity_rejected_control_chars` | The same embedded NUL and correct secret yield the control-character rejection. |
+| ProxyIdentityExtractionTest.kt:107 | an oversized identity (right secret) → ProxyIdentityRejected(OVERSIZED) | `proxy_identity_extraction::an_oversized_identity_right_secret_proxy_identity_rejected_oversized` | The same 257 ASCII characters and correct secret yield the oversized rejection. |
+| none (Rust-only) | secret-mismatch INFO line names the socket peer | `proxy_identity_extraction::secret_mismatch_info_names_the_socket_peer` | Pins the diagnostic from `PrincipalExtraction.kt:244` at the HTTP header adapter. A wrong secret over trusted HTTPS resolves anonymously and emits one INFO message naming the socket peer, with two distinct forwarded values present. Substituting the first forwarded value in the diagnostic alone fails the message assertion. |
