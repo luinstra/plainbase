@@ -460,3 +460,9 @@ run with `PLAINBASE_SMOKE_SOAK_GETS=0` under an empty `SSL_CERT_FILE`, not kept 
 `FAIL  cleanup left keys under <prefix> (ClientError: unexpected error: no platform trust roots: [])`, and returned 1.
 Its peer accepted two connections and received no bytes on either. An http endpoint, allowed by PLAINBASE_INSECURE_HTTP=1,
 needs no platform roots.
+
+## Shared command tail parsing
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | command tail acceptance | `cli::argv::tests::command_tails_preserve_kotlin_argument_acceptance` | The shared parser returns usage status 2 for a raw non-UTF-8 argument. Both flat and subcommand positional tails keep literal `--` and `--help` values. Empty and flagged tails refuse a bare `--` at their own checks. Built-in help and version flags and the help subcommand refuse as usage. |

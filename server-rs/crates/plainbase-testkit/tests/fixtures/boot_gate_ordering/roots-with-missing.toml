@@ -1,0 +1,9 @@
+[roots.docs]
+path = @MAIN@
+
+[roots.absent]
+path = @MISSING@
+
+[roots.claimed]
+path = @CLAIMED@
+history = "native"

@@ -125,7 +125,8 @@ pub fn gated_module_files(file: &SourceFile) -> Vec<String> {
 
 /// The index of the `mod` line the `#[cfg(test)]` at `gate` applies to, if it applies to a module.
 fn gated_module(lines: &[&str], gate: usize) -> Option<usize> {
-    let module = (gate + 1..lines.len()).find(|&j| !ATTRIBUTE_OR_DOC.is_match(lines[j]))?;
+    let module = (gate + 1..lines.len())
+        .find(|&j| !lines[j].trim().is_empty() && !ATTRIBUTE_OR_DOC.is_match(lines[j]))?;
     MOD.is_match(lines[module]).then_some(module)
 }
 
@@ -172,18 +173,94 @@ pub fn raw(text: &str) -> String {
     production_lines(text, None).join("\n")
 }
 
-/// `text`'s production lines with `//` comments stripped outside string literals.
+/// Production lines with line and block comments stripped outside literals.
 pub fn code(text: &str) -> String {
     code_without(text, None)
 }
 
 /// [`code`], also cutting the items `drop_item` matches (see [`production_lines`]).
 pub fn code_without(text: &str, drop_item: Option<&Regex>) -> String {
-    production_lines(text, drop_item)
-        .into_iter()
-        .map(strip_comment)
-        .collect::<Vec<_>>()
-        .join("\n")
+    production_lines(&strip_comments(text), drop_item).join("\n")
+}
+
+/// Removes comments while preserving physical lines and keeping neighboring tokens separate.
+pub fn strip_comments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut code = String::with_capacity(text.len());
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match &bytes[i..] {
+            [b'/', b'/', ..] => {
+                code.push_str(&text[start..i]);
+                i = text[i..].find('\n').map_or(bytes.len(), |end| i + end);
+                start = i;
+            }
+            [b'/', b'*', ..] => {
+                code.push_str(&text[start..i]);
+                code.push(' ');
+                let end = block_comment_end(bytes, i + 2);
+                code.extend(
+                    bytes[i..end]
+                        .iter()
+                        .filter(|&&byte| byte == b'\n')
+                        .map(|_| '\n'),
+                );
+                i = end;
+                start = i;
+            }
+            [b'\'', b'"', b'\'', ..] => i += 3,
+            [b'\'', b'\\', b'"', b'\'', ..] => i += 4,
+            [b'"', ..] => i = quoted_end(bytes, i + 1),
+            [b'r', rest @ ..] => i += raw_string_len(rest).map_or(1, |len| 1 + len),
+            _ => i += 1,
+        }
+    }
+    code.push_str(&text[start..]);
+    code
+}
+
+fn block_comment_end(bytes: &[u8], mut i: usize) -> usize {
+    let mut depth = 1;
+    while i < bytes.len() {
+        match &bytes[i..] {
+            [b'/', b'*', ..] => {
+                depth += 1;
+                i += 2;
+            }
+            [b'*', b'/', ..] => {
+                depth -= 1;
+                i += 2;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+fn quoted_end(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => return i + 1,
+            b'\\' => i += 2,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+fn raw_string_len(bytes: &[u8]) -> Option<usize> {
+    let hashes = bytes.iter().take_while(|&&byte| byte == b'#').count();
+    if bytes.get(hashes) != Some(&b'"') {
+        return None;
+    }
+    let end = (hashes + 1..bytes.len())
+        .find(|&i| bytes[i] == b'"' && bytes[i + 1..].starts_with(&bytes[..hashes]))
+        .map_or(bytes.len(), |i| i + 1 + hashes);
+    Some(end)
 }
 
 /// `line` up to its first `//` outside a string literal. A string is tracked within the line only, honoring `\`

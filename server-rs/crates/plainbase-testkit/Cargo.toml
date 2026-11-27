@@ -36,6 +36,7 @@ plainbase-lifecycle.workspace = true
 plainbase-protocol.workspace = true
 regex.workspace = true
 rusqlite = { workspace = true, features = ["trace"] }
+rustix.workspace = true
 rustls.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

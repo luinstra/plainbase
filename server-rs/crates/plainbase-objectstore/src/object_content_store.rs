@@ -6,7 +6,7 @@ use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::task::Poll;
 use std::thread::{self, JoinHandle, ThreadId};
@@ -44,6 +44,7 @@ const MARKDOWN: &str = "text/markdown";
 
 // Consumers only schedule a full rebuild, so a single synthetic event covers bulk drift.
 const OVERFLOW_THRESHOLD: usize = 16;
+static CONSTRUCTIONS: AtomicUsize = AtomicUsize::new(0);
 
 enum CasComparison {
     Ready(FetchedObject),
@@ -392,6 +393,9 @@ impl<C: ObjectStoreClient + ?Sized> fmt::Debug for ObjectContentStore<C> {
 }
 
 impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
+    /// Counts store constructions across all client types for the local-only boot test.
+    pub const CONSTRUCTIONS: &'static AtomicUsize = &CONSTRUCTIONS;
+
     /// Creates a store without listing the bucket, materializing the mirror or attesting to it.
     pub fn new(
         client: Arc<C>,
@@ -400,6 +404,8 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         state: Arc<MirrorState>,
         options: ObjectContentStoreOptions,
     ) -> io::Result<Self> {
+        let mirror_root = absolute_normalized(&options.mirror_root)?;
+        Self::CONSTRUCTIONS.fetch_add(1, Ordering::Relaxed);
         Ok(Self {
             shared: Arc::new(SharedStore {
                 client,
@@ -409,7 +415,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
                 binding: options.binding,
                 rows_at_start: options.rows_at_start,
                 key_prefix: options.key_prefix,
-                mirror_root: absolute_normalized(&options.mirror_root)?,
+                mirror_root,
                 ignore_rules: options.ignore_rules,
                 atomics: options.atomics,
                 fetch_byte_budget: options.fetch_byte_budget,

@@ -1486,6 +1486,7 @@ dependencies = [
  "plainbase-store",
  "regex",
  "rusqlite",
+ "rustix",
  "rustls",
  "serde_json",
  "sha2",

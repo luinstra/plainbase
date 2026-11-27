@@ -1,0 +1,5 @@
+fn example() {
+    let glob = "docs/**/*.md"; /* actual comment */
+    scan(glob);
+    forbidden_identifier();
+}

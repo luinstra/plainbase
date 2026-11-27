@@ -1,0 +1,6 @@
+fn example() {
+    /* Outer comment
+       /* nested forbidden_identifier */
+    */
+    allowed_call();
+}

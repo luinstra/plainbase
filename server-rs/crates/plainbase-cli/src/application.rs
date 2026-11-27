@@ -3,14 +3,213 @@
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use indexmap::IndexMap;
-use plainbase_config::{PlainbaseConfig, StorageBackend};
+use indexmap::{IndexMap, IndexSet};
+use plainbase_config::{
+    ConfigBootInspectionError, ConfigBootInspector, ConfigValuePolicy, PlainbaseConfig,
+    StorageBackend, TransportSecurityPolicy,
+};
 use plainbase_domain::history::HistoryProvider;
-use plainbase_domain::root::{RootName, RootRegistry};
+use plainbase_domain::kt;
+use plainbase_domain::repository::NoRetirements;
+use plainbase_domain::root::{
+    BootRefusal, DetachedRoots, Kind, ObservationEpoch, Root, RootAvailability, RootConvergence,
+    RootName, RootRegistry, UnavailableCause, Verdict,
+};
 use plainbase_domain::service::RootStoreError;
 
-use crate::runtime::RootBootProbe;
+use crate::cli::{CommandOutput, CommandOutputError};
+use crate::lifecycle::GitMaintenanceTasks;
+use crate::runtime::{
+    BootRootSignalsError, RootBootInputs, RootBootPreparationError, RootBootProbe, ServerOpeners,
+    prepare_root_boot_inputs,
+};
+
+/// Selects discussion watcher roots in registry order from one availability snapshot.
+pub fn watcher_roots<'a>(
+    registry: &'a RootRegistry,
+    availability: &RootAvailability,
+) -> Vec<&'a Root> {
+    let snapshot = availability.current();
+    registry
+        .roots()
+        .iter()
+        .filter(|root| root.supports_discussions() && snapshot.is_available(&root.name))
+        .collect()
+}
+
+/// A boot decision or a failure of the capability doing the inspection or reporting.
+#[derive(Debug)]
+pub enum BootGateError {
+    Config(ConfigBootInspectionError),
+    Probe(RootGateError),
+    Preparation(RootBootPreparationError),
+    Signals(BootRootSignalsError),
+    Output(CommandOutputError),
+    /// The diagnostic was delivered. Serve exits 1 without printing it again.
+    Refused,
+    LocalOnly,
+}
+
+impl fmt::Display for BootGateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Config(error) => error.fmt(f),
+            Self::Probe(error) => error.fmt(f),
+            Self::Preparation(error) => error.fmt(f),
+            Self::Signals(error) => error.fmt(f),
+            Self::Output(error) => error.fmt(f),
+            Self::Refused => f.write_str("serve refused"),
+            Self::LocalOnly => f.write_str(
+                "the boot gate runs LOCAL-only: an object-mode candidate carries a [roots] table and is refused at LOAD, \
+                 so it can never reach here (C5 D-C5-17.2)",
+            ),
+        }
+    }
+}
+
+impl Error for BootGateError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Config(error) => error.source(),
+            Self::Probe(error) => error.source(),
+            Self::Preparation(error) => error.source(),
+            Self::Signals(error) => error.source(),
+            Self::Output(error) => error.source(),
+            Self::Refused | Self::LocalOnly => None,
+        }
+    }
+}
+
+/// Publishes the refusal once. A failed publication remains an output error.
+pub fn refuse_serve(output: &dyn CommandOutput, message: &str) -> BootGateError {
+    match output.error(&format!("serve: {message}")) {
+        Ok(()) => BootGateError::Refused,
+        Err(error) => BootGateError::Output(error),
+    }
+}
+
+/// The topology matrix refuses before the config warnings. The bind guard follows the warnings.
+pub const TOPOLOGY_REFUSAL_KINDS: &[Kind] =
+    &[Kind::RootPair, Kind::RootVsDataDir, Kind::ObjectKeys];
+pub const BIND_REFUSAL_KINDS: &[Kind] = &[Kind::BindGuard];
+
+/// A missing primary degrades just like a missing extra. Offline commands still need its refusal,
+/// as does the root command's key diff, where the primary appears on both sides.
+pub const DEGRADED_REFUSAL_KINDS: &[Kind] = &[Kind::PrimaryUnusable];
+
+/// Git refusals are emitted through the verdicts so previous roots' warnings stay ahead of them.
+/// Their entries in the refusal list are for the root command's key diff.
+pub const VERDICT_REFUSAL_KINDS: &[Kind] = &[Kind::GitGate];
+
+/// Checks topology and bind in order, emitting config warnings between those checks.
+pub fn consume_config_boot_gate(
+    config: &PlainbaseConfig,
+    output: &dyn CommandOutput,
+) -> Result<(), BootGateError> {
+    let refusals = ConfigBootInspector::boot_refusals(config).map_err(BootGateError::Config)?;
+    refuse_first(&refusals, TOPOLOGY_REFUSAL_KINDS, output)?;
+    for warning in ConfigValuePolicy::storage_warnings(config) {
+        tracing::warn!("{warning}");
+    }
+    for warning in ConfigBootInspector::roots_warnings(config).map_err(BootGateError::Config)? {
+        tracing::warn!("{warning}");
+    }
+    for warning in ConfigValuePolicy::theme_warnings(config) {
+        tracing::warn!("{warning}");
+    }
+    refuse_first(&refusals, BIND_REFUSAL_KINDS, output)?;
+    if config.auth.insecure_http {
+        if TransportSecurityPolicy::derive(config).non_loopback_bind {
+            tracing::warn!(
+                "PLAINBASE_INSECURE_HTTP set: serving credentials over PLAINTEXT on {} - anyone on the \
+                 network can capture them (ADR-0008)",
+                config.host
+            );
+        } else {
+            tracing::info!(
+                "PLAINBASE_INSECURE_HTTP set but the bind is loopback ({}) - the override is redundant here \
+                 (loopback HTTP is always allowed)",
+                config.host
+            );
+        }
+    }
+    Ok(())
+}
+
+fn refuse_first(
+    refusals: &[BootRefusal],
+    kinds: &[Kind],
+    output: &dyn CommandOutput,
+) -> Result<(), BootGateError> {
+    match refusals
+        .iter()
+        .find(|refusal| kinds.contains(&refusal.kind))
+    {
+        Some(refusal) => Err(refuse_serve(output, &refusal.message)),
+        None => Ok(()),
+    }
+}
+
+/// Updates serve's own availability from the gate's ranked verdicts.
+pub fn consume_root_boot_gate(
+    config: &PlainbaseConfig,
+    inputs: &RootBootInputs,
+    output: &dyn CommandOutput,
+) -> Result<(), BootGateError> {
+    for verdict in evaluate_boot_gate(config, &inputs.registry, &inputs.probes)?.verdicts {
+        match verdict {
+            RootGateVerdict::Unavailable { root, path } => {
+                inputs
+                    .availability
+                    .mark_unavailable(&root, UnavailableCause::MissingAtBoot);
+                // Match the JVM's replacement of malformed path bytes in operator diagnostics.
+                let path =
+                    path.map(|path| kt::decode_to_string(path.as_os_str().as_encoded_bytes()));
+                let path = path.as_deref().unwrap_or("null");
+                tracing::warn!(
+                    "root '{root}' is not available at {path}: it will serve 503 until the path is \
+                     restored and the server restarted (its pages, aliases and checkpoints are left untouched)"
+                );
+            }
+            RootGateVerdict::Refused { message, .. } => return Err(refuse_serve(output, &message)),
+            RootGateVerdict::Ready { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+/// Complete structured refusals for comparing root configurations and per-root verdicts for serve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootGate {
+    pub refusals: Vec<BootRefusal>,
+    pub verdicts: Vec<RootGateVerdict>,
+}
+
+/// Collects each refusal, even if an earlier stage already found one. The CLI needs the complete
+/// key set to spot a new fault in a candidate. Serve emits only the first refusal of each stage.
+///
+/// Inspection never creates a git home, a repository, or DATA_DIR. Serve runs the mutating
+/// preparation separately after taking the DATA_DIR lock.
+pub fn evaluate_boot_gate(
+    config: &PlainbaseConfig,
+    registry: &RootRegistry,
+    probes: &IndexMap<RootName, Box<dyn RootBootProbe>>,
+) -> Result<BootGate, BootGateError> {
+    let mut refusals = ConfigBootInspector::boot_refusals(config).map_err(BootGateError::Config)?;
+    let verdicts = root_gate_verdicts(registry, probes).map_err(BootGateError::Probe)?;
+    for verdict in &verdicts {
+        if let RootGateVerdict::Refused { root, message } = verdict {
+            refusals.push(BootRefusal {
+                kind: Kind::GitGate,
+                roots: IndexSet::from([root.clone()]),
+                message: message.clone(),
+            });
+        }
+    }
+    Ok(BootGate { refusals, verdicts })
+}
 
 /// One root's boot-gate verdict: serve's own per-root loop, made callable.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -120,6 +319,73 @@ pub fn root_gate_verdicts(
             })
         })
         .collect()
+}
+
+/// Inspects a standalone local candidate. Serve already has the stores and availability state it
+/// must use, and calls the gate with those inputs instead of building a second graph.
+pub fn boot_gate_for(config: &PlainbaseConfig) -> Result<BootGate, BootGateError> {
+    if config.storage.backend != StorageBackend::Local {
+        return Err(BootGateError::LocalOnly);
+    }
+    let inputs = prepare_root_boot_inputs(
+        config,
+        &*ServerOpeners::new().open_local,
+        Arc::new(GitMaintenanceTasks::inert()),
+    )
+    .map_err(BootGateError::Preparation)?;
+
+    // The root command holds roots.lock, so it cannot open or migrate the app database.
+    // With no durable token to mint, the inspection epoch has no delete authority.
+    let epoch = ObservationEpoch::new(Arc::new(NoRetirements), Arc::new(RootConvergence::new()));
+    inputs
+        .signals
+        .arm(move |root, cause| epoch.broke(root, cause))
+        .map_err(BootGateError::Signals)?;
+    evaluate_boot_gate(config, &inputs.registry, &inputs.probes)
+}
+
+/// Logs partial detachment and returns a fatal refusal when no bound root is still configured.
+/// Recovery starts with restoring root names, then offers targeted deletion after a backup.
+#[must_use]
+pub fn detached_roots_refusal(
+    bound: &IndexSet<RootName>,
+    configured: &IndexSet<RootName>,
+) -> Option<String> {
+    match DetachedRoots::evaluate(bound, configured) {
+        Verdict::Clean => None,
+        Verdict::Detached { roots } => {
+            let roots = sorted_names(&roots);
+            tracing::warn!(
+                "id_map holds page bindings under root(s) absent from [roots]: {roots}. \
+                 Their pages are not served and their permalinks stay dormant until a root with the same name is \
+                 restored (root names are permanent; re-adding restores bindings subject to the ADR-0011 D2 supersede rules)."
+            );
+            None
+        }
+        Verdict::AllDetached { .. } => Some(format!(
+            "REFUSING TO SERVE: every page binding in this DATA_DIR belongs to root(s) absent from the \
+             configuration (bound: {}; configured: {}). This DATA_DIR likely \
+             belongs to a different deployment, or the [roots] table was rewritten wholesale. Remedies, in order: \
+             (1) fix [roots] so the bound name(s) above are declared again (root names are permanent identifiers), \
+             or point DATA_DIR at the right directory; (2) if the removal is intentional and losing those roots' \
+             permalinks and old-URL redirects is accepted: back up DATA_DIR first, then delete only the detached \
+             rows, per root name, from the root-bearing tables - e.g. \
+             sqlite3 DATA_DIR/plainbase.db \"DELETE FROM id_map WHERE root='<name>'\" \
+             (repeat for retired_binding, url_alias, identity_issue, page_checkpoint, dirty_page, proposals, \
+             git_checkpoint, root_observation, and root_topology). Do NOT delete \
+             plainbase.db itself: it also holds users, sessions, API tokens, roles, proposals, and the audit log. \
+             NOTE: a detached root's PENDING/APPLYING proposals stay exactly as they are - they are never applied, \
+             never terminally failed, and never deleted - and they revive if the root's name returns to [roots].",
+            sorted_names(bound),
+            sorted_names(configured),
+        )),
+    }
+}
+
+fn sorted_names(roots: &IndexSet<RootName>) -> String {
+    let mut names: Vec<_> = roots.iter().map(RootName::value).collect();
+    names.sort_unstable_by(|a, b| kt::cmp_utf16(a, b));
+    names.join(", ")
 }
 
 /// The single backup-guidance warning: present exactly when an object-mode boot runs without git history, that is when
