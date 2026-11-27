@@ -1,0 +1,6 @@
+boss	{"username":"boss","password":"pw"}
+ed	{"username":"ed","password":"pw"}
+create	{"username":"newbie","display_name":"New B","role":"editor"}
+editor-create	{"username":"x","role":"editor"}
+taken	{"username":"taken","role":"editor"}
+unknown-role	{"username":"newbie","role":"superuser"}
