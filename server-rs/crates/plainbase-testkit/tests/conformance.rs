@@ -1,3 +1,5 @@
+//! The conformance modules use the production-size blocking pool by default.
+
 pub mod support;
 
 #[test]

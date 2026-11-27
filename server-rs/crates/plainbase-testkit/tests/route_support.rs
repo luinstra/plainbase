@@ -1,7 +1,14 @@
-use std::{error::Error, sync::Arc};
+use std::{error::Error, sync::Arc, time::Duration};
 
-use axum::{body::to_bytes, response::Response};
-use http::{HeaderMap, HeaderValue, Method, Uri, header};
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    extract::Request,
+    response::Response,
+    routing::{get, put},
+};
+use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use hyper::server::conn::http1;
 use plainbase_config::{AuthMode, PlainbaseConfig};
 use plainbase_domain::{
     history::HistoryProviders,
@@ -21,8 +28,8 @@ use plainbase_guard::{
     ServingRuntime,
 };
 use plainbase_http::{
-    AuthServices, HttpAdmission, OriginRequest, RouteState, SESSION_COOKIE_NAME,
-    build_guarded_application,
+    Admitted, AuthServices, HttpAdmission, HttpReadDeadline, OriginRequest, READ_TIMEOUT,
+    RouteState, SESSION_COOKIE_NAME, apply_layers, build_guarded_application,
     routes::{AmbiguityRemedy, guarded_failure, mutating_principal_or_refuse},
     security_assembly, transport_settings,
 };
@@ -31,6 +38,8 @@ use plainbase_security::{
     TokenHasher, dummy_password_hash,
 };
 use plainbase_testkit::{IndexHarness, write_page};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
+use tower::Service;
 
 type TestError = Box<dyn Error + Send + Sync>;
 
@@ -42,6 +51,152 @@ async fn builtin_cookie_mutation_without_csrf_is_forbidden() -> Result<(), TestE
 #[tokio::test]
 async fn builtin_anonymous_mutation_passes_csrf_to_facade_unauthorized() -> Result<(), TestError> {
     assert_put_refusal(false, 401, "unauthorized", "Authentication required").await
+}
+
+#[tokio::test]
+async fn cookie_mutation_without_csrf_is_refused_then_the_connection_serves_again_fixed()
+-> Result<(), TestError> {
+    assert_wire_refusal("Content-Length: 131072\r\n\r\n", b"").await
+}
+
+#[tokio::test]
+async fn cookie_mutation_without_csrf_is_refused_then_the_connection_serves_again_chunked()
+-> Result<(), TestError> {
+    assert_wire_refusal(
+        "Transfer-Encoding: chunked\r\n\r\n20000\r\n",
+        b"\r\n0\r\n\r\n",
+    )
+    .await
+}
+
+/// The production mutation gate refuses before the body is read. The refusal reaches the wire
+/// while the body is withheld, and the same socket then answers a second request.
+async fn assert_wire_refusal(framing: &str, trailer: &[u8]) -> Result<(), TestError> {
+    let root = tempfile::tempdir()?;
+    write_page(root.path(), "doc.md", "# Doc\n")?;
+    let harness = IndexHarness::new(root.path())?;
+    harness.builder.rebuild()?;
+    let (state, session) = builtin_state(&harness, root.path())?;
+    let now = SystemClock.now();
+    harness.user_repository.insert(UserRow {
+        id: "fixture-user".into(),
+        username: "editor".into(),
+        password_hash: "unused by session authentication".into(),
+        display_name: None,
+        disabled: false,
+        created_at: now,
+        updated_at: now,
+    })?;
+    let cookie = format!(
+        "{SESSION_COOKIE_NAME}={}",
+        session.create("fixture-user")?.plaintext
+    );
+
+    let state = Arc::new(state);
+    let gate = Arc::clone(&state);
+    let routes = Router::new()
+        .route(
+            "/mutate",
+            put(move |request: Request| async move {
+                let admitted = request
+                    .extensions()
+                    .get::<Admitted>()
+                    .cloned()
+                    .expect("admission wraps every route");
+                let (method, uri, headers) = (
+                    request.method().clone(),
+                    request.uri().clone(),
+                    request.headers().clone(),
+                );
+                gate.blocking()
+                    .run(&admitted, move |services| {
+                        let request = OriginRequest {
+                            headers: &headers,
+                            socket_peer: "127.0.0.1",
+                            request_host: "plainbase",
+                            request_port: 80,
+                            trusted_proxy_cidrs: &[],
+                        };
+                        mutating_principal_or_refuse(services, &request)
+                            .expect_err("a cookie mutation without its token must be refused")
+                            .respond(&method, &uri)
+                    })
+                    .await
+                    .expect("the gate hop completes")
+            }),
+        )
+        .route("/probe", get(|| async { StatusCode::OK }));
+    let admission = Arc::new(HttpAdmission::new());
+    assert!(admission.arm()?);
+    let service = apply_layers(routes, None, admission, None, READ_TIMEOUT);
+    let (client, server) = tokio::io::duplex(4096);
+    let deadline = HttpReadDeadline::default();
+    tokio::spawn(async move {
+        let builder = http1::Builder::new();
+        let connection = plainbase_http::serve_http1(
+            &builder,
+            server,
+            |mut request: http::Request<hyper::body::Incoming>| {
+                request.extensions_mut().insert(deadline.clone());
+                service.clone().call(request.map(Body::new))
+            },
+        );
+        let _ = connection.await;
+    });
+    let mut wire = BufReader::new(client);
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let head = format!("PUT /mutate HTTP/1.1\r\nHost: plainbase\r\nCookie: {cookie}\r\n{framing}");
+        wire.write_all(head.as_bytes()).await?;
+        let (status, body) = read_response(&mut wire).await?;
+        assert_eq!(status, 403);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body)?,
+            serde_json::json!({"error": {"code": "csrf_failed", "message": "Missing or invalid X-CSRF-Token"}}),
+        );
+        wire.write_all(&vec![b'x'; 128 * 1024]).await?;
+        wire.write_all(trailer).await?;
+        wire.write_all(b"GET /probe HTTP/1.1\r\nHost: plainbase\r\n\r\n")
+            .await?;
+        assert_eq!(read_response(&mut wire).await?.0, 200);
+        Ok::<(), TestError>(())
+    })
+    .await??;
+    drop((state, session));
+    harness.close()
+}
+
+async fn read_line(wire: &mut BufReader<DuplexStream>, line: &mut String) -> Result<(), TestError> {
+    if wire.read_line(line).await? == 0 {
+        return Err("connection closed before the response was complete".into());
+    }
+    Ok(())
+}
+
+async fn read_response(wire: &mut BufReader<DuplexStream>) -> Result<(u16, Vec<u8>), TestError> {
+    let mut line = String::new();
+    read_line(wire, &mut line).await?;
+    let status = line
+        .split_ascii_whitespace()
+        .nth(1)
+        .expect("status code")
+        .parse()?;
+    let mut length = 0;
+    loop {
+        line.clear();
+        read_line(wire, &mut line).await?;
+        if line == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse()?;
+        }
+    }
+    let mut body = vec![0; length];
+    wire.read_exact(&mut body).await?;
+    Ok((status, body))
 }
 
 async fn assert_put_refusal(

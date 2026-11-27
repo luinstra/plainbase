@@ -170,3 +170,39 @@ Support sources contain no test declarations. `AmbiguousIdMap.kt` is ported in
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | ShellScriptHashNativeTest.kt:32 | nonAsciiBootstrapHashUsesUtf8Bytes | `shell_script_hash_native::non_ascii_bootstrap_hash_uses_utf8_bytes` | Hashes the same inline shell containing é, € and 😀. The expected digest uses the original explicit UTF-8 byte sequence and standard padded Base64. Runs with the fixture gate. |
+
+## Request layers and conformance liveness
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| n/a | Rust-only admission refusal before arm | `ktor_server::tests::admission_refuses_before_arm_without_reaching_the_handler` | A fresh HTTP/1 connection gets 503, `Connection: close`, and the exact starting envelope before the handler runs. |
+| n/a | Rust-only admission refusal after close | `ktor_server::tests::admission_refuses_after_close_without_reaching_the_handler` | A fresh HTTP/1 connection gets 503, `Connection: close`, and the exact shutdown envelope before even the fallback handler runs. |
+| n/a | Rust-only admission refusal on an existing keep-alive connection | `ktor_server::tests::admission_refuses_after_close_on_an_open_keep_alive_connection` | The admitted route answers 200 and sees its ticket. After close, the same connection receives the shutdown refusal with the handler count unchanged. |
+| n/a | Rust-only nested blocking wait control | `conformance_liveness::deadlock_control_detects_nested_blocking_wait` | A hop joins a task queued on the same one-worker blocking pool. The parent observes nested entry and the request watchdog in order, then kills the process group and reaps its leader. Suppressing either marker fails at its corresponding parent deadline. |
+| n/a | Rust-only size-one conformance runner | `conformance_liveness::size_one_conformance_liveness` | The child uses one libtest thread and the size-one runtime configuration, skipping the parent tests and shared helper entries. Its summary matches the empty module list. A wedged case injected into the child hit the external deadline and was named in the failure. The conformance unit adds the actual suite modules. |
+
+Moving admission inside routing with `route_layer` made both after-close tests fail on their handler counter,
+while the before-arm test passed. All three pass with admission restored around the whole router.
+
+## Refused HTTP/1 request bodies
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| n/a | Rust-only over-cap Content-Length drain | `ktor_server::tests::drain_over_cap_content_length` | The capped reader returns the full 413 after 129 bytes at a 128-byte cap. A large unread remainder and then a second request produce 200 on the same HTTP/1 stream. |
+| n/a | Rust-only over-cap chunked drain | `ktor_server::tests::drain_over_cap_chunked` | The same cap and reuse assertion hold when the refusal arrives partway through a chunk, before the client writes the rest and the chunk terminator. |
+| n/a | Rust-only malformed-target drain | `ktor_server::tests::drain_malformed_target` | A malformed percent escape returns the full `invalid_path` 400 before any upload bytes, then preserves reuse after the body ends. |
+| n/a | Rust-only admission refusal drain and close | `ktor_server::tests::drain_admission_refusal_then_close` | The client reads the complete starting 503 and `Connection: close` before sending a remainder larger than one read. EOF follows the remainder. |
+| n/a | Rust-only managed Host refusal drain and close | `ktor_server::tests::drain_managed_host_refusal_then_close` | The client reads the complete managed 421 and `Connection: close` before finishing the body and observing EOF. This is the accepted Hyper wire behavior. |
+| n/a | Rust-only managed Origin refusal drain and close | `ktor_server::tests::drain_managed_origin_refusal_then_close` | The client reads the complete managed 403 and `Connection: close` before finishing the chunked body and observing EOF. This is the accepted Hyper wire behavior. |
+| n/a | Rust-only held remainder read deadline | `ktor_server::tests::drain_held_remainder_ends_at_the_supplied_deadline` | With a supplied 1 s timeout, body progress at half the interval does not extend it: EOF arrives within [0.9 s, 1.25 s) of the 413 being received, so a fresh interval after progress (1.5 s) fails. No admission ticket is held after the 413. |
+| n/a | Rust-only shared deadline after drain completion | `ktor_server::tests::drain_completion_does_not_renew_the_read_deadline` | Completing the refused body at half the interval leaves the original deadline in effect: EOF arrives within [0.9 s, 1.25 s) of the 413 being received, so a fresh interval after the drain (1.5 s) fails. |
+| n/a | Rust-only unpolled Expect body after an early refusal | `ktor_server::tests::drain_skips_an_unpolled_expect_continue_body` | A complete 400 is the first response. There is no 100 and the connection closes without the client sending the body, as accepted for Hyper. |
+| n/a | Rust-only drain panic containment | `ktor_server::tests::drain_panic_is_logged_and_closes_the_connection` | A refused, completely sent body that panics when polled by the drain is logged through the connection's dispatcher and the connection closes well before the read deadline. |
+| n/a | Rust-only mutation-gate refusal over the wire, Content-Length | `route_support::cookie_mutation_without_csrf_is_refused_then_the_connection_serves_again_fixed` | A cookie-authenticated PUT without its synchronizer token goes through `mutating_principal_or_refuse` and the layer stack. The real 403 `csrf_failed` is read while the body is withheld, then the body is sent and a second request answers 200 on the same socket. |
+| n/a | Rust-only mutation-gate refusal over the wire, chunked | `route_support::cookie_mutation_without_csrf_is_refused_then_the_connection_serves_again_chunked` | The same sequence with chunked upload framing. |
+| n/a | Rust-only unknown Expect | `ktor_server::tests::unknown_expect_is_refused_before_body_and_connection_is_reusable` | An unknown `Expect`, alone or beside `100-continue` in either field order, gets an empty 417 while the body is withheld, then the body and a second request answer 200 on the same socket. |
+| n/a | Rust-only header line limit, accepted | `ktor_server::tests::header_line_at_8_kib_is_accepted` | An 8192-byte header line, split across writes, is served. |
+| n/a | Rust-only header line limit, refused | `ktor_server::tests::header_line_over_8_kib_is_refused_and_connection_closes` | An 8193-byte and a 16 KiB header line each get Hyper's 400 and the connection closes. |
+
+The managed and admission drain cases send no request `Connection: close`. The Kotlin production-server declarations at
+`ServerRunTest.kt:679` and `:741` remain with the server-run suite and need its authenticated PUT and no-mutation assertions.
