@@ -22,3 +22,18 @@ Schema pins below exercise the exported values directly; MCP registration and RE
 | `frameworks/mcp/McpDiscussionTest.kt` | `should carry authorized page and discussion candidates and honor retry pins` | deferred | Requires MCP discussion handlers, authorization, persistence and McpHarness to populate the DTO and exercise retry pins. |
 
 Rust-only coverage: `every_schema_and_description_matches_jvm_bytes_in_inventory_order` compares all eleven schemas and descriptions byte for byte to a JVM oracle that encodes each `McpTools.kt` `ToolSchema` with the SDK's `McpJson` (`explicitNulls = false`), the encoder its SSE transport uses for `tools/list`, so null `$schema` and `$defs` are omitted. It pins insertion order, enum order, anchor alternatives and 64-bit bounds. It is the only test that reads `schemas.tsv`. The fixtures live under `crates/plainbase-http/tests/fixtures/mcp/`; regenerate with its `regenerate.sh` using cached Kotlin dependencies and JDK 25, without Gradle.
+
+## Tool result containment
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| `frameworks/mcp/McpErrorContainmentTest.kt` | `toolResult contains a thrown sentinel with the frozen internal error bytes` | `mcp::plainbase_mcp_server::tests::tool_result_contains_a_thrown_sentinel_with_the_frozen_internal_error_bytes` | The direct result helper catches the same sentinel and returns one text item with the exact error bytes and `isError` set. |
+| `frameworks/mcp/McpServerEnforcedTest.kt` | `READ_ONLY agent: the read tools SUCCEED but propose_change is FORBIDDEN` | [`mcp_handler::read_only_agent_propose_change_is_forbidden`](../../crates/plainbase-testkit/tests/mcp_handler.rs) | The proposal assertion dispatches a valid edit from a persisted `READ_ONLY` agent through the handler with enforcement enabled. It checks `isError` and the returned `forbidden` code and message. The read assertions and HTTP transport belong to `mcp-mount`. |
+
+Rust-only handler checks compare the Kotlin tool error text for policy and topology denials, unavailable roots,
+unverified absence, flat page ambiguity, discussion read failures and refusals, and generic service failures.
+The ambiguity test preserves the captured root order and fails when the retry body is replaced by an error envelope.
+
+[`mcp_handler::unsupported_method_errors_match_the_four_kotlin_captures`](../../crates/plainbase-testkit/tests/mcp_handler.rs)
+dispatches all four captured requests through rmcp and the installed `PlainbaseMcpServer` overrides, then compares each
+returned JSON-RPC error with its fixture row.
