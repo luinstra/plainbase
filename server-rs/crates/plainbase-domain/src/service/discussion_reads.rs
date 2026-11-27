@@ -144,6 +144,16 @@ pub struct DiscussionReads {
     full_reads: Arc<DiscussionFullReads>,
     sync: Arc<DiscussionSyncState>,
     availability: Arc<RootAvailability>,
+    entry_observer: Option<Box<dyn Fn(DiscussionReadMethod) + Send + Sync>>,
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub enum DiscussionReadMethod {
+    Claim,
+    Detail,
+    RootDiscussions,
+    PageDiscussions,
 }
 
 impl std::fmt::Debug for DiscussionReads {
@@ -170,6 +180,22 @@ impl DiscussionReads {
             full_reads,
             sync,
             availability,
+            entry_observer: None,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn with_entry_observer(
+        mut self,
+        observer: impl Fn(DiscussionReadMethod) + Send + Sync + 'static,
+    ) -> Self {
+        self.entry_observer = Some(Box::new(observer));
+        self
+    }
+
+    fn observe_entry(&self, method: DiscussionReadMethod) {
+        if let Some(observer) = &self.entry_observer {
+            observer(method);
         }
     }
 
@@ -196,6 +222,7 @@ impl DiscussionReads {
         id: &DiscussionId,
         comment: Option<&CommentId>,
     ) -> Result<DiscussionClaim, ServiceError> {
+        self.observe_entry(DiscussionReadMethod::Claim);
         if !self.sync.is_unsynced(root).map_err(scope_refusal)? {
             match self.indexed_claim(root, id, comment) {
                 Ok(claim) => return Ok(claim),
@@ -320,6 +347,7 @@ impl DiscussionReads {
         after: Option<&DiscussionId>,
         limit: i32,
     ) -> Result<PagedDiscussionSummaries, ServiceError> {
+        self.observe_entry(DiscussionReadMethod::PageDiscussions);
         let file_limit = discussion_limit(limit, Self::PAGE_LIMIT)
             .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
         self.sync.current(root).map_err(scope_refusal)?;
@@ -343,6 +371,7 @@ impl DiscussionReads {
         limit: i32,
         accepts: &mut dyn FnMut(&DiscussionSummary) -> Result<bool, ServiceError>,
     ) -> Result<PagedDiscussionSummaries, ServiceError> {
+        self.observe_entry(DiscussionReadMethod::RootDiscussions);
         let limit = discussion_limit(limit, Self::ROOT_LIMIT)
             .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
         self.sync.current(root).map_err(scope_refusal)?;
@@ -364,6 +393,7 @@ impl DiscussionReads {
         after_comment: Option<&CommentId>,
         limit: i32,
     ) -> Result<DetailPage, ServiceError> {
+        self.observe_entry(DiscussionReadMethod::Detail);
         let limit = discussion_limit(limit, Self::DETAIL_LIMIT)
             .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
         self.sync.current(root).map_err(scope_refusal)?;
