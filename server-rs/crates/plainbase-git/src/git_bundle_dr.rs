@@ -529,6 +529,11 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
         })
     }
 
+    #[doc(hidden)]
+    pub fn locks(&self) -> &GitRepoLocks {
+        &self.ports.locks
+    }
+
     /// Replaces the debounce alarm.
     pub fn with_alarm(mut self, alarm: Arc<dyn Alarm>) -> Self {
         self.alarm = alarm;

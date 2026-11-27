@@ -22,6 +22,7 @@ Factory wiring failures retain the missing-root messages and reach serving start
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | frameworks/koin/ContentModuleWiringTest.kt | primary selection evaluates only the selected concrete operation | `root_store_factory::tests::primary_selection_evaluates_only_the_selected_concrete_operation` | Ported over a real local store and a real object store built by `RootStoreFactory`; the unselected constructor panics as Kotlin's `error(...)` throws, so evaluating both fails the test. Instance identity is the store's address (`ptr::addr_eq`) against the selected `Arc`. Seen red with both constructors evaluated. |
+| none (Rust-only) | the composed object transport joins between DR and the discussion database | plainbase-testkit `content_module_wiring::the_private_object_worker_joins_between_disaster_recovery_and_discussion_database` | A thread-local lifetime on the named object worker is live before shutdown and after the composed DR closer returns. The object stop runs next. The marker is gone at entry to the discussion-database phase's probe closer, with a store alias held through shutdown. Bypassing the production transport join failed at the database phase. |
 | frameworks/runtime/IndexRuntimeFactoryTest.kt | offline local inputs reuse the caller's ignore rules | `offline_store_operations::tests::offline_local_inputs_reuse_the_callers_ignore_rules` | Same root, config, `drafts/**` rules and policy. Kotlin compares the rules instance; the Rust inputs take the rules by value, so the port observes the same property by behavior: the inputs ignore `drafts/page.md`, which fresh default rules do not. Kotlin's defaulted `path` argument is explicit in Rust, since every production caller passes it; the test passes the root's own path. |
 | frameworks/runtime/RootBootPreparationTest.kt | deferred object history exposes one immutable callback pair | `deferred_object_history::tests::deferred_object_history_exposes_one_immutable_callback_pair` | Same path `café.md`, callbacks, commit count and both messages. The unarmed refusal is the typed `ObjectHistoryNotReady` and the second arm the typed `ObjectHistoryAlreadyArmed`; the armed pair's identity is `Arc::ptr_eq` on both callbacks, and the first pair still resolves after the refused arm. |
 | frameworks/runtime/RootBootPreparationTest.kt | deferred path and ship callbacks preserve their original Throwable identities | `deferred_object_history::tests::deferred_path_and_ship_callbacks_preserve_their_original_throwable_identities` | Each armed callback returns its own sentinel and `repo_path` and `on_commit` return it unwrapped: the boxed error downcasts to the sentinel's `Arc`, which is `Arc::ptr_eq` with the original. |
@@ -77,10 +78,10 @@ so neither occurs. `SelectedHistory::provider` widens a selection to the history
 
 Rust-only cases in the same file:
 `root_boot_preparation::tests::an_env_synthesized_object_primary_with_git_on_and_no_local_path_gate_checks_through_the_prepared_probe_before_the_mirror_exists`
-(the component half of ObjectBootNoTransportBeforeLockTest :64: the environment-synthesized object primary has no local
-path, its selection is the Git adapter over the mirror, and the prepared probe's gate check passes while `DATA_DIR/mirror`
-does not exist, before and after; it closes neither test: :28 stays deferred in `ledger/objectstore/objectstore.md`, and :64,
-which waits on the same application graph (later-Application), is deferred at the end of that file), `root_boot_preparation::tests::a_replaced_populated_local_root_returns_the_failed_rebind_publication_from_the_prepared_store`
+(the prepared-probe companion to ObjectBootNoTransportBeforeLockTest :64: the environment-synthesized object primary has no
+local path, its selection is the Git adapter over the mirror, and the prepared probe's gate check passes while `DATA_DIR/mirror`
+is absent, before and after. The two composed-provider cases, :28 and :64, are recorded in `ledger/objectstore/objectstore.md`),
+`root_boot_preparation::tests::a_replaced_populated_local_root_returns_the_failed_rebind_publication_from_the_prepared_store`
 (the publication path the :147 port skips by calling `broke` directly: after the signals are armed with a failing
 delivery, a populated replacement of the primary's tree makes the gate's probe return, from the prepared store it is bound
 to, `RootStoreError::Other` holding `BootRootSignalsError::Delivery`, whose source is the delivery's own error by

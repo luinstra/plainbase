@@ -868,7 +868,7 @@ fn local_profile_heap_probe() {
     let precompute = AnchorPrecompute::new(AnchorPrecomputePorts {
         rows: world.rows.clone(),
         discussions: world.store.clone(),
-        contents: Box::new(move |_| Ok(content_store.clone())),
+        contents: Arc::new(move |_| Ok(content_store.clone())),
         full_reads: world.full_reads.clone(),
         absence,
         sync: world.sync.clone(),

@@ -240,7 +240,7 @@ impl PrecomputeWorld {
         AnchorPrecompute::new(AnchorPrecomputePorts {
             rows: rows.unwrap_or_else(|| self.rows.clone()),
             discussions,
-            contents: Box::new(move |_| Ok(content.clone())),
+            contents: Arc::new(move |_| Ok(content.clone())),
             full_reads,
             absence: harness.absence.clone(),
             sync: self.sync.clone(),

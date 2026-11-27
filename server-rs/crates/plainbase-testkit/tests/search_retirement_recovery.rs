@@ -36,9 +36,9 @@ use plainbase_domain::search::{
 };
 use plainbase_domain::service::{
     CitationFactory, CreateIntent, FrontmatterPatcher, IndexBuilder, IndexBuilderPorts,
-    IndexBuilderSource, PageIdentityService, PublicationListener, SearchIndexError, SearchIndexer,
-    SectionSplitter, ServiceError, UrlAliasRegistry, UuidV7IdProvider, WriteHistoryHook,
-    WriteIntent, WritePipeline, WritePipelinePorts,
+    IndexBuilderSource, MissingRootStore, PageIdentityService, PublicationListener,
+    SearchIndexError, SearchIndexer, SectionSplitter, ServiceError, UrlAliasRegistry,
+    UuidV7IdProvider, WriteHistoryHook, WriteIntent, WritePipeline, WritePipelinePorts,
 };
 use plainbase_fs::{DataDirLock, LocalContentStore, Marker};
 use plainbase_git::NoOpHistoryProvider;
@@ -2552,7 +2552,11 @@ impl LocalGraph {
     fn pipeline(&self, history_hook: Arc<dyn WriteHistoryHook>) -> WritePipeline {
         let store: Arc<dyn ContentStore> = self.store.clone();
         WritePipeline::new(WritePipelinePorts {
-            stores: Box::new(move |root| (*root == RootName::PRIMARY).then(|| store.clone())),
+            stores: Arc::new(move |root| {
+                (*root == RootName::PRIMARY)
+                    .then(|| store.clone())
+                    .ok_or_else(|| MissingRootStore(root.clone()))
+            }),
             index_builder: self.builder.clone(),
             citations: CitationFactory,
             frontmatter_parser: self.frontmatter.clone(),

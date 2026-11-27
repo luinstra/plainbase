@@ -25,12 +25,9 @@ use crate::root::{
 };
 use crate::service::{
     AbsenceClassifier, AbsenceUnverified, CanonicalUrlBuilder, CitationFactory,
-    ContentWriteMonitor, IndexBuilder, RootLossClassifier, RootStoreError, RootUnavailable,
-    ServiceError, UrlAliasRegistry,
+    ContentWriteMonitor, IndexBuilder, RootContents, RootLossClassifier, RootStoreError,
+    RootUnavailable, ServiceError, UrlAliasRegistry,
 };
-
-/// The per-root content trees: the store for a root, or `None` when this pipeline has none for it.
-pub type RootStoreLookup = Box<dyn Fn(&RootName) -> Option<Arc<dyn ContentStore>> + Send + Sync>;
 
 /// What [`WritePipeline::new`] wires together. Kotlin's constructor parameters become fields, because that many
 /// positional parameters fail the `too_many_arguments` lint. Kotlin's defaults, for the two fields that have one: a
@@ -41,7 +38,7 @@ pub struct WritePipelinePorts {
     /// simple, correct default. The [`IndexBuilder`] monitor is separate from this pipeline monitor. The root is never
     /// guessed and never taken from a client path: it rides on the intent, having come from the snapshot page the gate
     /// authorized (an edit) or the validated request field (a create).
-    pub stores: RootStoreLookup,
+    pub stores: RootContents,
     pub index_builder: Arc<IndexBuilder>,
     pub citations: CitationFactory,
     pub frontmatter_parser: Arc<dyn FrontmatterParser>,
@@ -91,7 +88,7 @@ impl std::fmt::Debug for WritePipelinePorts {
 // write monitor or calls back into this pipeline, so the builder never waits for this monitor.
 // The history adapter takes its repository write monitor under this one, as the discussion writer does.
 pub struct WritePipeline {
-    stores: RootStoreLookup,
+    stores: RootContents,
     index_builder: Arc<IndexBuilder>,
     citations: CitationFactory,
     frontmatter_parser: Arc<dyn FrontmatterParser>,
@@ -698,7 +695,7 @@ impl WritePipeline {
     /// per-root store map is registry-built.
     // An unregistered root has no store and returns `None` rather than failing the durable-row lookup.
     fn known_store(&self, root: &RootName) -> Option<Arc<dyn ContentStore>> {
-        (self.stores)(root)
+        (self.stores)(root).ok()
     }
 
     /// The store for a root the caller already resolved: an edit's root is its gated snapshot page's, and the route
@@ -706,11 +703,12 @@ impl WritePipeline {
     // An unregistered root propagates the composition root's lookup message as `Err`. The write-ahead
     // mark stays, and the HTTP layer answers its catch-all 500.
     fn require_store(&self, root: &RootName) -> Result<Arc<dyn ContentStore>, ServiceError> {
-        self.known_store(root).ok_or_else(|| {
+        (self.stores)(root).map_err(|missing| {
             ServiceError::Internal(
                 format!(
-                    "no store for root '{root}': a per-root lookup ran on an unregistered root - resolve \
-                     PageRootResolver.statusOf first"
+                    "no store for root '{}': a per-root lookup ran on an unregistered root - resolve \
+                     PageRootResolver.statusOf first",
+                    missing.0
                 )
                 .into(),
             )
@@ -1711,8 +1709,10 @@ mod tests {
         fn pipeline(&self, hook: Arc<Hook>) -> WritePipeline {
             let disk = self.disk.clone();
             WritePipeline::new(WritePipelinePorts {
-                stores: Box::new(move |root: &RootName| {
-                    (*root == RootName::PRIMARY).then(|| disk.clone() as Arc<dyn ContentStore>)
+                stores: Arc::new(move |root| {
+                    (*root == RootName::PRIMARY)
+                        .then(|| disk.clone() as Arc<dyn ContentStore>)
+                        .ok_or_else(|| crate::service::MissingRootStore(root.clone()))
                 }),
                 index_builder: self.builder.clone(),
                 citations: CitationFactory,

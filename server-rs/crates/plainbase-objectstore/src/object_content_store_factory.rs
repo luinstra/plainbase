@@ -35,10 +35,10 @@ pub enum ObjectStoreBuildError {
     MissingAccessKeyId,
     #[error("PLAINBASE_S3_SECRET_ACCESS_KEY is required when storage.backend=object")]
     MissingSecretAccessKey,
-    /// The private transport or the client could not be constructed, so nothing was acquired.
+    /// Transport or client construction failed. Any acquired transport has been joined.
     #[error(transparent)]
     Client(#[from] ClientError),
-    /// Assembly failed after the client was acquired; the client has been closed.
+    /// Assembly failed after the client was acquired. The factory closes the client and joins the transport.
     #[error(transparent)]
     Assembly(#[from] ObjectStoreAssemblyError),
 }
@@ -153,10 +153,12 @@ impl ObjectContentStoreFactory {
         client_config.max_response_bytes =
             S3ObjectClient::derive_max_response_bytes(config.max_asset_bytes);
         let io = Arc::new(ObjectIo::new()?);
-        let client = client_factory(client_config, Arc::clone(&io))?;
+        let client =
+            client_factory(client_config, Arc::clone(&io)).inspect_err(|_| io.shutdown())?;
         Ok(Self::assemble_with_client(&*client, || {
-            store_factory(Arc::clone(&client), io)
-        })?)
+            store_factory(Arc::clone(&client), Arc::clone(&io))
+        })
+        .inspect_err(|_| io.shutdown())?)
     }
 
     /// The default mirror/store recipe; partial client ownership remains with
@@ -249,6 +251,7 @@ mod tests {
     use std::collections::HashSet;
     use std::fs;
     use std::path::Path;
+    use std::sync::Weak;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use indexmap::{IndexMap, IndexSet};
@@ -307,6 +310,17 @@ mod tests {
 
     fn temp_dir(prefix: &str) -> tempfile::TempDir {
         tempfile::Builder::new().prefix(prefix).tempdir().unwrap()
+    }
+
+    fn worker_lifetime(io: &ObjectIo) -> Weak<()> {
+        thread_local! {
+            static LIFETIME: Arc<()> = Arc::new(());
+        }
+        io.run(async {
+            tokio::spawn(async { LIFETIME.with(Arc::downgrade) })
+                .await
+                .unwrap()
+        })
     }
 
     /// Counts closes on a real client. Its only way to fail a close is a panic, as `close` returns nothing.
@@ -476,11 +490,41 @@ mod tests {
     }
 
     #[test]
+    fn a_rejected_endpoint_joins_the_private_worker_before_returning() {
+        let data_dir = temp_dir("plainbase-object-factory-endpoint");
+        let mut config = object_config(data_dir.path());
+        config.storage.endpoint = Some("ftp://example.invalid".to_owned());
+        let mut observed = None;
+        let error = ObjectContentStoreFactory::build_with_client(
+            &config,
+            |config, io| {
+                let worker = worker_lifetime(&io);
+                assert!(worker.upgrade().is_some());
+                observed = Some((Arc::clone(&io), worker));
+                TrackingRealClient::acquire(config, io, None)
+            },
+            |_, _| panic!("a rejected client must not reach store assembly"),
+        )
+        .unwrap_err();
+
+        assert!(matches!(
+            error,
+            ObjectStoreBuildError::Client(ClientError::Protocol(_))
+        ));
+        let (_retained_io, worker) = observed.unwrap();
+        assert!(
+            worker.upgrade().is_none(),
+            "endpoint rejection left the worker alive"
+        );
+    }
+
+    #[test]
     fn a_named_failure_after_the_real_mirror_store_recipe_closes_the_acquired_client() {
         let data_dir = temp_dir("plainbase-object-factory-failure");
         let config = object_config(data_dir.path());
         let mut acquired = None;
         let mut open_during_assembly = None;
+        let mut worker = None;
         let actual = ObjectContentStoreFactory::build_with_client(
             &config,
             |client_config, io| {
@@ -491,6 +535,9 @@ mod tests {
             },
             |client, io| {
                 open_during_assembly = Some(!client.delegate.is_closed_for_test());
+                let lifetime = worker_lifetime(&io);
+                assert!(lifetime.upgrade().is_some());
+                worker = Some(lifetime);
                 recipe(client, io, &config)?;
                 Err(Box::new(NamedFailure("store assembly failed")))
             },
@@ -514,6 +561,10 @@ mod tests {
         assert_eq!(client.close_count(), 1);
         assert!(client.delegate.is_closed_for_test());
         assert!(!client.delegate.transport_active_for_test());
+        assert!(
+            worker.unwrap().upgrade().is_none(),
+            "assembly failure left the worker alive"
+        );
         let [cleanup] = actual.secondaries() else {
             panic!("expected one secondary, got {:?}", actual.secondaries());
         };

@@ -2569,8 +2569,8 @@ fn a_second_root_starting_to_hold_the_id_mid_save_must_not_send_the_reindex_at_t
     });
     let interleaved_root = extra_root.clone();
     let pipeline = WritePipeline::new(WritePipelinePorts {
-        stores: Box::new(move |name| {
-            Some(if *name == interleaved_root {
+        stores: Arc::new(move |name| {
+            Ok(if *name == interleaved_root {
                 interleaving.clone()
             } else {
                 main_store.clone()

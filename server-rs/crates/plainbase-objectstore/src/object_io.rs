@@ -6,8 +6,8 @@ use std::future::{Future, poll_fn};
 use std::io;
 use std::net::SocketAddr;
 use std::pin::{Pin, pin};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -21,7 +21,7 @@ use plainbase_domain::kt;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
-use tokio::runtime::{Builder, Runtime};
+use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::time::{Instant, Sleep, sleep, timeout};
 use tokio_rustls::TlsConnector;
 use tokio_util::sync::CancellationToken;
@@ -202,7 +202,9 @@ type TestConnector = dyn for<'a> Fn(&'a str, u16) -> Pin<Box<dyn Future<Output =
 /// A transport created only for object-backed roots, shared with recovery-bundle operations.
 /// Synchronous bridges run on owned OS threads, never inside an asynchronous task.
 pub struct ObjectIo {
-    runtime: Option<Runtime>,
+    runtime: Mutex<Option<Runtime>>,
+    handle: Handle,
+    closed: CancellationToken,
     /// A trust-root failure is returned by every TLS use instead of construction, so a plain http endpoint never
     /// needs platform roots.
     tls: Result<Arc<rustls::ClientConfig>, rustls::Error>,
@@ -240,7 +242,9 @@ impl ObjectIo {
             .build()
             .map_err(ClientError::Transport)?;
         Ok(Self {
-            runtime: Some(runtime),
+            handle: runtime.handle().clone(),
+            runtime: Mutex::new(Some(runtime)),
+            closed: CancellationToken::new(),
             tls,
             #[cfg(test)]
             connector: None,
@@ -270,6 +274,10 @@ impl ObjectIo {
 
     /// Drives the future on the caller's OS thread in the private runtime's context.
     /// Even when called from another runtime's blocking thread, DNS uses this runtime's pool.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the private object runtime is driven on a synchronous caller's thread"
+    )]
     pub fn run<F: Future>(&self, future: F) -> F::Output {
         // Debug builds only. The marker is set only while the mirror apply lock is held, so whether
         // it is set here depends on the calling code path, never on a request, a reply or stored data.
@@ -278,11 +286,15 @@ impl ObjectIo {
             !APPLY_LOCK_HELD.get(),
             "object network work must run outside the mirror apply lock"
         );
-        // The runtime is removed only by Drop, which cannot coexist with this shared borrow.
-        self.runtime
-            .as_ref()
-            .expect("a borrowed transport still owns its runtime")
-            .block_on(future)
+        self.handle.block_on(future)
+    }
+
+    /// Joins the transport runtime on the synchronous lifecycle owner after its users have drained.
+    pub(crate) fn shutdown(&self) {
+        self.closed.cancel();
+        let mut runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner);
+        // Keep concurrent shutdowns waiting until the runtime's worker and DNS pool have joined.
+        drop(runtime.take());
     }
 
     /// Cancellation drops the entire in-flight exchange, including its unspawned connection
@@ -323,6 +335,9 @@ impl ObjectIo {
         F: FnOnce(Response<Incoming>) -> Fut,
         Fut: Future<Output = Result<T, ClientError>>,
     {
+        if self.closed.is_cancelled() {
+            return Err(ClientError::Cancelled);
+        }
         let phase = Arc::new(AtomicU8::new(Phase::Connect as u8));
         timeout(
             bounds.request,
@@ -520,7 +535,11 @@ impl ObjectIo {
 
 impl Drop for ObjectIo {
     fn drop(&mut self) {
-        if let Some(runtime) = self.runtime.take() {
+        let runtime = self
+            .runtime
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(runtime) = runtime.take() {
             // The last owner can be dropped in an async context; Runtime's blocking destructor
             // would panic there. Lifecycle owners cancel and join their operations before this.
             runtime.shutdown_background();

@@ -1,5 +1,6 @@
 //! Composition of service profiles and their resources.
 //! Port of `frameworks/koin/{Repository,Security,Index,Checkpoint,Search}Module.kt`.
+//! Port of `frameworks/koin/{Content,History}Module.kt`.
 
 use std::error::Error;
 use std::fmt;
@@ -7,26 +8,33 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use indexmap::{IndexMap, IndexSet};
-use plainbase_config::PlainbaseConfig;
-use plainbase_domain::content::ContentPathPolicy;
+use plainbase_config::{PlainbaseConfig, StorageBackend};
+use plainbase_domain::content::{ContentPathPolicy, TreePath};
+use plainbase_domain::history::{CommitIdentity, HistoryError, HistoryProviders};
 use plainbase_domain::kt::SystemClock;
 use plainbase_domain::page::PageIndex;
 use plainbase_domain::principal::{
     PasswordHasher, SessionTokenMinter, SetupTokenMinter, TokenMinter, TokenSecretHasher,
 };
 use plainbase_domain::repository::{
-    ApiTokenRepository, AuditRepository, IdMapRepository, PageCheckpointRepository,
-    ProposalRepository, RoleRepository, SessionRepository, SetupTokenRepository, StoreError,
-    TransactionRunner, UserRepository,
+    ApiTokenRepository, AuditRepository, DirtyPageRepository, IdMapRepository,
+    PageCheckpointRepository, ProposalRepository, RoleRepository, SessionRepository,
+    SetupTokenRepository, StoreError, TransactionRunner, UserRepository,
 };
-use plainbase_domain::root::{RootName, RootedPageId};
+use plainbase_domain::root::{
+    BindingLatch, BindingRef, ObservationEpoch, RootAvailability, RootConvergence, RootLimbo,
+    RootName, RootStores, RootedPageId, RootedPath, RowsAtStart,
+};
 use plainbase_domain::search::SearchProvider;
 use plainbase_domain::service::{
     ApiTokenService, ProposalIdProvider, PublicationListener, SearchIndexer, SectionSplitter,
-    UuidV7ProposalIdProvider,
+    UuidV7ProposalIdProvider, WriteHistoryHook,
 };
+use plainbase_fs::LocalContentStore;
+use plainbase_git::{GitBundleDr, GitBundleDrPorts, GitExecutor, GitRepoLocks};
 use plainbase_guard::ObservedIndexRuntime;
 use plainbase_lifecycle::{Closer, Phase, ServerResources};
+use plainbase_objectstore::{ObjectContentStore, ObjectStoreBuildError, ObjectStoreClient};
 use plainbase_security::{ApiTokenMinter, Argon2PasswordHasher, TokenHasher};
 use plainbase_store::search::{Fts5SearchProvider, SearchDb};
 use plainbase_store::sqldelight::{
@@ -36,9 +44,13 @@ use plainbase_store::sqldelight::{
 };
 
 use crate::runtime::{
-    ContentRepositories, IndexRuntimeError, IndexRuntimeFactory, IndexRuntimeInputs, IndexSupport,
-    ObservedIndexInputs, SourceObserver,
+    BootRootSignalsError, ContentRepositories, IndexRuntimeError, IndexRuntimeFactory,
+    IndexRuntimeInputs, IndexSupport, ObservedIndexInputs, OpenObject, RootBootInputs,
+    RootBootPreparationError, RootHistorySelection, RootStoreFactory, SourceObserver,
+    deferred_repo_path,
 };
+
+type BoxError = Box<dyn Error + Send + Sync>;
 
 /// The serving repositories and transaction runner over one run-owned app database.
 pub struct RepositoryModule {
@@ -150,6 +162,301 @@ pub fn security_module(tokens: Arc<dyn ApiTokenRepository>) -> SecurityModule {
         token_hasher,
         token_minter,
     }
+}
+
+pub type ServingObjectStore = ObjectContentStore<dyn ObjectStoreClient>;
+pub type ServingGitBundleDr = GitBundleDr<dyn ObjectStoreClient>;
+
+/// Serving content over the registry, policies and stores prepared by boot.
+#[derive(Debug)]
+pub struct ContentModule {
+    pub availability: Arc<RootAvailability>,
+    pub convergence: Arc<RootConvergence>,
+    pub limbo: Arc<RootLimbo>,
+    pub epoch: Arc<ObservationEpoch>,
+    pub binding_latch: Arc<BindingLatch>,
+    pub stores: RootStores,
+    pub object: Option<ObjectContent>,
+}
+
+/// The acquired store and its live hydrate input.
+pub struct ObjectContent {
+    pub store: Arc<ServingObjectStore>,
+    dirty_pages: Arc<dyn DirtyPageRepository>,
+}
+
+impl fmt::Debug for ObjectContent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ObjectContent").finish_non_exhaustive()
+    }
+}
+
+impl ObjectContent {
+    pub fn dirty_paths(&self) -> Result<IndexSet<TreePath>, StoreError> {
+        // OBJECT uses one synthesized primary, so every dirty row names a path in its mirror.
+        Ok(self
+            .dirty_pages
+            .all()?
+            .into_iter()
+            .map(|row| row.path.path)
+            .collect())
+    }
+}
+
+/// Failures from selecting, arming or opening the serving content wiring.
+#[derive(Debug)]
+pub enum ContentModuleError {
+    PreparedStore(RootBootPreparationError),
+    Signals(BootRootSignalsError),
+    Object(ObjectStoreBuildError),
+}
+
+impl fmt::Display for ContentModuleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PreparedStore(error) => error.fmt(f),
+            Self::Signals(error) => error.fmt(f),
+            Self::Object(error) => error.fmt(f),
+        }
+    }
+}
+
+impl Error for ContentModuleError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::PreparedStore(error) => error.source(),
+            Self::Signals(error) => error.source(),
+            Self::Object(error) => error.source(),
+        }
+    }
+}
+
+fn prepared_local_store(
+    inputs: &RootBootInputs,
+    root: &RootName,
+) -> Result<Arc<LocalContentStore>, ContentModuleError> {
+    inputs.local_stores.get(root).cloned().ok_or_else(|| {
+        ContentModuleError::PreparedStore(RootBootPreparationError::MissingLocalStore(root.clone()))
+    })
+}
+
+/// Aliases the selected concrete primary and the prepared LOCAL extras.
+pub fn content_stores(
+    inputs: &RootBootInputs,
+    backend: StorageBackend,
+    open_object: impl FnOnce() -> Result<Arc<ServingObjectStore>, ObjectStoreBuildError>,
+) -> Result<RootStores, ContentModuleError> {
+    let primary = RootStoreFactory::primary(
+        backend,
+        || prepared_local_store(inputs, &inputs.registry.primary().name),
+        || open_object().map_err(ContentModuleError::Object),
+    )?;
+    RootStoreFactory::roots(&inputs.registry, primary, |root| {
+        prepared_local_store(inputs, &root.name).map(|store| store as _)
+    })
+}
+
+/// Arms the serving epoch and opens the selected store after the caller acquires the data-directory lock and opens
+/// the app database. The boot gate uses its separately prepared probes and has no database or transport opener.
+pub fn create_content_module(
+    config: &PlainbaseConfig,
+    inputs: &RootBootInputs,
+    repositories: &ContentRepositories,
+    open_object: &OpenObject,
+    close_object: impl FnOnce(&ServingObjectStore) -> Result<(), BoxError> + Send + 'static,
+    resources: &mut ServerResources,
+) -> Result<ContentModule, ContentModuleError> {
+    // Watchers, health and the epoch must share the same coverage. Proofs recheck against the same durable authority.
+    let convergence = Arc::new(RootConvergence::new());
+    let epoch = Arc::new(ObservationEpoch::new(
+        Arc::clone(&repositories.retirements),
+        Arc::clone(&convergence),
+    ));
+    let armed = Arc::clone(&epoch);
+    inputs
+        .signals
+        .arm(move |root, cause| armed.broke(root, cause))
+        .map_err(ContentModuleError::Signals)?;
+    let mut object = None;
+    let stores = content_stores(inputs, config.storage.backend, || {
+        let dirty = Arc::clone(&repositories.dirty_pages);
+        let primary = inputs.registry.primary().name.clone();
+        let retirements = Arc::clone(&repositories.retirements);
+        let id_map = Arc::clone(&repositories.id_map);
+        let store = open_object(
+            config,
+            inputs.ignore_rules.clone(),
+            // Polling needs only one indexed dirty lookup per path.
+            Arc::new(move |path| {
+                dirty.is_dirty(&RootedPath {
+                    root: RootName::PRIMARY,
+                    path: path.clone(),
+                })
+            }),
+            Arc::new(move || {
+                // Read again before every LIST, with the epoch first. An intervening bind then invalidates this proof.
+                let binding_epoch = retirements.binding_epoch(&primary)?;
+                let rows = id_map
+                    .bindings()?
+                    .into_iter()
+                    .filter(|binding| binding.path.root == primary)
+                    .map(|binding| BindingRef {
+                        path: binding.path.path,
+                        id: binding.id,
+                    })
+                    .collect();
+                Ok(RowsAtStart {
+                    rows,
+                    binding_epoch,
+                })
+            }),
+        )?;
+        let owned = Arc::clone(&store);
+        let transport = Arc::clone(&store);
+        resources.own(
+            Phase::ObjectTransport,
+            Phase::ObjectTransport.label(),
+            Closer::new(move || close_object(&owned)).with_join(move || {
+                // The bundle flush needs this transport. Join even if client close failed or aliases still exist.
+                transport.shutdown_io();
+                Ok(())
+            }),
+        );
+        object = Some(ObjectContent {
+            store: Arc::clone(&store),
+            dirty_pages: Arc::clone(&repositories.dirty_pages),
+        });
+        Ok(store)
+    })?;
+    Ok(ContentModule {
+        availability: Arc::clone(&inputs.availability),
+        convergence,
+        // Rebuild republishes limbo from the durable rows and its witnesses for each pass.
+        limbo: Arc::new(RootLimbo::default()),
+        epoch,
+        binding_latch: Arc::new(BindingLatch::new(Arc::clone(&repositories.topology))),
+        stores,
+        object,
+    })
+}
+
+/// Uses the object's default close operation.
+pub fn content_module(
+    config: &PlainbaseConfig,
+    inputs: &RootBootInputs,
+    repositories: &ContentRepositories,
+    open_object: &OpenObject,
+    resources: &mut ServerResources,
+) -> Result<ContentModule, ContentModuleError> {
+    create_content_module(
+        config,
+        inputs,
+        repositories,
+        open_object,
+        |store| {
+            store.close();
+            Ok(())
+        },
+        resources,
+    )
+}
+
+/// Per-root history and its write adapter. Resolving either leaves the object transport and DR unopened.
+pub struct HistoryModule {
+    pub providers: Arc<HistoryProviders>,
+    pub write_hook: Arc<dyn WriteHistoryHook>,
+    object_locks: Arc<OnceLock<GitRepoLocks>>,
+}
+
+impl HistoryModule {
+    /// Resolves the registered object-mode locks on demand.
+    pub fn object_locks(&self) -> &GitRepoLocks {
+        self.object_locks.get_or_init(GitRepoLocks::default)
+    }
+}
+
+impl fmt::Debug for HistoryModule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HistoryModule").finish_non_exhaustive()
+    }
+}
+
+pub fn history_module(selection: &RootHistorySelection) -> HistoryModule {
+    let providers = Arc::new(HistoryProviders::new(
+        selection
+            .by_root
+            .iter()
+            .map(|(root, selected)| (root.clone(), selected.provider()))
+            .collect(),
+    ));
+    let write_hook = Arc::new(RootWriteHistory(Arc::clone(&providers)));
+    HistoryModule {
+        providers,
+        write_hook,
+        object_locks: Arc::clone(&selection.object_locks),
+    }
+}
+
+struct RootWriteHistory(Arc<HistoryProviders>);
+
+impl WriteHistoryHook for RootWriteHistory {
+    fn commit(
+        &self,
+        root: &RootName,
+        path: &TreePath,
+        bytes: &[u8],
+        author: Option<&CommitIdentity>,
+        committer: Option<&CommitIdentity>,
+    ) -> Result<Option<String>, HistoryError> {
+        // A root's own history mode decides whether a save records a commit.
+        let history = self
+            .0
+            .get(root)
+            .map_err(|error| HistoryError::Other(Box::new(error)))?;
+        Ok(history
+            .commit(path, bytes, author, committer)?
+            .map(|commit| commit.sha))
+    }
+}
+
+/// Acquires the bundle worker and gives its exact instance to the run's owner before calling the observer.
+/// Serve calls this only in OBJECT mode with Git explicitly enabled, at the restore/hydrate boundary.
+pub fn create_git_bundle_dr(
+    config: &PlainbaseConfig,
+    selection: &RootHistorySelection,
+    store: Arc<ServingObjectStore>,
+    resources: &mut ServerResources,
+    on_acquired: impl FnOnce(&Arc<ServingGitBundleDr>) -> Result<(), BoxError>,
+    close_dr: impl FnOnce(&ServingGitBundleDr) -> Result<(), BoxError> + Send + 'static,
+) -> Result<Arc<ServingGitBundleDr>, BoxError> {
+    let mirror_root = config.data_dir.join("mirror");
+    let git_home = config.data_dir.join("git-home");
+    let dr = Arc::new(GitBundleDr::new(GitBundleDrPorts {
+        exec: GitExecutor::new(&mirror_root, &git_home),
+        object_store: store,
+        mirror_root,
+        tmp_dir: config.data_dir.join("tmp"),
+        sentinel_path: config.data_dir.join("restore-pending"),
+        identity: CommitIdentity {
+            name: config.git.author_name.clone(),
+            email: config.git.author_email.clone(),
+        },
+        clock: Arc::new(SystemClock),
+        repo_path: deferred_repo_path(&selection.object_history),
+        git_home,
+        locks: selection
+            .object_locks
+            .get_or_init(GitRepoLocks::default)
+            .clone(),
+    })?);
+    let owned = Arc::clone(&dr);
+    resources.own(
+        Phase::DisasterRecovery,
+        Phase::DisasterRecovery.label(),
+        Closer::new(move || close_dr(&owned)),
+    );
+    on_acquired(&dr)?;
+    Ok(dr)
 }
 
 /// Shares the page ID mint between identity assignment and the create route.

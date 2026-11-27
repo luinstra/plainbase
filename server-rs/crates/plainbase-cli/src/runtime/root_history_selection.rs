@@ -19,19 +19,22 @@ use plainbase_git::{
 use crate::lifecycle::GitMaintenanceTasks;
 use crate::runtime::DeferredObjectHistory;
 
-/// One root's history adapter as selected, before it is widened to the history port. Git off is a variant rather
-/// than a shared instance, so a caller tells the two adapters apart with a match.
+/// One root's prepared history adapter, shared by its boot probe and serving consumers.
 #[derive(Debug, Clone)]
 pub enum SelectedHistory {
-    NoOp,
+    NoOp(Arc<NoOpHistoryProvider>),
     Git(Arc<GitCliHistoryProvider>),
 }
 
 impl SelectedHistory {
+    fn no_op() -> Self {
+        Self::NoOp(Arc::new(NoOpHistoryProvider))
+    }
+
     /// The selected adapter as the history port.
     pub fn provider(&self) -> Arc<dyn HistoryProvider> {
         match self {
-            Self::NoOp => Arc::new(NoOpHistoryProvider),
+            Self::NoOp(provider) => provider.clone(),
             Self::Git(provider) => provider.clone(),
         }
     }
@@ -112,7 +115,7 @@ fn prepare_primary_history_provider(
     maintenance_tasks: &Arc<GitMaintenanceTasks>,
 ) -> Result<SelectedHistory, RootHistorySelectionError> {
     Ok(match primary.history {
-        HistoryMode::Off => SelectedHistory::NoOp,
+        HistoryMode::Off => SelectedHistory::no_op(),
         HistoryMode::Native => {
             claimed_root_provider(config, native_root(primary)?, repo_path, maintenance_tasks)
         }
@@ -172,7 +175,7 @@ fn extra_history_provider(
     maintenance_tasks: &Arc<GitMaintenanceTasks>,
 ) -> Result<SelectedHistory, RootHistorySelectionError> {
     if root.history != HistoryMode::Native {
-        return Ok(SelectedHistory::NoOp);
+        return Ok(SelectedHistory::no_op());
     }
     let root_path = native_root(root)?;
     let repo_path = repo_paths
@@ -220,7 +223,7 @@ pub fn select_history_provider(
     let git_home = config.data_dir.join("git-home");
     if config.storage.backend == StorageBackend::Object {
         if config.git.enabled != Some(true) {
-            return SelectedHistory::NoOp;
+            return SelectedHistory::no_op();
         }
         // Mirror validation belongs to post-lock restore; this only wires the deferred provider.
         let mirror_root = config.data_dir.join("mirror");
@@ -245,7 +248,7 @@ pub fn select_history_provider(
             .with_maintenance(maintenance);
         SelectedHistory::Git(Arc::new(provider))
     } else {
-        SelectedHistory::NoOp
+        SelectedHistory::no_op()
     }
 }
 
@@ -396,7 +399,9 @@ mod tests {
     fn git_provider_of(selected: &SelectedHistory) -> Arc<GitCliHistoryProvider> {
         match selected {
             SelectedHistory::Git(provider) => Arc::clone(provider),
-            SelectedHistory::NoOp => panic!("the Git provider was expected, not the no-op adapter"),
+            SelectedHistory::NoOp(_) => {
+                panic!("the Git provider was expected, not the no-op adapter")
+            }
         }
     }
 
@@ -471,7 +476,7 @@ mod tests {
         let (content, data) = with_dirs();
         assert!(matches!(
             resolve(&config(content.path(), data.path(), None)),
-            SelectedHistory::NoOp
+            SelectedHistory::NoOp(_)
         ));
     }
 
@@ -527,7 +532,7 @@ mod tests {
         init_repo(content.path());
         assert!(matches!(
             resolve(&config(content.path(), data.path(), Some(false))),
-            SelectedHistory::NoOp
+            SelectedHistory::NoOp(_)
         ));
 
         let (content, data) = with_dirs();
@@ -652,7 +657,7 @@ mod tests {
         assert_eq!(selection.by_root.len(), 1);
         assert!(matches!(
             selection.by_root[&RootName::PRIMARY],
-            SelectedHistory::NoOp
+            SelectedHistory::NoOp(_)
         ));
         assert!(!selection.by_root[&RootName::PRIMARY].provider().enabled());
         // The operator's repository is left exactly as they left it.

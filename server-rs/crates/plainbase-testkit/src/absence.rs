@@ -39,9 +39,9 @@ use plainbase_domain::search::{
 };
 use plainbase_domain::service::{
     CitationFactory, FrontmatterPatcher, IdProvider, IndexBuilder, IndexBuilderError,
-    IndexBuilderPorts, IndexBuilderSource, PageIdentityService, PublicationListener,
-    RootStoreError, SearchIndexer, SectionSplitter, UrlAliasRegistry, UuidV7IdProvider,
-    WriteHistoryHook, WritePipeline, WritePipelinePorts,
+    IndexBuilderPorts, IndexBuilderSource, MissingRootStore, PageIdentityService,
+    PublicationListener, RootStoreError, SearchIndexer, SectionSplitter, UrlAliasRegistry,
+    UuidV7IdProvider, WriteHistoryHook, WritePipeline, WritePipelinePorts,
 };
 use plainbase_fs::{LocalContentStore, close_file, root_liveness_probe};
 use plainbase_git::NoOpHistoryProvider;
@@ -911,7 +911,12 @@ impl SearchRetirementWorld {
         let state = self.state()?;
         let stores = state.stores.clone();
         Ok(WritePipeline::new(WritePipelinePorts {
-            stores: Box::new(move |root| stores.get(root).cloned()),
+            stores: Arc::new(move |root| {
+                stores
+                    .get(root)
+                    .cloned()
+                    .ok_or_else(|| MissingRootStore(root.clone()))
+            }),
             index_builder: state.builder.clone(),
             citations: CitationFactory,
             frontmatter_parser: state.frontmatter_parser.clone(),

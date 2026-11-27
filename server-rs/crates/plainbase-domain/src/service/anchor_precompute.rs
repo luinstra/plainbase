@@ -28,11 +28,14 @@ pub trait PageReindexListener: Send + Sync {
     fn reindexed(&self, root: &RootName, page: &Arc<IndexedPage>);
 }
 
-/// The content store of a root. Kotlin's composition root refuses a root without one (`requireNotNull`), and the
-/// precompute retries that refusal like any other failure; it is the `Err` here.
-pub type RootContents = Box<
-    dyn Fn(&RootName) -> Result<Arc<dyn ContentStore>, Box<dyn Error + Send + Sync>> + Send + Sync,
->;
+/// The requested root has no registered content store.
+#[derive(Debug, thiserror::Error)]
+#[error("no content store for root '{0}'")]
+pub struct MissingRootStore(pub RootName);
+
+/// Resolves a root's registered content store for both precompute and writes.
+pub type RootContents =
+    Arc<dyn Fn(&RootName) -> Result<Arc<dyn ContentStore>, MissingRootStore> + Send + Sync>;
 
 /// The published page index. Called without the precompute's state lock so the provider can reenter it.
 pub type CurrentIndex = Box<dyn Fn() -> Arc<PageIndex> + Send + Sync>;
@@ -485,7 +488,8 @@ impl AnchorPrecompute {
         root: &RootName,
         page: &Arc<IndexedPage>,
     ) -> Result<(), PrecomputeFailure> {
-        let content = (self.ports.contents)(root)?;
+        let content = (self.ports.contents)(root)
+            .map_err(|failure| PrecomputeFailure::Other(Box::new(failure)))?;
         let mut page_bytes: Option<PageBytes> = None;
         let mut after: Option<DiscussionId> = None;
         loop {
@@ -1270,10 +1274,10 @@ mod tests {
                     Arc::clone(&self.contents_calls),
                     self.missing_contents,
                 );
-                Box::new(move |root: &RootName| -> Result<Arc<dyn ContentStore>, Box<dyn Error + Send + Sync>> {
+                Arc::new(move |root| {
                     calls.fetch_add(1, Ordering::SeqCst);
                     if missing {
-                        return Err(format!("no content store for root '{}'", root.value()).into());
+                        return Err(MissingRootStore(root.clone()));
                     }
                     Ok(Arc::clone(&content) as Arc<dyn ContentStore>)
                 })
@@ -1664,6 +1668,14 @@ mod tests {
 
         assert_eq!(world.contents_calls.load(Ordering::SeqCst), 1);
         assert_eq!(world.alarm.delays(), [0, 1_000]);
+        let extra = RootName::require("extra").unwrap();
+        let Err(PrecomputeFailure::Other(failure)) =
+            precompute.precompute_page(&extra, &world.page)
+        else {
+            panic!("expected a retryable lookup failure");
+        };
+        assert!(failure.is::<MissingRootStore>());
+        assert_eq!(failure.to_string(), "no content store for root 'extra'");
     }
 
     // A panic in the run stands for a Kotlin RuntimeException: retried, and `running` is reset so later work arms.

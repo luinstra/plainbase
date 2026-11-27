@@ -754,9 +754,10 @@ mod tests {
     };
     use plainbase_domain::service::{
         ApplyOutcome, CitationFactory, ContentWriteMonitor, DenyReason, IndexBuilderPorts,
-        IndexBuilderSource, PageIdentityService, ProposalCommandResource, ProposalSummaryView,
-        ProposalView, RebaseOutcome, RejectOutcome, RootStoreError, SearchIndexer, SectionSplitter,
-        UrlAliasRegistry, UuidV7IdProvider, WriteHistoryHook, WritePipelinePorts,
+        IndexBuilderSource, MissingRootStore, PageIdentityService, ProposalCommandResource,
+        ProposalSummaryView, ProposalView, RebaseOutcome, RejectOutcome, RootStoreError,
+        SearchIndexer, SectionSplitter, UrlAliasRegistry, UuidV7IdProvider, WriteHistoryHook,
+        WritePipelinePorts,
     };
     use plainbase_markdown::{FrontmatterReader, PulldownRenderer};
     use plainbase_store::search::{Fts5SearchProvider, SearchDb};
@@ -1212,7 +1213,12 @@ mod tests {
                     .collect(),
             ));
             let pipeline = Arc::new(WritePipeline::new(WritePipelinePorts {
-                stores: Box::new(move |root| stores.get(root).cloned()),
+                stores: Arc::new(move |root| {
+                    stores
+                        .get(root)
+                        .cloned()
+                        .ok_or_else(|| MissingRootStore(root.clone()))
+                }),
                 index_builder: builder.clone(),
                 citations: CitationFactory,
                 frontmatter_parser: Arc::new(FrontmatterReader),

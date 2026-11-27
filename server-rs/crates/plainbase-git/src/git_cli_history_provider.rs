@@ -159,6 +159,11 @@ impl GitCliHistoryProvider {
         self
     }
 
+    #[doc(hidden)]
+    pub fn repo_write_monitor(&self) -> Option<&Arc<Mutex<()>>> {
+        self.repo_locks.as_ref().map(|locks| &locks.repo_write)
+    }
+
     /// Marks the root's repository as claimed by the operator (`history = native`).
     pub fn with_claimed_repo(mut self, claimed: bool) -> Self {
         self.claimed_repo = claimed;

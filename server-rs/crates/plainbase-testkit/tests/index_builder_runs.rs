@@ -495,7 +495,7 @@ fn a_page_save_precomputes_that_page_with_watcher_events_disabled() -> TestResul
     let precompute = AnchorPrecompute::new(AnchorPrecomputePorts {
         rows: world.rows.clone(),
         discussions: world.store.clone(),
-        contents: Box::new(move |_| Ok(store.clone())),
+        contents: Arc::new(move |_| Ok(store.clone())),
         full_reads: world.full_reads.clone(),
         absence: h.index.absence.clone(),
         sync: world.sync.clone(),

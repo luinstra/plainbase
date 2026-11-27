@@ -74,7 +74,7 @@ mod tests {
     use indexmap::IndexMap;
 
     use super::*;
-    use crate::content::{ContentPathPolicy, ContentStore, TreePath};
+    use crate::content::{ContentPathPolicy, TreePath};
     use crate::discussion::{DiscussionRows, DiscussionStore};
     use crate::kt::SystemClock;
     use crate::page::{Frontmatter, PageId, RootSection};
@@ -158,11 +158,8 @@ mod tests {
     fn wired() -> Wired {
         let alarm = Arc::new(RecordingAlarm::default());
         let current_reads = Arc::new(AtomicUsize::new(0));
-        let contents: RootContents = Box::new(
-            |_: &RootName| -> Result<Arc<dyn ContentStore>, Box<dyn Error + Send + Sync>> {
-                unreachable!("a forwarded call runs no page work")
-            },
-        );
+        let contents: RootContents =
+            Arc::new(|_| unreachable!("a forwarded call runs no page work"));
         let current = {
             let reads = Arc::clone(&current_reads);
             let snapshot = index();

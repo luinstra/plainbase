@@ -23,10 +23,10 @@ use plainbase_domain::root::{
 };
 use plainbase_domain::service::{
     AbsenceClassifier, ApiTokenService, CitationFactory, ContentWriteMonitor, FrontmatterPatcher,
-    IndexBuilder, IndexBuilderPorts, IndexBuilderSource, PageIdentityService, PageRootResolver,
-    PublicationListener, RendererFactory, SearchIndexer, SearchService, SectionSplitter,
-    SessionService, UrlAliasRegistry, UuidV7IdProvider, WriteHistoryHook, WritePipeline,
-    WritePipelinePorts,
+    IndexBuilder, IndexBuilderPorts, IndexBuilderSource, MissingRootStore, PageIdentityService,
+    PageRootResolver, PublicationListener, RendererFactory, SearchIndexer, SearchService,
+    SectionSplitter, SessionService, UrlAliasRegistry, UuidV7IdProvider, WriteHistoryHook,
+    WritePipeline, WritePipelinePorts,
 };
 use plainbase_fs::{IgnoreRules, LocalContentStore, close_file};
 use plainbase_git::NoOpHistoryProvider;
@@ -416,9 +416,9 @@ impl IndexHarness {
         let primary = self.root_registry.primary().name.clone();
         WritePipeline::new(WritePipelinePorts {
             // A primary override must never divert writes addressed to a different root.
-            stores: Box::new(move |name| match &store {
-                Some(store) if *name == primary => Some(store.clone()),
-                _ => store_for(&sources, name),
+            stores: Arc::new(move |name| match &store {
+                Some(store) if *name == primary => Ok(store.clone()),
+                _ => store_for(&sources, name).ok_or_else(|| MissingRootStore(name.clone())),
             }),
             index_builder: self.builder.clone(),
             citations: CitationFactory,

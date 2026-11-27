@@ -580,6 +580,12 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         self.shared.client.close();
     }
 
+    /// Joins the shared I/O runtime after client close, on the synchronous lifecycle owner.
+    /// Watchers and bundle recovery must finish before the transport is shut down.
+    pub fn shutdown_io(&self) {
+        self.shared.io.shutdown();
+    }
+
     /// Reads the owned client's `(closed, idle)` state even when the opener erased its type.
     #[doc(hidden)]
     #[must_use]

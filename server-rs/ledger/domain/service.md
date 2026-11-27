@@ -2667,9 +2667,16 @@ edit to those two files, as `pub(crate)` widening already is.
 
 ## Round 6 U9
 
-This unit adds `WritePipeline`, `WritePipelinePorts`, `RootStoreLookup`, `WriteIntent`, `CreateIntent` and the
+This unit adds `WritePipeline`, `WritePipelinePorts`, `WriteIntent`, `CreateIntent` and the
 `WriteHistoryHook` trait with `<dyn WriteHistoryHook>::commit_unattributed` (Kotlin's no-arg `commit` extension), in
 `service/write_pipeline.rs`.
+
+`WritePipeline` and `AnchorPrecompute` share a `RootContents` resolver that returns `MissingRootStore` with the
+requested `RootName`. Write recovery treats that error as an unknown root and keeps the journal row. Precompute
+retries the failure and reports `no content store for root 'extra'` for an `extra` lookup. See
+`write_pipeline::tests::the_status_arms_keep_their_rows_without_reading_them`,
+`write_pipeline::tests::a_write_to_a_root_without_a_store_fails_and_leaves_its_mark`, and
+`anchor_precompute::tests::a_missing_content_store_is_retried`.
 
 Found by `rg` over both test trees for `WritePipeline`, `writePipeline(`, `reconcileDirtyPages`, `WriteIntent(`,
 `CreateIntent(` and `WriteHistoryHook`, then by file name for every `WritePipeline*Test`. Each hit was read for whether

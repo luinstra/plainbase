@@ -26,8 +26,8 @@ use plainbase_domain::principal::EditGrant;
 use plainbase_domain::root::{RootName, RootedPath, UnavailableCause};
 use plainbase_domain::service::{
     Alarm, AlarmAction, AnchorMatches, AnchorPrecompute, AnchorPrecomputePorts, CitationFactory,
-    DiscussionPublicationSignal, DiscussionSyncState, PageReindexListener, PublicationListener,
-    RootStoreError, RootSync, RootUnavailable,
+    DiscussionPublicationSignal, DiscussionSyncState, MissingRootStore, PageReindexListener,
+    PublicationListener, RootStoreError, RootSync, RootUnavailable,
 };
 use plainbase_fs::LocalDiscussionStore;
 use plainbase_store::discussion::JdbcDiscussionRows;
@@ -712,11 +712,11 @@ fn publication_and_reindex_exclude_disabled_scope_even_with_seeded_derived_rows(
     let precompute = AnchorPrecompute::new(AnchorPrecomputePorts {
         rows: world.rows.clone(),
         discussions: world.discussions.clone(),
-        contents: Box::new({
+        contents: Arc::new({
             let content_requests = content_requests.clone();
-            move |_| {
+            move |root: &RootName| {
                 content_requests.fetch_add(1, Ordering::Relaxed);
-                Err(io::Error::other("excluded roots must not request a content store").into())
+                Err(MissingRootStore(root.clone()))
             }
         }),
         full_reads: world.full_reads.clone(),
