@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::error::Error;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Write};
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use clap::{CommandFactory, Parser};
 use plainbase_config::ConfigValuePolicy;
 use plainbase_domain::kt;
 use plainbase_fs::close_file;
@@ -17,7 +19,8 @@ use plainbase_objectstore::{
     S3Addressing, S3ClientConfig, S3ObjectClient, S3WireKey, Stored, for_each_listed_object,
 };
 
-use crate::cli::{CommandOutput, CommandOutputError, system_command_output};
+use crate::cli::argv::{TailKind, parse_tail};
+use crate::cli::{CommandOutput, CommandOutputError};
 
 const USAGE: &str =
     "usage: plainbase s3-smoke  (config via PLAINBASE_SMOKE_* env - see S3SmokeCommand)";
@@ -37,8 +40,12 @@ const REQUIRED: [&str; 5] = [
 #[derive(Debug)]
 pub struct S3SmokeCommand;
 
+#[derive(Debug, Parser)]
+#[command(name = "plainbase s3-smoke", disable_help_flag = true)]
+struct S3SmokeArgs {}
+
 impl S3SmokeCommand {
-    pub fn run_as_main(args: &[String]) -> Result<i32, S3SmokeError> {
+    pub fn run_as_main(args: &[OsString], output: &dyn CommandOutput) -> Result<i32, S3SmokeError> {
         use std::os::unix::ffi::OsStrExt;
         // Decode process environment bytes leniently like the JVM rather than panicking on invalid UTF-8.
         let env = std::env::vars_os()
@@ -49,18 +56,18 @@ impl S3SmokeCommand {
                 )
             })
             .collect();
-        Self::run(args, &env, &system_command_output("plain")?)
+        Self::run(args, &env, output)
     }
 
     /// Returns 0 for success, 1 for a failed probe or cleanup, and 2 for invalid usage.
     /// Construction and output failures outside the probe catches remain typed errors for the caller.
     pub fn run(
-        args: &[String],
+        args: &[OsString],
         env: &HashMap<String, String>,
         output: &dyn CommandOutput,
     ) -> Result<i32, S3SmokeError> {
-        if !args.is_empty() {
-            output.error(USAGE)?;
+        if parse_tail::<S3SmokeArgs>(None, args, TailKind::Empty).is_err() {
+            output.error(&S3SmokeArgs::command().render_usage().to_string())?;
             return Ok(2);
         }
         let Some(config) = config_from(env, output)? else {
@@ -1048,7 +1055,7 @@ mod tests {
             S3SmokeCommand::run(&["--bogus".into()], &valid_env(), &output).unwrap(),
             2
         );
-        assert!(output.stderr().contains("usage: plainbase s3-smoke"));
+        assert!(output.stderr().contains("Usage: plainbase s3-smoke"));
     }
     #[test]
     fn parsing_retains_jvm_acceptance_bounds_whitespace_and_strict_environment_values() {
@@ -1092,16 +1099,21 @@ mod tests {
                 "{case}"
             );
         }
-        for arg in cases["args"].as_array().unwrap() {
+        for case in cases["args"].as_array().unwrap() {
+            let args: Vec<_> = case["argv"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| OsString::from(arg.as_str().unwrap()))
+                .collect();
+            let output = Output::default();
             assert_eq!(
-                S3SmokeCommand::run(
-                    &[arg.as_str().unwrap().into()],
-                    &valid_env(),
-                    &Output::default()
-                )
-                .unwrap(),
-                2
+                i64::from(S3SmokeCommand::run(&args, &valid_env(), &output).unwrap()),
+                case["status"].as_i64().unwrap(),
+                "{case}"
             );
+            assert!(output.stdout().is_empty());
+            assert_eq!(output.stderr(), "Usage: plainbase s3-smoke\n");
         }
         let mut env = valid_env();
         env.insert("PLAINBASE_SMOKE_BUCKET".into(), "\u{001c}".into());

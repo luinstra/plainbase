@@ -1,0 +1,15 @@
+{
+  "argument_errors": [[], ["--json", "--json"], ["--help", "--json"], ["--bad"], ["--json", "extra"]],
+  "input_errors": [
+    { "env": {}, "stderr": "paths: HOME must be a nonblank valid absolute path when DATA_DIR is absent; set an explicit absolute DATA_DIR\n" },
+    { "env": { "HOME": "" }, "stderr": "paths: HOME must be a nonblank valid absolute path when DATA_DIR is absent; set an explicit absolute DATA_DIR\n" },
+    { "env": { "HOME": "relative" }, "stderr": "paths: HOME must be a nonblank valid absolute path when DATA_DIR is absent; set an explicit absolute DATA_DIR\n" },
+    { "env": { "DATA_DIR": " " }, "stderr": "paths: DATA_DIR must be nonblank; set an explicit absolute DATA_DIR\n" },
+    { "env": { "HOME": "/literal-\uFFFD" }, "stderr": "paths: path input cannot be represented safely; use a UTF-8 locale and valid Unicode paths\n" }
+  ],
+  "malformed_configs": [
+    "secret-malformed {",
+    "include file(\"{included}\")\nsecret = value",
+    "include url(\"http://{address}/secret-network\")\nsecret = value"
+  ]
+}

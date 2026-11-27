@@ -4,6 +4,8 @@ use std::fmt;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
+use plainbase_sys::StandardOutput;
+
 /// A shared checked stream, retaining PrintStream's sticky error state across output facades.
 #[derive(Clone)]
 pub struct CommandStream(Arc<Mutex<StreamState>>);
@@ -77,8 +79,8 @@ impl PathsByteOutput for StreamPathsByteOutput {
 
 pub fn system_paths_byte_output() -> StreamPathsByteOutput {
     StreamPathsByteOutput::new(
-        CommandStream::new(std::io::stdout()),
-        CommandStream::new(std::io::stderr()),
+        CommandStream::new(StandardOutput::Stdout),
+        CommandStream::new(StandardOutput::Stderr),
     )
 }
 

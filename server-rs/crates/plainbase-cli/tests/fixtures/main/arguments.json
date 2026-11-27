@@ -1,0 +1,10 @@
+[
+  {"argv": ["local"], "status": 2},
+  {"argv": ["spike"], "status": 2},
+  {"argv": ["help"], "status": 2},
+  {"argv": ["--help"], "status": 2},
+  {"argv": ["-h"], "status": 2},
+  {"argv": ["--version"], "status": 2},
+  {"argv": ["-V"], "status": 2},
+  {"argv": ["--"], "status": 2}
+]

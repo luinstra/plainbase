@@ -50,10 +50,7 @@ fn unexpected_ordinary_failure_emits_only_a_fixed_diagnostic() {
     assert!(std::env::current_dir().is_err());
 
     let (out, err, output) = capture();
-    assert_eq!(
-        PathsCommand::run_as_main(&["--json".to_owned()], &output),
-        1
-    );
+    assert_eq!(PathsCommand::run_as_main(&["--json".into()], &output), 1);
     assert!(out.get().is_empty());
     assert_eq!(
         err.get(),
@@ -62,13 +59,10 @@ fn unexpected_ordinary_failure_emits_only_a_fixed_diagnostic() {
 
     // Arguments are dispatched before the inputs are captured, so help does not depend on them.
     let (out, err, output) = capture();
-    assert_eq!(
-        PathsCommand::run_as_main(&["--help".to_owned()], &output),
-        0
-    );
+    assert_eq!(PathsCommand::run_as_main(&["--help".into()], &output), 0);
     assert_eq!(
         out.get(),
-        PathWire::encode("usage: plainbase paths --json").unwrap()
+        PathWire::encode("Usage: plainbase paths <--json|--help>").unwrap()
     );
     assert!(err.get().is_empty());
 }

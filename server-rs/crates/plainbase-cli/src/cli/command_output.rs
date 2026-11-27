@@ -7,6 +7,7 @@ use std::fmt;
 
 use crate::cli::{CommandStream, PathsByteOutput, StreamPathsByteOutput};
 use plainbase_domain::root::RootedPath;
+use plainbase_sys::StandardOutput;
 
 /// Deterministic command results/errors plus the checked pre-write command-event channel.
 pub trait CommandOutput: Send + Sync {
@@ -133,8 +134,8 @@ impl CommandOutput for StreamCommandOutput {
 pub fn system_command_output(mode: &str) -> Result<StreamCommandOutput, CommandOutputError> {
     routed_command_output(
         mode,
-        CommandStream::new(std::io::stdout()),
-        CommandStream::new(std::io::stderr()),
+        CommandStream::new(StandardOutput::Stdout),
+        CommandStream::new(StandardOutput::Stderr),
     )
 }
 

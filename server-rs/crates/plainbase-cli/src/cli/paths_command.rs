@@ -1,17 +1,19 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/PathsCommand.kt`.
 
+use std::ffi::OsString;
 use std::path::Path;
 
+use clap::{ArgGroup, CommandFactory, Parser};
 use indexmap::IndexMap;
 use plainbase_config::{ConfigLoadError, InvocationInputs, PlainbaseConfig, StatePathsError};
 use serde::Serialize;
 
+use crate::cli::argv::{TailKind, parse_tail};
 use crate::cli::{
     LaunchContextError, LocalLaunchContext, LocalLaunchContextValidator, PathFrameTooLarge,
     PathTextError, PathWire, PathsByteOutput, UNSAFE_PATH_INPUT,
 };
 
-const USAGE: &str = "usage: plainbase paths --json";
 const SIZE_ERROR: &str = "path result exceeds 65536 UTF-8 bytes; use shorter absolute paths";
 const INVALID_DATA_DIR: &str = "DATA_DIR is not a valid path; set an explicit absolute DATA_DIR";
 const UNEXPECTED: &str = "failed to inspect paths";
@@ -23,10 +25,23 @@ const OPERATOR_FILE: &str = "plainbase.toml";
 #[derive(Debug)]
 pub struct PathsCommand;
 
+#[derive(Debug, Parser)]
+#[command(
+    name = "plainbase paths",
+    disable_help_flag = true,
+    group(ArgGroup::new("action").required(true).args(["json", "help"]))
+)]
+struct PathsArgs {
+    #[arg(long)]
+    json: bool,
+    #[arg(long)]
+    help: bool,
+}
+
 impl PathsCommand {
     /// Runs over the process environment and working directory. They are captured only once the arguments
     /// ask for `--json`, so help and usage never depend on them.
-    pub fn run_as_main(args: &[String], output: &dyn PathsByteOutput) -> i32 {
+    pub fn run_as_main(args: &[OsString], output: &dyn PathsByteOutput) -> i32 {
         Self::dispatch(args, output, || {
             let inputs = InvocationInputs::capture().map_err(|_| Refusal::Unexpected)?;
             response(
@@ -39,7 +54,7 @@ impl PathsCommand {
 
     /// Runs over supplied invocation inputs: 0 after publishing a result, 2 after printing usage, else 1.
     pub fn run(
-        args: &[String],
+        args: &[OsString],
         output: &dyn PathsByteOutput,
         env: &IndexMap<String, String>,
         invocation_cwd: &Path,
@@ -51,19 +66,26 @@ impl PathsCommand {
     }
 
     fn dispatch(
-        args: &[String],
+        args: &[OsString],
         output: &dyn PathsByteOutput,
         json: impl FnOnce() -> Result<String, Refusal>,
     ) -> i32 {
-        let outcome = match args {
-            [arg] if arg == "--help" => {
-                frame(USAGE).and_then(|usage| publish_result(output, &usage))
-            }
-            [arg] if arg == "--json" => {
-                json().and_then(|json| publish_result(output, &frame(&json)?))
-            }
-            _ => frame(USAGE).map(|usage| if output.error(&usage) { 2 } else { 1 }),
-        };
+        let outcome =
+            match parse_tail::<PathsArgs>(None, args, TailKind::Flagged { native_path: None }) {
+                Ok(args) if args.json => {
+                    json().and_then(|json| publish_result(output, &frame(&json)?))
+                }
+                // A generated synopsis keeps the byte frame bounded and leaves refused tokens out of it.
+                parsed => {
+                    frame(&PathsArgs::command().render_usage().to_string()).and_then(|usage| {
+                        if parsed.is_ok() {
+                            publish_result(output, &usage)
+                        } else {
+                            Ok(if output.error(&usage) { 2 } else { 1 })
+                        }
+                    })
+                }
+            };
         // This public boundary never discloses the text of an unexpected failure.
         outcome.unwrap_or_else(|refusal| refuse(output, refusal.message()))
     }
@@ -242,6 +264,7 @@ mod tests {
     const CHILD: &str = "PLAINBASE_PATHS_COMMAND_CHILD";
     const CHILD_RESULT: &str = "paths-command-child-result:";
     const CHILD_TEST: &str = "cli::paths_command::tests::unsafe_contributing_scalars_refuse_before_legacy_observation_and_explicit_ignores_home";
+    const USAGE: &str = "Usage: plainbase paths <--json|--help>";
 
     #[derive(Clone, Default)]
     struct Bytes(Arc<Mutex<Vec<u8>>>);
@@ -352,8 +375,8 @@ mod tests {
         (dir, base)
     }
 
-    fn strings(args: &[&str]) -> Vec<String> {
-        args.iter().map(|&arg| arg.to_owned()).collect()
+    fn strings(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
     }
 
     fn environment(pairs: &[(&str, &str)]) -> IndexMap<String, String> {
@@ -455,7 +478,7 @@ mod tests {
         assert!(!home.exists());
         let help = PathsCapture::new();
         assert_eq!(help.run(&["--help"], &[], &base), 0);
-        assert_eq!(help.out.get(), encoded("usage: plainbase paths --json"));
+        assert_eq!(help.out.get(), encoded(USAGE));
         assert!(help.err.get().is_empty());
         assert!(entries(&base).is_empty());
     }
@@ -500,15 +523,22 @@ mod tests {
 
     #[test]
     fn argument_errors_have_no_result_and_exact_status_two_usage() {
+        #[derive(Deserialize)]
+        struct ArgvCase {
+            argv: Vec<String>,
+            status: i32,
+        }
+
         let (_dir, base) = fixture_base();
-        let cases: Vec<Vec<String>> = serde_json::from_str(fixture!("arguments.json")).unwrap();
+        let cases: Vec<ArgvCase> = serde_json::from_str(fixture!("arguments.json")).unwrap();
         assert_eq!(cases.len(), 7);
-        for args in cases {
+        for case in cases {
+            let args: Vec<_> = case.argv.into_iter().map(OsString::from).collect();
             let capture = PathsCapture::new();
             let status = PathsCommand::run(&args, &capture.output, &IndexMap::new(), &base, &base);
-            assert_eq!(status, 2, "{args:?}");
+            assert_eq!(status, case.status, "{args:?}");
             assert!(capture.out.get().is_empty());
-            assert_eq!(capture.err.get(), encoded("usage: plainbase paths --json"));
+            assert_eq!(capture.err.get(), encoded(USAGE));
         }
     }
 

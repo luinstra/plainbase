@@ -1,0 +1,11 @@
+[
+  { "input": null, "emitted": ["INFO", "WARN", "ERROR"] },
+  { "input": "", "emitted": ["DEBUG", "INFO", "WARN", "ERROR"] },
+  { "input": "   ", "emitted": ["DEBUG", "INFO", "WARN", "ERROR"] },
+  { "input": "all", "emitted": ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"] },
+  { "input": " Warn ", "emitted": ["WARN", "ERROR"] },
+  { "input": "ınfo", "emitted": ["INFO", "WARN", "ERROR"] },
+  { "input": "invalid", "emitted": ["DEBUG", "INFO", "WARN", "ERROR"] },
+  { "input": "ERROR", "emitted": ["ERROR"] },
+  { "input": "OFF", "emitted": [] }
+]

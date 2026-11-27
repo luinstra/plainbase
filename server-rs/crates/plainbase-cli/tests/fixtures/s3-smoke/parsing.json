@@ -26,5 +26,10 @@
     {"raw": "https://host/%zz", "accepted": false},
     {"raw": "http://host", "accepted": false}
   ],
-  "args": ["--bogus", "--", "--help", "value"]
+  "args": [
+    {"argv": ["--bogus"], "status": 2},
+    {"argv": ["--"], "status": 2},
+    {"argv": ["--help"], "status": 2},
+    {"argv": ["value"], "status": 2}
+  ]
 }
