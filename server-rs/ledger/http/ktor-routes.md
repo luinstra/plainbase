@@ -52,3 +52,23 @@ One row per Kotlin test that exercises these files. An em dash in a Kotlin test 
 | WriteGoldenTest.kt | write-post-ok-unicode.json: a 201 create's url is the slugified urlPath, NOT the raw on-disk path | deferred | Needs the unported page-create route, RestHarness and REST goldens; the golden's content_hash is over the composed bytes |
 | WriteRouteCreateNativeTest.kt | post creates a page and the created page reads back, natively | deferred | Needs the unported page-create and page-read routes and native REST services. Reads the composed title back through the route using the ported `FrontmatterReader`. |
 | WriteRouteCreateNativeTest.kt | typed POST decodes its optional field and preserves astral metadata natively | deferred | Needs the unported page-create and page-read routes and native REST services. Reads the composed type back using the ported `FrontmatterReader` and checks the validator's body refusal through the route. |
+
+## Request boundaries
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| n/a | Rust-only lying Content-Length | `routes::route_boundary_support::tests::lying_content_length_does_not_bypass_the_cap` | A declared length smaller than the cap cannot permit an over-cap stream. |
+| n/a | Rust-only absent Content-Length | `routes::route_boundary_support::tests::absent_content_length_still_enforces_the_cap` | With no declared length, two data frames each fit under the cap but exceed it together and the reader refuses the body. |
+| n/a | Rust-only short Content-Length body | `routes::route_boundary_support::tests::short_content_length_body_is_refused` | A body ending before the declared length yields the typed short-body error and the frozen 400 envelope. |
+| n/a | Rust-only HEAD representation metadata | `routes::route_support::tests::head_keeps_status_type_and_length_with_an_empty_body` | The wrapper retains 404, the text media type and the 18-byte representation length while emitting zero body bytes. |
+| n/a | Rust-only correctly framed body | `routes::route_boundary_support::tests::correctly_framed_body_is_copied_byte_for_byte` | At the exact cap, the returned bytes preserve the full UTF-8 body including its final newline. Dropping that byte from the copy fails this case alone. |
+| RouteBoundarySupport.kt | Root pin with a request-target fragment (`?root=docs#extra`) | recorded difference (R5-A8) | Kotlin returns 400 `invalid_root`. Rust pins the part before `#` (`docs`) because the URI parser drops the request target's fragment. Record this difference in the release notes. |
+
+## Frontend embedding
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| n/a | Rust-only generator with a directory | `frontend_embedding::frontend_table_generator_embeds_a_directory` | The shared generator emits 11 ordered entries and uses relative bundle keys with absolute byte sources, including nested assets and themes. |
+| n/a | Rust-only generator without input | `frontend_embedding::frontend_table_generator_has_no_entries_without_input` | The shared generator emits a valid empty table when no distribution is configured. |
+| n/a | Rust-only embedded shell fixture | `frontend_embedding::embedded_index_matches_fixture` | The compiled `index.html` matches the committed frontend fixture byte for byte. The test prints the embedded bytes' SHA-256 for probes. |
+| n/a | Rust-only missing theme builtin | `frontend_embedding::missing_embedded_theme_builtin_reports_its_path` | An empty bundle refuses with the exact light stylesheet message. A light-only bundle refuses with the exact dark stylesheet message. |

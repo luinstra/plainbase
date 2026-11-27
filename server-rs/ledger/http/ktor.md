@@ -164,3 +164,9 @@ which returns 500 `internal_error`.
 Support sources contain no test declarations. `AmbiguousIdMap.kt` is ported in
 `plainbase-testkit/tests/support/ambiguous_id_map.rs` as four delegating id-map fixtures.
 `DiscussionTransportSeed.kt` is ported in `plainbase-testkit/tests/support/discussion_seed.rs`.
+
+## Shell script hash
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| ShellScriptHashNativeTest.kt:32 | nonAsciiBootstrapHashUsesUtf8Bytes | `shell_script_hash_native::non_ascii_bootstrap_hash_uses_utf8_bytes` | Hashes the same inline shell containing é, € and 😀. The expected digest uses the original explicit UTF-8 byte sequence and standard padded Base64. Runs with the fixture gate. |
