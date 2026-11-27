@@ -36,6 +36,7 @@ pub struct AppDb {
     busy_timeout: Duration,
     pool: Mutex<Pool>,
     changed: Condvar,
+    close_observer: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// Keeps the original failure and any secondary close failures in the order they occurred.
@@ -105,6 +106,7 @@ impl AppDb {
                 failed_discards: Vec::new(),
             }),
             changed: Condvar::new(),
+            close_observer: None,
         }
     }
 
@@ -149,7 +151,16 @@ impl AppDb {
     /// Repeated or concurrent closes observe the completed result.
     /// A caller holding its own lease receives an error before closing begins.
     pub fn close(&self) -> Result<(), StoreError> {
+        if let Some(observe) = &self.close_observer {
+            observe();
+        }
         self.close_with(close_connection)
+    }
+
+    /// Observes each explicit close, including a repeated call the pool would otherwise hide.
+    #[doc(hidden)]
+    pub fn set_close_observer_for_test(&mut self, observe: impl Fn() + Send + Sync + 'static) {
+        self.close_observer = Some(Box::new(observe));
     }
 
     pub(crate) fn close_with(

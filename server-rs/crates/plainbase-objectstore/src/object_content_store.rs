@@ -580,6 +580,13 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         self.shared.client.close();
     }
 
+    /// Reads the owned client's `(closed, idle)` state even when the opener erased its type.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn transport_state_for_test(&self) -> Option<(bool, bool)> {
+        self.shared.client.transport_state_for_test()
+    }
+
     /// Replaces the bucket object only if its bytes match the base hash and its ETag still matches.
     /// Callers retain the dirty mark when the bucket may have accepted the write.
     pub fn compare_and_swap_write(

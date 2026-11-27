@@ -772,6 +772,10 @@ impl ObjectStoreClient for S3ObjectClient {
     fn close(&self) {
         self.closed.cancel();
     }
+
+    fn transport_state_for_test(&self) -> Option<(bool, bool)> {
+        Some((self.is_closed_for_test(), !self.transport_active_for_test()))
+    }
 }
 
 struct FileBody {

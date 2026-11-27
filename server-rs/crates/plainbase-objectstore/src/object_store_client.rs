@@ -71,6 +71,13 @@ pub trait ObjectStoreClient: Send + Sync {
     ) -> ObjectFuture<'a, Listing>;
 
     fn close(&self);
+
+    /// Test observation of the real transport: `(closed, idle)` when supported.
+    #[doc(hidden)]
+    #[must_use]
+    fn transport_state_for_test(&self) -> Option<(bool, bool)> {
+        None
+    }
 }
 
 /// Keeps pagination and its termination in one place. Each page inherits the parser's refusal

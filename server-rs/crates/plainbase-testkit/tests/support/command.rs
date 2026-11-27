@@ -366,6 +366,7 @@ struct OfflineStoreState {
     observers: Arc<CloseObservers>,
     writable_opens: AtomicUsize,
     read_only_opens: AtomicUsize,
+    drivers: Mutex<Vec<Arc<DriverCloseObservation>>>,
     connections: Mutex<Vec<Arc<SearchConnectionObservation>>>,
     clients: Mutex<Vec<Arc<TrackingRealClient>>>,
     stores: Mutex<Vec<Arc<OfflineObjectStore>>>,
@@ -376,6 +377,7 @@ struct OfflineStoreState {
 struct CloseObservers {
     client: Mutex<Option<Arc<CloseObservation>>>,
     connection: Mutex<Option<Arc<CloseObservation>>>,
+    driver: Mutex<Option<Arc<CloseObservation>>>,
     failures: Mutex<IdentitySafeFailureAccumulator>,
 }
 
@@ -432,6 +434,13 @@ impl OfflineStoreFixture {
         *fixture_lock(&self.state.observers.connection) = Some(Arc::new(hook));
     }
 
+    pub fn on_driver_close(
+        &self,
+        hook: impl Fn() -> Result<(), FixtureFailure> + Send + Sync + 'static,
+    ) {
+        *fixture_lock(&self.state.observers.driver) = Some(Arc::new(hook));
+    }
+
     pub fn writable_opens(&self) -> usize {
         self.state.writable_opens.load(Ordering::Relaxed)
     }
@@ -450,6 +459,10 @@ impl OfflineStoreFixture {
 
     pub fn connections(&self) -> Vec<Arc<SearchConnectionObservation>> {
         fixture_lock(&self.state.connections).clone()
+    }
+
+    pub fn drivers(&self) -> Vec<Arc<DriverCloseObservation>> {
+        fixture_lock(&self.state.drivers).clone()
     }
 
     /// Callers can replace individual operations on the returned value.
@@ -477,13 +490,13 @@ impl OfflineStoreFixture {
         let open_driver = operations.open_driver;
         operations.open_driver = Arc::new(move |path| {
             state.writable_opens.fetch_add(1, Ordering::Relaxed);
-            open_driver(path)
+            Ok(state.track_driver(open_driver(path)?))
         });
         let state = Arc::clone(&self.state);
         let open_read_only_driver = operations.open_read_only_driver;
         operations.open_read_only_driver = Arc::new(move |path| {
             state.read_only_opens.fetch_add(1, Ordering::Relaxed);
-            open_read_only_driver(path)
+            Ok(state.track_driver(open_read_only_driver(path)?))
         });
         let state = Arc::clone(&self.state);
         operations.open_search = Arc::new(move |path| {
@@ -529,9 +542,13 @@ impl OfflineStoreFixture {
         }
         let observers = &self.state.observers;
         for store in std::mem::take(&mut *fixture_lock(&self.state.default_stores)) {
-            // The default client is erased here. Its production close is idempotent.
             observers.attempt(|| {
-                store.close();
+                if !store
+                    .transport_state_for_test()
+                    .is_some_and(|(closed, _)| closed)
+                {
+                    store.close();
+                }
                 Ok(())
             });
         }
@@ -559,6 +576,18 @@ impl Drop for OfflineStoreFixture {
 }
 
 impl OfflineStoreState {
+    fn track_driver(&self, mut driver: AppDb) -> AppDb {
+        let observation = Arc::new(DriverCloseObservation::default());
+        let observed = Arc::clone(&observation);
+        let observers = Arc::clone(&self.observers);
+        driver.set_close_observer_for_test(move || {
+            observed.0.fetch_add(1, Ordering::SeqCst);
+            observers.observe(&observers.driver);
+        });
+        fixture_lock(&self.drivers).push(observation);
+        driver
+    }
+
     fn open_object(
         &self,
         config: &PlainbaseConfig,
@@ -599,6 +628,15 @@ impl OfflineStoreState {
         let store = Arc::new(store);
         fixture_lock(&self.stores).push(Arc::clone(&store));
         Ok(store)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct DriverCloseObservation(AtomicUsize);
+
+impl DriverCloseObservation {
+    pub fn close_count(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
     }
 }
 
