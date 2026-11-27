@@ -192,11 +192,11 @@ later refusals for a submodule or a shared common directory.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
-| frameworks/cli/RootCommandNativeHistoryTest.kt | (a) a plain readable directory that is not a repo at all is refused | deferred | requires `root add --history native` to refuse the directory and leave no managed roots file or temporary sibling; the Rust root command is a stub |
-| frameworks/cli/RootCommandNativeHistoryTest.kt | (b) a LINKED WORKTREE is refused - Plainbase must never commit into somebody else's checkout | deferred | requires `root add --history native` to refuse a real linked worktree and leave no managed roots file or temporary sibling; the Rust root command is a stub |
-| frameworks/cli/RootCommandNativeHistoryTest.kt | (c) a SUBMODULE is refused | deferred | requires `root add --history native` to refuse a real submodule and leave no managed roots file or temporary sibling; the Rust root command is a stub |
-| frameworks/cli/RootCommandNativeHistoryTest.kt | (d) a directory NESTED inside a surrounding checkout is refused - the case that would commit into the operator's real repo | deferred | requires `root add --history native` to refuse a nested directory and leave no managed roots file or temporary sibling; the Rust root command is a stub |
-| frameworks/cli/RootCommandNativeHistoryTest.kt | the CONTROL - a real standalone repo is ACCEPTED | deferred | requires `root add --history native` to accept a standalone repository and persist native history mode; the Rust root command is a stub |
+| frameworks/cli/RootCommandNativeHistoryTest.kt | (a) a plain readable directory that is not a repo at all is refused | `root_command_native_history::a_a_plain_readable_directory_that_is_not_a_repo_at_all_is_refused` | `root add --history native` exits 1 for a real plain directory, leaving no managed roots file or `.tmp` sibling. |
+| frameworks/cli/RootCommandNativeHistoryTest.kt | (b) a LINKED WORKTREE is refused - Plainbase must never commit into somebody else's checkout | `root_command_native_history::b_a_linked_worktree_is_refused_plainbase_must_never_commit_into_somebody_elses_checkout` | `root add --history native` exits 1 for a real linked worktree, leaving no managed roots file or `.tmp` sibling. |
+| frameworks/cli/RootCommandNativeHistoryTest.kt | (c) a SUBMODULE is refused | `root_command_native_history::c_a_submodule_is_refused` | `root add --history native` exits 1 for a real submodule, leaving no managed roots file or `.tmp` sibling. |
+| frameworks/cli/RootCommandNativeHistoryTest.kt | (d) a directory NESTED inside a surrounding checkout is refused - the case that would commit into the operator's real repo | `root_command_native_history::d_a_directory_nested_inside_a_surrounding_checkout_is_refused_the_case_that_would_commit_into_the_operators_real_repo` | `root add --history native` exits 1 for `docs` inside a real checkout, leaving no managed roots file or `.tmp` sibling. |
+| frameworks/cli/RootCommandNativeHistoryTest.kt | the CONTROL - a real standalone repo is ACCEPTED | `root_command_native_history::the_control_a_real_standalone_repo_is_accepted` | `root add --history native` exits 0 for the standalone repository, writes the managed roots file, and reloads with exactly one extra in native history mode. |
 
 ## Process-group scan permissions
 
@@ -1329,3 +1329,13 @@ Mutations, each restored to the exact bytes (file SHA-256 matched before and aft
   port fail, at the stopped-ship hold (`the stopped ship left its tmp bundle`); the other three tests passed. Without
   that hold the final flush, which writes and deletes the same file, would hide the leftover. Restored, the target
   passes (`green-stopped-create-keeps-tmp-bundle-restored.log`).
+
+## Root command native history controls and recovery
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/cli/RootCommandNativeHistoryTest.kt | the SECOND control - history off over that same plain directory is ACCEPTED | `root_command_native_history::the_second_control_history_off_over_that_same_plain_directory_is_accepted` | The same plain directory is accepted using the default history mode. The add exits 0 and writes the managed roots file. |
+| frameworks/cli/RootCommandNativeHistoryTest.kt | THE PROBE-FIRST DIRECTION - a native root on a path that is NOT THERE is ACCEPTED, because serve degrades it to 503 | `root_command_native_history::the_probe_first_direction_a_native_root_on_a_path_that_is_not_there_is_accepted_because_serve_degrades_it_to_503` | Adding `/mnt/definitely-not-mounted` with native history exits 0 and writes the managed roots file. |
+| frameworks/cli/RootCommandNativeHistoryTest.kt | INSTANCE SEVEN - an unrelated OFF add over an EXISTING native root that went bad WARNS, names it, and proceeds | `root_command_native_history::instance_seven_an_unrelated_off_add_over_an_existing_native_root_that_went_bad_warns_names_it_and_proceeds` | After `broken` becomes a linked worktree, the unrelated add exits 0, stderr contains `WARNING` and `broken`, the file changes, and reload preserves order `docs, broken, unrelated`. |
+| frameworks/cli/RootCommandNativeHistoryTest.kt | THE SIBLING - on that SAME broken install, an add that introduces a NEW fault is REFUSED, and the message names the NEW one | `root_command_native_history::the_sibling_on_that_same_broken_install_an_add_that_introduces_a_new_fault_is_refused_and_the_message_names_the_new_one` | Adding `deeper` inside primary content exits 1, stderr names `roots.deeper`, and the managed roots bytes are preserved. |
+| frameworks/cli/RootCommandNativeHistoryTest.kt | an INVALID root can always be REMOVED - the operator is never trapped inside a config only this command can repair | `root_command_native_history::an_invalid_root_can_always_be_removed_the_operator_is_never_trapped_inside_a_config_only_this_command_can_repair` | The loaded topology has a real boot refusal before `remove broken`. The command exits 0, deletes the managed roots file, and leaves the reloaded topology with no refusals. |

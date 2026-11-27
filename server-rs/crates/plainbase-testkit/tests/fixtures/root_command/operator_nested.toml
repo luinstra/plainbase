@@ -1,0 +1,8 @@
+[roots.docs]
+path = "CONTENT"
+
+[roots.outer]
+path = "OUTER_PATH"
+
+[roots.inner]
+path = "INNER_PATH"

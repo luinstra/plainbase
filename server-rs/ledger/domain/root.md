@@ -157,8 +157,8 @@ Kotlin paths are relative to the repository root. Rust paths are inside `server-
 
 ### RootStores (frameworks/runtime, ported into `root/root_stores.rs`)
 
-- No Kotlin test asserts `RootStores` output. Searched both trees for `RootStores`: `RootWiringArchitectureTest` :162 (ported as a Rust source scan, see `ledger/domain/history.md`) and
-  `CliBootGateArchitectureTest` :45 (not applicable) are source scans counting declarations; `IndexRuntimeFactoryTest`
+- No Kotlin test asserts `RootStores` output. `RootWiringArchitectureTest` :162 counts declarations, and
+  `CliBootGateArchitectureTest` :57 bans direct CLI wiring. Both production source scans run in `ledger/testkit/architecture.md`. `IndexRuntimeFactoryTest`
   :126, `RestHarness`, `MultiRootRestHarness`, `AuthRouteHarness`, `GuardedApplicationFactoryTest`,
   `IndexBuilderCheckpointTest` and the Koin wiring tests build one as wiring for another subject (left out).
 - Rust-only test in `root/root_stores.rs`: `a_registered_root_answers_its_store_and_a_local_root_no_manifests`.

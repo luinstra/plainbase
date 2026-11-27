@@ -1,0 +1,5 @@
+# comments the operator cares about
+host = "127.0.0.1"
+
+[roots.docs]
+path = "CONTENT_PATH"

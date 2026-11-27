@@ -1,0 +1,5 @@
+outside-before
+fn from_sources(
+selected-body
+const LEGACY_MARKERS
+outside-after

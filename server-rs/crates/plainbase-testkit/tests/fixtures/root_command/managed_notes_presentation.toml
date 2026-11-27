@@ -1,0 +1,8 @@
+[roots.notes]
+path = "/roots/notes"
+displayName = "Team Notes"
+includes = []
+excludes = ["private/**"]
+
+[roots.notes.folderLabels]
+"guides/setup" = "Setup"

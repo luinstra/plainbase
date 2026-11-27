@@ -1,0 +1,11 @@
+# Managed by `plainbase root` - do not edit by hand.
+# Rewritten in full by every `plainbase root add|remove`; hand edits are lost.
+# Declare hand-written roots in plainbase.conf instead (they merge with these).
+roots {
+  "notes" {
+    backend = local
+    path = "NOTES_PATH"
+    editable = false
+    history = off
+  }
+}
