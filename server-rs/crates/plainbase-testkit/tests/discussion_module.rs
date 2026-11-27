@@ -6,7 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
-use plainbase_cli::{DiscussionListeners, DiscussionModule, discussion_module};
+use plainbase_cli::runtime::IndexRuntimeFactory;
+use plainbase_cli::{
+    DiscussionListeners, DiscussionModule, ServingDependencies, discussion_module,
+    repository_module,
+};
 use plainbase_config::PlainbaseConfig;
 use plainbase_domain::discussion::{DiscussionId, DiscussionIndex};
 use plainbase_domain::history::{HistoryProvider, HistoryProviders};
@@ -16,10 +20,9 @@ use plainbase_domain::root::{
     RootStores,
 };
 use plainbase_domain::service::{
-    ContentWriteMonitor, DiscussionFacade, DiscussionReparserError, PolicyService,
-    ProposalAuthorLabeler, RootStoreError, ServiceError,
+    ContentWriteMonitor, DiscussionFacade, DiscussionReparserError, RootStoreError, ServiceError,
 };
-use plainbase_fs::UnknownDiscussionRoot;
+use plainbase_fs::{IgnoreRules, UnknownDiscussionRoot, content_policies};
 use plainbase_git::NoOpHistoryProvider;
 use plainbase_guard::ObservedIndexRuntime;
 use plainbase_lifecycle::ServerResources;
@@ -56,12 +59,28 @@ fn with_discussion_module(
             .collect(),
     );
     let mut resources = ServerResources::new();
+    let repositories = repository_module(config, &mut resources).unwrap();
+    let policies = content_policies(
+        &registry,
+        config.main_content_root(),
+        &config.data_dir,
+        &IgnoreRules::default(),
+    )
+    .unwrap();
+    let dependencies = ServingDependencies::new(
+        config,
+        &repositories,
+        &registry,
+        &policies,
+        &IndexRuntimeFactory::id_provider(),
+    );
     let module = discussion_module(
         config,
         registry,
         availability,
         Arc::new(histories),
         Arc::new(ContentWriteMonitor::default()),
+        dependencies,
         &mut resources,
     );
     // Close the owned database before deleting its directory, even when a check fails.
@@ -105,34 +124,12 @@ fn transport_and_domain_aliases_resolve_to_the_same_guarded_singleton() {
         alias_registry: harness.registry.clone(),
         policies: harness.policies.clone(),
     };
-    let policy = Arc::new(PolicyService::new(
-        harness.role_repository.clone(),
-        harness.api_token_repository.clone(),
-        harness.audit_repository.clone(),
-        harness.identity_provider.clone(),
-        Arc::new(SystemClock),
-        false,
-        |_| true,
-    ));
-    let labeler = Arc::new(ProposalAuthorLabeler::new(
-        harness.api_token_repository.clone(),
-        harness.user_repository.clone(),
-    ));
-
     with_discussion_module(
         &config,
         harness.root_registry.clone(),
         harness.availability.clone(),
         |module| {
-            let resolve = || {
-                module.facades(
-                    &runtime,
-                    policy.clone(),
-                    harness.resolver.clone(),
-                    harness.absence.clone(),
-                    labeler.clone(),
-                )
-            };
+            let resolve = || module.facades(&runtime, Arc::clone(&harness.absence));
             let facades = resolve();
             let guarded_transport: Arc<dyn DiscussionTransportFacade> = facades.guarded.clone();
             let guarded_domain: Arc<dyn DiscussionFacade> = facades.guarded;

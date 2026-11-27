@@ -148,3 +148,13 @@ those callers handle the `Err` there. A gate check's own failure is a `Refused` 
 text, Kotlin's `message`, which serve prints as its refusal. The loop neither marks availability nor logs: serve does
 both for an `Unavailable` verdict (`Application.kt:637-655`). `object_mode_git_disabled_warning` returns the warning text
 and its serve-time WARN (`Application.kt:244-246`) lands with serve, later-Application.
+
+## Serving REST composition
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/koin/RestModule.kt | none (Rust-only) | `composition_root::tests::rest_route_parts_are_built_once_and_last` | Records successful discussion boot, reparse executor start and anchor precompute start before one route construction and its post-build callback. Checks the shared index builder, absence classifier and availability identities. `app-serve` owns the production check that the discussion watcher starts before route construction (`Application.kt:410`). |
+| frameworks/koin/RestModule.kt | none (Rust-only) | `composition_root::tests::rest_reuses_dependencies_when_discussion_facade_is_resolved_first` | Resolves the guarded facade directly from the discussion module before composing REST in BUILTIN mode. REST receives the same facade allocation and uses the module's configured policy, page-root resolver and proposal author labeler. An admitted anonymous read through sealed REST state returns the typed policy denial. |
+| frameworks/koin/RestModule.kt | none (Rust-only) | `composition_root::tests::rest_missing_builtin_refuses_composition` | Omits each builtin in turn and asserts the typed missing-stylesheet error, exact path and message. Neither refusal reaches the post-build callback. |
+| frameworks/koin/RestModule.kt | none (Rust-only) | `composition_root::tests::rest_composed_builtin_read_refuses_anonymous_principal` | In BUILTIN mode, an admitted call through sealed state returns the typed read denial with `Anonymous`, `Policy` and the requested page ID. The HTTP 401 witness belongs to u-comp. |
+| frameworks/koin/RestModule.kt | none (Rust-only) | `composition_root::tests::rest_composed_theme_stylesheets_serve_light_builtin_bytes` | Reads light definition bytes from the composed theme service through an admitted call. The embedded light and dark inputs are nonempty and distinct. Passing the dark input as the light one fails only this test. |

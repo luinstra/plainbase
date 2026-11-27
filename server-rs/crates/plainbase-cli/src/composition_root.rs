@@ -2,6 +2,7 @@
 //! Port of `frameworks/koin/{Repository,Security,Index,Checkpoint,Search}Module.kt`.
 //! Port of `frameworks/koin/{Content,History}Module.kt`.
 //! Port of `frameworks/koin/DiscussionModule.kt`.
+//! Port of `frameworks/koin/RestModule.kt`.
 
 use std::error::Error;
 use std::fmt;
@@ -10,7 +11,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use indexmap::{IndexMap, IndexSet};
-use plainbase_config::{PlainbaseConfig, StorageBackend};
+use plainbase_config::{AuthMode, ConfigValuePolicy, PlainbaseConfig, StorageBackend};
 use plainbase_domain::content::{ContentPathPolicy, ContentRead, TreePath};
 use plainbase_domain::discussion::{DiscussionIndex, PageRef};
 use plainbase_domain::history::{
@@ -18,7 +19,7 @@ use plainbase_domain::history::{
     HistoryProviders, MissingHistoryProvider,
 };
 use plainbase_domain::kt::SystemClock;
-use plainbase_domain::page::PageIndex;
+use plainbase_domain::page::{FrontmatterParser, PageIndex};
 use plainbase_domain::principal::{
     PasswordHasher, SessionTokenMinter, SetupTokenMinter, TokenMinter, TokenSecretHasher,
 };
@@ -28,37 +29,49 @@ use plainbase_domain::repository::{
     SetupTokenRepository, StoreError, TransactionRunner, UserRepository,
 };
 use plainbase_domain::root::{
-    BindingLatch, BindingRef, ObservationEpoch, RootAvailability, RootConvergence, RootLimbo,
-    RootName, RootRegistry, RootStores, RootedPageId, RootedPath, RowsAtStart, UnavailableCause,
+    BindingLatch, BindingRef, ObservationEpoch, RootAvailability, RootBackend, RootConvergence,
+    RootLimbo, RootName, RootRegistry, RootStores, RootedPageId, RootedPath, RowsAtStart,
+    UnavailableCause,
 };
 use plainbase_domain::search::SearchProvider;
 use plainbase_domain::service::{
     AbsenceClassifier, Alarm, AlarmAction, AnchorMatches, AnchorPrecompute, AnchorPrecomputePorts,
-    ApiTokenService, ContentWriteMonitor, DiscussionFacade, DiscussionFullReads,
+    ApiTokenService, CitationFactory, ContentWriteMonitor, DiscussionFacade, DiscussionFullReads,
     DiscussionPageResolver, DiscussionPublicationSignal, DiscussionReads,
     DiscussionReparseExecutor, DiscussionReparseExecutorPorts, DiscussionReparser,
-    DiscussionSyncState, DiscussionWriter, DiscussionWriterPorts, MissingRootStore,
-    PageReindexListener, PageRootResolver, PolicyService, ProposalAuthorLabeler,
-    ProposalIdProvider, PublicationListener, SearchIndexer, SectionSplitter, ServiceError,
+    DiscussionSyncState, DiscussionWriter, DiscussionWriterPorts, IdProvider, LoginService,
+    MissingRootStore, PageReindexListener, PageRootResolver, PageService, PolicyService,
+    ProposalAuthorLabeler, ProposalIdProvider, ProposalService, PublicationListener, SearchIndexer,
+    SearchService, SectionSplitter, ServiceError, SessionService, SetupService, SetupServicePorts,
     SyncedDiscussionIndex, UuidV7DiscussionIdProvider, UuidV7ProposalIdProvider, WriteHistoryHook,
+    WritePipeline, WritePipelinePorts,
 };
 use plainbase_fs::{
-    LocalContentStore, LocalDiscussionStore, absolute_normalized, root_liveness_probe,
+    LocalContentStore, LocalDiscussionStore, LocalThemeStylesheets, absolute_normalized,
+    root_liveness_probe,
 };
 use plainbase_git::{GitBundleDr, GitBundleDrPorts, GitExecutor, GitRepoLocks};
 use plainbase_guard::{
-    DiscussionReadProjection, GuardedDiscussionFacade, GuardedDiscussionFacadePorts,
-    ObservedIndexRuntime,
+    DiscussionReadProjection, GuardedAdminFacade, GuardedAdminFacadePorts, GuardedDiscussionFacade,
+    GuardedDiscussionFacadePorts, IndexProposalBaseReader, ObservedIndexRuntime, ServingRuntime,
+};
+use plainbase_http::routes::{EmbeddedFrontend, embedded_theme_builtins};
+use plainbase_http::{
+    AuthServices, LoginRateLimiter, RouteParts, build_guarded_application, security_assembly,
+    transport_settings,
 };
 use plainbase_lifecycle::scheduling::ExecutorAlarm;
 use plainbase_lifecycle::{Closer, Phase, ServerResources};
 use plainbase_objectstore::{ObjectContentStore, ObjectStoreBuildError, ObjectStoreClient};
 use plainbase_protocol::DiscussionTransportFacade;
-use plainbase_security::{ApiTokenMinter, Argon2PasswordHasher, TokenHasher};
+use plainbase_security::{
+    ApiTokenMinter, Argon2PasswordHasher, ProxyCsrf, TokenHasher, dummy_password_hash,
+};
 use plainbase_store::discussion::{
     DiscussionBoot, DiscussionBootError, DiscussionBootInputs, DiscussionDb, JdbcDiscussionRows,
 };
 use plainbase_store::search::{Fts5SearchProvider, SearchDb};
+use plainbase_store::security::load_or_create_proxy_csrf_key;
 use plainbase_store::sqldelight::{
     AppDb, DatabaseFactory, SqlDelightApiTokenRepository, SqlDelightAuditRepository,
     SqlDelightProposalRepository, SqlDelightRoleRepository, SqlDelightSessionRepository,
@@ -80,11 +93,11 @@ pub struct RepositoryModule {
     content: OnceLock<ContentRepositories>,
     pub api_tokens: Arc<dyn ApiTokenRepository>,
     pub proposals: Arc<dyn ProposalRepository>,
-    pub roles: Arc<dyn RoleRepository>,
+    pub roles: Arc<dyn RoleRepository + Send + Sync>,
     pub audit: Arc<dyn AuditRepository>,
-    pub users: Arc<dyn UserRepository>,
-    pub sessions: Arc<dyn SessionRepository>,
-    pub setup_tokens: Arc<dyn SetupTokenRepository>,
+    pub users: Arc<dyn UserRepository + Send + Sync>,
+    pub sessions: Arc<dyn SessionRepository + Send + Sync>,
+    pub setup_tokens: Arc<dyn SetupTokenRepository + Send + Sync>,
     pub transactions: Arc<dyn TransactionRunner>,
 }
 
@@ -692,7 +705,8 @@ pub struct DiscussionModule {
     pub reparser: Arc<DiscussionReparser>,
     pub boot: DiscussionBoot,
     full_reads: Arc<DiscussionFullReads>,
-    guarded: OnceLock<Arc<GuardedDiscussionFacade>>,
+    dependencies: ServingDependencies,
+    guarded_facade: OnceLock<Arc<GuardedDiscussionFacade>>,
     registry: Arc<RootRegistry>,
     availability: Arc<RootAvailability>,
     histories: Arc<HistoryProviders>,
@@ -707,6 +721,7 @@ pub fn discussion_module(
     availability: Arc<RootAvailability>,
     histories: Arc<HistoryProviders>,
     monitor: Arc<ContentWriteMonitor>,
+    dependencies: ServingDependencies,
     resources: &mut ServerResources,
 ) -> Result<DiscussionModule, BoxError> {
     let database = Arc::new(DiscussionDb::new(&config.discussion_database_path())?);
@@ -776,7 +791,8 @@ pub fn discussion_module(
         reparser,
         boot,
         full_reads,
-        guarded: OnceLock::new(),
+        dependencies,
+        guarded_facade: OnceLock::new(),
         registry,
         availability,
         histories,
@@ -833,32 +849,22 @@ impl DiscussionModule {
         Ok(executor)
     }
 
-    /// Resolves both aliases from the graph's guarded facade, initialized on first use.
+    /// Resolves both aliases for the run's guarded discussion facade.
     pub fn facades(
         &self,
         runtime: &ObservedIndexRuntime,
-        policy: Arc<PolicyService>,
-        resolver: Arc<PageRootResolver>,
         absence: Arc<AbsenceClassifier>,
-        labeler: Arc<ProposalAuthorLabeler>,
     ) -> DiscussionFacades {
         let guarded = self
-            .guarded
-            .get_or_init(|| self.build_guarded_facade(runtime, policy, resolver, absence, labeler));
-        DiscussionFacades {
-            domain: guarded.clone(),
-            transport: guarded.clone(),
-            guarded: Arc::clone(guarded),
-        }
+            .guarded_facade
+            .get_or_init(|| self.build_guarded_facade(runtime, absence));
+        DiscussionFacades::new(guarded)
     }
 
     fn build_guarded_facade(
         &self,
         runtime: &ObservedIndexRuntime,
-        policy: Arc<PolicyService>,
-        resolver: Arc<PageRootResolver>,
         absence: Arc<AbsenceClassifier>,
-        labeler: Arc<ProposalAuthorLabeler>,
     ) -> Arc<GuardedDiscussionFacade> {
         let stores = Arc::new(runtime.stores.clone());
         let builder = Arc::clone(&runtime.builder);
@@ -922,16 +928,16 @@ impl DiscussionModule {
             Arc::clone(&stores),
         ));
         Arc::new(GuardedDiscussionFacade::new(GuardedDiscussionFacadePorts {
-            policy,
+            policy: Arc::clone(&self.dependencies.policy),
             writer,
             reads,
             registry: Arc::clone(&self.registry),
             availability: Arc::clone(&self.availability),
-            resolver,
+            resolver: Arc::clone(&self.dependencies.resolver),
             absence,
             index_builder: Arc::clone(&runtime.builder),
             stores,
-            labeler,
+            labeler: Arc::clone(&self.dependencies.proposal_labeler),
             projection,
         }))
     }
@@ -942,6 +948,16 @@ pub struct DiscussionFacades {
     pub guarded: Arc<GuardedDiscussionFacade>,
     pub domain: Arc<dyn DiscussionFacade>,
     pub transport: Arc<dyn DiscussionTransportFacade>,
+}
+
+impl DiscussionFacades {
+    fn new(guarded: &Arc<GuardedDiscussionFacade>) -> Self {
+        Self {
+            domain: guarded.clone(),
+            transport: guarded.clone(),
+            guarded: Arc::clone(guarded),
+        }
+    }
 }
 
 impl fmt::Debug for DiscussionFacades {
@@ -1035,17 +1051,346 @@ impl Alarm for DiscussionAlarm {
     }
 }
 
+/// Loads the restart-stable proxy CSRF key during boot, even if proxy auth is off.
+/// Call inside the data-directory lock, before late route assembly, to prevent double generation.
+pub fn proxy_csrf_for_serving(repositories: &RepositoryModule) -> Result<ProxyCsrf, BoxError> {
+    Ok(ProxyCsrf::new(load_or_create_proxy_csrf_key(
+        repositories.database(),
+    )?)?)
+}
+
+/// Shares durable absence decisions across the discussion precompute and the later route graph.
+pub fn serving_absence(
+    repositories: &RepositoryModule,
+    index: &ObservedIndexRuntime,
+) -> Arc<AbsenceClassifier> {
+    Arc::new(AbsenceClassifier::new(
+        Arc::clone(&repositories.content_repositories().id_map),
+        index.policies.clone(),
+    ))
+}
+
+/// The configuration-built policy, resolver and proposal author labeler shared by a serving run.
+#[derive(Debug)]
+pub struct ServingDependencies {
+    policy: Arc<PolicyService>,
+    resolver: Arc<PageRootResolver>,
+    proposal_labeler: Arc<ProposalAuthorLabeler>,
+}
+
+impl ServingDependencies {
+    pub fn new(
+        config: &PlainbaseConfig,
+        repositories: &RepositoryModule,
+        registry: &Arc<RootRegistry>,
+        policies: &IndexMap<RootName, Arc<ContentPathPolicy>>,
+        id_provider: &Arc<dyn IdProvider>,
+    ) -> Self {
+        Self {
+            policy: serving_policy(config, repositories, registry, id_provider),
+            resolver: Arc::new(PageRootResolver::new(
+                Arc::clone(&repositories.content_repositories().id_map),
+                Arc::clone(registry),
+                policies.clone(),
+            )),
+            proposal_labeler: Arc::new(ProposalAuthorLabeler::new(
+                Arc::clone(&repositories.api_tokens),
+                Arc::clone(&repositories.users),
+            )),
+        }
+    }
+}
+
+/// The run's already constructed dependencies for the final serving graph.
+pub struct RestModuleInputs<'a> {
+    pub config: &'a PlainbaseConfig,
+    pub repositories: &'a RepositoryModule,
+    pub credentials: &'a SecurityModule,
+    pub index: ObservedIndexRuntime,
+    pub search: &'a SearchModule,
+    pub frontmatter_parser: Arc<dyn FrontmatterParser>,
+    pub citations: CitationFactory,
+    pub write_history: Arc<dyn WriteHistoryHook>,
+    pub absence: Arc<AbsenceClassifier>,
+    pub discussion: &'a DiscussionModule,
+    pub proxy_csrf: ProxyCsrf,
+}
+
+impl fmt::Debug for RestModuleInputs<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RestModuleInputs").finish_non_exhaustive()
+    }
+}
+
+/// Final route inputs with the run's guarded discussion facade resolved.
+#[derive(Debug)]
+pub struct ServingGraph<'a> {
+    inputs: RestModuleInputs<'a>,
+    guarded_discussion: Arc<GuardedDiscussionFacade>,
+}
+
+impl<'a> From<RestModuleInputs<'a>> for ServingGraph<'a> {
+    fn from(inputs: RestModuleInputs<'a>) -> Self {
+        let guarded_discussion = inputs
+            .discussion
+            .facades(&inputs.index, Arc::clone(&inputs.absence))
+            .guarded;
+        Self {
+            inputs,
+            guarded_discussion,
+        }
+    }
+}
+
+impl ServingGraph<'_> {
+    /// Resolves both facade aliases from this run's serving graph.
+    pub fn discussion_facades(&self) -> DiscussionFacades {
+        DiscussionFacades::new(&self.guarded_discussion)
+    }
+}
+
+/// The construction hook can surround one evaluation of the real route graph.
+pub type RoutePartsBuilder<'a> = Box<dyn FnOnce() -> Result<RouteParts, BoxError> + 'a>;
+
+/// Assemble the routes after the index, discussion workers and watchers are set up.
+/// The run owner seals the returned parts before passing them to the HTTP server.
+pub fn rest_module<'a>(inputs: impl Into<ServingGraph<'a>>) -> Result<RouteParts, BoxError> {
+    create_rest_module(
+        inputs,
+        EmbeddedFrontend::embedded(),
+        |build| build(),
+        |_, _| {},
+        |_| Ok(()),
+    )
+}
+
+/// Assembles the same serving graph with the run's construction and observation hooks.
+pub fn create_rest_module<'a>(
+    inputs: impl Into<ServingGraph<'a>>,
+    frontend: EmbeddedFrontend,
+    build_route_parts: impl FnOnce(RoutePartsBuilder<'_>) -> Result<RouteParts, BoxError>,
+    on_serving_runtime_collected: impl FnOnce(&ServingRuntime, &Arc<PolicyService>),
+    after_route_parts_built: impl FnOnce(&RouteParts) -> Result<(), BoxError>,
+) -> Result<RouteParts, BoxError> {
+    let parts = build_route_parts(Box::new(|| {
+        let ServingGraph {
+            inputs,
+            guarded_discussion,
+        } = inputs.into();
+        let RestModuleInputs {
+            config,
+            repositories,
+            credentials,
+            index,
+            search,
+            frontmatter_parser,
+            citations,
+            write_history,
+            absence,
+            discussion,
+            proxy_csrf,
+        } = inputs;
+        let content = repositories.content_repositories();
+        let page_service = Arc::new(PageService::new(
+            Arc::clone(&index.builder),
+            Arc::clone(&index.alias_registry),
+            citations,
+        ));
+        let search_service = Arc::new(SearchService::with_availability(
+            Arc::clone(&search.provider),
+            Arc::clone(&index.builder),
+            Arc::clone(&index.availability),
+            index.policies.clone(),
+        ));
+        let write_stores = index.stores.clone();
+        let write_pipeline = Arc::new(WritePipeline::new(WritePipelinePorts {
+            stores: Arc::new(move |root| {
+                write_stores
+                    .find(root)
+                    .cloned()
+                    .ok_or_else(|| MissingRootStore(root.clone()))
+            }),
+            index_builder: Arc::clone(&index.builder),
+            citations,
+            frontmatter_parser,
+            dirty_pages: Arc::clone(&content.dirty_pages),
+            id_map: Arc::clone(&content.id_map),
+            alias_registry: Arc::clone(&index.alias_registry),
+            availability: Arc::clone(&index.availability),
+            history_hook: write_history,
+            policies: index.policies.clone(),
+            monitor: Arc::clone(&discussion.monitor),
+        }));
+        let policy = Arc::clone(&discussion.dependencies.policy);
+        let resolver = Arc::clone(&discussion.dependencies.resolver);
+        let proposal_labeler = Arc::clone(&discussion.dependencies.proposal_labeler);
+        let builder = Arc::clone(&index.builder);
+        let proposal_base = Arc::new(IndexProposalBaseReader::new(
+            Box::new(move || builder.current()),
+            Arc::new(index.stores.clone()),
+            Arc::clone(&absence),
+            index.policies.clone(),
+        ));
+        let availability = Arc::clone(&index.availability);
+        let status_resolver = Arc::clone(&resolver);
+        let eligibility_resolver = Arc::clone(&resolver);
+        let proposal_service = Arc::new(ProposalService::new(
+            Arc::clone(&repositories.proposals),
+            citations,
+            proposal_base,
+            proposal_id_provider(),
+            Arc::new(SystemClock),
+            // Watchers can mark a root down during recovery, so read status for each row.
+            Box::new(move |root| status_resolver.status_of(root, &availability.current())),
+            Box::new(move |target| eligibility_resolver.proposal_eligible(target)),
+        ));
+        let serving = ServingRuntime {
+            index,
+            page_service,
+            search_service,
+            write_pipeline,
+            resolver,
+            absence,
+            proposal_service,
+            proposal_labeler,
+            discussion_facade: Some(guarded_discussion),
+            agent_direct_commit_globs: ConfigValuePolicy::agent_direct_commit_globs(config)?,
+        };
+        on_serving_runtime_collected(&serving, &policy);
+        let auth = serving_auth(
+            repositories,
+            credentials,
+            &serving.index,
+            Arc::clone(&policy),
+        )?;
+        let security = security_assembly(
+            config,
+            policy,
+            Arc::clone(&credentials.api_token_service),
+            auth,
+            proxy_csrf,
+        );
+        let transport = transport_settings(config);
+        let builtins = embedded_theme_builtins(&frontend)?;
+        let themes = Arc::new(LocalThemeStylesheets::new(
+            config.data_dir.clone(),
+            config.theme.selection.clone(),
+            builtins,
+        ));
+        Ok(build_guarded_application(
+            &serving, security, transport, themes,
+        ))
+    }))?;
+    after_route_parts_built(&parts)?;
+    Ok(parts)
+}
+
+fn serving_policy(
+    config: &PlainbaseConfig,
+    repositories: &RepositoryModule,
+    registry: &Arc<RootRegistry>,
+    id_provider: &Arc<dyn IdProvider>,
+) -> Arc<PolicyService> {
+    let discussions = Arc::clone(registry);
+    let editable = Arc::clone(registry);
+    let backend = Arc::clone(registry);
+    Arc::new(
+        PolicyService::new(
+            Arc::clone(&repositories.roles),
+            Arc::clone(&repositories.api_tokens),
+            Arc::clone(&repositories.audit),
+            Arc::clone(id_provider),
+            Arc::new(SystemClock),
+            config.auth.mode != AuthMode::Off,
+            move |root| {
+                discussions
+                    .by_name(root)
+                    .is_some_and(|root| root.discussions_enabled)
+            },
+        )
+        // An unknown root supplies neither write authority nor discussion support.
+        .with_editable_of(move |root| editable.by_name(root).is_some_and(|root| root.editable))
+        .with_object_backend_of(move |root| {
+            backend
+                .by_name(root)
+                .is_some_and(|root| matches!(root.backend, RootBackend::Object { .. }))
+        }),
+    )
+}
+
+fn serving_auth(
+    repositories: &RepositoryModule,
+    credentials: &SecurityModule,
+    index: &ObservedIndexRuntime,
+    policy: Arc<PolicyService>,
+) -> Result<AuthServices, plainbase_domain::principal::CredentialError> {
+    // Use the session service's idle and absolute TTL defaults, including for login and setup.
+    let session = Arc::new(SessionService::new(
+        Arc::clone(&credentials.session_token_minter),
+        Arc::clone(&credentials.token_hasher),
+        Arc::clone(&repositories.sessions),
+        Arc::new(SystemClock),
+    ));
+    let login = Arc::new(LoginService::new(
+        Arc::clone(&repositories.users),
+        Arc::clone(&credentials.password_hasher),
+        Arc::clone(&session),
+        Arc::clone(&repositories.transactions),
+        // Precompute the dummy hash once so unknown and disabled users pay the same verify cost.
+        dummy_password_hash(credentials.password_hasher.as_ref())?,
+    ));
+    let setup = Arc::new(SetupService::new(SetupServicePorts {
+        minter: Arc::clone(&credentials.setup_token_minter),
+        hasher: Arc::clone(&credentials.token_hasher),
+        setup_tokens: Arc::clone(&repositories.setup_tokens),
+        users: Arc::clone(&repositories.users),
+        sessions: Arc::clone(&session),
+        password_hasher: Arc::clone(&credentials.password_hasher),
+        id_provider: Arc::clone(&index.id_provider),
+        transactions: Arc::clone(&repositories.transactions),
+        clock: Arc::new(SystemClock),
+    }));
+    let admin = Arc::new(GuardedAdminFacade::new(GuardedAdminFacadePorts {
+        policy,
+        users: Arc::clone(&repositories.users),
+        roles: Arc::clone(&repositories.roles),
+        setup: Arc::clone(&setup),
+        sessions: Arc::clone(&session),
+        password_hasher: Arc::clone(&credentials.password_hasher),
+        id_provider: Arc::clone(&index.id_provider),
+        transactions: Arc::clone(&repositories.transactions),
+        clock: Arc::new(SystemClock),
+        tokens: Arc::clone(&credentials.api_token_service),
+        audit: Arc::clone(&repositories.audit),
+    }));
+    Ok(AuthServices {
+        session,
+        login,
+        setup,
+        admin,
+        rate_limiter: Arc::new(LoginRateLimiter::new()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::any::Any;
+    use std::cell::RefCell;
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use plainbase_config::ConfigLoader;
     use plainbase_domain::content::TreePath;
     use plainbase_domain::page::PageId;
+    use plainbase_domain::principal::Principal;
     use plainbase_domain::repository::{DirtyPage, Stage};
-    use plainbase_domain::root::RootedPath;
+    use plainbase_domain::root::{HistoryMode, Root, RootStoreEntry, RootedPath};
+    use plainbase_domain::service::{AccessDenied, Action, DenyReason};
+    use plainbase_domain::theming::ThemeMode;
+    use plainbase_fs::{DataDirLock, Marker};
+    use plainbase_git::NoOpHistoryProvider;
+    use plainbase_http::HttpAdmission;
+    use plainbase_http::routes::{MissingEmbeddedThemeStylesheet, bundle_resource_bytes};
     use serde::Deserialize;
 
     use super::*;
@@ -1170,6 +1515,334 @@ mod tests {
             assert!(Arc::ptr_eq(dirty, &repositories.dirty_pages));
             assert_eq!(opened.load(Ordering::SeqCst), 1);
             assert_eq!(closed.load(Ordering::SeqCst), 0);
+        });
+    }
+
+    const LIGHT_BUILTIN: &str = "_plainbase/plainbase-theme-light.css";
+    const DARK_BUILTIN: &str = "_plainbase/plainbase-theme-dark.css";
+
+    fn with_rest_inputs(
+        auth_mode: AuthMode,
+        check: impl FnOnce(RestModuleInputs<'_>, &RefCell<Vec<&'static str>>),
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let docs = temp.path().join("docs");
+        std::fs::create_dir(&docs).unwrap();
+        let data = temp.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let mut config = PlainbaseConfig::new(docs.clone(), data, "127.0.0.1".into(), 8080);
+        config.auth.mode = auth_mode;
+        let lock = DataDirLock::try_acquire(&config.data_dir, Marker::DataDir)
+            .unwrap()
+            .unwrap();
+        let mut resources = ServerResources::new();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let repositories = repository_module(&config, &mut resources).unwrap();
+            let proxy_csrf = proxy_csrf_for_serving(&repositories).unwrap();
+            let credentials = security_module(Arc::clone(&repositories.api_tokens));
+            let content = repositories.content_repositories();
+            let support = index_support(content).unwrap();
+            let frontmatter_parser = Arc::clone(&support.frontmatter_parser);
+            let citations = support.citations;
+            let name = RootName::PRIMARY;
+            let root = Root::new(
+                name.clone(),
+                RootBackend::Local { path: docs.clone() },
+                true,
+                HistoryMode::Off,
+            );
+            let registry = Arc::new(RootRegistry::of(vec![root]).unwrap());
+            let policies = IndexMap::from([(name.clone(), ContentPathPolicy::all())]);
+            let dependencies = ServingDependencies::new(
+                &config,
+                &repositories,
+                &registry,
+                &policies,
+                &support.id_provider,
+            );
+            let search = search_module(
+                &config,
+                &mut resources,
+                Arc::clone(&content.id_map),
+                policies.clone(),
+            )
+            .unwrap();
+            let availability = Arc::new(RootAvailability::new(Arc::new(SystemClock)));
+            let convergence = Arc::new(RootConvergence::new());
+            let histories = IndexMap::from([(
+                name.clone(),
+                Arc::new(NoOpHistoryProvider) as Arc<dyn HistoryProvider>,
+            )]);
+            let history_providers = Arc::new(HistoryProviders::new(histories.clone()));
+            let discussion = discussion_module(
+                &config,
+                Arc::clone(&registry),
+                Arc::clone(&availability),
+                Arc::clone(&history_providers),
+                Arc::new(ContentWriteMonitor::default()),
+                dependencies,
+                &mut resources,
+            )
+            .unwrap();
+            let listeners = DiscussionListeners::default();
+            let index = index_module(
+                IndexRuntimeInputs {
+                    registry,
+                    policies,
+                    support,
+                    stores: RootStores::new(IndexMap::from([(
+                        name,
+                        RootStoreEntry {
+                            store: Arc::new(LocalContentStore::new(docs).unwrap()),
+                            manifests: None,
+                        },
+                    )])),
+                    retirements: Arc::clone(&content.retirements),
+                    search_indexer: Some(Arc::clone(&search.indexer)),
+                },
+                ObservedIndexInputs {
+                    histories,
+                    availability,
+                    convergence: Arc::clone(&convergence),
+                    limbo: Arc::default(),
+                    epochs: Arc::new(ObservationEpoch::new(
+                        Arc::clone(&content.retirements),
+                        convergence,
+                    )),
+                    bindings: Arc::new(BindingLatch::new(Arc::clone(&content.topology))),
+                    listeners: vec![listeners.publication_listener()],
+                    page_listeners: vec![listeners.page_reindex_listener()],
+                },
+                Some(checkpoint_module(Arc::clone(&content.checkpoints))),
+                None,
+            )
+            .unwrap();
+            let absence = serving_absence(&repositories, &index);
+            let order = RefCell::new(Vec::new());
+            discussion
+                .run_boot()
+                .inspect(|()| order.borrow_mut().push("discussion boot completed"))
+                .unwrap();
+            discussion
+                .start_reparse_executor(&listeners, &mut resources)
+                .inspect(|_| order.borrow_mut().push("reparse executor started"))
+                .unwrap();
+            listeners
+                .start_precompute(&discussion, &index, Arc::clone(&absence), &mut resources)
+                .inspect(|_| order.borrow_mut().push("anchor precompute started"))
+                .unwrap();
+            let write_history = Arc::new(RootWriteHistory(history_providers));
+            check(
+                RestModuleInputs {
+                    config: &config,
+                    repositories: &repositories,
+                    credentials: &credentials,
+                    index,
+                    search: &search,
+                    frontmatter_parser,
+                    citations,
+                    write_history,
+                    absence,
+                    discussion: &discussion,
+                    proxy_csrf,
+                },
+                &order,
+            );
+        }));
+        let report = resources.shutdown();
+        let lock_release = lock.release();
+        if let Err(failure) = result {
+            resume_unwind(failure);
+        }
+        lock_release.unwrap();
+        assert!(report.is_clean(), "{:?}", report.failures());
+    }
+
+    #[test]
+    fn rest_route_parts_are_built_once_and_last() {
+        with_rest_inputs(AuthMode::Off, |inputs, order| {
+            let builder = Arc::clone(&inputs.index.builder);
+            let availability = Arc::clone(&inputs.index.availability);
+            let absence = Arc::clone(&inputs.absence);
+            let parts = create_rest_module(
+                inputs,
+                EmbeddedFrontend::embedded(),
+                |build| {
+                    order.borrow_mut().push("enter route construction");
+                    let parts = build()?;
+                    order.borrow_mut().push("return route parts");
+                    Ok(parts)
+                },
+                |serving, _| {
+                    assert!(Arc::ptr_eq(&serving.index.builder, &builder));
+                    assert!(Arc::ptr_eq(&serving.absence, &absence));
+                    order.borrow_mut().push("collect serving runtime");
+                },
+                |_| {
+                    order.borrow_mut().push("observe built route parts");
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let state = parts.seal();
+            assert!(Arc::ptr_eq(&state.inputs().availability, &availability));
+            assert!(state.discussions_enabled());
+            assert_eq!(
+                *order.borrow(),
+                [
+                    "discussion boot completed",
+                    "reparse executor started",
+                    "anchor precompute started",
+                    "enter route construction",
+                    "collect serving runtime",
+                    "return route parts",
+                    "observe built route parts",
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn rest_reuses_dependencies_when_discussion_facade_is_resolved_first() {
+        with_rest_inputs(AuthMode::Builtin, |inputs, _| {
+            let dependencies = &inputs.discussion.dependencies;
+            let early = inputs
+                .discussion
+                .facades(&inputs.index, Arc::clone(&inputs.absence));
+            let parts = create_rest_module(
+                inputs,
+                EmbeddedFrontend::embedded(),
+                |build| build(),
+                |serving, rest_policy| {
+                    assert!(Arc::ptr_eq(
+                        serving.discussion_facade.as_ref().unwrap(),
+                        &early.transport,
+                    ));
+                    assert!(Arc::ptr_eq(rest_policy, &dependencies.policy));
+                    assert!(Arc::ptr_eq(&serving.resolver, &dependencies.resolver));
+                    assert!(Arc::ptr_eq(
+                        &serving.proposal_labeler,
+                        &dependencies.proposal_labeler,
+                    ));
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+            assert_builtin_read_refuses_anonymous_principal(parts);
+        });
+    }
+
+    #[test]
+    fn rest_missing_builtin_refuses_composition() {
+        const LIGHT: &[u8] = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../plainbase-testkit/fixtures/frontend/_plainbase/plainbase-theme-light.css"
+        ))
+        .as_bytes();
+        const DARK: &[u8] = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../plainbase-testkit/fixtures/frontend/_plainbase/plainbase-theme-dark.css"
+        ))
+        .as_bytes();
+        const CASES: [(&str, EmbeddedFrontend); 2] = [
+            (
+                LIGHT_BUILTIN,
+                EmbeddedFrontend::from_entries(&[(DARK_BUILTIN, DARK)]),
+            ),
+            (
+                DARK_BUILTIN,
+                EmbeddedFrontend::from_entries(&[(LIGHT_BUILTIN, LIGHT)]),
+            ),
+        ];
+        for (missing, frontend) in CASES {
+            with_rest_inputs(AuthMode::Off, |inputs, _| {
+                let failure = create_rest_module(
+                    inputs,
+                    frontend,
+                    |build| build(),
+                    |_, _| {},
+                    |_| panic!("a missing builtin must prevent publishing route parts"),
+                )
+                .unwrap_err();
+                assert_eq!(
+                    failure
+                        .downcast_ref::<MissingEmbeddedThemeStylesheet>()
+                        .unwrap()
+                        .path,
+                    missing
+                );
+                assert_eq!(
+                    failure.to_string(),
+                    format!("Missing embedded theme stylesheet: {missing}")
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn rest_composed_builtin_read_refuses_anonymous_principal() {
+        with_rest_inputs(AuthMode::Builtin, |inputs, _| {
+            assert_builtin_read_refuses_anonymous_principal(rest_module(inputs).unwrap());
+        });
+    }
+
+    fn assert_builtin_read_refuses_anonymous_principal(parts: RouteParts) {
+        let id = PageId::require("018d0000-0000-7000-8000-000000000001").unwrap();
+        let state = parts.seal();
+        assert!(state.inputs().builtin_auth_enabled());
+        let admission = Arc::new(HttpAdmission::new());
+        assert!(admission.arm().unwrap());
+        let ticket = admission.try_admit().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let result = runtime
+            .block_on(state.blocking().run(&ticket, move |services| {
+                services
+                    .read()
+                    .page_by_id(&Principal::Anonymous, id, Some(&RootName::PRIMARY))
+            }))
+            .unwrap();
+        let Err(ServiceError::Denied(AccessDenied {
+            action,
+            resource,
+            principal,
+            reason,
+        })) = result
+        else {
+            panic!("expected a typed authentication refusal, got {result:?}");
+        };
+        assert_eq!(action, Action::Read);
+        assert_eq!(resource, id.value());
+        assert!(matches!(principal, Principal::Anonymous));
+        assert_eq!(reason, DenyReason::Policy);
+    }
+
+    #[test]
+    fn rest_composed_theme_stylesheets_serve_light_builtin_bytes() {
+        with_rest_inputs(AuthMode::Off, |inputs, _| {
+            let frontend = EmbeddedFrontend::embedded();
+            let light = bundle_resource_bytes(&frontend, LIGHT_BUILTIN).unwrap();
+            let dark = bundle_resource_bytes(&frontend, DARK_BUILTIN).unwrap();
+            assert!(!light.is_empty());
+            assert!(!dark.is_empty());
+            assert_ne!(light, dark);
+            let state = rest_module(inputs).unwrap().seal();
+            let admission = Arc::new(HttpAdmission::new());
+            assert!(admission.arm().unwrap());
+            let ticket = admission.try_admit().unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let observed = runtime
+                .block_on(state.blocking().run(&ticket, |services| {
+                    services.themes().definition(ThemeMode::Light)
+                }))
+                .unwrap();
+            assert!(
+                observed == light,
+                "the composed light stylesheet must serve the embedded light bytes"
+            );
         });
     }
 }
