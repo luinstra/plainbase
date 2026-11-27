@@ -3,8 +3,10 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
+use axum::response::{IntoResponse, Response};
+use http::{StatusCode, header};
 use plainbase_lifecycle::CompletionWait;
-use plainbase_protocol::ErrorCodes;
+use plainbase_protocol::{ErrorBody, ErrorCodes, ErrorEnvelope};
 
 const UNCONFIGURED: u8 = 0;
 const OPEN: u8 = 1;
@@ -191,12 +193,266 @@ impl Drop for Ticket {
     }
 }
 
+/// Runs synchronous services off the async request worker.
+pub struct Blocking<S> {
+    services: Arc<S>,
+}
+
+impl<S> std::fmt::Debug for Blocking<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Blocking").finish_non_exhaustive()
+    }
+}
+
+impl<S> Clone for Blocking<S> {
+    fn clone(&self) -> Self {
+        Self {
+            services: Arc::clone(&self.services),
+        }
+    }
+}
+
+impl<S: Send + Sync + 'static> Blocking<S> {
+    pub fn new(services: S) -> Self {
+        Self {
+            services: Arc::new(services),
+        }
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "D1: the admission hop is the only blocking-pool entry"
+    )]
+    pub async fn run<T: Send + 'static>(
+        &self,
+        admitted: &Admitted,
+        body: impl FnOnce(&S) -> T + Send + 'static,
+    ) -> Result<T, HopError> {
+        let services = Arc::clone(&self.services);
+        let held = admitted.clone();
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        tokio::task::spawn_blocking(move || {
+            // The queued work owns the ticket even if the connection drops its future.
+            let held = held;
+            tracing::dispatcher::with_default(&dispatch, || {
+                if held.0.admission.is_forced() {
+                    return Err(HopError::Skipped);
+                }
+                Ok(body(&services))
+            })
+        })
+        .await
+        .map_err(|error| {
+            if error.is_panic() {
+                HopError::Panicked
+            } else {
+                HopError::Skipped
+            }
+        })?
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum HopError {
+    #[error("blocking work panicked")]
+    Panicked,
+    #[error("blocking work did not start")]
+    Skipped,
+}
+
+impl IntoResponse for HopError {
+    fn into_response(self) -> Response {
+        // A cancelled call and a failed call share the same public envelope if anyone is still reading.
+        let envelope = ErrorEnvelope {
+            error: ErrorBody {
+                code: ErrorCodes::INTERNAL_ERROR.to_owned(),
+                message: "Internal server error".to_owned(),
+            },
+        };
+        let Ok(body) = serde_json::to_string(&envelope) else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            [(header::CONTENT_TYPE, "application/json")],
+            body,
+        )
+            .into_response()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use http_body_util::BodyExt;
+    use hyper::server::conn::http1;
+    use hyper::service::service_fn;
+    use hyper_util::rt::TokioIo;
+    use std::convert::Infallible;
+    use std::future::{Future, poll_fn};
+    use std::pin::pin;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
+    use std::task::Poll;
     use std::thread;
     use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
+    use tokio::sync::oneshot;
+    use tokio::time::timeout;
+
+    const HOP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn one_blocking_worker() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_time()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn dropping_the_connection_future_keeps_the_save_admitted_until_it_completes() {
+        let admission = Arc::new(HttpAdmission::new());
+        assert_eq!(admission.arm(), Ok(true));
+        let completed = Arc::new(AtomicUsize::new(0));
+        let blocking = Blocking::new(Arc::clone(&completed));
+        let runtime = one_blocking_worker();
+
+        runtime.block_on(async {
+            let (mut client, server) = tokio::io::duplex(1024);
+            let (entered, entry) = oneshot::channel();
+            let (release, released) = mpsc::channel();
+            let save_latches = Mutex::new(Some((entered, released)));
+            let service = service_fn(|_request| {
+                let (entered, released) = save_latches.lock().unwrap().take().unwrap();
+                async {
+                    let admitted = admission.try_admit().unwrap();
+                    let result = blocking
+                        .run(&admitted, move |completed| {
+                            entered.send(()).unwrap();
+                            released.recv_timeout(HOP_TEST_TIMEOUT).unwrap();
+                            completed.fetch_add(1, Ordering::Relaxed);
+                            StatusCode::OK
+                        })
+                        .await;
+                    Ok::<_, Infallible>(result.into_response())
+                }
+            });
+            let mut connection = Box::pin(http1::Builder::new().serve_connection(TokioIo::new(server), service));
+            client
+                .write_all(b"PUT /save HTTP/1.1\r\nHost: plainbase\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            tokio::select! {
+                entered = timeout(HOP_TEST_TIMEOUT, entry) => entered.unwrap().unwrap(),
+                result = &mut connection => panic!("connection ended before save entered: {result:?}"),
+            }
+            drop(connection);
+            assert_eq!(admission.admitted_count(), 1);
+            assert_eq!(completed.load(Ordering::Relaxed), 0);
+            release.send(()).unwrap();
+        });
+        drop(runtime);
+        assert_eq!(completed.load(Ordering::Relaxed), 1);
+        assert_eq!(admission.admitted_count(), 0);
+    }
+
+    fn queued_save_after(force: bool) -> (Result<StatusCode, HopError>, usize) {
+        one_blocking_worker().block_on(async {
+            let admission = Arc::new(HttpAdmission::new());
+            assert_eq!(admission.arm(), Ok(true));
+            let completed = Arc::new(AtomicUsize::new(0));
+            let blocking = Blocking::new(Arc::clone(&completed));
+            let (entered, entry) = oneshot::channel();
+            let (release, released) = mpsc::channel();
+            let first = tokio::spawn({
+                let blocking = blocking.clone();
+                let admitted = admission.try_admit().unwrap();
+                async move {
+                    blocking
+                        .run(&admitted, move |completed| {
+                            entered.send(()).unwrap();
+                            released.recv_timeout(HOP_TEST_TIMEOUT).unwrap();
+                            completed.fetch_add(1, Ordering::Relaxed);
+                        })
+                        .await
+                }
+            });
+            timeout(HOP_TEST_TIMEOUT, entry).await.unwrap().unwrap();
+
+            let admitted = admission.try_admit().unwrap();
+            let result = {
+                let mut second = pin!(blocking.run(&admitted, |completed| {
+                    completed.fetch_add(1, Ordering::Relaxed);
+                    StatusCode::OK
+                }));
+                // The first poll submits the second save while the only pool thread is occupied.
+                poll_fn(|cx| {
+                    assert!(second.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                assert_eq!(admission.admitted_count(), 2);
+                assert_eq!(completed.load(Ordering::Relaxed), 0);
+                if force {
+                    admission.force();
+                }
+                release.send(()).unwrap();
+                timeout(HOP_TEST_TIMEOUT, second).await.unwrap()
+            };
+            timeout(HOP_TEST_TIMEOUT, first)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(admission.admitted_count(), 1);
+            drop(admitted);
+            assert_eq!(admission.admitted_count(), 0);
+            (result, completed.load(Ordering::Relaxed))
+        })
+    }
+
+    #[test]
+    fn force_skips_a_queued_save_and_retires_its_ticket() {
+        let (result, completed) = queued_save_after(true);
+        assert_eq!(result, Err(HopError::Skipped));
+        assert_eq!(completed, 1);
+    }
+
+    #[test]
+    fn a_full_blocking_pool_queues_a_save_and_answers_success_after_release() {
+        let (result, completed) = queued_save_after(false);
+        assert_eq!(result.into_response().status(), StatusCode::OK);
+        assert_eq!(completed, 2);
+    }
+
+    #[test]
+    fn hop_panic_answers_the_frozen_500_and_retires_its_ticket() {
+        let expected = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/http-admission/internal-error.json"
+        ));
+        assert_eq!(expected.lines().count(), 1);
+        one_blocking_worker().block_on(async {
+            let admission = Arc::new(HttpAdmission::new());
+            assert_eq!(admission.arm(), Ok(true));
+            let admitted = admission.try_admit().unwrap();
+            let result = timeout(
+                HOP_TEST_TIMEOUT,
+                Blocking::new(()).run(&admitted, |()| -> StatusCode { panic!("save panicked") }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result, Err(HopError::Panicked));
+            let response = result.into_response();
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(&body[..], expected.trim_end_matches('\n').as_bytes());
+            drop(admitted);
+            assert_eq!(admission.admitted_count(), 0);
+        });
+    }
 
     #[test]
     fn should_consume_a_fenced_first_arm_without_reopening_pending_false() {

@@ -71,8 +71,8 @@ with a missing `ht-policy/transport_settings.json` (exit 101); updating the load
 
 Rust-only tests: `admit_racing_close_rechecks_the_phase_under_the_ledger_lock` pauses before the lock, closes, then
 resumes and requires refusal with count zero; `an_admission_that_wins_close_stays_counted_until_its_last_clone_drops`
-covers the opposite ordering; `force_fences_new_work_without_retiring_running_tickets_or_reopening` covers the queued-work
-gate and monotonic terminal state; `poisoned_state_still_admits_and_retires_tickets_during_unwinding` covers poison recovery
+covers the opposite ordering; `force_fences_new_work_without_retiring_running_tickets_or_reopening` covers monotonic
+terminal state and retention of existing tickets; `poisoned_state_still_admits_and_retires_tickets_during_unwinding` covers poison recovery
 and nonpanicking retirement during a work panic; `refusal_codes_and_messages_keep_the_http_contract` reads the two frozen
 refusal values from `tests/fixtures/http-admission/refusals.tsv`. The poison test replaces the removed publication-panic
 scenario: there is no surviving publication callback, but the same state lock must remain usable after poisoning.
@@ -97,3 +97,12 @@ barrier and test-cleanup arms have no counterpart. No JVM oracle is needed for s
 | --- | --- | --- | --- |
 | frameworks/ktor/PendingServerReadyNativeTest.kt | actual pending file publication refuses HTTP calls before release then opens readiness | not applicable | The native CIO pending file publication held off real HTTP calls until release and then opened readiness. The desktop ruling drops enrollment, held admission, launch baselines, and the local provisioning and migration workflow (designs/desktop-model.md:51-53). |
 | frameworks/ktor/PendingServerReadyNativeTest.kt | required arming holds an actual CIO start until its once-only public ready publication | not applicable | The native CIO pending start required arming before it could publish readiness once, and fenced late callbacks after stop. The desktop ruling drops enrollment, held admission, launch baselines, and the local provisioning and migration workflow (designs/desktop-model.md:51-53). |
+
+## Blocking hops
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| n/a | Rust-only D1 case 1 | `http_call_admission::tests::dropping_the_connection_future_keeps_the_save_admitted_until_it_completes` | Dropping the in-memory HTTP connection future leaves the running save admitted. The released save finishes once and the count reaches zero. |
+| n/a | Rust-only D1 case 4 | `http_call_admission::tests::force_skips_a_queued_save_and_retires_its_ticket` | With one blocking worker held, force skips the queued save, the first save still completes, and both tickets retire. |
+| n/a | Rust-only D1 case 7 | `http_call_admission::tests::a_full_blocking_pool_queues_a_save_and_answers_success_after_release` | A second save waits for the one blocking worker, then runs and yields HTTP 200. Both tickets retire. |
+| n/a | Rust-only D1 case 8 | `http_call_admission::tests::hop_panic_answers_the_frozen_500_and_retires_its_ticket` | A panic yields the typed hop failure and the frozen HTTP 500 JSON bytes from Ktor's catch-all contract. The ticket retires during cleanup. |
