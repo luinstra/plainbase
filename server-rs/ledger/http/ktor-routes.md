@@ -143,3 +143,14 @@ results are in the [service ledger](../domain/service.md).
 | Kotlin file | Kotlin test name | Rust test | Reason |
 | --- | --- | --- | --- |
 | n/a | Rust-only enforced anonymous Markdown permalink | `rest_redirect::enforced_anonymous_markdown_permalink_returns_401` | Requests a live page's bare permalink with `Accept: text/markdown` and no credentials. Enforced builtin auth gives 401 `unauthorized` with `Authentication required`. |
+
+## Asset reads and theme panic containment
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| AssetRouteTest.kt | a content-tree asset serves with its mapped content type | `asset_route::a_content_tree_asset_serves_with_its_mapped_content_type` | The demo tree SVG returns 200 and `image/svg+xml` with media type parameters excluded. |
+| AssetRouteTest.kt | a lowercase mmd asset returns exact source bytes as an octet stream | `asset_route::a_lowercase_mmd_asset_returns_exact_source_bytes_as_an_octet_stream` | The lowercase `.mmd` returns 200, octet-stream, `nosniff` and the complete BOM and CRLF bytes. Stripping the BOM failed this test alone before exact restoration. |
+| AssetRouteTest.kt | a NON-bundle indexed content asset whose on-disk file vanished is 404 | `asset_route::a_non_bundle_indexed_content_asset_whose_on_disk_file_vanished_is_404` | `orphan.bin` returns 200 before deletion and 404 afterward while it remains in the published snapshot. |
+| AssetRouteTest.kt | enforced anonymous: a shadow at a bundle path still serves the PUBLIC bundle bytes, never the planted content | `asset_route::enforced_anonymous_a_shadow_at_a_bundle_path_still_serves_the_public_bundle_bytes_never_the_planted_content` | Under enforced builtin auth, an anonymous caller gets 200 and the exact embedded JS and CSS despite the seeded shadows. |
+| AssetRouteTest.kt | the per-asset sandbox CSP is keyed to the served content type | `asset_route::the_per_asset_sandbox_csp_is_keyed_to_the_served_content_type` | SVG and PDF get the sandbox policy. PNG and HTML get no CSP, and the HTML is served as octet-stream with `nosniff`. All four return 200. |
+| n/a | Rust-only theme 500 headers on a hop panic | `asset_route::theme_500_headers_on_a_hop_panic` | The OFF-mode light theme read panics once inside the blocking hop. The handler returns the frozen 500 JSON with exactly one `no-store` and one `nosniff` header. |
