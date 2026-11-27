@@ -1,16 +1,22 @@
 //! Composition of service profiles and their resources.
 //! Port of `frameworks/koin/{Repository,Security,Index,Checkpoint,Search}Module.kt`.
 //! Port of `frameworks/koin/{Content,History}Module.kt`.
+//! Port of `frameworks/koin/DiscussionModule.kt`.
 
 use std::error::Error;
 use std::fmt;
+use std::io;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use indexmap::{IndexMap, IndexSet};
 use plainbase_config::{PlainbaseConfig, StorageBackend};
-use plainbase_domain::content::{ContentPathPolicy, TreePath};
-use plainbase_domain::history::{CommitIdentity, HistoryError, HistoryProviders};
+use plainbase_domain::content::{ContentPathPolicy, ContentRead, TreePath};
+use plainbase_domain::discussion::{DiscussionIndex, PageRef};
+use plainbase_domain::history::{
+    Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
+    HistoryProviders, MissingHistoryProvider,
+};
 use plainbase_domain::kt::SystemClock;
 use plainbase_domain::page::PageIndex;
 use plainbase_domain::principal::{
@@ -23,19 +29,35 @@ use plainbase_domain::repository::{
 };
 use plainbase_domain::root::{
     BindingLatch, BindingRef, ObservationEpoch, RootAvailability, RootConvergence, RootLimbo,
-    RootName, RootStores, RootedPageId, RootedPath, RowsAtStart,
+    RootName, RootRegistry, RootStores, RootedPageId, RootedPath, RowsAtStart, UnavailableCause,
 };
 use plainbase_domain::search::SearchProvider;
 use plainbase_domain::service::{
-    ApiTokenService, ProposalIdProvider, PublicationListener, SearchIndexer, SectionSplitter,
-    UuidV7ProposalIdProvider, WriteHistoryHook,
+    AbsenceClassifier, Alarm, AlarmAction, AnchorMatches, AnchorPrecompute, AnchorPrecomputePorts,
+    ApiTokenService, ContentWriteMonitor, DiscussionFacade, DiscussionFullReads,
+    DiscussionPageResolver, DiscussionPublicationSignal, DiscussionReads,
+    DiscussionReparseExecutor, DiscussionReparseExecutorPorts, DiscussionReparser,
+    DiscussionSyncState, DiscussionWriter, DiscussionWriterPorts, MissingRootStore,
+    PageReindexListener, PageRootResolver, PolicyService, ProposalAuthorLabeler,
+    ProposalIdProvider, PublicationListener, SearchIndexer, SectionSplitter, ServiceError,
+    SyncedDiscussionIndex, UuidV7DiscussionIdProvider, UuidV7ProposalIdProvider, WriteHistoryHook,
 };
-use plainbase_fs::LocalContentStore;
+use plainbase_fs::{
+    LocalContentStore, LocalDiscussionStore, absolute_normalized, root_liveness_probe,
+};
 use plainbase_git::{GitBundleDr, GitBundleDrPorts, GitExecutor, GitRepoLocks};
-use plainbase_guard::ObservedIndexRuntime;
+use plainbase_guard::{
+    DiscussionReadProjection, GuardedDiscussionFacade, GuardedDiscussionFacadePorts,
+    ObservedIndexRuntime,
+};
+use plainbase_lifecycle::scheduling::ExecutorAlarm;
 use plainbase_lifecycle::{Closer, Phase, ServerResources};
 use plainbase_objectstore::{ObjectContentStore, ObjectStoreBuildError, ObjectStoreClient};
+use plainbase_protocol::DiscussionTransportFacade;
 use plainbase_security::{ApiTokenMinter, Argon2PasswordHasher, TokenHasher};
+use plainbase_store::discussion::{
+    DiscussionBoot, DiscussionBootError, DiscussionBootInputs, DiscussionDb, JdbcDiscussionRows,
+};
 use plainbase_store::search::{Fts5SearchProvider, SearchDb};
 use plainbase_store::sqldelight::{
     AppDb, DatabaseFactory, SqlDelightApiTokenRepository, SqlDelightAuditRepository,
@@ -588,6 +610,428 @@ impl PublicationListener for SearchPublication {
         _retired: &IndexSet<RootedPageId>,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         self.0.sync(snapshot).map_err(Into::into)
+    }
+}
+
+/// Registers one signal with the index before its precompute can be built.
+#[derive(Debug, Default)]
+pub struct DiscussionListeners {
+    signal: Arc<DiscussionPublicationSignal>,
+}
+
+impl DiscussionListeners {
+    pub fn publication_listener(&self) -> Arc<dyn PublicationListener> {
+        self.signal.clone()
+    }
+
+    pub fn page_reindex_listener(&self) -> Arc<dyn PageReindexListener> {
+        self.signal.clone()
+    }
+
+    /// Build after the index and reparse executor. Consuming the registration lets it fill the
+    /// signal's attachment slot only once, while the index keeps both listener aliases alive.
+    pub fn start_precompute(
+        self,
+        module: &DiscussionModule,
+        runtime: &ObservedIndexRuntime,
+        absence: Arc<AbsenceClassifier>,
+        resources: &mut ServerResources,
+    ) -> Result<Arc<AnchorPrecompute>, BoxError> {
+        let stores = module
+            .registry
+            .roots()
+            .iter()
+            .map(|root| {
+                runtime
+                    .stores
+                    .get(&root.name)
+                    .map(|store| (root.name.clone(), Arc::clone(store)))
+            })
+            .collect::<Result<IndexMap<_, _>, _>>()?;
+        let builder = Arc::downgrade(&runtime.builder);
+        let precompute = AnchorPrecompute::new(AnchorPrecomputePorts {
+            rows: module.rows.clone(),
+            discussions: module.store.clone(),
+            contents: Arc::new(move |root| {
+                stores
+                    .get(root)
+                    .cloned()
+                    .ok_or_else(|| MissingRootStore(root.clone()))
+            }),
+            full_reads: Arc::clone(module.full_reads()),
+            absence,
+            sync: Arc::clone(&module.sync),
+            availability: Arc::clone(&module.availability),
+            // The builder owns the listeners. Once it is gone there are no current pages to precompute.
+            current: Box::new(move || {
+                builder
+                    .upgrade()
+                    .map_or_else(PageIndex::empty, |b| b.current())
+            }),
+            alarm: Arc::new(DiscussionAlarm::new("plainbase-anchor-precompute")?),
+        });
+        let owned = Arc::clone(&precompute);
+        resources.own(
+            Phase::Scheduler,
+            "discussion anchor pre-compute",
+            Closer::new(move || owned.close()),
+        );
+        self.signal.attach(Arc::clone(&precompute));
+        Ok(precompute)
+    }
+}
+
+/// One serving discussion graph, opened when startup reaches discussion boot.
+#[derive(Debug)]
+pub struct DiscussionModule {
+    pub database: Arc<DiscussionDb>,
+    pub rows: Arc<JdbcDiscussionRows>,
+    pub store: Arc<LocalDiscussionStore>,
+    pub sync: Arc<DiscussionSyncState>,
+    pub synced_index: Arc<SyncedDiscussionIndex>,
+    pub reparser: Arc<DiscussionReparser>,
+    pub boot: DiscussionBoot,
+    full_reads: Arc<DiscussionFullReads>,
+    guarded: OnceLock<Arc<GuardedDiscussionFacade>>,
+    registry: Arc<RootRegistry>,
+    availability: Arc<RootAvailability>,
+    histories: Arc<HistoryProviders>,
+    monitor: Arc<ContentWriteMonitor>,
+}
+
+/// Opens the run's derived discussion database and gives the store, sync state and reparser the
+/// same allowed roots in registry order. Ordinary content and history keep their own scopes.
+pub fn discussion_module(
+    config: &PlainbaseConfig,
+    registry: Arc<RootRegistry>,
+    availability: Arc<RootAvailability>,
+    histories: Arc<HistoryProviders>,
+    monitor: Arc<ContentWriteMonitor>,
+    resources: &mut ServerResources,
+) -> Result<DiscussionModule, BoxError> {
+    let database = Arc::new(DiscussionDb::new(&config.discussion_database_path())?);
+    let owned = Arc::clone(&database);
+    resources.own(
+        Phase::DiscussionDatabase,
+        "discussion database",
+        Closer::new(move || owned.close().map_err(Into::into)),
+    );
+    let roots: IndexMap<_, _> = registry
+        .roots()
+        .iter()
+        .filter(|root| root.supports_discussions())
+        .filter_map(|root| {
+            root.local_path()
+                .map(|path| (root.name.clone(), path.to_owned()))
+        })
+        .collect();
+    let scope: IndexSet<_> = roots.keys().cloned().collect();
+    type RootProbe = Box<dyn Fn(&Path) -> bool + Send + Sync>;
+    let probes = roots
+        .values()
+        .map(|path| {
+            let base = absolute_normalized(path)?;
+            let probe: RootProbe = Box::new(root_liveness_probe(&base, || {}));
+            Ok((base, probe))
+        })
+        .collect::<io::Result<IndexMap<_, _>>>()?;
+    let store_availability = Arc::clone(&availability);
+    let store = Arc::new(
+        LocalDiscussionStore::new(roots)?
+            .with_probe_root(move |base| probes.get(base).is_some_and(|probe| probe(base)))
+            .with_on_root_unavailable(move |root| {
+                store_availability.mark_unavailable(root, UnavailableCause::Vanished);
+            }),
+    );
+    let rows = Arc::new(JdbcDiscussionRows::new(Arc::clone(&database)));
+    let sync = Arc::new(DiscussionSyncState::new(scope.iter().cloned()));
+    let full_reads = Arc::new(DiscussionFullReads::new(store.clone()));
+    let synced_index = Arc::new(SyncedDiscussionIndex::new(
+        rows.clone(),
+        store.clone(),
+        Arc::clone(&full_reads),
+        Arc::clone(&sync),
+    ));
+    let reparser = Arc::new(DiscussionReparser::new(
+        scope,
+        rows.clone(),
+        store.clone(),
+        Arc::clone(&full_reads),
+    ));
+    let boot = DiscussionBoot::with_identity(
+        store.clone(),
+        Arc::clone(&full_reads),
+        Arc::clone(&monitor),
+        CommitIdentity {
+            name: config.git.author_name.clone(),
+            email: config.git.author_email.clone(),
+        },
+    );
+    Ok(DiscussionModule {
+        database,
+        rows,
+        store,
+        sync,
+        synced_index,
+        reparser,
+        boot,
+        full_reads,
+        guarded: OnceLock::new(),
+        registry,
+        availability,
+        histories,
+        monitor,
+    })
+}
+
+impl DiscussionModule {
+    pub fn index(&self) -> Arc<dyn DiscussionIndex> {
+        self.synced_index.clone()
+    }
+
+    pub fn full_reads(&self) -> &Arc<DiscussionFullReads> {
+        &self.full_reads
+    }
+
+    pub fn run_boot(&self) -> Result<(), DiscussionBootError> {
+        self.boot.run(&DiscussionBootInputs {
+            rows: self.rows.as_ref(),
+            reparser: &self.reparser,
+            sync: &self.sync,
+            availability: &self.availability,
+            registry: &self.registry,
+            clock: &SystemClock,
+            histories: &self.histories,
+        })
+    }
+
+    /// Recovery starts after boot has recorded any unsynced roots; shutdown joins it before closing the rows.
+    pub fn start_reparse_executor(
+        &self,
+        listeners: &DiscussionListeners,
+        resources: &mut ServerResources,
+    ) -> io::Result<Arc<DiscussionReparseExecutor>> {
+        let signal = Arc::clone(&listeners.signal);
+        let mut ports = DiscussionReparseExecutorPorts::new(
+            Arc::clone(&self.reparser),
+            Arc::clone(&self.sync),
+            Arc::clone(&self.availability),
+            Arc::new(DiscussionAlarm::new("plainbase-discussion-reparse")?),
+        );
+        ports.after_clear = Box::new(move |root| signal.root_synced(root));
+        let executor = DiscussionReparseExecutor::new(ports);
+        let owned = Arc::clone(&executor);
+        resources.own(
+            Phase::Scheduler,
+            "discussion re-parse executor",
+            Closer::new(move || {
+                owned.close();
+                Ok(())
+            }),
+        );
+        executor.start();
+        Ok(executor)
+    }
+
+    /// Resolves both aliases from the graph's guarded facade, initialized on first use.
+    pub fn facades(
+        &self,
+        runtime: &ObservedIndexRuntime,
+        policy: Arc<PolicyService>,
+        resolver: Arc<PageRootResolver>,
+        absence: Arc<AbsenceClassifier>,
+        labeler: Arc<ProposalAuthorLabeler>,
+    ) -> DiscussionFacades {
+        let guarded = self
+            .guarded
+            .get_or_init(|| self.build_guarded_facade(runtime, policy, resolver, absence, labeler));
+        DiscussionFacades {
+            domain: guarded.clone(),
+            transport: guarded.clone(),
+            guarded: Arc::clone(guarded),
+        }
+    }
+
+    fn build_guarded_facade(
+        &self,
+        runtime: &ObservedIndexRuntime,
+        policy: Arc<PolicyService>,
+        resolver: Arc<PageRootResolver>,
+        absence: Arc<AbsenceClassifier>,
+        labeler: Arc<ProposalAuthorLabeler>,
+    ) -> Arc<GuardedDiscussionFacade> {
+        let stores = Arc::new(runtime.stores.clone());
+        let builder = Arc::clone(&runtime.builder);
+        let page_absence = Arc::clone(&absence);
+        let page_stores = Arc::clone(&stores);
+        let pages = Arc::new(
+            move |root: &RootName, page: &PageRef| -> Result<ContentRead, ServiceError> {
+                let snapshot = builder.current();
+                page_absence.require_verified_absence(root, page.page_id, &snapshot)?;
+                let Some(indexed) = snapshot.page_at(&RootedPageId {
+                    root: root.clone(),
+                    id: page.page_id,
+                }) else {
+                    return Ok(ContentRead::ConfirmedAbsent);
+                };
+                // A marker retains the old path after a move; the current rooted ID selects the bytes.
+                let target = RootedPath {
+                    root: root.clone(),
+                    path: indexed.path.clone(),
+                };
+                Ok(page_absence.read(page_stores.get(root)?.as_ref(), &target)?)
+            },
+        );
+        let histories = Arc::clone(&self.histories);
+        let writer = Arc::new(DiscussionWriter::new(DiscussionWriterPorts {
+            monitor: Arc::clone(&self.monitor),
+            store: self.store.clone(),
+            pages,
+            histories: Arc::new(move |root| match histories.get(root) {
+                Ok(history) => Arc::clone(history),
+                Err(error) => Arc::new(UnregisteredDiscussionHistory(Arc::new(error))),
+            }),
+            index: self.index(),
+            ids: Arc::new(UuidV7DiscussionIdProvider),
+            clock: Arc::new(SystemClock),
+        }));
+        let full_reads = self.full_reads();
+        let reads = Arc::new(DiscussionReads::new(
+            self.rows.clone(),
+            self.store.clone(),
+            Arc::clone(full_reads),
+            Arc::clone(&self.sync),
+            Arc::clone(&self.availability),
+        ));
+        let page_resolver = Arc::new(DiscussionPageResolver::new(
+            Arc::clone(&self.sync),
+            Arc::clone(&self.availability),
+            Arc::clone(&absence),
+        ));
+        let matches = Arc::new(AnchorMatches::new(
+            self.rows.clone(),
+            self.store.clone(),
+            Arc::clone(full_reads),
+            Arc::clone(&self.sync),
+        ));
+        let projection = Arc::new(DiscussionReadProjection::new(
+            Arc::clone(&reads),
+            page_resolver,
+            matches,
+            Arc::clone(&absence),
+            Arc::clone(&stores),
+        ));
+        Arc::new(GuardedDiscussionFacade::new(GuardedDiscussionFacadePorts {
+            policy,
+            writer,
+            reads,
+            registry: Arc::clone(&self.registry),
+            availability: Arc::clone(&self.availability),
+            resolver,
+            absence,
+            index_builder: Arc::clone(&runtime.builder),
+            stores,
+            labeler,
+            projection,
+        }))
+    }
+}
+
+/// Access to the same guarded allocation through both facade contracts.
+pub struct DiscussionFacades {
+    pub guarded: Arc<GuardedDiscussionFacade>,
+    pub domain: Arc<dyn DiscussionFacade>,
+    pub transport: Arc<dyn DiscussionTransportFacade>,
+}
+
+impl fmt::Debug for DiscussionFacades {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiscussionFacades").finish_non_exhaustive()
+    }
+}
+
+/// A missing history lookup has made no commit. Let the writer undo the files through its
+/// existing known-failure outcome even though its provider lookup port is infallible.
+struct UnregisteredDiscussionHistory(Arc<MissingHistoryProvider>);
+
+impl UnregisteredDiscussionHistory {
+    fn failure<T>(&self) -> Result<T, HistoryError> {
+        Err(HistoryError::Other(Box::new(Arc::clone(&self.0))))
+    }
+}
+
+impl HistoryProvider for UnregisteredDiscussionHistory {
+    fn enabled(&self) -> bool {
+        false
+    }
+
+    fn commit(
+        &self,
+        _: &TreePath,
+        _: &[u8],
+        _: Option<&CommitIdentity>,
+        _: Option<&CommitIdentity>,
+    ) -> Result<Option<Commit>, HistoryError> {
+        self.failure()
+    }
+
+    fn commit_changes(
+        &self,
+        _: &[HistoryChange],
+        _: &str,
+        _: &CommitIdentity,
+        _: &CommitIdentity,
+    ) -> Result<CommitOutcome, HistoryError> {
+        Ok(CommitOutcome::NotCommitted {
+            cause: Box::new(Arc::clone(&self.0)),
+        })
+    }
+
+    fn last_commits(&self, _: &[TreePath]) -> Result<IndexMap<TreePath, Commit>, HistoryError> {
+        self.failure()
+    }
+    fn log(&self, _: &TreePath, _: Option<i32>) -> Result<Vec<Commit>, HistoryError> {
+        self.failure()
+    }
+    fn diff(&self, _: &str, _: &str, _: &TreePath) -> Result<FileDiff, HistoryError> {
+        self.failure()
+    }
+    fn prepare(&self) -> Result<(), HistoryError> {
+        self.failure()
+    }
+    fn gate_check(&self) -> Result<(), HistoryError> {
+        self.failure()
+    }
+    fn current_head(&self) -> Option<String> {
+        None
+    }
+    fn is_ancestor(&self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn deleted_in(&self, _: &str, _: &str) -> Option<IndexSet<TreePath>> {
+        None
+    }
+}
+
+struct DiscussionAlarm(ExecutorAlarm);
+
+impl DiscussionAlarm {
+    fn new(name: &str) -> io::Result<Self> {
+        ExecutorAlarm::with_thread_name(name).map(Self)
+    }
+}
+
+impl Alarm for DiscussionAlarm {
+    fn after(&self, delay_millis: i64, action: AlarmAction) -> Result<(), BoxError> {
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        self.0.after(
+            delay_millis,
+            Box::new(move || tracing::dispatcher::with_default(&dispatch, action)),
+        )
+    }
+
+    fn close(&self) -> Result<(), BoxError> {
+        self.0.close()
     }
 }
 

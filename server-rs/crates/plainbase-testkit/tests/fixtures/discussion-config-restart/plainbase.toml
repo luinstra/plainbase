@@ -1,0 +1,9 @@
+[roots.docs]
+path = {docs}
+history = "off"
+
+[roots.extra]
+path = {extra}
+editable = true
+history = "off"
+discussionsEnabled = {enabled}
