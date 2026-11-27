@@ -28,16 +28,25 @@ plainbase-markdown.workspace = true
 plainbase-protocol.workspace = true
 plainbase-guard.workspace = true
 plainbase-http.workspace = true
+plainbase-sys.workspace = true
 clap.workspace = true
 indexmap.workspace = true
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+signal-hook.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 rusqlite.workspace = true
 tempfile.workspace = true
 time.workspace = true
+tokio.workspace = true

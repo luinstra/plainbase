@@ -38,11 +38,13 @@ plainbase-protocol = { path = "crates/plainbase-protocol" }
 plainbase-guard = { path = "crates/plainbase-guard" }
 plainbase-http = { path = "crates/plainbase-http" }
 plainbase-cli = { path = "crates/plainbase-cli" }
+plainbase-sys = { path = "crates/plainbase-sys" }
 
 # External crates carry exact pins, as desktop/Cargo.toml does.
 aho-corasick = "=1.1.5"
 arc-swap = "=1.9.5"
 argon2 = "=0.6.0"
+axum = { version = "=0.8.9", default-features = false }
 base16ct = { version = "=1.0.0", features = ["alloc"] }
 base64 = "=0.22.1"
 bytes = "=1.12.1"
@@ -67,6 +69,7 @@ proptest = "=1.12.0"
 pulldown-cmark = "=0.13.6"
 regex = "=1.13.1"
 roxmltree = "=0.21.2"
+rmcp = { version = "=3.10.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 rusqlite = { version = "=0.42.0", features = ["bundled"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
 rustls-native-certs = "=0.8.5"
@@ -85,7 +88,10 @@ tokio-rustls = { version = "=0.26.6", default-features = false, features = ["rin
 tokio-util = "=0.7.20"
 toml_edit = { version = "=0.25.19", default-features = false, features = ["parse", "display"] }
 toml_parser = { version = "=1.1.5", default-features = false, features = ["alloc"] }
+tower = { version = "=0.5.3", default-features = false }
+tower-http = { version = "=0.6.11", default-features = false, features = ["catch-panic"] }
 tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "json", "env-filter"] }
 unicase = "=2.10.0"
 # Compile-fail probes for the D10 capabilities (round 6 plan Q2): stable rustdoc does not check a doctest's error code.
 trybuild = "=1.0.122"
@@ -100,4 +106,5 @@ icu_casemap_data = "=2.0.0"
 icu_normalizer_data = "=2.0.0"
 icu_properties_data = "=2.0.1"
 uuid = { version = "=1.18.1", features = ["v7", "v4"] }
+yaml-rust2 = { version = "=0.13.2", default-features = false }
 zeroize = "=1.9.1"

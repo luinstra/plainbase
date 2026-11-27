@@ -1,5 +1,6 @@
 mod admin_command;
 mod adopt_command;
+mod argv;
 mod command_output;
 mod desktop_serve_command;
 mod local_launch_context_codec;
@@ -14,6 +15,8 @@ mod s3_smoke_command;
 pub use admin_command::*;
 #[allow(unused_imports)]
 pub use adopt_command::*;
+#[allow(unused_imports)]
+pub use argv::*;
 pub use command_output::*;
 #[allow(unused_imports)]
 pub use desktop_serve_command::*;
