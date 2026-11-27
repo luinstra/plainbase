@@ -1,0 +1,4 @@
+[
+  ["plain.md", "# Plain\n\nNo frontmatter here.\n"],
+  ["nested.md", "---\ntitle: Nested\n---\n# Nested\n"]
+]

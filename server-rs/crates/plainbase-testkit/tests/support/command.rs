@@ -22,6 +22,7 @@ use plainbase_cli::cli::{
 use plainbase_cli::runtime::{OfflineStoreOperations, OpenObject};
 use plainbase_config::{InvocationInputs, PlainbaseConfig};
 use plainbase_domain::kt::{self, SystemClock};
+use plainbase_domain::principal::PasswordHasher;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::service::{
     SessionService, SetupService, SetupServicePorts, UuidV7IdProvider,
@@ -325,6 +326,19 @@ pub use fixture_invocation as native_fixture_invocation;
 
 /// Wires both auth services over a single app database and uses fast, real Argon2 for tests.
 pub fn setup_service_fixture(db: &Arc<AppDb>) -> (SetupService, Arc<SessionService>) {
+    setup_service_fixture_with_password_hasher(
+        db,
+        Arc::new(
+            Argon2PasswordHasher::with_params(256, 1, 1, 16, 32)
+                .expect("valid test Argon2 parameters"),
+        ),
+    )
+}
+
+pub fn setup_service_fixture_with_password_hasher(
+    db: &Arc<AppDb>,
+    password_hasher: Arc<dyn PasswordHasher>,
+) -> (SetupService, Arc<SessionService>) {
     let hasher = Arc::new(TokenHasher);
     let clock = Arc::new(SystemClock);
     let sessions = Arc::new(SessionService::new(
@@ -339,10 +353,7 @@ pub fn setup_service_fixture(db: &Arc<AppDb>) -> (SetupService, Arc<SessionServi
         setup_tokens: Arc::new(SqlDelightSetupTokenRepository::new(Arc::clone(db))),
         users: Arc::new(SqlDelightUserRepository::new(Arc::clone(db))),
         sessions: Arc::clone(&sessions),
-        password_hasher: Arc::new(
-            Argon2PasswordHasher::with_params(256, 1, 1, 16, 32)
-                .expect("valid test Argon2 parameters"),
-        ),
+        password_hasher,
         id_provider: Arc::new(UuidV7IdProvider),
         transactions: db.clone(),
         clock,

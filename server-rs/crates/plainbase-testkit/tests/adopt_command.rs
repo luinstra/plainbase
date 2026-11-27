@@ -6,8 +6,9 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use plainbase_cli::cli::{
     AdoptCommand, CommandEventSink, CommandOutputError, ExtraRootNotLocal, WriteIntent,
@@ -20,23 +21,33 @@ use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{IdMapRepository, StoreError};
 use plainbase_domain::root::{HistoryMode, Root, RootBackend, RootName, RootedPath};
 use plainbase_fs::{DataDirLock, Marker, close_file};
+use plainbase_objectstore::ObjectStoreBuildError;
 use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightIdMapRepository};
+use rusqlite::Connection;
 use tracing::Level;
 
 #[path = "support/command.rs"]
 pub mod command;
 #[path = "support/log_capture.rs"]
 mod log_capture;
+#[path = "support/object.rs"]
+pub mod object;
 
 use command::{
-    CommandFixtureError, CommandOutputCapture, CommandOutputFixture, with_list_refusal_endpoint,
-    with_retained_directories,
+    CommandFixtureError, CommandOutputCapture, CommandOutputFixture, FixtureFailure,
+    OfflineStoreFixture, Stage0cParentDeadline, probe_data_dir_lock, with_empty_list_endpoint,
+    with_list_refusal_endpoint, with_retained_directories,
 };
 use log_capture::{LogCapture, captured};
+use object::ObservedStore;
 
 const TREE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/adopt_command/cli_tree.json"
+));
+const SECRET: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/adopt_command/secret.md"
 ));
 
 /// Reads the identity from the same durable app database that adoption just wrote.
@@ -134,8 +145,7 @@ pub fn run_adopt(
     config: &PlainbaseConfig,
     capture: &CommandOutputCapture,
 ) -> Result<i32, CommandFixtureError> {
-    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-    AdoptCommand::run(&args, config, &capture.current())
+    AdoptCommand::run(&argv(args), config, &capture.current())
 }
 
 pub fn object_config(base: &PlainbaseConfig, endpoint: &str) -> PlainbaseConfig {
@@ -662,10 +672,6 @@ fn object_backed_extra_root_returns_a_typed_refusal() -> Result<(), CommandFixtu
 #[test]
 fn local_adopt_keeps_the_declared_root_order_and_excludes_data_dir_nested_in_an_extra()
 -> Result<(), CommandFixtureError> {
-    const SECRET: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/adopt_command/secret.md"
-    ));
     with_two_root_cli_tree(|config, handbook| {
         let nested_data = handbook.join("plainbase-data");
         fs::create_dir(&nested_data)?;
@@ -680,6 +686,653 @@ fn local_adopt_keeps_the_declared_root_order_and_excludes_data_dir_nested_in_an_
         assert!(out.contains("adopt: root 'docs': 3 page(s)"), "{out}");
         assert!(out.contains("adopt: root 'handbook': 1 page(s)"), "{out}");
         assert!(!kt::decode_to_string(&fs::read(secret)?).contains("id: "));
+        Ok(())
+    })
+}
+
+const PREVIEW_ARGS: &[&str] = &["--write-ids", "--dry-run"];
+const MUTATING_ARGS: [&[&str]; 2] = [&[], &["--write-ids"]];
+const UNUSED_OBJECT_ENDPOINT: &str = "http://127.0.0.1:1";
+
+fn argv(args: &[&str]) -> Vec<OsString> {
+    args.iter().map(OsString::from).collect()
+}
+
+#[test]
+fn local_adopt_constructs_primary_first_while_reporting_the_declared_root_order()
+-> Result<(), CommandFixtureError> {
+    with_two_root_cli_tree(|config, handbook| {
+        let nested_data = handbook.join("plainbase-data");
+        fs::create_dir(&nested_data)?;
+        let secret = nested_data.join("secret.md");
+        write_page(&secret, SECRET)?;
+        let config = PlainbaseConfig {
+            data_dir: nested_data,
+            roots: Arc::new(RootsConfig::of(
+                config.roots.list().iter().rev().cloned().collect(),
+                RootsOrigin::Explicit,
+                true,
+                Default::default(),
+            )?),
+            ..config.clone()
+        };
+        let mut fixture = OfflineStoreFixture::default();
+        let mut operations = fixture.operations();
+        let local_opens = Arc::new(Mutex::new(Vec::new()));
+        let observed_opens = Arc::clone(&local_opens);
+        let open_local = operations.open_local;
+        operations.open_local = Arc::new(move |inputs| {
+            observed_opens
+                .lock()
+                .unwrap()
+                .push(inputs.root_name.clone());
+            open_local(inputs)
+        });
+        operations.open_object =
+            Arc::new(|_, _, _, _| panic!("OBJECT must not open in LOCAL mode"));
+        let decorated = Mutex::new(Vec::new());
+        let output = CommandOutputFixture::default();
+        assert_eq!(
+            AdoptCommand::run_with(
+                &argv(&["--write-ids"]),
+                &config,
+                |name, store| {
+                    decorated.lock().unwrap().push(name.clone());
+                    Arc::new(ObservedStore::new(store))
+                },
+                &output.output,
+                &operations,
+            )?,
+            0
+        );
+
+        let construction_order = [RootName::PRIMARY, RootName::require("handbook")?];
+        assert_eq!(*local_opens.lock().unwrap(), construction_order);
+        assert_eq!(*decorated.lock().unwrap(), construction_order);
+        let stdout = output.stdout();
+        // Only relative position matters, so byte offsets preserve the ordering of these labels.
+        let handbook = stdout
+            .find("adopt: root 'handbook'")
+            .expect("handbook report");
+        let docs = stdout.find("adopt: root 'docs'").expect("docs report");
+        assert!(handbook < docs, "{stdout}");
+        assert!(!kt::decode_to_string(&fs::read(secret)?).contains("id: "));
+        fixture.close()?;
+        Ok(())
+    })
+}
+
+struct PreviewConnection(String);
+
+impl PreviewConnection {
+    fn observe(operations: &mut OfflineStoreOperations) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let uri = format!(
+            "file:plainbase-preview-{}-{}?mode=memory&cache=shared",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let attached = uri.clone();
+        let open_read_only_driver = Arc::clone(&operations.open_read_only_driver);
+        operations.open_read_only_driver = Arc::new(move |path| {
+            let driver = open_read_only_driver(path)?;
+            // The marker lives only while the production connection holds this attachment open.
+            driver.autocommit::<_, StoreError>(|connection| {
+                let arm = || -> rusqlite::Result<()> {
+                    connection.execute("ATTACH DATABASE ?1 AS close_probe", [&attached])?;
+                    connection.execute("CREATE TABLE close_probe.marker (id INTEGER)", [])?;
+                    assert!(Self::marker_exists(&attached)?);
+                    Ok(())
+                };
+                arm().map_err(|err| StoreError::caused_by(err.to_string(), err))
+            })?;
+            Ok(driver)
+        });
+        Self(uri)
+    }
+
+    fn marker_exists(uri: &str) -> rusqlite::Result<bool> {
+        Connection::open(uri)?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'marker')",
+            [],
+            |row| row.get(0),
+        )
+    }
+
+    fn assert_closed(&self, fixture: &OfflineStoreFixture) -> Result<(), CommandFixtureError> {
+        assert_eq!(fixture.read_only_opens(), 1);
+        assert!(
+            !Self::marker_exists(&self.0)?,
+            "preview SQLite connection is still open"
+        );
+        Ok(())
+    }
+}
+
+fn count_hydration(operations: &mut OfflineStoreOperations) -> Arc<AtomicUsize> {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&calls);
+    operations.hydrate_object = Arc::new(move |_, _| {
+        observed.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
+    calls
+}
+
+fn assert_preview_left_no_state(
+    config: &PlainbaseConfig,
+    fixture: &OfflineStoreFixture,
+    hydrate_calls: &AtomicUsize,
+) -> Result<(), CommandFixtureError> {
+    assert_eq!(hydrate_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(fixture.read_only_opens(), 1);
+    assert_eq!(fixture.writable_opens(), 0);
+    assert!(!config.app_database_path().try_exists()?);
+    assert!(!config.data_dir.join("mirror").try_exists()?);
+    Ok(())
+}
+
+fn assert_client_closed(fixture: &OfflineStoreFixture) {
+    let clients = fixture.clients();
+    let [client] = clients.as_slice() else {
+        panic!("expected exactly one object client, got {clients:?}");
+    };
+    assert_eq!(client.close_count(), 1);
+    client.assert_transport_closed();
+}
+
+fn assert_driver_closed(fixture: &OfflineStoreFixture) {
+    let drivers = fixture.drivers();
+    let [driver] = drivers.as_slice() else {
+        panic!("expected exactly one app database driver, got {drivers:?}");
+    };
+    assert_eq!(driver.close_count(), 1);
+}
+
+#[derive(Debug, Default)]
+struct CloseLocks {
+    client: Arc<Mutex<Vec<&'static str>>>,
+    driver: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl CloseLocks {
+    fn observe(
+        fixture: &OfflineStoreFixture,
+        data_dir: &Path,
+        parent: Stage0cParentDeadline,
+    ) -> Self {
+        let locks = Self::default();
+        let record = |states: &Arc<Mutex<Vec<_>>>| {
+            let states = Arc::clone(states);
+            let data_dir = data_dir.to_owned();
+            move || {
+                // Probe from a fresh process so the answer comes from the filesystem lock.
+                let state = probe_data_dir_lock(&data_dir, parent, None)
+                    .map_err(|failure| Arc::new(failure) as FixtureFailure)?;
+                states.lock().unwrap().push(state);
+                Ok(())
+            }
+        };
+        fixture.on_client_close(record(&locks.client));
+        fixture.on_driver_close(record(&locks.driver));
+        locks
+    }
+
+    fn assert_held_until_closed(
+        &self,
+        data_dir: &Path,
+        parent: Stage0cParentDeadline,
+    ) -> Result<(), CommandFixtureError> {
+        assert_eq!(*self.client.lock().unwrap(), ["HELD"]);
+        assert_eq!(*self.driver.lock().unwrap(), ["HELD"]);
+        assert_eq!(probe_data_dir_lock(data_dir, parent, None)?, "AVAILABLE");
+        Ok(())
+    }
+}
+
+fn assert_assembly_failure(failure: CommandFixtureError, message: &str) {
+    let Some(ObjectStoreBuildError::Assembly(assembly)) = failure.downcast_ref() else {
+        panic!("expected an object-store assembly failure, got {failure:?}");
+    };
+    assert_eq!(kt::error_chain(failure.as_ref()), message);
+    assert_eq!(assembly.primary().to_string(), message);
+    assert!(assembly.primary().source().is_none());
+}
+
+#[test]
+fn adopt_closes_a_partially_assembled_object_client_for_both_mutating_entry_modes()
+-> Result<(), CommandFixtureError> {
+    with_cli_tree(|base| {
+        let config = object_config(base, UNUSED_OBJECT_ENDPOINT);
+        for args in MUTATING_ARGS {
+            let mut fixture = OfflineStoreFixture::default();
+            let parent = Stage0cParentDeadline::new(Duration::from_secs(30))?;
+            let locks = CloseLocks::observe(&fixture, &config.data_dir, parent);
+            let mut operations = fixture.operations();
+            operations.open_object =
+                fixture.open_object_then_fail(|| io::Error::other("store assembly failed").into());
+            let output = CommandOutputFixture::default();
+            let failure = AdoptCommand::run_with(
+                &argv(args),
+                &config,
+                |_, store| store,
+                &output.output,
+                &operations,
+            )
+            .expect_err("partial OBJECT assembly must fail adoption");
+
+            assert_assembly_failure(failure, "store assembly failed");
+            assert_client_closed(&fixture);
+            assert_driver_closed(&fixture);
+            locks.assert_held_until_closed(&config.data_dir, parent)?;
+            fixture.close()?;
+            assert_client_closed(&fixture);
+            assert_driver_closed(&fixture);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn adopt_owns_a_raw_object_store_behind_a_non_closeable_decorated_view()
+-> Result<(), CommandFixtureError> {
+    with_cli_tree(|base| {
+        let config = object_config(base, UNUSED_OBJECT_ENDPOINT);
+        let mut fixture = OfflineStoreFixture::default();
+        let mut operations = fixture.operations();
+        let connection = PreviewConnection::observe(&mut operations);
+        let hydrate_calls = count_hydration(&mut operations);
+        let output = CommandOutputFixture::default();
+        assert_eq!(
+            AdoptCommand::run_with(
+                &argv(PREVIEW_ARGS),
+                &config,
+                |_, store| Arc::new(ObservedStore::new(store)),
+                &output.output,
+                &operations,
+            )?,
+            0
+        );
+
+        let stdout = output.stdout();
+        assert!(stdout.contains("would materialize 0 page(s)"), "{stdout}");
+        assert_preview_left_no_state(&config, &fixture, &hydrate_calls)?;
+        connection.assert_closed(&fixture)?;
+        assert_client_closed(&fixture);
+        assert_driver_closed(&fixture);
+        fixture.close()?;
+        connection.assert_closed(&fixture)?;
+        assert_client_closed(&fixture);
+        assert_driver_closed(&fixture);
+        Ok(())
+    })
+}
+
+#[test]
+fn preview_closes_a_partially_assembled_object_client_before_returning_the_construction_failure()
+-> Result<(), CommandFixtureError> {
+    with_cli_tree(|base| {
+        let config = object_config(base, UNUSED_OBJECT_ENDPOINT);
+        let mut fixture = OfflineStoreFixture::default();
+        let mut operations = fixture.operations();
+        let connection = PreviewConnection::observe(&mut operations);
+        let hydrate_calls = count_hydration(&mut operations);
+        operations.open_object = fixture
+            .open_object_then_fail(|| io::Error::other("preview store assembly failed").into());
+        let output = CommandOutputFixture::default();
+        let failure = AdoptCommand::run_with(
+            &argv(PREVIEW_ARGS),
+            &config,
+            |_, store| store,
+            &output.output,
+            &operations,
+        )
+        .expect_err("partial OBJECT assembly must fail preview");
+
+        assert_assembly_failure(failure, "preview store assembly failed");
+        assert_preview_left_no_state(&config, &fixture, &hydrate_calls)?;
+        connection.assert_closed(&fixture)?;
+        assert_client_closed(&fixture);
+        assert_driver_closed(&fixture);
+        fixture.close()?;
+        connection.assert_closed(&fixture)?;
+        assert_client_closed(&fixture);
+        assert_driver_closed(&fixture);
+        Ok(())
+    })
+}
+
+fn assert_decorator_panic_with_close_failure(
+    args: &[&str],
+    config: &PlainbaseConfig,
+    operations: &mut OfflineStoreOperations,
+    decoration_failure: &'static str,
+    close_failure: &'static str,
+) {
+    let output = CommandOutputFixture::default();
+    let payload = Arc::new(decoration_failure);
+    operations.close_object = Arc::new(move |store| {
+        store.close();
+        Err(io::Error::other(close_failure).into())
+    });
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        AdoptCommand::run_with(
+            &argv(args),
+            config,
+            |_, _| panic_any(Arc::clone(&payload)),
+            &output.output,
+            operations,
+        )
+    }));
+    let received = result
+        .expect_err("the decorator panic must leave adoption")
+        .downcast::<Arc<&str>>()
+        .expect("the original panic payload must survive cleanup");
+    assert!(Arc::ptr_eq(&received, &payload));
+    assert_eq!(**received, decoration_failure);
+    assert_eq!(
+        output.stderr(),
+        format!("adopt: cleanup failed for object store transport: {close_failure}\n")
+    );
+}
+
+#[test]
+fn preview_preserves_a_decorator_error_and_suppresses_the_ordinary_raw_close_failure()
+-> Result<(), CommandFixtureError> {
+    with_cli_tree(|base| {
+        let config = object_config(base, UNUSED_OBJECT_ENDPOINT);
+        let mut fixture = OfflineStoreFixture::default();
+        let mut operations = fixture.operations();
+        let connection = PreviewConnection::observe(&mut operations);
+        let hydrate_calls = count_hydration(&mut operations);
+        assert_decorator_panic_with_close_failure(
+            PREVIEW_ARGS,
+            &config,
+            &mut operations,
+            "preview decoration failed",
+            "preview raw close failed",
+        );
+
+        assert_preview_left_no_state(&config, &fixture, &hydrate_calls)?;
+        connection.assert_closed(&fixture)?;
+        assert_client_closed(&fixture);
+        assert_driver_closed(&fixture);
+        fixture.close()?;
+        connection.assert_closed(&fixture)?;
+        assert_client_closed(&fixture);
+        assert_driver_closed(&fixture);
+        Ok(())
+    })
+}
+
+#[test]
+fn preview_closes_its_static_driver_when_raw_object_cleanup_fails()
+-> Result<(), CommandFixtureError> {
+    with_cli_tree(|base| {
+        let config = object_config(base, UNUSED_OBJECT_ENDPOINT);
+        let mut fixture = OfflineStoreFixture::default();
+        let mut operations = fixture.operations();
+        let connection = PreviewConnection::observe(&mut operations);
+        operations.close_object = Arc::new(|store| {
+            store.close();
+            Err(io::Error::other("preview close failed").into())
+        });
+        let output = CommandOutputFixture::default();
+        let failure = AdoptCommand::run_with(
+            &argv(PREVIEW_ARGS),
+            &config,
+            |_, store| Arc::new(ObservedStore::new(store)),
+            &output.output,
+            &operations,
+        )
+        .expect_err("raw close failure must leave an otherwise successful preview");
+
+        assert_eq!(kt::error_chain(failure.as_ref()), "preview close failed");
+        assert!(failure.source().is_none());
+        connection.assert_closed(&fixture)?;
+        assert_client_closed(&fixture);
+        assert_driver_closed(&fixture);
+        fixture.close()?;
+        connection.assert_closed(&fixture)?;
+        assert_client_closed(&fixture);
+        assert_driver_closed(&fixture);
+        Ok(())
+    })
+}
+
+#[test]
+fn object_adopt_uses_the_default_high_level_store_ignores_content_dir_and_closes_the_raw_store()
+-> Result<(), CommandFixtureError> {
+    with_cli_tree(|base| {
+        with_empty_list_endpoint(|endpoint| {
+            let mut config = object_config(base, endpoint);
+            config.content_dir = config.data_dir.join("ignored-content");
+            let mut fixture = OfflineStoreFixture::default();
+            let mut operations = fixture.production_operations();
+            let local_opens = Arc::new(Mutex::new(Vec::new()));
+            let seen_local = Arc::clone(&local_opens);
+            let open_local = operations.open_local;
+            operations.open_local = Arc::new(move |inputs| {
+                seen_local.lock().unwrap().push(inputs.root_name.clone());
+                open_local(inputs)
+            });
+            let object_opens = Arc::new(AtomicUsize::new(0));
+            let seen_object = Arc::clone(&object_opens);
+            let open_object = operations.open_object;
+            operations.open_object =
+                Arc::new(move |config, ignore_rules, is_dirty, rows_at_start| {
+                    seen_object.fetch_add(1, Ordering::SeqCst);
+                    open_object(config, ignore_rules, is_dirty, rows_at_start)
+                });
+            let closes = Arc::new(AtomicUsize::new(0));
+            let seen_close = Arc::clone(&closes);
+            let close_object = operations.close_object;
+            operations.close_object = Arc::new(move |store| {
+                seen_close.fetch_add(1, Ordering::SeqCst);
+                close_object(store)
+            });
+            let output = CommandOutputFixture::default();
+            assert_eq!(
+                AdoptCommand::run_with(
+                    &[],
+                    &config,
+                    |_, store| store,
+                    &output.output,
+                    &operations
+                )?,
+                0
+            );
+
+            let mirror = config.data_dir.join("mirror");
+            let stdout = output.stdout();
+            assert!(
+                stdout.contains(&format!("adopt: 0 page(s) under {}", mirror.display())),
+                "{stdout}"
+            );
+            assert_eq!(object_opens.load(Ordering::SeqCst), 1);
+            assert!(local_opens.lock().unwrap().is_empty());
+            let stores = fixture.stores();
+            let [store] = stores.as_slice() else {
+                panic!("expected exactly one raw object store, got {stores:?}");
+            };
+            assert_eq!(store.transport_state_for_test(), Some((true, true)));
+            assert_eq!(closes.load(Ordering::SeqCst), 1);
+            assert_driver_closed(&fixture);
+            assert!(config.app_database_path().try_exists()?);
+            assert!(mirror.try_exists()?);
+
+            fixture.close()?;
+            assert_eq!(closes.load(Ordering::SeqCst), 1);
+            assert_driver_closed(&fixture);
+            Ok(())
+        })
+    })
+}
+
+#[test]
+fn mutating_adopt_preserves_a_decorator_error_and_suppresses_the_ordinary_raw_close_failure()
+-> Result<(), CommandFixtureError> {
+    with_cli_tree(|base| {
+        with_empty_list_endpoint(|endpoint| {
+            let config = object_config(base, endpoint);
+            for args in MUTATING_ARGS {
+                let mut fixture = OfflineStoreFixture::default();
+                let parent = Stage0cParentDeadline::new(Duration::from_secs(30))?;
+                let locks = CloseLocks::observe(&fixture, &config.data_dir, parent);
+                let mut operations = fixture.operations();
+                assert_decorator_panic_with_close_failure(
+                    args,
+                    &config,
+                    &mut operations,
+                    "decoration failed",
+                    "raw close failed",
+                );
+
+                assert_client_closed(&fixture);
+                assert_driver_closed(&fixture);
+                locks.assert_held_until_closed(&config.data_dir, parent)?;
+                fixture.close()?;
+                assert_client_closed(&fixture);
+                assert_driver_closed(&fixture);
+            }
+            Ok(())
+        })
+    })
+}
+
+#[test]
+fn mutating_adopt_propagates_a_raw_object_close_failure_after_driver_cleanup_and_lock_release()
+-> Result<(), CommandFixtureError> {
+    with_cli_tree(|base| {
+        with_empty_list_endpoint(|endpoint| {
+            let config = object_config(base, endpoint);
+            let parent = Stage0cParentDeadline::new(Duration::from_secs(30))?;
+            let mut fixture = OfflineStoreFixture::default();
+            let data_dir = config.data_dir.clone();
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let observed = Arc::clone(&events);
+            let record_close = move |resource| {
+                // An independent process observes the OS lock during each close.
+                let state = probe_data_dir_lock(&data_dir, parent, None);
+                observed.lock().unwrap().push((resource, state));
+            };
+            let driver_close = record_close.clone();
+            fixture.on_driver_close(move || {
+                driver_close("driver-close");
+                Ok(())
+            });
+            let mut operations = fixture.operations();
+            let close_object = operations.close_object;
+            operations.close_object = Arc::new(move |store| {
+                record_close("object-close");
+                close_object(store)?;
+                Err(io::Error::other("raw close failed").into())
+            });
+            let output = CommandOutputFixture::default();
+            let failure =
+                AdoptCommand::run_with(&[], &config, |_, store| store, &output.output, &operations)
+                    .expect_err("the raw close failure must leave adoption");
+
+            assert_eq!(kt::error_chain(failure.as_ref()), "raw close failed");
+            assert!(failure.source().is_none());
+            let closes = std::mem::take(&mut *events.lock().unwrap());
+            let closes = closes
+                .into_iter()
+                .map(|(resource, state)| state.map(|state| (resource, state)))
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(closes, [("object-close", "HELD"), ("driver-close", "HELD")]);
+            assert_eq!(
+                probe_data_dir_lock(&config.data_dir, parent, None)?,
+                "AVAILABLE"
+            );
+            assert_client_closed(&fixture);
+            assert_driver_closed(&fixture);
+            fixture.close()?;
+            assert_client_closed(&fixture);
+            assert_driver_closed(&fixture);
+            Ok(())
+        })
+    })
+}
+
+#[test]
+fn adopt_closes_the_raw_object_store_when_the_list_endpoint_refuses_hydration()
+-> Result<(), CommandFixtureError> {
+    with_cli_tree(|base| {
+        with_list_refusal_endpoint(|endpoint, requests| {
+            let config = object_config(base, endpoint);
+            let mut fixture = OfflineStoreFixture::default();
+            let output = CommandOutputFixture::default();
+            assert_eq!(
+                AdoptCommand::run_with(
+                    &[],
+                    &config,
+                    |_, store| store,
+                    &output.output,
+                    &fixture.operations(),
+                )?,
+                1
+            );
+            assert!(requests.load(Ordering::SeqCst) > 0);
+            assert_client_closed(&fixture);
+            assert_driver_closed(&fixture);
+            fixture.close()?;
+            assert_client_closed(&fixture);
+            assert_driver_closed(&fixture);
+            Ok(())
+        })
+    })
+}
+
+#[test]
+fn the_same_id_in_two_roots_is_legal_per_root_each_root_keeps_and_materializes_its_own_claim_no_cross_root_steal()
+-> Result<(), CommandFixtureError> {
+    with_two_root_cli_tree(|config, handbook| {
+        let output = CommandOutputCapture::default();
+        let extra = RootName::require("handbook")?;
+        assert_eq!(run_adopt(&[], config, &output)?, 0);
+        // A map-only claim and a frontmatter claim in separate roots are independent.
+        let shared = binding(config, extra.clone(), "onboarding.md")?;
+        let claimant = config.content_dir.join("claimant.md");
+        let template = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/adopt_command/claimant.md"
+        ));
+        assert_eq!(template.matches("{{id}}").count(), 1);
+        write_page(&claimant, &template.replace("{{id}}", &shared.to_string()))?;
+
+        assert_eq!(run_adopt(&["--write-ids"], config, &output)?, 0);
+
+        let expected = format!("id: {shared}");
+        assert_eq!(binding(config, RootName::PRIMARY, "claimant.md")?, shared);
+        assert!(fs::read_to_string(claimant)?.contains(&expected));
+        assert_eq!(binding(config, extra, "onboarding.md")?, shared);
+        assert!(fs::read_to_string(handbook.join("onboarding.md"))?.contains(&expected));
+        Ok(())
+    })
+}
+
+#[test]
+fn adopt_refuses_exit_1_when_a_configured_root_is_not_available_a_skipped_root_is_a_root_whose_permalinks_die()
+-> Result<(), CommandFixtureError> {
+    with_two_root_cli_tree(|config, handbook| {
+        fs::remove_dir_all(handbook)?;
+        let output = CommandOutputFixture::default();
+        assert_eq!(
+            AdoptCommand::run(&argv(&["--write-ids"]), config, &output.output)?,
+            1
+        );
+        let stderr = output.stderr();
+        assert!(
+            stderr.contains("adopt: root 'handbook' is not available"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("would then cost that root every permalink and citation"),
+            "{stderr}"
+        );
+        // Stopping before the first write avoids leaving the operator a half-adopted corpus.
+        assert!(!fs::read_to_string(config.content_dir.join("plain.md"))?.contains("id: "));
         Ok(())
     })
 }

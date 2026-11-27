@@ -10,7 +10,7 @@ use tracing::{Dispatch, Event, Id, Level, Metadata, Subscriber};
 
 #[derive(Clone)]
 pub struct LogCapture {
-    level: Level,
+    level: Option<Level>,
     target_suffix: Option<&'static str>,
     events: Arc<Mutex<Vec<LogEvent>>>,
     // A second registered subscriber: with only one, tracing caches a callsite as off when another test thread reaches it first.
@@ -18,9 +18,9 @@ pub struct LogCapture {
 }
 
 impl LogCapture {
-    pub fn new(level: Level, target_suffix: Option<&'static str>) -> Self {
+    pub fn new(level: impl Into<Option<Level>>, target_suffix: Option<&'static str>) -> Self {
         Self {
-            level,
+            level: level.into(),
             target_suffix,
             events: Arc::default(),
             _peer: Dispatch::new(NoSubscriber::new()),
@@ -43,7 +43,7 @@ pub fn captured(capture: &LogCapture) -> Vec<(String, String)> {
 
 impl Subscriber for LogCapture {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        *metadata.level() == self.level
+        self.level.is_none_or(|level| *metadata.level() == level)
             && self
                 .target_suffix
                 .is_none_or(|suffix| metadata.target().ends_with(suffix))

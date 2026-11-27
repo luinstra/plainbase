@@ -6,6 +6,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -39,7 +40,7 @@ pub mod command;
 pub use command::CommandOutputCapture;
 use command::{
     CommandFixtureError, CommandOutputFixture, FixtureFailure, OfflineStoreFixture,
-    Stage0cParentDeadline, probe_data_dir_lock, with_empty_list_endpoint,
+    Stage0cParentDeadline, probe_data_dir_lock, resume_with_cleanup, with_empty_list_endpoint,
     with_list_refusal_endpoint, with_retained_directories,
 };
 #[path = "support/log_capture.rs"]
@@ -1059,5 +1060,327 @@ fn reindex_closes_a_raw_store_behind_a_non_closeable_decorated_view_before_its_s
             assert_driver_closed(&fixture);
             Ok(())
         })
+    })
+}
+
+#[test]
+fn reindex_retains_the_data_dir_lock_through_raw_object_search_and_driver_close()
+-> Result<(), CommandFixtureError> {
+    with_reindex_tree(|config| {
+        with_empty_list_endpoint(|endpoint| {
+            let config = object_config(config, endpoint);
+            let parent = Stage0cParentDeadline::new(Duration::from_secs(30))?;
+            let mut fixture = OfflineStoreFixture::default();
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let observe = |resource| {
+                let events = Arc::clone(&events);
+                let data_dir = config.data_dir.clone();
+                move || -> Result<(), FixtureFailure> {
+                    let state = probe_data_dir_lock(&data_dir, parent, None)
+                        .map_err(|error| Arc::new(error) as FixtureFailure)?;
+                    events.lock().unwrap().push((resource, state));
+                    Ok(())
+                }
+            };
+            let search_close = observe("search-close");
+            let search_seen = AtomicBool::new(false);
+            fixture.on_connection_close(move || {
+                if !search_seen.swap(true, Ordering::SeqCst) {
+                    search_close()?;
+                }
+                Ok(())
+            });
+            fixture.on_driver_close(observe("driver-close"));
+            let mut operations = fixture.operations();
+            let object_close = observe("object-close");
+            let close_object = operations.close_object;
+            operations.close_object = Arc::new(move |store| {
+                let observation = object_close();
+                close_object(store)?;
+                observation.map_err(Into::into)
+            });
+
+            assert_eq!(
+                ReindexCommand::run_with_operations(
+                    &[],
+                    &config,
+                    &|_, store| store,
+                    &CommandOutputFixture::default().output,
+                    &operations,
+                )?,
+                0
+            );
+            assert_eq!(
+                *events.lock().unwrap(),
+                [
+                    ("object-close", "HELD"),
+                    ("search-close", "HELD"),
+                    ("driver-close", "HELD"),
+                ]
+            );
+            assert_eq!(
+                probe_data_dir_lock(&config.data_dir, parent, None)?,
+                "AVAILABLE"
+            );
+            assert_search_closed(&fixture);
+            assert_driver_closed(&fixture);
+            fixture.close()?;
+            assert_driver_closed(&fixture);
+            Ok(())
+        })
+    })
+}
+
+#[test]
+fn fixture_records_an_observer_failure_after_closing_every_retained_jdbc_delegate()
+-> Result<(), CommandFixtureError> {
+    let data = tempfile::Builder::new()
+        .prefix("pb-fixture-observer-data")
+        .tempdir()?
+        .keep();
+    with_retained_directories(&[&data], || {
+        let mut fixture = OfflineStoreFixture::default();
+        let observer_failure: FixtureFailure =
+            Arc::new(io::Error::other("lock observation failed"));
+        // Every connection sees the same fault. The fixture should report it once.
+        fixture.on_connection_close(move || Err(Arc::clone(&observer_failure)));
+
+        let body = panic::catch_unwind(AssertUnwindSafe(|| {
+            (fixture.operations().open_search)(&data.join("search.db"))
+                .expect("open fixture search database")
+                .close()
+                .expect("close every search connection before reporting the observer failure");
+            panic!("body failed");
+        }))
+        .unwrap_err();
+        let cleanup = fixture
+            .close()
+            .expect_err("fixture records the observer failure");
+        let [secondary] = cleanup.entries() else {
+            panic!("expected one observer failure, got {cleanup:?}");
+        };
+        assert_eq!(
+            kt::error_chain(secondary.as_ref()),
+            "lock observation failed"
+        );
+
+        let mut diagnostics = Vec::new();
+        let primary = panic::catch_unwind(AssertUnwindSafe(|| {
+            resume_with_cleanup(body, Some(&cleanup), &mut diagnostics);
+        }))
+        .unwrap_err();
+        assert_eq!(primary.downcast_ref::<&str>(), Some(&"body failed"));
+        assert_eq!(diagnostics, b"cleanup: lock observation failed\n");
+        assert_search_closed(&fixture);
+        assert!(
+            fixture
+                .connections()
+                .iter()
+                .all(|connection| connection.close_count() == 1)
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn reindex_closes_the_raw_object_store_when_the_list_endpoint_refuses_hydration()
+-> Result<(), CommandFixtureError> {
+    with_reindex_tree(|config| {
+        with_list_refusal_endpoint(|endpoint, requests| {
+            let config = object_config(config, endpoint);
+            let mut fixture = OfflineStoreFixture::default();
+            let logs = LogCapture::new(None, Some("::reindex_command"));
+            let exit = tracing::subscriber::with_default(logs.clone(), || {
+                ReindexCommand::run_with_operations(
+                    &[],
+                    &config,
+                    &|_, store| store,
+                    &CommandOutputFixture::default().output,
+                    &fixture.operations(),
+                )
+            })?;
+            assert_eq!(exit, 1);
+            assert!(
+                logs.events()
+                    .iter()
+                    .any(|event| event.message == "reindex failed")
+            );
+            assert!(requests.load(Ordering::SeqCst) > 0);
+            assert_tracked_client_closed(&fixture);
+            assert_search_closed(&fixture);
+            assert_driver_closed(&fixture);
+            fixture.close()?;
+            assert_tracked_client_closed(&fixture);
+            assert_driver_closed(&fixture);
+            Ok(())
+        })
+    })
+}
+
+#[test]
+fn a_raw_object_close_failure_returns_status_1_and_logs_the_same_throwable()
+-> Result<(), CommandFixtureError> {
+    with_reindex_tree(|config| {
+        with_empty_list_endpoint(|endpoint| {
+            let config = object_config(config, endpoint);
+            let parent = Stage0cParentDeadline::new(Duration::from_secs(30))?;
+            let mut fixture = OfflineStoreFixture::default();
+            let locks = CloseLocks::track(&fixture, &config.data_dir, parent);
+            let mut operations = fixture.operations();
+            operations.close_object = Arc::new(|store| {
+                store.close();
+                Err(io::Error::other("raw close failed").into())
+            });
+            let logs = LogCapture::new(Level::ERROR, Some("::reindex_command"));
+            let output = CommandOutputFixture::default();
+            let exit = tracing::subscriber::with_default(logs.clone(), || {
+                ReindexCommand::run_with_operations(
+                    &[],
+                    &config,
+                    &|_, store| store,
+                    &output.output,
+                    &operations,
+                )
+            })?;
+            assert_eq!(exit, 1);
+            let events = logs.events();
+            let event = events
+                .iter()
+                .find(|event| event.message == "reindex failed")
+                .expect("reindex failure logged at ERROR");
+            assert_eq!(event.error, "raw close failed");
+            drop(events);
+            assert!(
+                !output
+                    .stdout()
+                    .contains("reindex: rebuilt the search index")
+            );
+            assert_tracked_client_closed(&fixture);
+            assert_search_closed(&fixture);
+            assert_driver_closed(&fixture);
+            locks.assert_held_until_closed(&fixture, &config.data_dir, parent)?;
+            fixture.close()?;
+            assert_tracked_client_closed(&fixture);
+            assert_driver_closed(&fixture);
+            Ok(())
+        })
+    })
+}
+
+fn assert_search_closed(fixture: &OfflineStoreFixture) {
+    let connections = fixture.connections();
+    assert!(!connections.is_empty());
+    assert!(connections.iter().all(|connection| connection.is_closed()));
+}
+
+#[test]
+fn an_unavailable_extra_root_refuses_the_whole_reindex_exit_1_without_purging_its_search_rows()
+-> Result<(), CommandFixtureError> {
+    with_two_root_tree(|config, handbook| {
+        seed_both_roots(config);
+        // Removing the directory models a missing mount that configuration still accepts.
+        fs::remove_file(handbook.join("onboarding.md"))?;
+        fs::remove_dir(handbook)?;
+
+        let err = CommandOutputCapture::default().capture_stderr(|capture| {
+            assert_eq!(run_reindex(&[], config, capture), 1);
+        });
+        assert!(err.contains("root 'handbook' is not available"));
+        assert!(err.contains(concat!(
+            "reindex: refusing to rebuild - offline reindex requires every configured root to be available. ",
+            "Restore the path(s), or remove the root(s) from the roots {} block if they are gone for good."
+        )));
+
+        let db = Arc::new(SearchDb::new(&config.search_database_path())?);
+        assert_both_roots_indexed(&Fts5SearchProvider::new(Arc::clone(&db)))?;
+        db.close()?;
+        Ok(())
+    })
+}
+
+#[test]
+fn a_root_that_vanishes_mid_rebuild_past_the_preflight_aborts_before_the_swap_exit_1_leaving_the_prior_search_generation_intact_while_the_page_pass_reports_incomplete_coverage()
+-> Result<(), CommandFixtureError> {
+    with_two_root_tree(|config, _| {
+        seed_both_roots(config);
+        assert_mid_rebuild_refusal(config, &HANDBOOK);
+
+        let db = Arc::new(SearchDb::new(&config.search_database_path())?);
+        let provider = Fts5SearchProvider::new(Arc::clone(&db));
+        assert_both_roots_indexed(&provider)?;
+        // The previous generation's handbook page is still searchable after the aborted swap.
+        assert!(search_total(&provider, "onboarding") > 0);
+        db.close()?;
+        Ok(())
+    })
+}
+
+#[test]
+fn main_s_store_is_decorated_too_main_vanishing_mid_rebuild_reports_incomplete_coverage_exactly_as_an_extra_does()
+-> Result<(), CommandFixtureError> {
+    with_two_root_tree(|config, _| {
+        seed_both_roots(config);
+        // Primary is opened separately from the extras, so it needs its own decoration witness.
+        assert_mid_rebuild_refusal(config, &RootName::PRIMARY);
+
+        let db = Arc::new(SearchDb::new(&config.search_database_path())?);
+        assert_both_roots_indexed(&Fts5SearchProvider::new(Arc::clone(&db)))?;
+        db.close()?;
+        Ok(())
+    })
+}
+
+fn seed_both_roots(config: &PlainbaseConfig) {
+    CommandOutputCapture::default().capture_stdout(|capture| {
+        assert_eq!(run_reindex(&[], config, capture), 0);
+    });
+}
+
+fn assert_mid_rebuild_refusal(config: &PlainbaseConfig, root: &RootName) {
+    let err = CommandOutputCapture::default().capture_stderr(|capture| {
+        assert_eq!(
+            run_reindex_with_decorator(&[], config, &vanish_after_first_probe(root), capture),
+            1
+        );
+    });
+    assert!(err.contains(&format!(
+        "root '{root}' went away while it was being indexed"
+    )));
+    assert!(err.contains("page pass covers 1 of 2 configured root(s)"));
+    assert!(err.contains("previous search generation is unchanged"));
+    assert!(err.contains("page pass may already have updated content or application metadata"));
+}
+
+fn assert_both_roots_indexed(provider: &Fts5SearchProvider) -> Result<(), StoreError> {
+    let indexed = provider.indexed_state()?;
+    assert_eq!(
+        indexed.keys().map(|key| &key.root).collect::<IndexSet<_>>(),
+        IndexSet::from([&RootName::PRIMARY, &*HANDBOOK])
+    );
+    Ok(())
+}
+
+#[test]
+fn criterion_14_a_running_server_s_data_dir_lock_makes_reindex_refuse_with_exit_1_and_write_nothing()
+-> Result<(), CommandFixtureError> {
+    with_reindex_tree(|config| {
+        let lock = DataDirLock::try_acquire(&config.data_dir, Marker::DataDir)?
+            .expect("fresh data directory lock");
+        let err = CommandOutputCapture::default().capture_stderr(|capture| {
+            assert_eq!(run_reindex(&[], config, capture), 1);
+        });
+        assert!(err.contains(&format!(
+            "a Plainbase server is holding {}",
+            config.data_dir.display()
+        )));
+        assert!(err.contains("POST /api/v1/admin/reindex"));
+        // The lock is checked before opening the search engine underneath a running server.
+        assert!(!config.search_database_path().try_exists()?);
+        lock.release()?;
+
+        CommandOutputCapture::default().capture_stdout(|capture| {
+            assert_eq!(run_reindex(&[], config, capture), 0);
+        });
+        Ok(())
     })
 }
