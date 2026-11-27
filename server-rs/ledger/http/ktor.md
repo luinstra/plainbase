@@ -151,3 +151,16 @@ which returns 500 `internal_error`.
 | ProxyIdentityExtractionTest.kt:100 | a control-char identity (right secret) → ProxyIdentityRejected(CONTROL_CHARS) | `proxy_identity_extraction::a_control_char_identity_right_secret_proxy_identity_rejected_control_chars` | The same embedded NUL and correct secret yield the control-character rejection. |
 | ProxyIdentityExtractionTest.kt:107 | an oversized identity (right secret) → ProxyIdentityRejected(OVERSIZED) | `proxy_identity_extraction::an_oversized_identity_right_secret_proxy_identity_rejected_oversized` | The same 257 ASCII characters and correct secret yield the oversized rejection. |
 | none (Rust-only) | secret-mismatch INFO line names the socket peer | `proxy_identity_extraction::secret_mismatch_info_names_the_socket_peer` | Pins the diagnostic from `PrincipalExtraction.kt:244` at the HTTP header adapter. A wrong secret over trusted HTTPS resolves anonymously and emits one INFO message naming the socket peer, with two distinct forwarded values present. Substituting the first forwarded value in the diagnostic alone fails the message assertion. |
+
+## Sealed route context
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| n/a | Rust-only facade boundary | `route_context_boundary::no_facade_outside_blocking_run` | The external compile-fail fixture verifies that sealed state has no facade accessors, the blocking wrapper's services are private, and a facade borrow cannot be returned from a hop. |
+| n/a | Rust-only pre-seal overrides | `route_context::test_overrides_are_applied_before_seal` | Applies the fixed principal, supplied discussion facade and 32-byte write cap represented by `GuardedApplicationTestSupport.kt` before sealing. Checks extraction and facade identity inside an admitted hop, the discussion-registration flag, and both body caps. |
+| n/a | Rust-only BUILTIN refusal | `route_context::builtin_cookie_less_request_is_anonymous_and_read_requires_authentication` | A request without credentials resolves anonymously in the assembled BUILTIN context. The guarded read of a known page returns the typed anonymous policy denial, which the REST error funnel maps to authentication required. |
+| n/a | Rust-only primary from the registry | `route_context::primary_comes_from_the_registry` | The sealed state enumerates `archive` before `docs` and reports `docs` as primary. Selecting the first configured root failed this case with `archive`; restoring the registry lookup passes. |
+
+Support sources contain no test declarations. `AmbiguousIdMap.kt` is ported in
+`plainbase-testkit/tests/support/ambiguous_id_map.rs` as four delegating id-map fixtures.
+`DiscussionTransportSeed.kt` is ported in `plainbase-testkit/tests/support/discussion_seed.rs`.
