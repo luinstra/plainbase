@@ -63,6 +63,7 @@ One row per Kotlin test that exercises these files. An em dash in a Kotlin test 
 | n/a | Rust-only HEAD representation metadata | `routes::route_support::tests::head_keeps_status_type_and_length_with_an_empty_body` | The wrapper retains 404, the text media type and the 18-byte representation length while emitting zero body bytes. |
 | n/a | Rust-only correctly framed body | `routes::route_boundary_support::tests::correctly_framed_body_is_copied_byte_for_byte` | At the exact cap, the returned bytes preserve the full UTF-8 body including its final newline. Dropping that byte from the copy fails this case alone. |
 | RouteBoundarySupport.kt | Root pin with a request-target fragment (`?root=docs#extra`) | recorded difference (R5-A8) | Kotlin returns 400 `invalid_root`. Rust pins the part before `#` (`docs`) because the URI parser drops the request target's fragment. Record this difference in the release notes. |
+| RouteSupport.kt | Case matching for the `id` query parameter | `routes::route_support::tests::id_parameter_matches_ascii_case_only` | Kotlin's Ktor matched `ıd` to `id` only in small queries. Rust matches `id` with ASCII case-insensitivity only, so `ıd` and `İd` are separate parameter names. Record this difference in the release notes. |
 
 ## Frontend embedding
 
@@ -72,3 +73,12 @@ One row per Kotlin test that exercises these files. An em dash in a Kotlin test 
 | n/a | Rust-only generator without input | `frontend_embedding::frontend_table_generator_has_no_entries_without_input` | The shared generator emits a valid empty table when no distribution is configured. |
 | n/a | Rust-only embedded shell fixture | `frontend_embedding::embedded_index_matches_fixture` | The compiled `index.html` matches the committed frontend fixture byte for byte. The test prints the embedded bytes' SHA-256 for probes. |
 | n/a | Rust-only missing theme builtin | `frontend_embedding::missing_embedded_theme_builtin_reports_its_path` | An empty bundle refuses with the exact light stylesheet message. A light-only bundle refuses with the exact dark stylesheet message. |
+
+## REST refusal support
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| RouteSupport.kt | Rust-only funnel order | `routes::route_support::tests::funnel_checks_denial_reason_before_principal_type` | Checks the status, code and exact message for all three topology denials with an anonymous principal, plus both anonymous and authenticated policy denials. |
+| RouteSupport.kt | Rust-only BUILTIN cookie mutation without CSRF | `route_support::builtin_cookie_mutation_without_csrf_is_forbidden` | Resolves a persisted BUILTIN session cookie inside an admitted hop. The mutation boundary refuses it with 403 `csrf_failed` and the expected message before invoking save. |
+| RouteSupport.kt | Rust-only BUILTIN anonymous mutation through CSRF | `route_support::builtin_anonymous_mutation_passes_csrf_to_facade_unauthorized` | An anonymous request passes the same mutation boundary, calls the enforced guarded save on an indexed page and receives 401 `unauthorized` with `Authentication required`. |
+| RouteSupport.kt | Rust-only 409 retry URL query | `routes::route_support::tests::conflict_retry_urls_keep_the_raw_query` | Checks status 409 and the exact query-pinned candidate URLs, including the encoded path and original query. Dropping the original query failed this test alone before exact restoration. |

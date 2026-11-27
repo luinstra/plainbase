@@ -1,0 +1,23 @@
+[
+  {
+    "reason": "root_not_editable", "authenticated": false, "status": 403,
+    "code": "root_not_editable",
+    "message": "This root is configured read-only (editable = false); page writes are not accepted here"
+  },
+  {
+    "reason": "discussions_unsupported", "authenticated": false, "status": 403,
+    "code": "discussions_unsupported", "message": "Discussions are unavailable for object-backed roots"
+  },
+  {
+    "reason": "discussions_disabled", "authenticated": false, "status": 403,
+    "code": "discussions_disabled", "message": "Discussions are disabled for this root"
+  },
+  {
+    "reason": "policy", "authenticated": false, "status": 401,
+    "code": "unauthorized", "message": "Authentication required"
+  },
+  {
+    "reason": "policy", "authenticated": true, "status": 403,
+    "code": "forbidden", "message": "You do not have permission for this action"
+  }
+]
