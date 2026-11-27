@@ -1,6 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/CsrfGuard.kt`.
 
-use std::fmt;
+use std::{fmt, net::SocketAddr};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -13,6 +13,42 @@ use sha2::digest::{CtOutput, Output};
 use crate::principal_extraction::hex_digit;
 
 pub const CSRF_HEADER: &str = "X-CSRF-Token";
+
+/// The accepted connection's local address, supplied by the listener for requests without Host.
+#[derive(Debug, Clone, Copy)]
+pub struct LocalAuthority(pub SocketAddr);
+
+// A NUL cannot appear in a Host header or socket address.
+pub(super) const NO_REQUEST_AUTHORITY: (&str, i32) = ("\0", 0);
+
+#[derive(Debug, thiserror::Error)]
+#[error("For input string: \"{0}\"")]
+pub(super) struct InvalidHostPort(String);
+
+pub(super) fn request_authority(
+    headers: &HeaderMap,
+    local: Option<LocalAuthority>,
+) -> Result<Option<(String, i32)>, InvalidHostPort> {
+    if let Some(value) = headers.get(header::HOST) {
+        let raw = kt::decode_to_string(value.as_bytes());
+        // CIO separates an explicit port at the last colon and otherwise uses the HTTP default.
+        let (host, port) = match raw.rsplit_once(':') {
+            Some((host, port)) => (
+                host,
+                kt::to_int_or_null(port).ok_or_else(|| InvalidHostPort(port.to_owned()))?,
+            ),
+            None => (raw.as_str(), 80),
+        };
+        return Ok(Some((host.to_owned(), port)));
+    }
+    Ok(local.map(|LocalAuthority(address)| {
+        let host = match address {
+            SocketAddr::V4(address) => address.ip().to_string(),
+            SocketAddr::V6(address) => format!("[{}]", address.ip()),
+        };
+        (host, i32::from(address.port()))
+    }))
+}
 
 pub struct OriginRequest<'a> {
     pub headers: &'a HeaderMap,
@@ -66,6 +102,10 @@ impl CsrfGuard {
 
     /// The proxy double-submit mechanism reuses this check after validating its own token.
     pub fn validate_origin(request: &OriginRequest<'_>) -> CsrfOutcome {
+        // Route callers with neither Host nor a usable connector address cannot establish authority.
+        if (request.request_host, request.request_port) == NO_REQUEST_AUTHORITY {
+            return CsrfOutcome::CrossOrigin;
+        }
         let headers = request.headers;
         let origin = headers
             .get(header::ORIGIN)

@@ -108,3 +108,32 @@ One row per Kotlin test that exercises these files. An em dash in a Kotlin test 
 | Kotlin file | Scenario | Rust disposition | Reason |
 | --- | --- | --- | --- |
 | HealthRoute.kt | `/healthz` with `Accept-Charset` | recorded difference | Ktor could encode the JSON body in a requested charset such as UTF-16. Rust always emits UTF-8 JSON. Record this difference in the release notes. |
+
+## Auth request authority
+
+| Kotlin file | Scenario | Rust disposition | Reason |
+| --- | --- | --- | --- |
+| CsrfGuard.kt | Logout or password change without a Host header | recorded difference | CIO may reverse-resolve the accepted connection's local address. Rust uses the local IP literal and port (with brackets for IPv6). The `http-server` job owns listener insertion of `LocalAuthority`, and the route harness supplies it directly. A request without usable authority fails the origin check after token validation. Record this difference in the release notes. |
+
+Auth service, presented cookie decode, malformed explicit Host port, proxy token issuance and response
+encoding failures retain their error through the admitted hop. The auth HTTP boundary logs the error
+chain and returns the frozen 500 envelope, corresponding to the catch-all in `KtorServer.kt:605-615`.
+
+## Body credential gate
+
+The login, bootstrap and reset cases with nonblank credentials also exercise the auth services, so their
+results are in the [service ledger](../domain/service.md).
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| BodyCredentialGateTest.kt | a blank login username → 400 invalid_auth_request (service not called: no credential oracle) | `body_credential_gate::a_blank_login_username_400_invalid_auth_request_service_not_called_no_credential_oracle` | The original loopback login with an empty username and the seeded editor's password returns 400 `invalid_auth_request`. |
+| BodyCredentialGateTest.kt | a blank login password → 400 invalid_auth_request | `body_credential_gate::a_blank_login_password_400_invalid_auth_request` | Loopback login for the seeded `alice` with an empty password returns 400 `invalid_auth_request`. |
+| BodyCredentialGateTest.kt | a blank setup/consume token → 400 invalid_auth_request (not setup_token_invalid: the body is malformed) | `body_credential_gate::a_blank_setup_consume_token_400_invalid_auth_request_not_setup_token_invalid_the_body_is_malformed` | A blank token with the original `root` and `pw` fields returns 400 `invalid_auth_request`. |
+| BodyCredentialGateTest.kt | a blank reset/consume new_password → 400 invalid_auth_request | `body_credential_gate::a_blank_reset_consume_new_password_400_invalid_auth_request` | A blank new password with token `pb_x` returns 400 `invalid_auth_request`. |
+
+## Session route controls
+
+| Kotlin file | Scenario | Rust test | Reason |
+| --- | --- | --- | --- |
+| SessionRoutes.kt | Rust-only builtin session mode | `session_flow::builtin_session_reports_builtin_auth_mode` | An anonymous builtin session probe returns 200 with `authenticated: false` and `auth_mode: "builtin"`. |
+| AuthRoutes.kt | Rust-only enforced builtin logout without a CSRF token | `session_flow::enforced_builtin_logout_without_csrf_returns_403` | A logged-in cookie client gets 403 `csrf_failed` and stays authenticated. With the issued token and the same Origin, the request without Host reaches 204 using the local connection address. |

@@ -1,0 +1,7 @@
+login	/api/v1/login	{"username":"alice","password":"WRONG"}
+setup	/api/v1/setup/consume	{"token":"pb_bogus","username":"root","password":"pw"}
+reset	/api/v1/password/reset/consume	{"token":"pb_bogus","new_password":"pw"}
+blank-login-username	/api/v1/login	{"username":"","password":"secret-pw"}
+blank-login-password	/api/v1/login	{"username":"alice","password":""}
+blank-setup-token	/api/v1/setup/consume	{"token":"","username":"root","password":"pw"}
+blank-reset-password	/api/v1/password/reset/consume	{"token":"pb_x","new_password":""}
