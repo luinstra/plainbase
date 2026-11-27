@@ -137,3 +137,9 @@ results are in the [service ledger](../domain/service.md).
 | --- | --- | --- | --- |
 | SessionRoutes.kt | Rust-only builtin session mode | `session_flow::builtin_session_reports_builtin_auth_mode` | An anonymous builtin session probe returns 200 with `authenticated: false` and `auth_mode: "builtin"`. |
 | AuthRoutes.kt | Rust-only enforced builtin logout without a CSRF token | `session_flow::enforced_builtin_logout_without_csrf_returns_403` | A logged-in cookie client gets 403 `csrf_failed` and stays authenticated. With the issued token and the same Origin, the request without Host reaches 204 using the local connection address. |
+
+## Browser redirects
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| n/a | Rust-only enforced anonymous Markdown permalink | `rest_redirect::enforced_anonymous_markdown_permalink_returns_401` | Requests a live page's bare permalink with `Accept: text/markdown` and no credentials. Enforced builtin auth gives 401 `unauthorized` with `Authentication required`. |

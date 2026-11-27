@@ -124,9 +124,9 @@ Existing deferred rows in other ledgers
 - `MultiRootRuntimeTest.kt:547` (`domain/service.md:517`). a LIVE cross-root alias whose target root is DOWN keeps the promise: by-path 503, /docs redirects then the permalink 503s
 - `MultiRootRuntimeTest.kt:580` (`domain/service.md:518`). a LIVE cross-root alias whose target root is UP but whose page is unwitnessed: by-path 503 absence_unverified
 - `RestRedirectTest.kt:38` (`domain/service.md:519`). moving a page 301s its old /docs URL to the new one (one hop), recorded at rescan
-- `RestRedirectTest.kt:67` (`domain/service.md:520`, `domain/service.md:736`). redirect_from: a root-qualified alias URL is ONE 301 hop to the canonical URL; the rootless form is a miss
-- `RestRedirectTest.kt:80` (`domain/service.md:521`, `domain/service.md:737`). an alias to a collision loser 301s to its /p/{root}/{id} permalink &mdash; its one durable URL
-- `RestRedirectTest.kt:190` (`domain/service.md:738`). /browse/{file-path} 302s the exact content-relative file path to the canonical URL
+- `RestRedirectTest.kt:67` (`domain/service.md:520`, `domain/service.md:736`). Closed by `rest_redirect::redirect_from_a_root_qualified_alias_url_is_one_301_hop_to_the_canonical_url_the_rootless_form_is_a_miss`.
+- `RestRedirectTest.kt:80` (`domain/service.md:521`, `domain/service.md:737`). Closed by `rest_redirect::an_alias_to_a_collision_loser_301s_to_its_p_root_id_permalink_its_one_durable_url`.
+- `RestRedirectTest.kt:190` (`domain/service.md:738`). Closed by `rest_redirect::browse_file_path_302s_the_exact_content_relative_file_path_to_the_canonical_url`.
 - `ProposalContentPolicyTest.kt:59` (`domain/service.md:3294`). hidden live and retired content stays an ordinary REST miss, including assets (its facade half is now `guard_policy::hidden_live_and_retired_content_stays_an_ordinary_rest_miss_including_assets`; the HTTP half stays deferred)
 - `ProposalContentPolicyTest.kt:126` (`domain/service.md:3295`). hidden proposals disclose nothing and remain pending until the target is re-included (no longer deferred: closed by `guard_policy::hidden_proposals_disclose_nothing_and_remain_pending_until_the_target_is_re_included`)
 - `GuardedApplicationFactoryTest.kt:53` (`domain/service.md:3296`). the returned graph keeps the supplied holders
