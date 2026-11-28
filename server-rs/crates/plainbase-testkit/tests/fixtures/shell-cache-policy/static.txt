@@ -1,0 +1,2 @@
+/favicon.svg
+/fonts/ibm-plex-sans-400.woff2

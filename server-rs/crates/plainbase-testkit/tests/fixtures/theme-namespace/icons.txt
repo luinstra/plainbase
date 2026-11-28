@@ -1,0 +1,3 @@
+/favicon.svg
+/plainbase-logo.svg
+/plainbase-logo-dark.svg

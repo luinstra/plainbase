@@ -16,6 +16,7 @@ use axum::response::Response;
 use http::{StatusCode, header};
 use plainbase_config::AuthMode;
 use plainbase_domain::{
+    kt,
     principal::Principal,
     theming::{ThemeMode, ThemeStylesheets},
 };
@@ -24,11 +25,15 @@ use plainbase_http::bundled_shell_html;
 use plainbase_http::routes::{EmbeddedFrontend, bundle_resource_bytes};
 use plainbase_testkit::{with_temp_tree, write_page};
 use regex::Regex;
+use serde_json::Value;
 use tower::ServiceExt;
 
 use support::rest::{BoxError, RestHarness, TestRouteOptions, fixed_principal, rest_test};
 
+#[path = "support/read_assertions.rs"]
+pub mod read_assertions;
 pub mod support;
+use read_assertions::primitive_content;
 use support::rest_module::rest_module_client;
 
 /// Read the actual script and stylesheet targets before seeding their content shadows.
@@ -95,6 +100,31 @@ async fn get(router: &Router, path: &str) -> Result<Response, BoxError> {
         .await?)
 }
 
+/// Read the hashed script target from the served shell so the fixture follows the actual bundle.
+pub async fn resolve_bundle_ref(client: &Router) -> Result<String, BoxError> {
+    let html = response_text(get(client, "/docs/anything").await?).await?;
+    Ok(bundle_reference(&html, r#"src="(/assets/[^"]+)""#)?.to_owned())
+}
+
+async fn response_text(response: Response) -> Result<String, BoxError> {
+    if response.headers().contains_key(header::CONTENT_TYPE) {
+        read_assertions::body_as_text(response).await
+    } else {
+        Ok(kt::decode_to_string(
+            &to_bytes(response.into_body(), usize::MAX).await?,
+        ))
+    }
+}
+
+fn bundle_reference<'a>(html: &'a str, pattern: &str) -> Result<&'a str, BoxError> {
+    let regex = Regex::new(pattern)?;
+    regex
+        .captures(html)
+        .and_then(|matches| matches.get(1))
+        .map(|target| target.as_str())
+        .ok_or_else(|| format!("the served shell has no bundle reference for {pattern}").into())
+}
+
 fn assert_content_type_without_parameters(response: &Response, expected: &str) {
     let actual = response.headers()[header::CONTENT_TYPE]
         .to_str()
@@ -128,14 +158,17 @@ const DOC_WITH_TITLE: &str = include_str!(concat!(
     "/tests/fixtures/asset-route/doc-with-title.md"
 ));
 
-#[test]
-fn a_content_tree_asset_serves_with_its_mapped_content_type() -> Result<(), BoxError> {
-    let demo_docs = Path::new(concat!(
+fn demo_docs() -> &'static Path {
+    Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../fixtures/demo-docs"
-    ));
+    ))
+}
+
+#[test]
+fn a_content_tree_asset_serves_with_its_mapped_content_type() -> Result<(), BoxError> {
     rest_test(
-        demo_docs,
+        demo_docs(),
         |_| Ok(()),
         TestRouteOptions::default(),
         rest_module_client,
@@ -194,6 +227,60 @@ fn a_lowercase_mmd_asset_returns_exact_source_bytes_as_an_octet_stream() -> Resu
 }
 
 #[test]
+fn traversal_and_malformed_encoding_are_rejected_md_files_are_not_assets() -> Result<(), BoxError> {
+    async fn error_code(response: Response) -> Result<String, BoxError> {
+        let body: Value = serde_json::from_str(&response_text(response).await?)?;
+        let code = body.pointer("/error/code").ok_or("missing error code")?;
+        Ok(primitive_content(code).into_owned())
+    }
+
+    rest_test(
+        demo_docs(),
+        |_| Ok(()),
+        TestRouteOptions::default(),
+        rest_module_client,
+        async |router, _| {
+            // Rootless traversal is rejected on the full tail before any root decision.
+            let literal = get(&router, "/assets/../secrets").await?;
+            assert_eq!(literal.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(error_code(literal).await?, "invalid_path");
+
+            let encoded = get(&router, "/assets/%2e%2e/secrets").await?;
+            assert_eq!(encoded.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(error_code(encoded).await?, "invalid_path");
+
+            // One decode leaves a literal %2e%2e path component and the lookup misses.
+            let over_encoded = get(&router, "/assets/docs/%252e%252e/secrets").await?;
+            assert_eq!(over_encoded.status(), StatusCode::NOT_FOUND);
+
+            // A Markdown page lives outside the asset namespace.
+            let markdown = get(&router, "/assets/docs/guides/deploy-guide.md").await?;
+            assert_eq!(markdown.status(), StatusCode::NOT_FOUND);
+            assert_eq!(error_code(markdown).await?, "not_found");
+
+            let absent = get(&router, "/assets/docs/no/such/file.png").await?;
+            assert_eq!(absent.status(), StatusCode::NOT_FOUND);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn the_spas_own_bundle_files_fall_back_to_the_embedded_static_assets() -> Result<(), BoxError> {
+    rest_test(
+        demo_docs(),
+        |_| Ok(()),
+        TestRouteOptions::default(),
+        rest_module_client,
+        async |router, _| {
+            let reference = resolve_bundle_ref(&router).await?;
+            assert_eq!(get(&router, &reference).await?.status(), StatusCode::OK);
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn a_non_bundle_indexed_content_asset_whose_on_disk_file_vanished_is_404() -> Result<(), BoxError> {
     with_temp_tree(
         |root| {
@@ -213,6 +300,60 @@ fn a_non_bundle_indexed_content_asset_whose_on_disk_file_vanished_is_404() -> Re
                     // Keep the published membership stale so only the live file read can miss.
                     fs::remove_file(root.join("orphan.bin"))?;
                     assert_eq!(get(&router, uri).await?.status(), StatusCode::NOT_FOUND);
+                    Ok(())
+                },
+            )
+        },
+    )
+}
+
+#[test]
+fn a_content_asset_at_a_bundle_path_is_shadowed_by_the_bundle_bundle_wins_integrity_across_the_js_and_css_slots()
+-> Result<(), BoxError> {
+    const SHADOW_JS: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/asset-route/shadow.js"
+    ));
+    const SHADOW_CSS: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/asset-route/shadow.css"
+    ));
+    with_temp_tree(
+        |root| Ok(write_page(root, "doc.md", DOC_WITH_TITLE)?),
+        |root| {
+            rest_test(
+                root,
+                |_| Ok(()),
+                TestRouteOptions::default(),
+                rest_module_client,
+                async |router, harness| {
+                    let shell = response_text(get(&router, "/docs/anything").await?).await?;
+                    let js_ref = bundle_reference(&shell, r#"src="(/assets/[^"]+\.js)""#)?;
+                    let css_ref = bundle_reference(&shell, r#"href="(/assets/[^"]+\.css)""#)?;
+                    let js_text = response_text(get(&router, js_ref).await?).await?;
+                    let css_text = response_text(get(&router, css_ref).await?).await?;
+
+                    // A writer can plant a collision in either resource slot the shell trusts.
+                    let js_path = root.join(js_ref.strip_prefix("/assets/").unwrap_or(js_ref));
+                    let css_path = root.join(css_ref.strip_prefix("/assets/").unwrap_or(css_ref));
+                    write_asset(&js_path, SHADOW_JS.as_bytes())?;
+                    write_asset(&css_path, SHADOW_CSS.as_bytes())?;
+                    harness.index.builder.rebuild()?;
+
+                    let js = get(&router, js_ref).await?;
+                    assert_eq!(js.status(), StatusCode::OK);
+                    let served_js = response_text(js).await?;
+                    assert_eq!(served_js, js_text);
+                    assert_ne!(served_js, "SHADOW-JS");
+                    let css = get(&router, css_ref).await?;
+                    assert_eq!(css.status(), StatusCode::OK);
+                    assert_eq!(response_text(css).await?, css_text);
+
+                    // Keep the stale index entry so a content lookup would find a missing file.
+                    fs::remove_file(js_path)?;
+                    let vanished = get(&router, js_ref).await?;
+                    assert_eq!(vanished.status(), StatusCode::OK);
+                    assert_eq!(response_text(vanished).await?, js_text);
                     Ok(())
                 },
             )
@@ -313,6 +454,78 @@ fn the_per_asset_sandbox_csp_is_keyed_to_the_served_content_type() -> Result<(),
                     Ok(())
                 },
             )
+        },
+    )
+}
+
+// The login shell needs its own bundle before the anonymous client has credentials.
+#[test]
+fn enforced_builtin_anonymous_get_assets_bundle_js_200_the_shell_login_page_load()
+-> Result<(), BoxError> {
+    enforced_anon_app(
+        AuthMode::Builtin,
+        None,
+        |_| Ok(()),
+        async |router, _| {
+            let bundle = resolve_bundle_ref(&router).await?;
+            assert_eq!(get(&router, &bundle).await?.status(), StatusCode::OK);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn enforced_proxy_anonymous_get_assets_bundle_js_200() -> Result<(), BoxError> {
+    enforced_anon_app(
+        AuthMode::Proxy,
+        Some("s".into()),
+        |_| Ok(()),
+        async |router, _| {
+            let bundle = resolve_bundle_ref(&router).await?;
+            assert_eq!(get(&router, &bundle).await?.status(), StatusCode::OK);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn enforced_anonymous_get_assets_non_colliding_content_asset_401_not_404_no_existence_leak()
+-> Result<(), BoxError> {
+    const ORPHAN: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/asset-route/orphan-asset.bin"
+    ));
+    enforced_anon_app(
+        AuthMode::Builtin,
+        None,
+        |root| {
+            Ok(write_asset(
+                &root.join("orphan-asset.bin"),
+                ORPHAN.as_bytes(),
+            )?)
+        },
+        async |router, _| {
+            let bundle = resolve_bundle_ref(&router).await?;
+            assert_ne!(bundle, "/assets/orphan-asset.bin");
+            let response = get(&router, "/assets/docs/orphan-asset.bin").await?;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn enforced_anonymous_get_assets_absent_non_bundle_401_same_as_a_content_asset_the_oracle_is_closed()
+-> Result<(), BoxError> {
+    // Matching the refusal for a present asset keeps membership private.
+    enforced_anon_app(
+        AuthMode::Builtin,
+        None,
+        |_| Ok(()),
+        async |router, _| {
+            let response = get(&router, "/assets/docs/no/such/file.png").await?;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            Ok(())
         },
     )
 }

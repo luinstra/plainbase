@@ -1,0 +1,3 @@
+/api/v1/nope	HTTP/1.1 404 Not Found
+/api/v1/nope?q=%	HTTP/1.1 400 Bad Request
+/api/v1/pages/by-path/%GG	HTTP/1.1 400 Bad Request

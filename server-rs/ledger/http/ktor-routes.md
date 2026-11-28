@@ -142,7 +142,7 @@ results are in the [service ledger](../domain/service.md).
 
 | Kotlin file | Kotlin test name | Rust test | Reason |
 | --- | --- | --- | --- |
-| n/a | Rust-only enforced anonymous Markdown permalink | `rest_redirect::enforced_anonymous_markdown_permalink_returns_401` | Requests a live page's bare permalink with `Accept: text/markdown` and no credentials. Enforced builtin auth gives 401 `unauthorized` with `Authentication required`. |
+| n/a | Rust-only enforced anonymous Markdown permalink | `rest_redirect::rust_only::enforced_anonymous_markdown_permalink_returns_401` | Requests a live page's bare permalink with `Accept: text/markdown` and no credentials. Enforced builtin auth gives 401 `unauthorized` with `Authentication required`. |
 
 ## Asset reads and theme panic containment
 
@@ -289,6 +289,118 @@ The unknown-revision 404 and operational-failure 500 cases are tracked in [the s
 | Kotlin file | Kotlin test name | Rust test | Reason |
 | --- | --- | --- | --- |
 | frameworks/ktor/ReadAuthzRouteTest.kt | routing precedence: GET /{id}/metadata + /{id}/validate-links are NOT shadowed by GET /{id} | `read_authz_route::routing_precedence_get_id_metadata_id_validate_links_are_not_shadowed_by_get_id` | For the same indexed ID and enforced read-only agent, metadata returns a `headings` array, link validation returns a `broken` array, and neither payload includes `markdown`. |
+
+## Asset route conformance
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| AssetRouteTest.kt | traversal and malformed encoding are rejected; .md files are not assets | `asset_route::traversal_and_malformed_encoding_are_rejected_md_files_are_not_assets` | Rootless literal and encoded traversal return 400 `invalid_path`. The double-encoded path, Markdown page, and absent PNG return 404, with `not_found` checked for Markdown. |
+| AssetRouteTest.kt | the SPA's own bundle files fall back to the embedded static assets | `asset_route::the_spas_own_bundle_files_fall_back_to_the_embedded_static_assets` | The script reference exists in the served shell and returns 200. |
+| AssetRouteTest.kt | a content asset at a bundle path is shadowed BY the bundle (bundle-wins integrity), across the js AND css slots | `asset_route::a_content_asset_at_a_bundle_path_is_shadowed_by_the_bundle_bundle_wins_integrity_across_the_js_and_css_slots` | Both shell references return 200 with their original text after rebuilding with the shadows. The script text differs from the planted value and still returns 200 with the original text after the planted file is deleted without a rebuild. |
+| AssetRouteTest.kt | enforced builtin: anonymous GET /assets/<bundle.js> → 200 (the shell + login page load) | `asset_route::enforced_builtin_anonymous_get_assets_bundle_js_200_the_shell_login_page_load` | Under enforced builtin auth, the anonymous caller follows the script reference from the served shell and gets 200. |
+| AssetRouteTest.kt | enforced proxy: anonymous GET /assets/<bundle.js> → 200 | `asset_route::enforced_proxy_anonymous_get_assets_bundle_js_200` | Under enforced proxy auth with secret `s`, the anonymous caller follows the script reference from the served shell and gets 200. |
+| AssetRouteTest.kt | enforced: anonymous GET /assets/<non-colliding content asset> → 401 (NOT 404 - no existence leak) | `asset_route::enforced_anonymous_get_assets_non_colliding_content_asset_401_not_404_no_existence_leak` | The shell script differs from the seeded `orphan-asset.bin` path and the rooted request for that asset returns 401. |
+| AssetRouteTest.kt | enforced: anonymous GET /assets/<absent non-bundle> → 401 (same as a content asset - the oracle is closed) | `asset_route::enforced_anonymous_get_assets_absent_non_bundle_401_same_as_a_content_asset_the_oracle_is_closed` | The rooted request for the absent PNG returns the same 401 as a present non-bundle asset. |
+
+## Shipped frontend bundle
+
+These tests use the selected distribution and check that its `index.html` matches the embedded shell before reading its inventory. The mechanics ruling retires resource discovery through Java classloaders. The round-end coordinator owns execution against the real frontend distribution.
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| FrontendBundleTest.kt | every top-level bundle entry that could name a root is a reserved segment | deferred | `frontend_bundle::every_top_level_bundle_entry_that_could_name_a_root_is_a_reserved_segment` checks the full reservation predicate for every `RootName` survivor. Requires the real frontend dist at the round-end step. |
+| FrontendBundleTest.kt | the bundle's assets/ is FLAT: every entry is a dotted regular file, so none can name a root | deferred | `frontend_bundle::the_bundles_assets_is_flat_every_entry_is_a_dotted_regular_file_so_none_can_name_a_root` checks every asset entry for a dot and regular-file status. Requires the real frontend dist at the round-end step. |
+| FrontendBundleTest.kt | the app stylesheets carry no palette declarations | deferred | `frontend_bundle::the_app_stylesheets_carry_no_palette_declarations` requires CSS assets and allows exactly one active-search faint override. Requires the real frontend dist at the round-end step. |
+| FrontendBundleTest.kt | H2: the FrontendBundle ledger and the served tree name exactly the same top-level entries | deferred | `frontend_bundle::h2_the_frontend_bundle_ledger_and_the_served_tree_name_exactly_the_same_top_level_entries` compares files, directories and delegated entries with the distribution's actual top level. Requires the real frontend dist at the round-end step. |
+| FrontendBundleTest.kt | _plainbase holds exactly the two non-empty regular fallback resources | deferred | `frontend_bundle::_plainbase_holds_exactly_the_two_non_empty_regular_fallback_resources` checks the exact two filenames, regular-file status and nonzero size. Requires the real frontend dist at the round-end step. |
+| FrontendBundleTest.kt | every FrontendBundle.directories entry is FLAT: its route matches exactly ONE path segment | deferred | `frontend_bundle::every_frontend_bundle_directories_entry_is_flat_its_route_matches_exactly_one_path_segment` checks each declared directory for non-regular entries that the one-segment route cannot reach. Requires the real frontend dist at the round-end step. |
+
+## Browser routing and transport refusal
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| RestRedirectTest.kt:113 | an insecure-transport credential is REFUSED (421) on /docs, /browse, /p, never downgraded to the shell/redirect | `rest_redirect::an_insecure_transport_credential_is_refused_421_on_docs_browse_p_never_downgraded_to_the_shell_redirect` | The enforced module rejects the original shell, home, browse and permalink requests with 421 and omits cache control on the same four responses. The three public bundle files each return 200. |
+| RestRedirectTest.kt:169 | $path stays public under a refused transport credential | `rest_redirect::path_stays_public_under_a_refused_transport_credential` | Light, dark and custom theme URLs each return 200 with the insecure-transport extraction and their own empty content fixture. |
+| RestRoutingTest.kt:124 | GET /docs/guides/deploy-guide serves the SPA shell with 200 (the SPA fetches via by-path) | `rest_routing::get_docs_guides_deploy_guide_serves_the_spa_shell_with_200_the_spa_fetches_via_by_path` | The canonical URL returns 200 with the root div, and the original missing page under `docs` also gets 200. |
+| RestRoutingTest.kt:153 | a folder's URL prefix stays out of by-path space (ADR-0003: landing views are client-rendered) | `rest_routing::a_folders_url_prefix_stays_out_of_by_path_space_adr_0003_landing_views_are_client_rendered` | The `docs/guides` folder prefix misses the by-path API with 404 and its browser URL returns the shell status 200. |
+
+## Native browser path decoding
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| nativeTest/frameworks/ktor/RootPathDecodingNativeTest.kt:37 | encodedRootSpellingIsAnInvariantAndServesTheSameShellPage | `root_path_decoding_native::encoded_root_spelling_is_an_invariant_and_serves_the_same_shell_page` | `/%64ocs/guides/deploy-guide` and `/docs/guides/deploy-guide` each return 200 on the first response and have identical body bytes. |
+| nativeTest/frameworks/ktor/RootPathDecodingNativeTest.kt:50 | encodedSlashInARootTailIsRejected | `root_path_decoding_native::encoded_slash_in_a_root_tail_is_rejected` | `/docs%2Feng` returns a 404 shell with parsed UTF-8 HTML media type and the root div in its decoded text. |
+| nativeTest/frameworks/ktor/RootPathDecodingNativeTest.kt:58 | encodedSlashInARootedPathIsRejected | `root_path_decoding_native::encoded_slash_in_a_rooted_path_is_rejected` | `/docs/a%2Fb` returns a 404 shell with parsed UTF-8 HTML media type and the root div in its decoded text. |
+| nativeTest/frameworks/ktor/RootPathDecodingNativeTest.kt:66 | invalidUtf8InARootedPathServesTheShell | `root_path_decoding_native::invalid_utf8_in_a_rooted_path_serves_the_shell` | `/docs/%C3%28` returns a 404 shell with parsed UTF-8 HTML media type and the root div in its decoded text. |
+| nativeTest/frameworks/ktor/RootPathDecodingNativeTest.kt:74 | validMultiByteUtf8InARootedPathServesTheShell | `root_path_decoding_native::valid_multi_byte_utf8_in_a_rooted_path_serves_the_shell` | `/docs/%E6%97%A5` returns a 200 shell with parsed UTF-8 HTML media type and the root div in its decoded text. |
+
+## Root URL grammar
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| RootUrlGrammarTest.kt:34 | a rootless /nope tail is 404 with the shell body: no root named, so no root decision | `root_url_grammar::a_rootless_nope_tail_is_404_with_the_shell_body_no_root_named_so_no_root_decision` | The rootless URL returns the decoded shell at 404 without a Location. Adding the edit query still gives 404. |
+| RootUrlGrammarTest.kt:50 | the rootless answer does not depend on the raw tail's percent-encoding | `root_url_grammar::the_rootless_answer_does_not_depend_on_the_raw_tails_percent_encoding` | The encoded Japanese tail returns the same decoded shell at 404. |
+| RootUrlGrammarTest.kt:59 | known-root scoping: /docs/{path} and the bare /docs serve the shell, never a redirect | `root_url_grammar::known_root_scoping_docs_path_and_the_bare_docs_serve_the_shell_never_a_redirect` | The document, root, missing page, former grammar and trailing-slash URLs all get 200. The former grammar carries no Location. |
+| RootUrlGrammarTest.kt:79 | an encoded slash is rejected inside a known root (%2F rejected) | `root_url_grammar::an_encoded_slash_is_rejected_inside_a_known_root_2f_rejected` | `/docs/a%2Fb` is 404 with the same decoded shell as the root. |
+| RootUrlGrammarTest.kt:88 | assets mirror the grammar: a rootless tail 404s, bare known root 404s, the rooted form serves | `root_url_grammar::assets_mirror_the_grammar_a_rootless_tail_404s_bare_known_root_404s_the_rooted_form_serves` | The rootless asset is 404 without Location and still 404 with its query. The rooted asset is 200 and the bare root is 404. |
+| RootUrlGrammarTest.kt:103 | bundle-wins precedes the root parse: the shell's own hashed bundle serves with zero hops | `root_url_grammar::bundle_wins_precedes_the_root_parse_the_shells_own_hashed_bundle_serves_with_zero_hops` | Finds the JavaScript URL in the decoded embedded shell and observes its first response at 200. |
+| RootUrlGrammarTest.kt:115 | by-path requires the root segment; a bare known root is a 404 miss, not a 400 | `root_url_grammar::by_path_requires_the_root_segment_a_bare_known_root_is_a_404_miss_not_a_400` | The rooted guide is 200, its rootless spelling is 404, and a bare root is 404 containing `page_not_found`. |
+| RootUrlGrammarTest.kt:127 | an EXTRA registry root is never treated as a legacy segment: its URL space misses cleanly (D12/D-C3-4) | `root_url_grammar::an_extra_registry_root_is_never_treated_as_a_legacy_segment_its_url_space_misses_cleanly_d12_d_c3_4` | A registered root without a scan source serves its shell and misses on by-path and assets. The shadowed page still resolves only under the primary. |
+| RootUrlGrammarTest.kt:164 | /browse splits the root segment: rooted resolves, a bare root is invalid_path, an extra-root file 404s | `root_url_grammar::browse_splits_the_root_segment_rooted_resolves_a_bare_root_is_invalid_path_an_extra_root_file_404s` | The original assertions check the exact redirect Location and the bare-root 400. |
+| RootUrlGrammarTest.kt:173 | the root landing redirects to the primary root, carrying any query through | `root_url_grammar::the_root_landing_redirects_to_the_primary_root_carrying_any_query_through` | Both home requests return 302 to `/docs`, preserving `?mode=edit` when present. |
+
+## Shell and bundle caching
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| ShellCachePolicyTest.kt:57 | the bare root remains a no-cache shell when Markdown is requested | `shell_cache_policy::the_bare_root_remains_a_no_cache_shell_when_markdown_is_requested` | `GET /docs` with `Accept: text/markdown` returns 200 and passes the shared shell cache and security header assertions. |
+| ShellCachePolicyTest.kt:65 | an anonymous document request in enforced builtin mode serves a no-cache shell | `shell_cache_policy::an_anonymous_document_request_in_enforced_builtin_mode_serves_a_no_cache_shell` | Builtin enforcement gives 401 for anonymous `/api/v1/pages/by-path/docs/guides/deploy-guide`. The anonymous browser URL `/docs/guides/deploy-guide` gives 200 and passes the shared shell cache and security header assertions. |
+| ShellCachePolicyTest.kt:85 | $path redirects without Cache-Control | `shell_cache_policy::path_redirects_without_cache_control` | The first responses are 302 from `/` to `/docs`, 301 from `/docs/old/deployment` to `/docs/guides/deploy-guide`, and 302 from `/browse/docs/guides/deploy-guide.md` to `/docs/guides/deploy-guide`. All three omit `Cache-Control`. |
+| ShellCachePolicyTest.kt:96 | $path is served without Cache-Control | `shell_cache_policy::path_is_served_without_cache_control` | `/favicon.svg` and `/fonts/ibm-plex-sans-400.woff2` each return 200 without `Cache-Control`. |
+| ShellCachePolicyTest.kt:105 | the shell's hashed script is served without Cache-Control | `shell_cache_policy::the_shells_hashed_script_is_served_without_cache_control` | Finds the `/assets/*.js` source in the decoded `/docs` shell and requests it. The script returns 200 without `Cache-Control`. |
+
+## Static surface
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| StaticSurfaceTest.kt:36 | every top-level bundle entry is served or ledgered to its owning route | `static_surface::every_top_level_bundle_entry_is_served_or_ledgered_to_its_owning_route` | Each directly served entry in the selected fixture returns 200, its parsed media type with parameters and its exact file bytes. The shared bundle helper checks the selected `index.html` against the embedded table. The separate inventory and reservation tests retain delegated coverage. |
+| StaticSurfaceTest.kt:61 | bundle directory files and the shell's hashed script are directly reachable | `static_surface::bundle_directory_files_and_the_shells_hashed_script_are_directly_reachable` | The original font and the first script reference in the decoded `/docs` shell each return 200, the parsed asset media type and the exact selected file bytes. |
+| StaticSurfaceTest.kt:85 | index.html is the shell with HTML content type and shell security headers | `static_surface::index_html_is_the_shell_with_html_content_type_and_shell_security_headers` | `/index.html` returns 200, parsed UTF-8 HTML, `/docs` bytes and the shared shell header assertions, including exactly one `nosniff`. |
+| StaticSurfaceTest.kt:96 | bundle directory traversal probes return JSON 404 envelopes | `static_surface::bundle_directory_traversal_probes_return_json_404_envelopes` | All five original targets give 404 and parsed JSON media type, ignoring parameters. Decoded text excludes the root div on all five and the configuration tag and doctype on the three encoded targets. |
+| StaticSurfaceTest.kt:120 | SPA-owned routes serve the same shell with shell security headers | `static_surface::spa_owned_routes_serve_the_same_shell_with_shell_security_headers` | The seven original paths return 200, parsed UTF-8 HTML, `/docs` bytes and the shared shell header assertions. |
+| StaticSurfaceTest.kt:139 | SPA route boundaries are 404 shell responses | `static_surface::spa_route_boundaries_are_404_shell_responses` | The eight original boundary paths return 404, `/docs` bytes and the shared shell header assertions. |
+
+## Theme endpoint
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| ThemeEndpointTest.kt:149 | $mode $method $path allows only GET with an empty 405 | `theme_endpoint::mode_method_path_allows_only_get_with_an_empty_405` | All 45 cases pass on the composed fixture. POST, PUT, DELETE, PATCH and OPTIONS on all three paths in OFF, enforced BUILTIN and enforced PROXY modes return 405 with the exact Content-Type, Allow, Cache-Control, X-Content-Type-Options and Content-Length header lists, an empty body, a parsed media type other than CSS, and no bundled or sentinel CSS byte run. |
+| ThemeEndpointTest.kt:161 | $mode HEAD $path allows only GET with an empty 405 | `theme_endpoint::mode_head_path_allows_only_get_with_an_empty_405` | All nine HEAD cases pass on the composed fixture. Each of the three paths in OFF, enforced BUILTIN and enforced PROXY returns 405 with the exact Content-Type, Allow, Cache-Control, X-Content-Type-Options and Content-Length header lists, an empty body, a parsed media type other than CSS, and no bundled or sentinel CSS byte run. |
+| ThemeEndpointTest.kt:171 | OFF bundled GET $path serves its complete definition or empty override | `theme_endpoint::off_bundled_get_path_serves_its_complete_definition_or_empty_override` | All three OFF bundled GET cases pass on the composed fixture. They check HTTP 200, exact Content-Type, Cache-Control and X-Content-Type-Options header lists, absent ETag and Last-Modified, and the full embedded light and dark CSS bytes or the empty custom override. |
+| ThemeEndpointTest.kt:179 | OFF GET a throwing theme port keeps both response headers on the 500 | `theme_endpoint::off_get_a_throwing_theme_port_keeps_both_response_headers_on_the_500` | The OFF GET of `/_plainbase/theme-light.css` calls the injected light definition once. The composed route answers 500 with one `Cache-Control: no-store` and one `X-Content-Type-Options: nosniff` after the hop contains the injected failure. |
+
+## Theme namespace native
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| ThemeNamespaceNativeTest.kt:26 | fallbackResourceIsEmbeddedInNativeImage | `theme_namespace_native::fallback_resource_is_embedded_in_native_image` | The light fallback exists in the compiled frontend table and is nonempty. |
+| ThemeNamespaceNativeTest.kt:32 | exactLightEndpointServesEmbeddedDefinition | `theme_namespace_native::exact_light_endpoint_serves_embedded_definition` | GET `/_plainbase/theme-light.css` returns 200, the parsed CSS media type (parameters ignored), and the exact embedded light definition bytes. |
+| ThemeNamespaceNativeTest.kt:47 | encodedAssetTraversalCannotReachFallback | `theme_namespace_native::encoded_asset_traversal_cannot_reach_fallback` | GET `/assets/..%2F_plainbase%2Fplainbase-theme-light.css` returns a 400 JSON `invalid_path` envelope, with neither a CSS media type nor either complete fallback byte sequence. |
+| ThemeNamespaceNativeTest.kt:54 | encodedFontTraversalCannotReachFallback | `theme_namespace_native::encoded_font_traversal_cannot_reach_fallback` | GET `/fonts/..%2F_plainbase%2Fplainbase-theme-dark.css` returns a 404 JSON `not_found` envelope, with neither a CSS media type nor either complete fallback byte sequence. |
+| ThemeNamespaceNativeTest.kt:61 | encodedNamespaceRemainsFailClosed | `theme_namespace_native::encoded_namespace_remains_fail_closed` | GET `/%5Fplainbase/plainbase-theme-light.css` returns a 404 JSON `not_found` envelope and both exact namespace headers, with neither a CSS media type nor either complete fallback byte sequence. |
+| ThemeNamespaceNativeTest.kt:69 | namespaceDotSegmentCannotReachFallback | `theme_namespace_native::namespace_dot_segment_cannot_reach_fallback` | GET `/_plainbase/%2e/plainbase-theme-light.css` returns a 404 JSON `not_found` envelope and both exact namespace headers, with neither a CSS media type nor either complete fallback byte sequence. |
+| ThemeNamespaceNativeTest.kt:77 | plainFallbackNameRemainsFailClosed | `theme_namespace_native::plain_fallback_name_remains_fail_closed` | GET `/_plainbase/plainbase-theme-light.css` returns a 404 JSON `not_found` envelope and both exact namespace headers, with neither a CSS media type nor either complete fallback byte sequence. |
+
+## Theme namespace
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| ThemeNamespaceTest.kt:190 | $method $path is fail-closed | `theme_namespace::method_path_is_fail_closed` | All 60 cases pass on the composed fixture. OFF, enforced BUILTIN and enforced PROXY each exercise GET, POST, PUT, DELETE and HEAD on all four original paths. Every response is 404 with one `Cache-Control: no-store` and one `X-Content-Type-Options: nosniff`, without a CSS media type or any complete bundled or sentinel CSS byte sequence. The non-HEAD cases also assert the parsed JSON media type and `not_found` code. |
+| ThemeNamespaceTest.kt:206 | $path cannot expose fallback bytes | `theme_namespace::path_cannot_expose_fallback_bytes` | All 42 cases pass on the composed fixture, covering all 14 paths in OFF, enforced BUILTIN and enforced PROXY. Each GET excludes the CSS media type and all four full bundled or sentinel CSS byte sequences. The cases check the JSON error family and namespace headers where applicable, or the exact embedded `index.html` bytes, shell headers and expected 404 or 200. |
+| ThemeNamespaceTest.kt:219 | $method $path is a namespace neighbour | `theme_namespace::method_path_is_a_namespace_neighbour` | All 168 cases pass on the composed fixture, covering all eight paths and seven methods in OFF, enforced BUILTIN and enforced PROXY. Each excludes the CSS media type and all four complete bundled or sentinel CSS byte sequences, and checks 404, one `Cache-Control: no-store` and one `X-Content-Type-Options: nosniff`. The cases other than HEAD also assert the parsed JSON media type and `not_found` code. |
+| ThemeNamespaceTest.kt:239 | $method $path has its observed encoded routing family | `theme_namespace::method_path_has_its_observed_encoded_routing_family` | All 63 cases pass on the composed fixture, covering all seven methods on the three encoded paths in OFF, enforced BUILTIN and enforced PROXY. Fixture setup reads the selected frontend build input and checks its `index.html` against the embedded table. Each response has one `Cache-Control: no-store` and one `X-Content-Type-Options: nosniff`. The two encoded endpoint spellings return 200 with parsed UTF-8 CSS and the exact selected `paper.css` bytes for GET, and 405 with one `Allow: GET` for the other methods. The encoded dot-segment path returns 404 with a JSON media type and a `not_found` envelope for methods other than HEAD, which checks status and media type. |
+| ThemeNamespaceTest.kt:249 | the generic sheet has exact cache policy and canonical classpath bytes | `theme_namespace::the_generic_sheet_has_exact_cache_policy_and_canonical_classpath_bytes` | All three auth modes pass on the composed fixture. GET `/plainbase-theme-generic.css` returns 200 with parsed UTF-8 CSS, one `X-Content-Type-Options: nosniff`, one `Cache-Control: no-cache`, no `ETag` or `Last-Modified`, and the exact bytes from the embedded frontend table. The selected build input and embedded table replace JVM classloader resources. |
+| ThemeNamespaceTest.kt:262 | $path keeps Cache-Control absent | `theme_namespace::path_keeps_cache_control_absent` | All nine cases pass on the composed fixture. GET `/favicon.svg`, `/plainbase-logo.svg` and `/plainbase-logo-dark.svg` each return 200 without any `Cache-Control` values in OFF, enforced BUILTIN and enforced PROXY. |
 
 ## Asset sandbox media types
 

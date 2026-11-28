@@ -1,0 +1,8 @@
+/review/a/b
+/new/
+/admin/
+/review/
+/discussions/
+/discussions/docs/
+/discussions/docs/id/
+/discussions/docs/id/extra

@@ -255,6 +255,61 @@ The independent socket-bind witness still needs a host that permits loopback bin
 | n/a | Rust-only unprintable engine failure | `ktor_server::tests::engine_failure_whose_display_panics_still_records_one_construction_entry` | An engine error whose `Display` panics still records one Construction entry with a fallback message, and the original error is kept for its lifecycle owner. |
 | n/a | Rust-only pre-stop hold | `ktor_server::tests::engine_pre_stop_hook_holds_shutdown_after_admission_closes` | With the stop hook held, an existing connection receives the shutdown 503, close header and envelope. Engine stop finishes after the hook releases. |
 
+## HEAD wire framing
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| HeadWireTest.kt | HEAD $path matches GET metadata without body bytes before the next response | deferred | `head_wire::head_path_matches_get_metadata_without_body_bytes_before_the_next_response` has the three original request targets and asserts both status lines, GET body length, matching JSON response headers, and zero HEAD bytes before the next 200 response. The sandbox denied the loopback bind. Coordinator owns the host rerun. |
+
+## REST error contract
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| RestErrorContractTest.kt | failed body stream propagates failure without declared length partial=$partial | `rest_error_contract::failed_body_stream_propagates_failure_without_declared_length_partial_false`, `rest_error_contract::failed_body_stream_propagates_failure_without_declared_length_partial_true` | With and without a consumed prefix, the read preserves the failure message and I/O source chain, replacing throwable identity. Downstream writes stay at zero and the clean exact-cap read still succeeds. |
+| RestErrorContractTest.kt | a malformed percent-escape answers 400 invalid_path in the envelope - never a 500 | deferred | `rest_error_contract::a_malformed_percent_escape_answers_400_invalid_path_in_the_envelope_never_a_500` sends the three original raw targets to the real HTTP server. The sandbox denied the bind before any requests were sent. Coordinator owns the host rerun. |
+| RestErrorContractTest.kt | unknown /api/* paths answer 404 not_found in the envelope - never 200 + the SPA shell | `rest_error_contract::unknown_api_paths_answer_404_not_found_in_the_envelope_never_200_the_spa_shell` | The three original GETs answer 404 with a JSON `not_found` envelope. The original HEAD also answers 404. |
+| RestErrorContractTest.kt | a thrown CancellationException is classified by the frozen-envelope catch-all | `rest_error_contract::a_thrown_cancellation_exception_is_classified_by_the_frozen_envelope_catch_all` (partial) | A panicking handler yields 500 `internal_error` without panic text or a backtrace. The thrown cancellation probe is retired because a dropped request future needs no handler. |
+| RestErrorContractTest.kt | a cancelled call logs NO operator ERROR, while a genuine failure still does | `rest_error_contract::a_cancelled_call_logs_no_operator_error_while_a_genuine_failure_still_does` (partial) | The genuine fault logs ERROR `unhandled error serving /__boom-probe`. Scoped tracing replaces Logback attachment and detachment. The cancellation severity arm is retired because a dropped request future needs no handler. |
+| RestErrorContractTest.kt | a locally detected short body answers 400 without invoking downstream work | `rest_error_contract::a_locally_detected_short_body_answers_400_without_invoking_downstream_work` (partial) | The short body gives 400 `invalid_request_body` and its exact message, invokes no downstream work, and gives no matching ERROR in scoped tracing. The exact and capped reads keep their 200 status and text. Logback attachment and detachment are retired. |
+| RestErrorContractTest.kt | a bare {path...} mount point answers a clean 400 naming the expected form, not the URI | `rest_error_contract::a_bare_path_mount_point_answers_a_clean_400_naming_the_expected_form_not_the_uri` | The four original mounts give JSON 400 `invalid_path` with the exact expected form and no quoted request URI. |
+
+## Embedded shell bootstrap hash
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| ShellScriptHashNativeTest.kt:15 | embeddedBootstrapHashMatchesBodyBytes | deferred | `shell_script_hash_native::embedded_bootstrap_hash_matches_body_bytes` compares the original embedded bytes between the ASCII script delimiters with the UTF-8 encoding of the sole attribute-free script, then compares an independent SHA-256 and padded Base64 hash with the production extractor. The coordinator owns execution against the real frontend dist at the round-end step. |
+
+## Shell document security headers
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| ShellSecurityHeadersTest.kt:26 | should match the shared server resource template to the actual product document CSP builder | `shell_security_headers::should_match_the_shared_server_resource_template_to_the_actual_product_document_csp_builder` | Reads the shared protocol template that the Kotlin build copies as a resource. Requires its trailing LF and compares the rest exactly with the production builder using the original hash placeholder. |
+| ShellSecurityHeadersTest.kt:48 | the inline bootstrap ends before the first stylesheet in the bundled shell | deferred | `shell_security_headers::the_inline_bootstrap_ends_before_the_first_stylesheet_in_the_bundled_shell` checks the count and position of inline scripts against the first stylesheet link. The coordinator owns execution against the real frontend dist at the round-end step. |
+| ShellSecurityHeadersTest.kt:59 | the bundled shell links the app stylesheet, then generic, the selected definitions and the custom override | deferred | `shell_security_headers::the_bundled_shell_links_the_app_stylesheet_then_generic_the_selected_definitions_and_the_custom_override` checks the whole ordered list and the single app stylesheet. The coordinator owns execution against the real frontend dist at the round-end step. |
+| ShellSecurityHeadersTest.kt:78 | the shell CSP is stamped on BOTH shell-serving paths with the full directive set + companion headers | `shell_security_headers::the_shell_csp_is_stamped_on_both_shell_serving_paths_with_the_full_directive_set_companion_headers` | The real landing and fallthrough tail each return 200, all nine policy fragments and the two companion headers, with neither legacy framing nor the private marker. |
+| ShellSecurityHeadersTest.kt:97 | ordinary TCP cannot select private shell representation by spoofing its marker | `shell_security_headers::ordinary_tcp_cannot_select_private_shell_representation_by_spoofing_its_marker` | The ordinary in-process route receives the original spoofed request header and returns 200 without that header. This is the router-level check exercised by Kotlin's test application. |
+| ShellSecurityHeadersTest.kt:105 | the 404-with-shell-body answer carries the same headers as the 200 shell | `shell_security_headers::the_404_with_shell_body_answer_carries_the_same_headers_as_the_200_shell` | The first response for the unregistered root is 404 and carries the full shell policy and both companion headers. |
+| ShellSecurityHeadersTest.kt:120 | the script-src hash equals a fresh sha256 of the served shell's inline block (not a constant) | `shell_security_headers::the_script_src_hash_equals_a_fresh_sha256_of_the_served_shells_inline_block_not_a_constant` | Recomputes the hash from the embedded shell shared by the route and checks its prefix and quoted value in the response CSP. |
+| ShellSecurityHeadersTest.kt:129 | [B4] the text/html gate covers prefix-collision shell paths and skips api/asset responses | `shell_security_headers::b4_the_text_html_gate_covers_prefix_collision_shell_paths_and_skips_api_asset_responses` | The two lookalike paths carry the full policy. The API miss returns 404 without CSP and both linked fixture bundle assets omit CSP. |
+| ShellSecurityHeadersTest.kt:154 | [B1] a non-HTML static asset carries no document CSP, including on a conditional re-request | `shell_security_headers::b1_a_non_html_static_asset_carries_no_document_csp_including_on_a_conditional_re_request` | The favicon returns 200 without CSP. The port retains the ETag-first, Last-Modified-second request branch. The current response emits neither validator, so the first GET is the exercised case. |
+| ShellSecurityHeadersTest.kt:178 | a StatusPages JSON error envelope carries no shell CSP (it is JSON, not text/html) | `shell_security_headers::a_status_pages_json_error_envelope_carries_no_shell_csp_it_is_json_not_text_html` | The composed API error route returns 404 without document CSP. |
+| ShellSecurityHeadersTest.kt:186 | the inline-script extractor fails closed on 0 and on 2 inline scripts, and yields one hash for the real shell | `shell_security_headers::the_inline_script_extractor_fails_closed_on_0_and_on_2_inline_scripts_and_yields_one_hash_for_the_fixture_shell` (fixture half), shipped-shell half deferred | The exact zero- and two-script inputs return the typed extractor error and the fixture shell yields a hash beginning with `sha256-`. The coordinator owns execution of `shell_security_headers::the_inline_script_extractor_fails_closed_on_0_and_on_2_inline_scripts_and_yields_one_hash_for_the_real_shell` against the real frontend dist at the round-end step. |
+
+## Explicit static routing
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| StaticMountBanTest.kt:13 | no source under server/src/main/kotlin mounts static content | `static_mount_ban::no_source_under_server_src_main_kotlin_mounts_static_content` | The equivalent source scan covers the shipped Rust crates and reports paths constructing a generic tower-http directory or file service. |
+| StaticMountBanTest.kt:29 | KtorServer registers no index.html default | `static_mount_ban::ktor_server_registers_no_index_html_default` | The router source has no explicit tower-http directory-index enablement. The static-mount scan also rules out its implicit index behavior. |
+
+## Theme wire framing
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| ThemeWireTest.kt | GET detector observes the complete namespace body before the next response | deferred | `theme_wire::get_detector_observes_the_complete_namespace_body_before_the_next_response` checks 404, a following 200 on the same connection, and a positive leftover byte count equal to the one Content-Length field. The sandbox denied the loopback bind. Coordinator owns the host rerun. |
+| ThemeWireTest.kt | HEAD $path matches GET metadata without body bytes before the next response | deferred | `theme_wire::head_path_matches_get_metadata_without_body_bytes_before_the_next_response` checks all five original paths for the same 404 and four identical headers, a complete positive GET body, zero HEAD bytes, and both following 200 responses. The sandbox denied the loopback bind. Coordinator owns the host rerun. |
+| ThemeWireTest.kt | HEAD $path refuses the method without body bytes before the next response | deferred | `theme_wire::head_path_refuses_the_method_without_body_bytes_before_the_next_response` checks all three original endpoints for 405 and the five exact header fields, zero HEAD bytes, and a following 200. The sandbox denied the loopback bind. Coordinator owns the host rerun. |
+
 ## Principal extraction and proxy diagnostics
 
 | Kotlin file | Kotlin test name | Rust test | reason |

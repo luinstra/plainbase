@@ -1,0 +1,6 @@
+/_plainbase/theme-light.css
+/assets/..%2F_plainbase%2Fplainbase-theme-light.css
+/fonts/..%2F_plainbase%2Fplainbase-theme-dark.css
+/%5Fplainbase/plainbase-theme-light.css
+/_plainbase/%2e/plainbase-theme-light.css
+/_plainbase/plainbase-theme-light.css
