@@ -1,0 +1,11 @@
+[
+  ["A: \"quote\" \\ café 😀", "typed-😀", "# café 😀\n\n---\ntype: body, not metadata\n---\n\u2028\u2029\uFFFE\uFFFF"],
+  [
+    ["Reference", "\"Reference\""],
+    ["42", "\"42\""],
+    ["true", "\"true\""],
+    ["Custom: \"type\" \\ 😀", "\"Custom: \\\"type\\\" \\\\ 😀\""],
+    ["  Descriptive  ", "\"  Descriptive  \""],
+    ["Join\u200D Bidi\u202E", "\"Join\u200D Bidi\u202E\""]
+  ]
+]

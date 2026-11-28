@@ -25,8 +25,10 @@
 //! canonical URLs and live aliases keep their owners, while a dangling alias leaves the URL
 //! available for creation.
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -35,17 +37,22 @@ use axum::body::{Body, to_bytes};
 use axum::response::Response;
 use http::{HeaderValue, Method, Request, StatusCode, header, request};
 use http_body_util::BodyExt;
-use plainbase_domain::content::TreePath;
+use plainbase_config::PlainbaseConfig;
+use plainbase_domain::content::{Nfc, RawByteOrder, TreePath};
 use plainbase_domain::history::{CommitIdentity, HistoryError};
+use plainbase_domain::kt;
+use plainbase_domain::page::PageId;
 use plainbase_domain::repository::DirtyPageRepository;
-use plainbase_domain::root::RootName;
+use plainbase_domain::root::{RootName, RootedPageId, RootedPath};
 use plainbase_domain::service::{CitationFactory, WriteHistoryHook};
 use plainbase_fs::close_file;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use tokio::sync::Barrier;
 use tower::ServiceExt;
 
 use support::rest::BoxError;
+use support::rest_auth::primitive_content;
 use support::rest_write::{WriteRestHarness, WriteRestOptions, write_rest_test};
 
 pub mod support;
@@ -620,6 +627,579 @@ fn a_0_byte_crash_residue_md_is_honored_409_page_exists_no_clobber_and_indexes_a
             Ok(())
         },
     )
+}
+
+fn create_request_fixture(name: &str) -> Result<&'static str, BoxError> {
+    let requests: BTreeMap<String, &RawValue> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/write-route-create/requests.json"
+    )))?;
+    assert_eq!(requests.len(), 26);
+    requests
+        .get(name)
+        .map(|request| request.get())
+        .ok_or_else(|| format!("missing create request fixture {name}").into())
+}
+
+async fn create_response_text(response: Response) -> Result<String, BoxError> {
+    let bytes = to_bytes(response.into_body(), usize::MAX).await?;
+    Ok(kt::decode_to_string(&bytes))
+}
+
+async fn response_primitive(
+    response: Response,
+    parents: &[&'static str],
+    field: &'static str,
+) -> Result<String, BoxError> {
+    let text = create_response_text(response).await?;
+    Ok(primitive_content(text.as_bytes(), parents, field)?)
+}
+
+async fn assert_invalid_create_request(post: Response) -> Result<(), BoxError> {
+    assert_eq!(post.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        response_primitive(post, &["error"], "code").await?,
+        "invalid_create_request"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_create_refuses_a_symlinked_out_of_root_folder_and_an_ignored_folder_p1_containment()
+-> Result<(), BoxError> {
+    {
+        let outside = tempfile::Builder::new()
+            .prefix("plainbase-create-outside")
+            .tempdir()?;
+        demo_create(async |client, harness| {
+            symlink(outside.path(), harness.root().join("escape"))?;
+            let post = post_create(&client, create_request_fixture("symlink")?).await?;
+            assert_invalid_create_request(post).await?;
+            assert!(fs::read_dir(outside.path())?.next().transpose()?.is_none());
+            Ok(())
+        })?;
+    }
+
+    demo_create(async |client, harness| {
+        // A scan would skip this folder, so success would publish a page the reader never sees.
+        let before = count_files(harness.root())?;
+        let post = post_create(&client, create_request_fixture("ignored")?).await?;
+        assert_invalid_create_request(post).await?;
+        assert_eq!(count_files(harness.root())?, before);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_title_or_slug_containing_a_newline_delimiter_injection_is_400_invalid_create_request()
+-> Result<(), BoxError> {
+    demo_create(async |client, harness| {
+        let before = count_files(harness.root())?;
+        for name in ["title_newline", "slug_newline"] {
+            // Metadata stays on one line so it cannot introduce another frontmatter fence.
+            let post = post_create(&client, create_request_fixture(name)?).await?;
+            assert_invalid_create_request(post).await?;
+        }
+        assert_eq!(count_files(harness.root())?, before);
+        Ok(())
+    })
+}
+
+#[test]
+fn an_over_cap_create_body_is_413_body_too_large_lying_content_length_and_streamed_nothing_written()
+-> Result<(), BoxError> {
+    demo_create(async |client, harness| {
+        let before = count_files(harness.root())?;
+        let cap = PlainbaseConfig::DEFAULT_MAX_WRITE_BODY_BYTES;
+        let oversize = vec![b'a'; usize::try_from(cap + 1)?];
+
+        // The stream carries the real byte count independently of the advertised length.
+        let lying =
+            lying_length_json_content(Request::post("/api/v1/pages"), oversize.clone(), 100)?;
+        let lying = client.clone().oneshot(lying).await?;
+        assert_eq!(lying.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let text = create_response_text(lying).await?;
+        assert_eq!(
+            primitive_content(text.as_bytes(), &["error"], "code")?,
+            "body_too_large"
+        );
+        let max_bytes = primitive_content(text.as_bytes(), &["error"], "max_bytes")?;
+        assert_eq!(kt::to_long_or_null(&max_bytes), Some(cap));
+
+        let stream = Body::from_stream(Body::from(oversize).into_data_stream());
+        let chunked = post_create(&client, stream).await?;
+        assert_eq!(chunked.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(count_files(harness.root())?, before);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_control_or_bidi_char_in_folder_is_400_invalid_create_request_not_500_with_no_dangling_dirty_row()
+-> Result<(), BoxError> {
+    demo_create(async |client, harness| {
+        let before = count_files(harness.root())?;
+        // NUL cannot reach a filesystem path. The create boundary also refuses a tab and a
+        // directional override, even though the scanner can encounter names with controls.
+        for name in ["folder_nul", "folder_tab", "folder_bidi"] {
+            let post = post_create(&client, create_request_fixture(name)?).await?;
+            assert_invalid_create_request(post).await?;
+        }
+        assert_eq!(count_files(harness.root())?, before);
+        assert!(harness.index.dirty_pages.all()?.is_empty());
+        Ok(())
+    })
+}
+
+#[test]
+fn a_folder_that_names_an_existing_file_is_400_invalid_create_request_not_503()
+-> Result<(), BoxError> {
+    demo_create(async |client, harness| {
+        let before = harness.disk_bytes("guides/deploy-guide.md")?;
+        let post = post_create(&client, create_request_fixture("folder_file")?).await?;
+        assert_invalid_create_request(post).await?;
+        assert_eq!(harness.disk_bytes("guides/deploy-guide.md")?, before);
+        Ok(())
+    })
+}
+
+const CAFE_NFD: &str = "cafe\u{0301}";
+
+#[test]
+fn an_nfc_equivalent_on_disk_sibling_not_in_the_snapshot_makes_the_create_409_page_exists()
+-> Result<(), BoxError> {
+    demo_create(async |client, harness| {
+        // A writer outside Plainbase can add a different spelling after the index rebuild.
+        let mut file = fs::File::create(harness.root().join(format!("{CAFE_NFD}.md")))?;
+        file.write_all(b"raw sibling")?;
+        close_file(file)?;
+
+        let post = post_create(&client, create_request_fixture("nfc_sibling")?).await?;
+        assert_eq!(post.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response_primitive(post, &["error"], "code").await?,
+            "page_exists"
+        );
+
+        let mut colliding = 0;
+        for entry in fs::read_dir(harness.root())? {
+            if Nfc::normalize(&entry?.file_name().to_string_lossy()) == "café.md" {
+                colliding += 1;
+            }
+        }
+        assert_eq!(colliding, 1);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_json_body_with_malformed_utf_8_in_a_string_value_is_400_invalid_create_request_not_a_corrupted_page()
+-> Result<(), BoxError> {
+    demo_create(async |client, harness| {
+        let before = count_files(harness.root())?;
+        let prefix = create_request_fixture("malformed_utf8_template")?
+            .strip_suffix("\"}")
+            .ok_or("malformed UTF-8 fixture must end with the title string")?;
+        // Preserve the JSON structure and put the invalid byte inside the title string.
+        let body = [prefix.as_bytes(), b"\xff\"}"].concat();
+        let post = post_create(&client, body).await?;
+        assert_invalid_create_request(post).await?;
+        assert_eq!(count_files(harness.root())?, before);
+        assert!(harness.index.dirty_pages.all()?.is_empty());
+        Ok(())
+    })
+}
+
+fn cafe_directories(root: &Path) -> io::Result<Vec<String>> {
+    let mut dirs = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if entry.path().is_dir() && Nfc::normalize(&name) == "café" {
+            dirs.push(name.into_owned());
+        }
+    }
+    Ok(dirs)
+}
+
+#[test]
+fn a_create_into_an_nfc_equivalent_existing_parent_dir_reuses_it_no_duplicate_parent_survives_rebuild()
+-> Result<(), BoxError> {
+    demo_create(async |client, harness| {
+        // Seed after rebuild so the write must resolve the parent from disk on either filesystem.
+        fs::create_dir(harness.root().join(CAFE_NFD))?;
+        let post = post_create(&client, create_request_fixture("nfc_parent")?).await?;
+        assert_eq!(post.status(), StatusCode::CREATED);
+        assert_eq!(cafe_directories(harness.root())?.len(), 1);
+
+        harness.index.builder.rebuild()?;
+        let got = get(&client, &format!("/api/v1/pages/{FIRST_ID}")).await?;
+        assert_eq!(got.status(), StatusCode::OK);
+        assert_eq!(
+            response_primitive(got, &[], "path").await?,
+            "café/in-cafe.md"
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn a_successful_create_writes_the_full_document_atomically_the_target_is_never_an_empty_file()
+-> Result<(), BoxError> {
+    demo_create(async |client, harness| {
+        let post = post_create(&client, create_request_fixture("atomic")?).await?;
+        assert_eq!(post.status(), StatusCode::CREATED);
+        let on_disk = harness.disk_bytes("guides/atomic.md")?;
+        assert!(!on_disk.is_empty());
+        assert!(kt::decode_to_string(&on_disk).contains("full content here."));
+        assert_eq!(
+            response_primitive(post, &[], "content_hash").await?,
+            CITATIONS.content_hash(&on_disk)
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn a_post_without_application_json_is_415_unsupported_media_type_application_json_charset_works()
+-> Result<(), BoxError> {
+    demo_create(async |client, harness| {
+        let before = count_files(harness.root())?;
+        let json_body = create_request_fixture("media_type")?;
+
+        for media_type in [Some("text/plain"), None] {
+            let mut request = Request::post("/api/v1/pages");
+            if let Some(media_type) = media_type {
+                request = request.header(header::CONTENT_TYPE, media_type);
+            }
+            let request = request.body(Body::from(json_body.as_bytes()))?;
+            let post = client.clone().oneshot(request).await?;
+            assert_eq!(post.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+            assert_eq!(
+                response_primitive(post, &["error"], "code").await?,
+                "unsupported_media_type"
+            );
+        }
+        assert_eq!(count_files(harness.root())?, before);
+
+        let request = Request::post("/api/v1/pages")
+            .header(header::CONTENT_TYPE, "application/json; charset=UTF-8")
+            .body(Body::from(json_body))?;
+        let post = client.oneshot(request).await?;
+        assert_eq!(post.status(), StatusCode::CREATED);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_create_into_a_parent_with_nfc_colliding_sibling_dirs_lands_under_the_scan_winner_and_survives_rebuild()
+-> Result<(), BoxError> {
+    demo_create(async |client, harness| {
+        fs::create_dir(harness.root().join("café"))?;
+        // A folding filesystem resolves the second spelling to the directory already created.
+        let _ = fs::create_dir(harness.root().join(CAFE_NFD));
+        let dirs = cafe_directories(harness.root())?;
+        if dirs.len() < 2 {
+            eprintln!("filesystem folds the two café spellings into one directory");
+            return Ok(());
+        }
+        let winner = dirs
+            .iter()
+            .min_by(|a, b| RawByteOrder::compare(a, b))
+            .ok_or("missing scan winner")?;
+
+        let post = post_create(&client, create_request_fixture("nfc_scan_winner")?).await?;
+        assert_eq!(post.status(), StatusCode::CREATED);
+        let new_file = "collided-parent.md";
+        assert!(harness.root().join(winner).join(new_file).exists());
+        assert!(
+            dirs.iter()
+                .filter(|dir| *dir != winner)
+                .all(|dir| { !harness.root().join(dir).join(new_file).exists() })
+        );
+
+        // A page under the losing raw name would disappear when the scan excludes that subtree.
+        harness.index.builder.rebuild()?;
+        let got = get(&client, &format!("/api/v1/pages/{FIRST_ID}")).await?;
+        assert_eq!(got.status(), StatusCode::OK);
+        assert_eq!(
+            response_primitive(got, &[], "path").await?,
+            "café/collided-parent.md"
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn a_create_colliding_on_canonical_slug_is_409_slug_conflict_writes_nothing_and_does_not_displace_the_owner()
+-> Result<(), BoxError> {
+    let tree = tempfile::Builder::new()
+        .prefix("plainbase-create-slug")
+        .tempdir()?;
+    let mut owner = fs::File::create(tree.path().join("old.md"))?;
+    owner.write_all(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/write-route-create/old.md"
+        ))
+        .as_bytes(),
+    )?;
+    close_file(owner)?;
+
+    create_rest_test(
+        tree.path(),
+        WriteRestOptions::default(),
+        async |client, harness| {
+            let before = count_files(harness.root())?;
+            let post = post_create(&client, create_request_fixture("canonical_collision")?).await?;
+            assert_eq!(post.status(), StatusCode::CONFLICT);
+            let text = create_response_text(post).await?;
+            assert_eq!(
+                primitive_content(text.as_bytes(), &["error"], "code")?,
+                "slug_conflict"
+            );
+            assert_eq!(
+                primitive_content(text.as_bytes(), &["error"], "path")?,
+                "foo"
+            );
+            assert_eq!(count_files(harness.root())?, before);
+
+            let owner = get(&client, "/api/v1/pages/by-path/docs/foo").await?;
+            assert_eq!(owner.status(), StatusCode::OK);
+            assert_eq!(response_primitive(owner, &[], "path").await?, "old.md");
+
+            let post = post_create(&client, create_request_fixture("canonical_free")?).await?;
+            assert_eq!(post.status(), StatusCode::CREATED);
+            assert!(harness.root().join("bar.md").exists());
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_create_whose_composed_document_exceeds_the_cap_is_413_body_too_large_nothing_written()
+-> Result<(), BoxError> {
+    demo_create(async |client, harness| {
+        let before = count_files(harness.root())?;
+        let cap = PlainbaseConfig::DEFAULT_MAX_WRITE_BODY_BYTES;
+        let cap_usize = usize::try_from(cap)?;
+        let envelope = create_request_fixture("composed_cap")?;
+        let prefix = envelope
+            .strip_suffix("\"}")
+            .ok_or("composed cap fixture must end with the empty body string")?;
+        let frontmatter = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/write-route-create/big-frontmatter.md"
+        ));
+        // Fill the JSON request to the limit. The larger frontmatter puts the composed bytes over it.
+        let body = "x".repeat(cap_usize - envelope.len());
+        let request = format!("{prefix}{body}\"}}");
+        assert!(request.len() <= cap_usize);
+        assert!(body.len() + frontmatter.len() > cap_usize);
+
+        let post = post_create(&client, request).await?;
+        assert_eq!(post.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let text = create_response_text(post).await?;
+        assert_eq!(
+            primitive_content(text.as_bytes(), &["error"], "code")?,
+            "body_too_large"
+        );
+        let max_bytes = primitive_content(text.as_bytes(), &["error"], "max_bytes")?;
+        assert_eq!(kt::to_long_or_null(&max_bytes), Some(cap));
+        assert_eq!(count_files(harness.root())?, before);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_create_whose_folder_segment_is_folder_yaml_is_400_invalid_create_request_nothing_created()
+-> Result<(), BoxError> {
+    demo_create(async |client, harness| {
+        let before = count_files(harness.root())?;
+        // The scan skips the sidecar name at any depth, so a page under it would be invisible.
+        for name in ["sidecar_top", "sidecar_nested"] {
+            let post = post_create(&client, create_request_fixture(name)?).await?;
+            assert_invalid_create_request(post).await?;
+        }
+        assert!(!harness.root().join("_folder.yaml").exists());
+        assert!(!harness.root().join("a").exists());
+        assert_eq!(count_files(harness.root())?, before);
+        Ok(())
+    })
+}
+
+fn is_case_sensitive(root: &Path) -> io::Result<bool> {
+    let probe = root.join("probe");
+    fs::create_dir(&probe)?;
+    let case_sensitive = !root.join("PROBE").exists();
+    fs::remove_dir(probe)?;
+    Ok(case_sensitive)
+}
+
+#[test]
+fn a_new_folder_slug_colliding_with_an_existing_folder_is_409_slug_conflict_and_keeps_the_owners_urls()
+-> Result<(), BoxError> {
+    let tree = tempfile::Builder::new()
+        .prefix("plainbase-create-folderslug")
+        .tempdir()?;
+    fs::create_dir(tree.path().join("foo"))?;
+    let mut old = fs::File::create(tree.path().join("foo/old.md"))?;
+    old.write_all(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/write-route-create/folder-old.md"
+        ))
+        .as_bytes(),
+    )?;
+    close_file(old)?;
+
+    create_rest_test(
+        tree.path(),
+        WriteRestOptions::default(),
+        async |client, harness| {
+            // Only a distinct raw directory can take canonical URLs away from the existing owner.
+            if is_case_sensitive(harness.root())? {
+                let before = count_files(harness.root())?;
+                let post =
+                    post_create(&client, create_request_fixture("folder_collision")?).await?;
+                assert_eq!(post.status(), StatusCode::CONFLICT);
+                assert_eq!(
+                    response_primitive(post, &["error"], "code").await?,
+                    "slug_conflict"
+                );
+                assert_eq!(count_files(harness.root())?, before);
+
+                let owner = get(&client, "/api/v1/pages/by-path/docs/foo/old").await?;
+                assert_eq!(owner.status(), StatusCode::OK);
+                assert_eq!(response_primitive(owner, &[], "path").await?, "foo/old.md");
+            } else {
+                eprintln!("filesystem resolves Foo and foo to the same directory");
+            }
+
+            let post = post_create(&client, create_request_fixture("folder_fresh")?).await?;
+            assert_eq!(post.status(), StatusCode::CREATED);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_create_whose_url_is_owned_by_an_existing_redirect_from_alias_is_409_slug_conflict()
+-> Result<(), BoxError> {
+    let tree = tempfile::Builder::new()
+        .prefix("plainbase-create-alias")
+        .tempdir()?;
+    let mut home = fs::File::create(tree.path().join("home.md"))?;
+    home.write_all(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/write-route-create/home.md"
+        ))
+        .as_bytes(),
+    )?;
+    close_file(home)?;
+
+    create_rest_test(
+        tree.path(),
+        WriteRestOptions::default(),
+        async |client, harness| {
+            let before = count_files(harness.root())?;
+            let post = post_create(&client, create_request_fixture("alias_collision")?).await?;
+            assert_eq!(post.status(), StatusCode::CONFLICT);
+            assert_eq!(
+                response_primitive(post, &["error"], "code").await?,
+                "slug_conflict"
+            );
+            assert_eq!(count_files(harness.root())?, before);
+
+            let alias = get(&client, "/api/v1/pages/by-path/docs/bar").await?;
+            assert_eq!(alias.status(), StatusCode::OK);
+            assert_eq!(response_primitive(alias, &[], "path").await?, "home.md");
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_create_whose_url_matches_a_dangling_alias_target_page_absent_is_201_not_blocked()
+-> Result<(), BoxError> {
+    demo_create(async |client, harness| {
+        // A stale alias must leave the URL creatable even before a rebuild can sweep the alias.
+        harness.index.registry.register(
+            &RootedPath {
+                root: RootName::PRIMARY,
+                path: TreePath::require("dangling")?,
+            },
+            &RootedPageId {
+                root: RootName::PRIMARY,
+                id: PageId::require("0190dead-beef-7000-8000-000000000001")?,
+            },
+        )?;
+
+        let post = post_create(&client, create_request_fixture("dangling_alias")?).await?;
+        assert_eq!(post.status(), StatusCode::CREATED);
+        assert!(harness.root().join("dangling.md").exists());
+        Ok(())
+    })
+}
+
+#[test]
+fn two_concurrent_creates_in_case_variant_folders_same_folder_url_different_files_yield_exactly_one_201_and_one_conflict()
+-> Result<(), BoxError> {
+    demo_create(async |client, harness| {
+        if !is_case_sensitive(harness.root())? {
+            eprintln!("filesystem resolves Foo and foo to the same directory");
+            return Ok(());
+        }
+
+        let first = create_request_fixture("folder_race_0")?;
+        let second = create_request_fixture("folder_race_1")?;
+        let ready = Barrier::new(2);
+        let race = async |body| {
+            ready.wait().await;
+            post_create(&client, body).await
+        };
+        // The files differ, so only serialization through URL publication can arbitrate the race.
+        let (first, second) = tokio::join!(race(first), race(second));
+        let statuses = [first?.status(), second?.status()];
+        assert_eq!(
+            statuses
+                .iter()
+                .filter(|&&status| status == StatusCode::CREATED)
+                .count(),
+            1
+        );
+        assert_eq!(
+            statuses
+                .iter()
+                .filter(|&&status| status == StatusCode::CONFLICT)
+                .count(),
+            1
+        );
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod rust_only {
+    use super::{BoxError, StatusCode, create_request_fixture, demo_create, post_create};
+
+    #[test]
+    fn untyped_create_writes_a_lone_title_surrogate_as_a_question_mark() -> Result<(), BoxError> {
+        demo_create(async |client, harness| {
+            // Pass the literal JSON escape through the route so the composer sees the UTF-16 unit.
+            let post =
+                post_create(&client, create_request_fixture("untyped_lone_surrogate")?).await?;
+            assert_eq!(post.status(), StatusCode::CREATED);
+            let expected = include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/write-route-create/untyped-lone-surrogate.md"
+            ));
+            assert_eq!(harness.disk_bytes("guides/legacy.md")?, expected.as_bytes());
+            Ok(())
+        })
+    }
 }
 
 #[cfg(test)]
