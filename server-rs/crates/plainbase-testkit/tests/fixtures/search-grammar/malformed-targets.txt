@@ -1,0 +1,7 @@
+/api/v1/search?q=%
+/api/v1/search?q=100%
+/api/v1/search?q=%GG
+/api/v1/search?q=ok&limit=%
+/api/v1/search?q=ok&offset=%G1
+/api/v1/search?q=ok&junk=%
+/api/v1/tree?x=%

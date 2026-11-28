@@ -1,0 +1,10 @@
+%22deploy%22
+%28deploy+OR+rollback%29
+deploy+AND+NOT+rollback
+title%3Adeploy
+deploy%2A
+deploy%5E2
+NEAR%28deploy+rollback%29
+%25
+%01%02deploy
+%F0%9F%9A%80+rocket

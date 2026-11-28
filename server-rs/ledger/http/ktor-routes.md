@@ -185,3 +185,33 @@ The three registration tests derive expected methods from the composed router. T
 HEAD refusals and wrong-method fallbacks, exercise supported methods with encoded literals and doubled
 interior slashes, and verify that variants of all three API fallback patterns echo the original path
 in a 404 envelope without `Allow`.
+
+## History and diff reads
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/ktor/HistoryRoutesTest.kt | GET /history returns commits newest-first with git_enabled true in git mode | `history_routes::get_history_returns_commits_newest_first_with_git_enabled_true_in_git_mode` | Commits `v1` and `v2` to the indexed page and checks `git_enabled`, two commits and the oracle's `HEAD` SHA first. |
+| frameworks/ktor/HistoryRoutesTest.kt | GET /history bounds the read with a default max-count (never an unbounded list) | `history_routes::get_history_bounds_the_read_with_a_default_max_count_never_an_unbounded_list` | The real history returns both commits. A delegating provider records a positive default limit passed to Git. |
+| frameworks/ktor/HistoryRoutesTest.kt | GET /history is empty-200 with git_enabled false when git is off | `history_routes::get_history_is_empty_200_with_git_enabled_false_when_git_is_off` | The seeded page with no-op history returns 200, a false capability flag and an empty commit array. |
+| frameworks/ktor/HistoryRoutesTest.kt | GET /history with git on but no commits is empty-200 with git_enabled true (the disambiguation) | `history_routes::get_history_with_git_on_but_no_commits_is_empty_200_with_git_enabled_true_the_disambiguation` | `git init` succeeds. The response for the uncommitted seeded page has `git_enabled` primitive content `true` and an empty commit array. |
+| frameworks/ktor/HistoryRoutesTest.kt | GET /history 404s for an unknown page id (page existence, distinct from the git flag) | `history_routes::get_history_404s_for_an_unknown_page_id_page_existence_distinct_from_the_git_flag` | The all-zero UUID is absent in demo-docs and its history read returns 404. |
+| frameworks/ktor/HistoryRoutesTest.kt | GET /history 400s for a non-canonical page id | `history_routes::get_history_400s_for_a_non_canonical_page_id` | A demo-docs history request for `not-a-uuid` returns 400. |
+| frameworks/ktor/HistoryRoutesTest.kt | GET /diff returns a unified diff with git_enabled true between two shas | `history_routes::get_diff_returns_a_unified_diff_with_git_enabled_true_between_two_shas` | Compares the oracle's `HEAD~1` and `HEAD`. Checks 200, a true capability flag and the `-first line` and `+second line` fragments. |
+| frameworks/ktor/HistoryRoutesTest.kt | GET /diff is empty-200 with git_enabled false when git is off | `history_routes::get_diff_is_empty_200_with_git_enabled_false_when_git_is_off` | The two 40-digit hex inputs return 200, a false capability flag and an empty diff string. |
+| frameworks/ktor/HistoryRoutesTest.kt | GET /diff 400s for a malformed (non-hex) sha | `history_routes::get_diff_400s_for_a_malformed_non_hex_sha` | The request with `from=zzz&to=HEAD` returns 400 with Git disabled. |
+
+The unknown-revision 404 and operational-failure 500 cases are tracked in [the service ledger](../domain/service.md).
+
+## Markdown document reads
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| nativeTest/frameworks/ktor/MarkdownNativeTest.kt | Markdown preserves UTF-8 source bytes and headers in the native route | `markdown_native::markdown_preserves_utf_8_source_bytes_and_headers_in_the_native_route` | The BOM and CRLF file with Japanese text and an emoji, and the separate LF file with a final newline, both return exact bytes, 200, a parsed `text/markdown` media type with a UTF-8 charset, `no-store`, `nosniff` and no ETag. |
+| nativeTest/frameworks/ktor/MarkdownNativeTest.kt | Markdown uses the same replacement decode as JSON for invalid UTF-8 | `markdown_native::markdown_uses_the_same_replacement_decode_as_json_for_invalid_utf_8` | The page with raw `FF FE` returns 200 for Markdown, whose bytes equal the UTF-8 encoding of the JSON `markdown` field. |
+| frameworks/ktor/MarkdownRouteTest.kt | a permalink loser second-read miss and outage remain structured | `markdown_route::a_permalink_loser_second_read_miss_and_outage_remain_structured` | The second-read miss and the vanished `docs` root return 404 and 503 respectively, both with `no-store` and `Vary: Accept`. |
+
+## Page read route precedence
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/ktor/ReadAuthzRouteTest.kt | routing precedence: GET /{id}/metadata + /{id}/validate-links are NOT shadowed by GET /{id} | `read_authz_route::routing_precedence_get_id_metadata_id_validate_links_are_not_shadowed_by_get_id` | For the same indexed ID and enforced read-only agent, metadata returns a `headings` array, link validation returns a `broken` array, and neither payload includes `markdown`. |

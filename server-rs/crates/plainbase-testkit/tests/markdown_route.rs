@@ -1,23 +1,36 @@
 //! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/MarkdownRouteTest.kt`.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::{fs, path::Path};
 
+use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::response::Response;
 use http::{HeaderName, HeaderValue, Method, Request, StatusCode, header};
 use plainbase_domain::content::TreePath;
+use plainbase_domain::history::{Commit, FileDiff};
 use plainbase_domain::kt;
-use plainbase_domain::page::PageId;
+use plainbase_domain::page::{IndexedPage, PageId, PageIndex};
+use plainbase_domain::principal::Principal;
+use plainbase_domain::render::RenderedPage;
 use plainbase_domain::repository::{AgentMode, IdMapRepository, Supersession};
-use plainbase_domain::root::{RootName, RootedPath};
-use plainbase_http::routes::take_media_range;
+use plainbase_domain::root::{RootName, RootedPath, UnavailableCause};
+use plainbase_domain::service::{
+    AmbiguousPageId, AssetReadOutcome, LinkReport, Outcome, PageHtmlPayload, PagePayload,
+    PermalinkResolution, ReadFacade, RootUnavailable, SearchPayload, ServiceError,
+};
+use plainbase_testkit::{IndexHarness, with_temp_tree, write_page};
 use serde_json::Value;
 use tower::ServiceExt;
 
-use support::rest::{BoxError, TestRouteOptions, rest_test};
+use support::rest::{BoxError, TestRouteOptions, rest_test, test_route_context};
 
+#[path = "support/read_assertions.rs"]
+pub mod read_assertions;
 pub mod support;
+use read_assertions::assert_utf8_media_type;
 use support::rest_module::rest_module_client;
+use support::rest_multiroot::finish_rest_fixture;
 
 const DEPLOY_GUIDE_ID: &str = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
 const DEPLOY_GUIDE_PATH: &str = "guides/deploy-guide.md";
@@ -53,18 +66,7 @@ pub fn has_header_token(response: &Response, name: HeaderName, expected: &str) -
 
 pub async fn markdown_body(response: Response) -> Result<Bytes, BoxError> {
     assert_eq!(response.status(), StatusCode::OK);
-    let mut content_type = response.headers()[header::CONTENT_TYPE].to_str()?;
-    let mut parameters = Vec::new();
-    let media = take_media_range(&mut content_type, |name, value| {
-        if !name.is_empty() {
-            parameters.push((name.to_ascii_lowercase(), value.to_ascii_lowercase()));
-        }
-    });
-    assert!(content_type.is_empty());
-    let (kind, subtype) = media.split_once('/').expect("media type and subtype");
-    assert!(kt::trim(kind).eq_ignore_ascii_case("text"));
-    assert!(kt::trim(subtype).eq_ignore_ascii_case("markdown"));
-    assert_eq!(parameters, [("charset".to_owned(), "utf-8".to_owned())]);
+    assert_utf8_media_type(&response, "text", "markdown");
     assert!(has_header_token(&response, header::VARY, "Accept"));
     assert!(has_header_token(
         &response,
@@ -232,6 +234,304 @@ fn a_markdown_rest_failure_remains_structured_and_carries_the_local_cache_policy
             Ok(())
         },
     )
+}
+
+async fn get(client: &Router, path: &str, accept: &str) -> Result<Response, BoxError> {
+    Ok(client
+        .clone()
+        .oneshot(
+            Request::get(path)
+                .header(header::ACCEPT, accept)
+                .body(Body::empty())?,
+        )
+        .await?)
+}
+
+#[test]
+fn ordinary_document_urls_serve_markdown_directly_but_keep_shells_and_aliases_for_html()
+-> Result<(), BoxError> {
+    rest_test(
+        demo_docs(),
+        seed_deploy_guide,
+        TestRouteOptions::default(),
+        rest_module_client,
+        async |client, _| {
+            let source = fs::read(demo_docs().join(DEPLOY_GUIDE_PATH))?;
+            let markdown = get(&client, "/docs/guides/deploy-guide", "text/markdown").await?;
+            assert_eq!(markdown_body(markdown).await?, source);
+            let alias = get(&client, "/docs/old/deployment", "text/markdown").await?;
+            assert_eq!(markdown_body(alias).await?, source);
+
+            let browser = get(
+                &client,
+                "/docs/guides/deploy-guide",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
+            .await?;
+            assert_eq!(browser.status(), StatusCode::OK);
+            assert!(has_header_token(&browser, header::VARY, "Accept"));
+            let body = to_bytes(browser.into_body(), usize::MAX).await?;
+            assert!(std::str::from_utf8(&body)?.contains("<div id=\"root\">"));
+
+            let landing = get(&client, "/docs", "text/markdown").await?;
+            assert_eq!(landing.status(), StatusCode::OK);
+            assert!(has_header_token(&landing, header::VARY, "Accept"));
+            assert_utf8_media_type(&landing, "text", "html");
+            let body = to_bytes(landing.into_body(), usize::MAX).await?;
+            assert!(std::str::from_utf8(&body)?.contains("<div id=\"root\">"));
+
+            let unknown_root = get(&client, "/not-a-root", "text/markdown").await?;
+            assert_eq!(unknown_root.status(), StatusCode::NOT_FOUND);
+            assert!(has_header_token(
+                &unknown_root,
+                header::CACHE_CONTROL,
+                "no-store"
+            ));
+            let body: Value =
+                serde_json::from_slice(&to_bytes(unknown_root.into_body(), usize::MAX).await?)?;
+            assert_eq!(body["error"]["code"], "page_not_found");
+
+            let undecodable = get(&client, "/%FF", "text/markdown").await?;
+            assert_eq!(undecodable.status(), StatusCode::NOT_FOUND);
+            assert!(has_header_token(
+                &undecodable,
+                header::CACHE_CONTROL,
+                "no-store"
+            ));
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_found_permalink_keeps_its_redirect_while_a_followed_markdown_url_serves_the_source()
+-> Result<(), BoxError> {
+    rest_test(
+        demo_docs(),
+        seed_deploy_guide,
+        TestRouteOptions::default(),
+        rest_module_client,
+        async |client, _| {
+            // The in-process client returns the redirect without following it.
+            let redirect = get(
+                &client,
+                &format!("/p/{DEPLOY_GUIDE_ID}?mode=read"),
+                "text/markdown",
+            )
+            .await?;
+            assert_eq!(redirect.status(), StatusCode::FOUND);
+            assert_eq!(
+                redirect.headers()[header::LOCATION],
+                "/docs/guides/deploy-guide?mode=read"
+            );
+            assert!(has_header_token(&redirect, header::VARY, "Accept"));
+            assert!(has_header_token(
+                &redirect,
+                header::CACHE_CONTROL,
+                "no-store"
+            ));
+            Ok(())
+        },
+    )
+}
+
+#[derive(Debug)]
+enum SecondRead {
+    Missing,
+    Ambiguous(RootName),
+    Unavailable,
+}
+
+#[derive(Debug)]
+struct PermalinkLoser {
+    id: PageId,
+    second_read: SecondRead,
+}
+
+macro_rules! default_reads {
+    ($($name:ident($($arg:ty),*) -> $result:ty = $value:expr;)*) => {
+        $(fn $name(&self, $(_: $arg),*) -> Result<$result, ServiceError> {
+            Ok($value)
+        })*
+    };
+}
+
+impl ReadFacade for PermalinkLoser {
+    fn permalink(&self, _: &Principal, id: PageId) -> Result<PermalinkResolution, ServiceError> {
+        Ok(if id == self.id {
+            PermalinkResolution::LoserNoUrl
+        } else {
+            PermalinkResolution::Unknown
+        })
+    }
+
+    fn page_by_id(
+        &self,
+        _: &Principal,
+        id: PageId,
+        root: Option<&RootName>,
+    ) -> Result<Option<PagePayload>, ServiceError> {
+        if id != self.id || root.is_some() {
+            return Ok(None);
+        }
+        match &self.second_read {
+            SecondRead::Missing => Ok(None),
+            SecondRead::Ambiguous(extra) => Err(AmbiguousPageId {
+                id,
+                candidates: vec![RootName::PRIMARY, extra.clone()],
+                has_retired_candidate: false,
+            }
+            .into()),
+            SecondRead::Unavailable => Err(RootUnavailable {
+                root: RootName::PRIMARY,
+                reason: UnavailableCause::Vanished,
+            }
+            .into()),
+        }
+    }
+
+    fn diff(
+        &self,
+        _: &Principal,
+        _: &RootName,
+        from: &str,
+        to: &str,
+        path: &TreePath,
+    ) -> Result<FileDiff, ServiceError> {
+        Ok(FileDiff {
+            from: from.into(),
+            to: to.into(),
+            path: path.clone(),
+            unified_diff: String::new(),
+        })
+    }
+
+    default_reads! {
+        page_by_url_path(&Principal, &RootName, &TreePath) -> Option<PagePayload> = None;
+        page_html(&Principal, PageId, Option<&RootName>) -> Option<PageHtmlPayload> = None;
+        validate_links(&Principal, PageId, Option<&RootName>) -> Option<LinkReport> = None;
+        page_metadata(&Principal, PageId, Option<&RootName>) -> Option<IndexedPage> = None;
+        search(&Principal, Option<&str>, Option<&str>, Option<&str>, Option<&RootName>) -> Outcome =
+            Outcome::Results(SearchPayload {
+                query: String::new(),
+                engine: String::new(),
+                limit: 0,
+                offset: 0,
+                total: 0,
+                hits: Vec::new(),
+            });
+        tree(&Principal) -> String = r#"{"roots":[]}"#.to_owned();
+        preview(&Principal, &RootName, &TreePath, &[u8]) -> RenderedPage = RenderedPage {
+            html: String::new(),
+            headings: Vec::new(),
+            links: Vec::new(),
+            sections: Vec::new(),
+            blocks: Vec::new(),
+        };
+        history(&Principal, &RootName, &TreePath, i32) -> Vec<Commit> = Vec::new();
+        git_enabled(&Principal, &RootName) -> bool = false;
+        asset_read(&Principal, &RootName, &TreePath) -> AssetReadOutcome = AssetReadOutcome::NotContentAsset;
+        current_snapshot(&Principal, &str) -> std::sync::Arc<PageIndex> = PageIndex::empty();
+        resolve_root_content_redirect(&Principal, &RootName, &TreePath) -> Option<String> = None;
+        browse_target(&Principal, &RootName, &TreePath) -> Option<String> = None;
+        permalink_at(&Principal, &RootName, PageId) -> PermalinkResolution = PermalinkResolution::Unknown;
+    }
+}
+
+fn with_indexed_document<T>(
+    run: impl AsyncFnOnce(&IndexHarness, PageId) -> Result<T, BoxError>,
+) -> Result<T, BoxError> {
+    let source = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/markdown-route/doc.md"
+    ));
+    with_temp_tree(
+        |root| Ok(write_page(root, "doc.md", source)?),
+        |root| {
+            let harness = IndexHarness::new(root)?;
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                harness.builder.rebuild()?;
+                let snapshot = harness.builder.current();
+                let [page] = snapshot.pages() else {
+                    panic!("expected one indexed document")
+                };
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(run(&harness, page.id))
+            }));
+            finish_rest_fixture(outcome, [harness.close()])
+        },
+    )
+}
+
+async fn read_permalink_loser(
+    harness: &IndexHarness,
+    id: PageId,
+    second_read: SecondRead,
+) -> Result<Response, BoxError> {
+    // The index supplies a real page ID. Only the reads spanning the race are substituted.
+    let parts = test_route_context(
+        harness,
+        harness.search_provider.clone(),
+        TestRouteOptions::default(),
+    )?;
+    let client = rest_module_client(parts.with_read(Box::new(PermalinkLoser { id, second_read })))?;
+    get(&client, &format!("/p/{}", id.value()), "text/markdown").await
+}
+
+#[test]
+fn a_permalink_loser_maps_a_second_read_ambiguity_to_permalink_300_links() -> Result<(), BoxError> {
+    with_indexed_document(async |harness, id| {
+        let response = read_permalink_loser(
+            harness,
+            id,
+            SecondRead::Ambiguous(RootName::require("extra")?),
+        )
+        .await?;
+        assert_eq!(response.status(), StatusCode::MULTIPLE_CHOICES);
+        assert!(has_header_token(
+            &response,
+            header::CACHE_CONTROL,
+            "no-store"
+        ));
+        for root in ["docs", "extra"] {
+            let expected = format!("</p/{root}/{}>; rel=\"alternate\"", id.value());
+            assert!(
+                response
+                    .headers()
+                    .get_all(header::LINK)
+                    .iter()
+                    .any(|link| link == expected.as_str())
+            );
+        }
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await?)?;
+        assert_eq!(body["error"]["code"], "ambiguous_page_id");
+        Ok(())
+    })
+}
+
+#[test]
+fn a_permalink_loser_second_read_miss_and_outage_remain_structured() -> Result<(), BoxError> {
+    let cases = [
+        (SecondRead::Missing, StatusCode::NOT_FOUND),
+        (SecondRead::Unavailable, StatusCode::SERVICE_UNAVAILABLE),
+    ];
+    assert_eq!(cases.len(), 2);
+    with_indexed_document(async |harness, id| {
+        for (second_read, expected) in cases {
+            let response = read_permalink_loser(harness, id, second_read).await?;
+            assert_eq!(response.status(), expected);
+            assert!(has_header_token(
+                &response,
+                header::CACHE_CONTROL,
+                "no-store"
+            ));
+            assert!(has_header_token(&response, header::VARY, "Accept"));
+        }
+        Ok(())
+    })
 }
 
 #[test]

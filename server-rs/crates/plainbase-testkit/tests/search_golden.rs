@@ -22,6 +22,8 @@ use plainbase_domain::root::{RootName, RootedPath};
 use plainbase_domain::service::SectionSplitter;
 use plainbase_http::serve_http1;
 use plainbase_protocol::{JsonText, JsonTree};
+use plainbase_testkit::{with_temp_tree, write_page};
+use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
@@ -242,4 +244,58 @@ fn the_malformed_percent_encoding_envelope_matches_the_frozen_golden_a1_family_r
         );
         Ok(())
     })
+}
+
+#[test]
+fn nullable_hit_fields_serialize_present_and_null_on_the_wire_a2_url_heading_id_heading_text_commit()
+-> Result<(), BoxError> {
+    let source = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/search-golden/slug-collision.md"
+    ));
+    // A same-folder collision gives one page no URL. Both pages lack headings, so each hit is page-level.
+    with_temp_tree(
+        |root| {
+            write_page(root, "a/zebra.md", source)?;
+            write_page(root, "a/zulu.md", source)?;
+            Ok(())
+        },
+        |root| {
+            rest_test(
+                root,
+                |_| Ok(()),
+                TestRouteOptions::default(),
+                rest_module_client,
+                async |client, _| {
+                    let request = Request::get("/api/v1/search?q=quagga").body(Body::empty())?;
+                    let response = client.oneshot(request).await?;
+                    assert_eq!(response.status(), StatusCode::OK);
+                    let bytes = to_bytes(response.into_body(), usize::MAX).await?;
+                    let body: Value = serde_json::from_slice(&bytes)?;
+                    let hits = body["hits"].as_array().ok_or("expected a hits array")?;
+                    let [first, second] = hits.as_slice() else {
+                        return Err(format!("expected two hits, got {}", hits.len()).into());
+                    };
+                    let urls = [first.get("url"), second.get("url")];
+                    let expected_url = Value::from("/docs/a/clash");
+                    assert!(
+                        urls == [Some(&expected_url), Some(&Value::Null)]
+                            || urls == [Some(&Value::Null), Some(&expected_url)],
+                        "expected one canonical URL and one present-null URL, got {urls:?}"
+                    );
+                    for hit in hits {
+                        assert_eq!(hit.get("heading_id"), Some(&Value::Null));
+                        assert_eq!(hit.get("heading_text"), Some(&Value::Null));
+                        assert_eq!(hit["heading_path"].as_array().map(Vec::len), Some(0));
+                        let citation = hit["citation"]
+                            .as_object()
+                            .ok_or("expected a citation object")?;
+                        assert_eq!(citation.get("commit"), Some(&Value::Null));
+                        assert_eq!(citation.get("heading_id"), Some(&Value::Null));
+                    }
+                    Ok(())
+                },
+            )
+        },
+    )
 }
