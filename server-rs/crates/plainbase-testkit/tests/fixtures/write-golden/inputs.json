@@ -1,0 +1,30 @@
+{
+  "create": [
+    [
+      "{\"root\":\"docs\",\"folder\":\"guides\",\"title\":\"Golden Create\"}",
+      "---\nid: 01900000-0000-7000-8000-000000000001\ntitle: \"Golden Create\"\n---\n\n"
+    ],
+    [
+      "{\"root\":\"docs\",\"folder\":\"guides\",\"title\":\"Report\",\"slug\":\"Café Ω\"}",
+      "---\nid: 01900000-0000-7000-8000-000000000001\ntitle: \"Report\"\nslug: \"Café Ω\"\n---\n\n"
+    ]
+  ],
+  "put_suffixes": ["\ngolden ok.\n", "\nlanded.\n", "\nlost.\n"],
+  "collision": [
+    "---\nid: 0190aaaa-bbbb-7ccc-8ddd-0000000000d1\ntitle: Winner\n---\n\n# Winner\n",
+    "---\nid: 0190aaaa-bbbb-7ccc-8ddd-0000000000d2\ntitle: Loser\n---\n\n# Loser\n"
+  ],
+  "written_location": [
+    "---\ntitle: Ours\n---\n\n# Ours\n",
+    "---\nid: 0190aaaa-bbbb-7ccc-8ddd-0000000000e1\ntitle: Theirs\n---\n\n# T\n"
+  ],
+  "special": [
+    "---\nid: 0190aaaa-bbbb-7ccc-8ddd-0000000000c1\ntitle: Special\n---\n\n# Special\n\nplain body.\n",
+    "---\nid: 0190aaaa-bbbb-7ccc-8ddd-0000000000c1\ntitle: Special\n---\n\n# Special\n\nsay \"hello\" and a path C:\\tmp\\x.\n"
+  ],
+  "slugged": "---\nid: 0190aaaa-bbbb-7ccc-8ddd-000000000099\ntitle: Slugged\nslug: original-slug\n---\n\n# Slugged\n\nbody.\n",
+  "raw": [
+    ["", [239, 187, 191], "---\nid: 0190aaaa-bbbb-7ccc-8ddd-0000000000a1\ntitle: BOM\n---\n\n# BOM\n\nbody.\n"],
+    ["---\nid: 0190aaaa-bbbb-7ccc-8ddd-0000000000a2\ntitle: Bad\ndesc: ", [255, 254], "\n---\n\n# Bad\n\nbody.\n"]
+  ]
+}

@@ -53,3 +53,19 @@ primary and roots consumer uses the shared operations exactly once.
 | --- | --- | --- | --- |
 | none (Rust-only) | none | `runtime_composition_architecture::rust_only::matchers_distinguish_adapter_constructors_and_inline_csrf_keys` | Distinguishes constructors from associated method calls and type references, accepts a typed construction binding, and detects inline key arrays and vectors while permitting a key-loader call. |
 | none (Rust-only) | none | `config_separation_architecture::rust_only::net_boundary_matcher_follows_root_paths_and_grouped_sibling_imports` | Exercises qualified, sibling, grouped, glob and aliased root paths and permits imports within net and from outside the config crate. |
+
+## Domain dependency fence
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| server/src/test/kotlin/com/plainbase/DomainPurityTest.kt:53 | the scan actually sees the domain tree (anti-vacuous floor, S1 files included) | `domain_purity::the_scan_actually_sees_the_domain_tree_anti_vacuous_floor_s1_files_included` | Requires more than 20 production domain files and all five Rust source counterparts, including the section splitter and search files. |
+| server/src/test/kotlin/com/plainbase/DomainPurityTest.kt:61 | no domain source imports a framework | `domain_purity::no_domain_source_imports_a_framework` | The source scan catches unused framework imports. It excludes test modules, permits `Path` and `PathBuf` as path values, and reports each forbidden line with its source path. Also recorded in `ledger/domain/root.md`. |
+
+## Protocol and MCP dependency fence
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/protocol/ProtocolDependencyTest.kt:29 | the protocol source scan is non-empty | `protocol_dependency::the_protocol_source_scan_is_non_empty` | The scan must find production Rust sources in `plainbase-protocol`. |
+| frameworks/protocol/ProtocolDependencyTest.kt:33 | protocol imports stay within the durable package prefixes | `protocol_dependency::protocol_imports_stay_within_the_durable_package_prefixes` | Checks production imports against the standard, serialization, data type and domain prefixes. Re-exports of declared local modules stay within the protocol crate. Violations carry relative source paths. |
+| frameworks/protocol/ProtocolDependencyTest.kt:41 | the non-mount MCP source scan sees the server | `protocol_dependency::the_non_mount_mcp_source_scan_sees_the_server` | With `mcp_mount.rs` removed, the production scan is nonempty and includes `plainbase_mcp_server.rs`. |
+| frameworks/protocol/ProtocolDependencyTest.kt:46 | non-mount MCP sources do not import HTTP mounting glue | `protocol_dependency::non_mount_mcp_sources_do_not_import_http_mounting_glue` | Checks the non-mount production imports against the HTTP framework and route prefixes. The shared `http::request::Parts` type carries request context. Violations carry relative source paths. |

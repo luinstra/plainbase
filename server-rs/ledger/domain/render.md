@@ -88,8 +88,8 @@ the unit that ports that consumer.
 
 - `test/frameworks/ktor/` and `test/frameworks/mcp/` files that reference the render types by grep, for example
   `MarkdownRouteTest.kt` and `RestRedirectTest.kt` (route and MCP units). Their subjects are routes, not the port.
-  `RestGoldenTest.kt:120` and `PreviewRouteTest.kt:53` only check that a `data-pb-src` attribute is present in route
-  HTML; no route test asserts a `SourceBlock` byte range. `SelectionResolver*` tests take `SourceBlock` as input.
+  `RestGoldenTest.kt:120` checks the numeric `data-pb-src` syntax in the HTML route golden, and `PreviewRouteTest.kt:53`
+  checks the attribute is present. `SelectionResolver*` tests take `SourceBlock` ranges as input.
 - `test/domain/service/` files that reference the render types by grep, for example through `IndexBuilder`,
   `IndexSnapshotAssembler`, `LinkChecker` or `WritePipeline` (service units; see `search.md` for the same list).
 - Rows here are from test names and the first lines of each body. The unit that ports a test reads its body before

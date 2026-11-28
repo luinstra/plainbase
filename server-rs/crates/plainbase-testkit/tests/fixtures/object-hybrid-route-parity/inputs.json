@@ -1,0 +1,18 @@
+[
+  [
+    "\nhybrid ok.\n",
+    "\nA's edit.\n",
+    "\nB's edit.\n",
+    "\nmy first (durable) edit.\n",
+    "\na different retry edit.\n",
+    "x",
+    "\ndeferred.\n",
+    "\ngolden hybrid.\n"
+  ],
+  [
+    "{\"root\":\"docs\",\"folder\":\"guides\",\"title\":\"Hybrid Page\",\"body\":\"# Hybrid\\n\\nbody.\\n\"}",
+    "{\"root\":\"docs\",\"folder\":\"guides\",\"slug\":\"deploy-guide\",\"title\":\"Clash\"}",
+    "{\"root\":\"docs\",\"folder\":\"../escape\",\"title\":\"Escape\"}",
+    "{\"root\":\"docs\",\"folder\":\"\",\"slug\":\"foo\",\"title\":\"Foo\"}"
+  ]
+]

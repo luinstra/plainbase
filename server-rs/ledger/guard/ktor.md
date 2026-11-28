@@ -32,8 +32,8 @@ Not rows: `domain/service/LoginRaceDisableTest.kt` writes the disable shape inli
 the domain ledger); `domain/service/IndexCollaboratorAuthorityTest.kt` only lists `AdminFacade.kt` in a source inventory;
 `frameworks/ktor/RestHarness.kt` and `nativeTest/frameworks/ktor/NativeRestWiring.kt` are harnesses that construct the
 facade. These use an `/api/v1/admin/*` route only as a gated or mutating target for another subject:
-`frameworks/ktor/ProxyRoleDenyByDefaultTest.kt` (the proxy principal's deny-by-default role lookup),
-`ProxyAuthRouteTest.kt` and `nativeTest/frameworks/ktor/ProxyAuthNativeTest.kt` (proxy identity and secret extraction),
+`frameworks/ktor/ProxyRoleDenyByDefaultTest.kt` and `ProxyAuthRouteTest.kt` (see [testkit/ktor.md](../testkit/ktor.md)),
+`nativeTest/frameworks/ktor/ProxyAuthNativeTest.kt` (native proxy identity and secret extraction),
 `ProxyCsrfRouteTest.kt` (the proxy CSRF double-submit), `BodyCredentialGateTest.kt` (the blank-field 400 before any
 service), `PublicAllowlistLetsLoginThroughTest.kt` (the public allowlist and proxy-mode 404s),
 `nativeTest/frameworks/ktor/AuthDtoContentNegotiationNativeTest.kt` (the auth DTO encodings),
@@ -60,7 +60,7 @@ identity and equal bytes from `RestRoutingTest.kt:163`, and checks the guarded t
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | frameworks/ktor/MultiRootRuntimeTest.kt | the tree's `primary` flag is the REGISTRY's primary, never the list's first entry | `multi_root_runtime::the_trees_primary_flag_is_the_registrys_primary_never_the_lists_first_entry` | Declares `extra` first and checks the tree's root order `extra, docs` and its primary flags `false, true` through the composed route. |
-| frameworks/ktor/RootPolicyAuthzMatrixTest.kt | ... and it is ON THE WIRE, per root: without it the SPA offers Edit/New on a root whose every write 403s | deferred | `RootPolicyAuthzMatrixTest.kt:500` needs the REST conformance harness. `the_initial_index_lists_empty_roots_in_registry_rank` checks writable and read-only roots. `an_availability_only_publication_invalidates_the_carried_tree` checks that a down writable root still emits `editable: true`. |
+| frameworks/ktor/RootPolicyAuthzMatrixTest.kt | ... and it is ON THE WIRE, per root: without it the SPA offers Edit/New on a root whose every write 403s | `conformance::root_policy_authz_matrix::and_it_is_on_the_wire_per_root_without_it_the_spa_offers_edit_new_on_a_root_whose_every_write_403s` | With auth off, the tree's editable values are true for docs and open and false for locked, so the SPA can decide whether to offer Edit/New. |
 | RootWiringArchitectureTest.kt | every `registry.isPrimary(...)` call site is ledgered: the projection may ask, a per-root fold may not | plainbase-testkit `root_wiring_architecture::every_registry_is_primary_call_site_is_ledgered_the_projection_may_ask_a_per_root_fold_may_not` | Ported as a scan of the Rust production sources: every `is_primary(` call minus the definition, comment-stripped, by file name. tree_json_cache.rs keeps its one call (the projection's `primary` flag) and root_registry.rs one (the model's `extras` partition). Also a row in `ledger/testkit/architecture.md`. |
 
 Wire cases and their cache coverage
@@ -69,8 +69,8 @@ Wire cases and their cache coverage
 - `MultiRootRuntimeTest.kt:77` (`protocol/protocol.md:286`). Closed by `multi_root_runtime::both_roots_serve_pages_tree_entries_in_d7_order_and_cross_root_search_hits`. The cache's empty-root counterpart is `the_initial_index_lists_empty_roots_in_registry_rank`.
 - `MultiRootRuntimeTest.kt:108` (`domain/service.md:1050`). Closed by `multi_root_runtime::tree_display_names_are_optional_labels_and_never_replace_root_url_segments`. The cache's `Archive` label and `/archive` URL are checked by `an_availability_only_publication_invalidates_the_carried_tree`.
 - `MultiRootRuntimeTest.kt:228` (`domain/service.md:1051`). Closed by `multi_root_runtime::the_tree_flips_its_entry_to_available_false_with_an_empty_subtree_never_the_stale_carried_listing`. The cache's counterpart is `an_availability_only_publication_invalidates_the_carried_tree`.
-- `RestGoldenTest.kt:127` (`domain/service.md:1045`, `protocol/protocol.md:349`). `the_initial_index_lists_empty_roots_in_registry_rank` pins compact root and folder JSON, including flags and URLs, for empty startup folders. The populated fixture remains part of the REST golden.
-- `RestApiNativeTest.kt:39` (`domain/service.md:1052`). `the_initial_index_lists_empty_roots_in_registry_rank` checks the `docs` entry and the `folder` tag. The native REST test checks the populated `guides` child and its URL through the route.
+- `RestGoldenTest.kt:127` (`domain/service.md:1045`). `conformance::rest_golden::get_api_v1_tree_matches_the_shape_scoped_golden_m4_types_membership_field_values_incl_url` checks the populated wire tree. `the_initial_index_lists_empty_roots_in_registry_rank` checks flags and URLs for empty startup folders.
+- `RestApiNativeTest.kt:39` (`domain/service.md:1052`). `conformance::rest_api_native::rest_surface_serves_page_json_tree_error_envelope_and_permalink_natively` checks the populated `guides` child and its URL. `the_initial_index_lists_empty_roots_in_registry_rank` checks the empty `docs` entry and the `folder` tag.
 
 ## GuardedReadFacade page reads
 
@@ -112,15 +112,15 @@ for tools and logs other failures before answering `internal`.
 | frameworks/mcp/McpRootPinTest.kt | read_page root=docs (registered, holds it) succeeds; root=ghost&#124;a/b -> invalid_root | `mcp_root_pin::read_page_root_docs_registered_holds_it_succeeds_root_ghost_a_b_invalid_root` | With the READ_ONLY bearer, `docs` makes the page readable and both the unregistered `ghost` and malformed `a/b` return tool errors containing `invalid_root`. |
 | frameworks/mcp/McpRootPinTest.kt | REST contrast: ?root=ghost READ is 404 page_not_found (deferred), while MCP root=ghost is invalid_root | `mcp_root_pin::rest_contrast_root_ghost_read_is_404_page_not_found_deferred_while_mcp_root_ghost_is_invalid_root` | The same READ_ONLY bearer and composed module produce MCP `invalid_root` and REST 404 `page_not_found` for `ghost`. |
 
-Existing deferred rows in other ledgers
+Related rows in other ledgers
 
-- `RootPinRestTest.kt:78` (`domain/service.md:1806`). fixture 1 (a): BARE read is 503 - resolve id_map-first sees notes, the page is under main -> limbo
-- `RootPinRestTest.kt:95` (`domain/service.md:1807`). fixture 1 (b): PINNED read ?root=docs is 200 coherent-stale - snapshot HIT, no durable check
-- `RootPinRestTest.kt:255` (`domain/service.md:1813`). fixture 4 (f): a ROOTED GET /p/docs/X that LOSES the unbind race is 410 Retired, never 404
-- `RootPinRestTest.kt:277` (`domain/service.md:1814`). read ?root pins: main->200, notes(non-owner)->404, ghost->404, a/b(malformed)->400
-- `BareArmFailClosedTest.kt:55` (`domain/service.md:462`, `domain/service.md:1816`). R31: a SINGLE registered tombstone (no live) -> bare /p 410, bare REST read 404, bare propose StaleBase
-- `BareArmFailClosedTest.kt:80` (`domain/service.md:463`, `domain/service.md:1817`). R31: TWO registered tombstones (no live) -> bare /p 300 disambiguating WHICH tombstone, D7 rank order
-- `BareArmFailClosedTest.kt:99` (`domain/service.md:464`, `domain/service.md:1818`). R20/R21/R22/R22b: live in notes + a registered tombstone in main -> the fail-closed MIXED arms
+- `RootPinRestTest.kt:78` (`domain/service.md:1806`). Closed by `conformance::root_pin_rest::fixture_1_a_bare_read_is_503_resolve_id_map_first_sees_notes_the_page_is_under_main_limbo`.
+- `RootPinRestTest.kt:95` (`domain/service.md:1807`). Closed by `conformance::root_pin_rest::fixture_1_b_pinned_read_root_docs_is_200_coherent_stale_snapshot_hit_no_durable_check`.
+- `RootPinRestTest.kt:255` (`domain/service.md:1813`). Closed by `conformance::root_pin_rest::fixture_4_f_a_rooted_get_p_docs_x_that_loses_the_unbind_race_is_410_retired_never_404`.
+- `RootPinRestTest.kt:277` (`domain/service.md:1814`). Closed by `conformance::root_pin_rest::read_root_pins_main_200_notes_non_owner_404_ghost_404_a_b_malformed_400`.
+- `BareArmFailClosedTest.kt:55` (`domain/service.md:462`, `domain/service.md:1816`). Closed by `conformance::bare_arm_fail_closed::r31_a_single_registered_tombstone_no_live_bare_p_410_bare_rest_read_404_bare_propose_stale_base`.
+- `BareArmFailClosedTest.kt:80` (`domain/service.md:463`, `domain/service.md:1817`). Closed by `conformance::bare_arm_fail_closed::r31_two_registered_tombstones_no_live_bare_p_300_disambiguating_which_tombstone_d7_rank_order`.
+- `BareArmFailClosedTest.kt:99` (`domain/service.md:464`, `domain/service.md:1818`). Closed by `conformance::bare_arm_fail_closed::r20_r21_r22_r22b_live_in_notes_a_registered_tombstone_in_main_the_fail_closed_mixed_arms`.
 - `AmbiguousPageIdWireTest.kt:115` (`domain/service.md:457`, `domain/service.md:1798`). ${surface.label}: an ambiguous id -> 409 ambiguous_page_id naming THIS endpoint's retry urls
 - `AmbiguousPageIdWireTest.kt:192` (`domain/service.md:460`, `domain/service.md:1801`). bare permalink /p/{id} of an ambiguous LIVE id -> 300 + one Link per candidate (rank order)
 - `AmbiguousPageIdWireTest.kt:221` (`domain/service.md:461`, `domain/service.md:1802`). bare permalink /p/{id} of an ambiguous RETIRED id -> 300 (the tombstone disambiguation)
@@ -131,10 +131,10 @@ Existing deferred rows in other ledgers
 - `RestRedirectTest.kt:67` (`domain/service.md:520`, `domain/service.md:736`). Closed by `rest_redirect::redirect_from_a_root_qualified_alias_url_is_one_301_hop_to_the_canonical_url_the_rootless_form_is_a_miss`.
 - `RestRedirectTest.kt:80` (`domain/service.md:521`, `domain/service.md:737`). Closed by `rest_redirect::an_alias_to_a_collision_loser_301s_to_its_p_root_id_permalink_its_one_durable_url`.
 - `RestRedirectTest.kt:190` (`domain/service.md:738`). Closed by `rest_redirect::browse_file_path_302s_the_exact_content_relative_file_path_to_the_canonical_url`.
-- `ProposalContentPolicyTest.kt:59` (`domain/service.md:3294`). hidden live and retired content stays an ordinary REST miss, including assets (its facade half is now `guard_policy::hidden_live_and_retired_content_stays_an_ordinary_rest_miss_including_assets`; the HTTP half stays deferred)
+- `ProposalContentPolicyTest.kt:59` (`domain/service.md`). The facade half is `guard_policy::hidden_live_and_retired_content_stays_an_ordinary_rest_miss_including_assets`. Rust-only coverage of the Kotlin wire half is `conformance::proposal_content_policy_wire::rust_only::hidden_page_and_asset_are_404_no_store_before_and_after_retirement`.
 - `ProposalContentPolicyTest.kt:126` (`domain/service.md:3295`). hidden proposals disclose nothing and remain pending until the target is re-included (no longer deferred: closed by `guard_policy::hidden_proposals_disclose_nothing_and_remain_pending_until_the_target_is_re_included`)
-- `GuardedApplicationFactoryTest.kt:53` (`domain/service.md:3296`). the returned graph keeps the supplied holders
-- `GuardedApplicationFactoryTest.kt:71` (`domain/service.md:3297`). a known page refuses after the supplied root becomes unavailable
+- `GuardedApplicationFactoryTest.kt:53` (`domain/service.md`, guarded read facade). Closed by `guarded_application_factory::the_returned_graph_keeps_the_supplied_holders`.
+- `GuardedApplicationFactoryTest.kt:71` (`domain/service.md`, guarded read facade). Closed by `guarded_application_factory::a_known_page_refuses_after_the_supplied_root_becomes_unavailable`.
 
 ## GuardedReadFacade search, tree, preview, history, asset and snapshot reads
 
@@ -380,3 +380,11 @@ both.
 | Kotlin file | Kotlin test name | Rust test | Reason |
 | --- | --- | --- | --- |
 | frameworks/ktor/ReadAuthzRouteTest.kt | enforced: an ALLOWED $suffix read of a MALFORMED id is 400 invalid_page_id | `read_authz_route::enforced_an_allowed_suffix_read_of_a_malformed_id_is_400_invalid_page_id` | Both `validate-links` and `metadata` refuse `1-1-1-1-1` with 400 `invalid_page_id` for the minted read-only agent. |
+
+## Guarded application factory
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/ktor/GuardedApplicationFactoryTest.kt:112 | construction does not invoke the deferred proposal cycle or external writer | `guarded_application_factory::construction_does_not_invoke_the_deferred_proposal_cycle_or_external_writer` (partial) | Building the context leaves the supplied writer's journal and history ports and the proposal repository untouched. Exact entry into the concrete `WritePipeline` and `ProposalService`, including an early return before those ports, remains deferred to the coordinator and owning guard and domain code. The test-only unit has no method-entry seam. |
+| frameworks/ktor/GuardedApplicationFactoryTest.kt:123 | the real session cookie is honored only by the BUILTIN-derived context | `guarded_application_factory::the_real_session_cookie_is_honored_only_by_the_builtin_derived_context` | Two fixture-backed modules send the same minted cookie to `/capture`, which answers 200 and text `ok`. BUILTIN enables builtin auth and resolves the expected human, cookie source and CSRF bytes. OFF disables builtin auth and resolves anonymous. Both disable proxy auth. |
+| none (Rust-only) | enforced BUILTIN factory refuses an anonymous page read | `guarded_application_factory::rust_only::enforced_builtin_factory_refuses_an_anonymous_page_read` | An anonymous GET for a known indexed page receives 401 through the composed factory's enforced BUILTIN module. |
