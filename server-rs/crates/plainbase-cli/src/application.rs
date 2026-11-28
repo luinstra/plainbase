@@ -136,6 +136,9 @@ pub fn run_server(
             create_repository_module(config, resources, &*openers.open_driver, move |db| {
                 (close_driver.close_driver)(db)
             })?;
+        if let Some(observe) = &control.on_app_database_acquired {
+            observe(repositories.database());
+        }
         let records = repositories.content_repositories();
         let close_object = Arc::clone(&control);
         let content = create_content_module(
@@ -205,6 +208,9 @@ pub fn run_server(
             &*openers.open_search,
             move |db| (close_search.close_search)(db),
         )?;
+        if let Some(observe) = &control.on_search_database_acquired {
+            observe(&search.database);
+        }
         let checkpoint = checkpoint_module(Arc::clone(&support.checkpoint));
         let listeners = DiscussionListeners::default();
         let index = index_module(

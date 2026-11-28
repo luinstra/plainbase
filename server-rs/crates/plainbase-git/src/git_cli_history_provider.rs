@@ -874,7 +874,7 @@ impl GitCliHistoryProvider {
         // A CLAIMED root's repo already exists (the startup gate refused the boot otherwise), and creating one is exactly
         // what this provider may not do, so prepare readies the git-home and nothing else.
         if self.claimed_repo {
-            return fs::create_dir_all(&self.git_home).map_err(HistoryError::Io);
+            return self.create_git_home();
         }
         self.ensure_repo()
     }
@@ -938,6 +938,16 @@ impl GitCliHistoryProvider {
         }
     }
 
+    /// Kotlin's `Files.createDirectories` names the path in its failure, so a refusal says which git-home failed.
+    fn create_git_home(&self) -> Result<(), HistoryError> {
+        fs::create_dir_all(&self.git_home).map_err(|error| {
+            HistoryError::Io(io::Error::new(
+                error.kind(),
+                format!("{}: {error}", self.git_home.display()),
+            ))
+        })
+    }
+
     /// Ensures a repo rooted EXACTLY at the work tree and the git-home (the temp-index parent) are present (lazy, at the
     /// first commit). The check is whether `<work tree>/.git` exists, NOT `rev-parse --is-inside-work-tree`: when
     /// CONTENT_DIR is a SUBDIRECTORY of an outer checkout, rev-parse walks up to the ancestor `.git` and reports "true",
@@ -945,7 +955,7 @@ impl GitCliHistoryProvider {
     /// and a `.git`-as-a-file linked worktree; its absence means we `git init` a nested repo at CONTENT_DIR (`-C <work
     /// tree>` then uses CONTENT_DIR/.git).
     fn ensure_repo(&self) -> Result<(), HistoryError> {
-        fs::create_dir_all(&self.git_home).map_err(HistoryError::Io)?;
+        self.create_git_home()?;
         if self.work_tree.join(".git").exists() {
             return Ok(());
         }

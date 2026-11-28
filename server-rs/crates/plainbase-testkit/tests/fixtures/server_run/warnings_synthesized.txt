@@ -1,0 +1,2 @@
+warn:storage.backend=local ignores the configured object-storage key(s): storage.object.bucket (set storage.backend=object to use them)
+warn:roots.docs (@REAL_DATA@/content) is INSIDE DATA_DIR (@REAL_DATA@). This serves correctly, but DATA_DIR is app-owned state whose contents are routinely wiped and rebuilt (`search.db` and the object mirror are explicitly disposable) - a wipe here takes this root's content with it. Move the root outside DATA_DIR.

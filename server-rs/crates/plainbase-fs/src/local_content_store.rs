@@ -292,6 +292,20 @@ impl LocalContentStore {
         }))
     }
 
+    /// Retains a completion probe for the sole registered watch, even after it unregisters.
+    #[doc(hidden)]
+    pub fn watch_completion_for_test(&self) -> Option<impl Fn() -> bool + Send + Sync + use<>> {
+        let watchers = self
+            .watchers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let [watcher] = watchers.as_slice() else {
+            return None;
+        };
+        let watcher = Arc::clone(watcher);
+        Some(move || watcher.is_closed_for_test())
+    }
+
     fn watch_options(
         &self,
         callbacks: WatchCallbacks,

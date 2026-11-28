@@ -1862,8 +1862,8 @@ Left out (fixture use; not rows):
   `GuardedApplicationFactoryTest.kt:190`, `:213` (a relaxed mock service), `GuardedDiscussionFacadeTest.kt:515` (a mock
   resolver), `WriteAuthzOrderAndAuditOnceTest.kt` "a denied bare PUT of a FAKE-ambiguous id is 401, NEVER 409" (the resolver
   is a fixture in the [HTTP port](../http/ktor-routes.md#write-authorization-order-and-conditional-put)),
-  `ServerRunTest.kt` "H2 real MCP proposal keeps the SSE GET and POST ordered through engine cancellation" (a fake facade returns the
-  `ProposeOutcome`), `frameworks/mcp/McpErrorContainmentTest.kt` "list_changes recovers after one repository failure and
+  `ServerRunTest.kt` "H2 real MCP proposal keeps the SSE GET and POST ordered through engine cancellation" (a wrapper holds and delegates to
+  the [composed proposal facade](../http/ktor.md#http-admission)), `frameworks/mcp/McpErrorContainmentTest.kt` "list_changes recovers after one repository failure and
   checks revocation before repository access" ([HTTP MCP ledger](../http/mcp.md#http-tool-result-containment)). The
   [MCP availability rows](../http/mcp.md#tool-availability-results) record the proposal outage, which the facade's
   availability gate answers before the service is called.
@@ -1896,7 +1896,7 @@ Rust-only test runs the same flow over the in-crate fakes, the row names it; tho
 | acceptance/Phase2AcceptanceTest.kt | criterion 7: a file edited on disk outside Plainbase is searchable within 5 s (watcher, Linux only) | deferred | `conformance::phase2_acceptance::criterion_7_a_file_edited_on_disk_outside_plainbase_is_searchable_within_5_s_watcher_linux_only` edits a disposable demo fixture after the live watcher starts, then polls the composed search route for the sentinel within five seconds. Linux execution and closure belong to the coordinator. |
 | frameworks/filesystem/WatcherPipelineTest.kt | a 1,000-file burst converges with at most 3 rebuilds and a complete final snapshot | `plainbase-testkit/tests/watcher_pipeline.rs::a_1000_file_burst_converges_with_at_most_3_rebuilds_and_a_complete_final_snapshot` | The real watcher, ExecutorAlarm and IndexHarness publish all 1,000 pages in at most three scheduled rebuilds. The startup build is outside the burst count. |
 | frameworks/filesystem/WatcherPipelineTest.kt | an external edit reaches the published page index - within 5s on Linux (criterion 7, page-index half) | `plainbase-testkit/tests/watcher_pipeline.rs::an_external_edit_reaches_the_published_page_index_within_5s_on_linux_criterion_7_page_index_half` | The real watcher registers before the initial rebuild and an external rewrite reaches the rooted index entry. Linux additionally requires convergence in under five seconds. |
-| frameworks/lifecycle/Stage0cW1AlarmShutdownTest.kt | a real rebuild remains live through both alarm waits and retains DATA_DIR ownership | deferred | closes the scheduler, whose `close` must reach the alarm (RebuildScheduler.kt:58), and asserts the alarm's shutdown waits. Needs the server-run ownership fixture (`runServer`, the server-run control job); `ExecutorAlarm`, `CompletionWait` and the resource owner's walk `ServerResources` (plainbase-lifecycle) are ported. The delegation half is `rebuild_scheduler::tests::close_closes_the_alarm_after_the_scheduler_and_returns_its_failure` |
+| frameworks/lifecycle/Stage0cW1AlarmShutdownTest.kt | a real rebuild remains live through both alarm waits and retains DATA_DIR ownership | deferred | `stage0c_w1_alarm_shutdown::a_real_rebuild_remains_live_through_both_alarm_waits_and_retains_data_dir_ownership` exercises `RebuildScheduler::close` through the real serving owner while a scheduled rebuild holds a SQLite read. Both alarm waits, join and cross-process lock ownership are checked in the lifecycle suite. The sandbox denied the object fixture's loopback bind. The u-run coordinator owns the unsandboxed rerun. |
 | domain/service/IndexBuilderReindexTargetedTest.kt | a page save precomputes that page with watcher events disabled | `index_builder_runs::a_page_save_precomputes_that_page_with_watcher_events_disabled` | Publishes the quoted marker into real discussion rows, edits the page on disk, then reindexes and runs one manual alarm action. Checks published Markdown and the cached hash of the edited bytes without watcher events. |
 | frameworks/koin/DiscussionModuleTest.kt | the discussion listeners are one registered instance | `discussion_module::the_discussion_listeners_are_one_registered_instance` | The publication and page-reindex trait aliases from the composition root share the same allocation. |
 | domain/service/IndexCollaboratorAuthorityTest.kt | service-path inventory | not applicable | `EXPECTED_SERVICE_PATHS` also names `AnchorPrecompute.kt` and `RebuildScheduler.kt` (:4411, :4423). Checks the Kotlin source tree, not behavior |
@@ -1925,10 +1925,10 @@ Rust-only test runs the same flow over the in-crate fakes, the row names it; tho
 Left out, read and judged to use these types only as fixtures for another subject:
 
 - `ServerRunOwnershipTest.kt` "a later watcher registration failure drains the earlier watcher and transferred alarm" and
-  "HTTP construction refusal owns earlier watcher and scheduler services": the ownership fixture registers the alarm's own
-  `close` (:308, :1011); the subject is the server run's cleanup.
+  "HTTP construction refusal owns earlier watcher and scheduler services" exercise server teardown through the scheduler.
+  See the lifecycle ledger's partial startup ownership and startup refusal sections for these cases.
 - `Stage0cW1AlarmShutdownTest.kt` "a healthy actual owner return closes the graph without arming a held rebuild": the
-  scheduler is built and never armed.
+  scheduler is built and never armed. See the owner return case in [the scheduling ledger](../lifecycle/scheduling.md).
 - `RebuildScheduler.Alarm` fakes handed to other subjects: `GitBundleDrActualCompletionTest.kt`, `GitBundleDrShipTest.kt`,
   `Stage0cW3DrShutdownTest.kt` (GitBundleDr), `DiscussionReparseInterleavingTest.kt` and `DiscussionWorld.kt`'s
   `ManualAlarm` (DiscussionReparseExecutor), `DiscussionWatchFreshnessTest.kt`.

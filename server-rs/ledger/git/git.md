@@ -1303,8 +1303,8 @@ group. A recorded group has ended once the shell's `kill -0 -<group>` fails (no 
 operand and fails on, so every group would read as ended). Their subscriber wraps the shared WARN
 `LogCapture` with watches: each matching WARN on a named thread releases a `fake_object_store::Latch` and may hold that
 thread on a second latch, waited on without holding any lock another thread logs through. With no grace seam each G4
-port waits the real 30 s grace. ServerRunTest:3044 (`objectHistoryCallbacksReadyBeforeRestore`) needs `runServer` and
-stays with the ServerRunControl carry; it has no row here.
+port waits the real 30 s grace. ServerRunTest:3044 (`objectHistoryCallbacksReadyBeforeRestore`) runs through `run_server`
+and the owned DR join. Its test and host-rerun disposition are recorded in `ledger/lifecycle/lifecycle.md`.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |

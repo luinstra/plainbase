@@ -11,7 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -103,6 +103,8 @@ pub struct GitBundleDr<C: ObjectStoreClient + ?Sized> {
     /// in-process single flight the `ship` lock already guarantees, and makes it JOINABLE: close stops and joins it
     /// before the transport closes. Injectable, so a test can drive dispatch deterministically.
     ship_dispatcher: Arc<dyn ShipDispatcher>,
+    default_alarm: Weak<ExecutorAlarm>,
+    default_ship_dispatcher: Weak<ShipThread>,
     /// What close requests once a scheduled ship outlives its grace.
     ship_stop: ShipStop,
     cadence: Mutex<Cadence>,
@@ -520,10 +522,14 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
     /// A DR with its own debounce alarm thread, `plainbase-bundle-dr-cadence`, and its own [`ShipThread`]. Fails only
     /// when the alarm thread cannot start.
     pub fn new(ports: GitBundleDrPorts<C>) -> io::Result<Self> {
+        let alarm = Arc::new(ExecutorAlarm::with_thread_name(CADENCE_THREAD_NAME)?);
+        let ship_dispatcher = Arc::new(ShipThread::new());
         Ok(Self {
             ports,
-            alarm: Arc::new(ExecutorAlarm::with_thread_name(CADENCE_THREAD_NAME)?),
-            ship_dispatcher: Arc::new(ShipThread::new()),
+            default_alarm: Arc::downgrade(&alarm),
+            default_ship_dispatcher: Arc::downgrade(&ship_dispatcher),
+            alarm,
+            ship_dispatcher,
             ship_stop: ShipStop::new(),
             cadence: Mutex::new(Cadence::default()),
         })
@@ -532,6 +538,19 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
     #[doc(hidden)]
     pub fn locks(&self) -> &GitRepoLocks {
         &self.ports.locks
+    }
+
+    /// Observes termination of both production workers. Injected workers cannot be observed here.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_closed_for_test(&self) -> bool {
+        self.default_alarm
+            .upgrade()
+            .is_some_and(|alarm| alarm.is_terminated_for_test())
+            && self
+                .default_ship_dispatcher
+                .upgrade()
+                .is_some_and(|ship| lock_unpoisoned(&ship.lifecycle.state).terminated())
     }
 
     /// Replaces the debounce alarm.

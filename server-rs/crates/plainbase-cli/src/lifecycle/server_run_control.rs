@@ -66,6 +66,12 @@ pub struct ServerRunControl {
     pub arm: Option<Arm>,
     pub on_ready: Option<Ready>,
     pub on_boot_availability: Observe<RootAvailability>,
+    /// Lets close observers read through the same database as the serving repositories.
+    #[doc(hidden)]
+    pub on_app_database_acquired: Option<Observe<Arc<AppDb>>>,
+    /// Lets tests retain the search database acquired by this run for identity checks.
+    #[doc(hidden)]
+    pub on_search_database_acquired: Option<Observe<Arc<SearchDb>>>,
     pub on_runtime_context: Observe<RouteParts>,
     pub after_route_parts_built: Operation<RouteParts>,
     pub build_route_parts: BuildRoutes,
@@ -108,6 +114,8 @@ impl Default for ServerRunControl {
             arm: None,
             on_ready: None,
             on_boot_availability: Box::new(|_| {}),
+            on_app_database_acquired: None,
+            on_search_database_acquired: None,
             on_runtime_context: Box::new(|_| {}),
             after_route_parts_built: Box::new(|_| Ok(())),
             build_route_parts: Box::new(|build| build()),

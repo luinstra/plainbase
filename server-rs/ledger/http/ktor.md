@@ -66,9 +66,9 @@ with a missing `ht-policy/transport_settings.json` (exit 101); updating the load
 | HttpCallAdmissionTest.kt | Stop fences held publication without blocking or reopening admission | `http_call_admission::tests::should_preserve_a_completed_fence_between_initial_observation_and_arm_pending_false` | The desktop ruling retires the publication result. The existing ordinary test checks that Stop returns while the state mutex is held and that new admission still refuses after the blocked arm completes. |
 | HttpCallAdmissionTest.kt | terminal close before held publication skips all publication work | `http_call_admission::tests::an_admission_that_wins_close_stays_counted_until_its_last_clone_drops` | The desktop ruling retires the skipped publication callback. The existing ordinary test checks that terminal close refuses a fresh request even while a previous ticket is live. |
 | HttpCallAdmissionTest.kt | retirement waits for a structured child after admission closes | `http_call_admission::tests::retirement_waits_for_a_structured_child_after_admission_closes` | Completed work drops immediately; request/child/reentry clones share one ticket. Close does not retire it; the waiter remains blocked until the child drops. Coroutine cancellation and thread interruption have no Rust counterpart. |
-| ServerRunTest.kt | H1 real REST PUT remains admitted through engine stop and final call completion chunked=false | deferred | `u-run` owns the authenticated PUT, durable file bytes and production resource close observations through `app-serve`. The engine witnesses cover a fixed-length disconnect before a fake save, the shutdown response on an existing connection, and resource order with a held blocking write. |
-| ServerRunTest.kt | H1 real REST PUT remains admitted through engine stop and final call completion chunked=true | deferred | `u-run` owns the authenticated chunked variant and the same production resource observations. The engine witness also covers an incomplete chunked PUT. |
-| ServerRunTest.kt | H2 real MCP proposal keeps the SSE GET and POST ordered through engine cancellation | deferred | `u-run` owns the surviving tool and shutdown assertions through `app-serve`. The stateless transport ruling retires SSE GET ordering. The engine witness covers forced close for a negotiated MCP call. |
+| ServerRunTest.kt | H1 real REST PUT remains admitted through engine stop and final call completion chunked=false | deferred | `server_run::h1_real_rest_put_remains_admitted_through_engine_stop_and_final_call_completion_chunked` checks the fixed-length disconnect and shutdown refusals. It mints the commit bearer through the serving token service. The authenticated PUT keeps one ticket after its save writes the file. The app and search database close observers each require zero tickets and the updated bytes. Stop-worker retries, coroutine job identity and Koin context close retire. The sandbox denied the port-selection bind. The `u-run` coordinator owns the host rerun and early app database close probe. |
+| ServerRunTest.kt | H1 real REST PUT remains admitted through engine stop and final call completion chunked=true | deferred | The same data-driven Rust test mints through the serving token service, uses an incomplete chunked PUT and checks the same admission, response, durability and close outcomes. The first variant's denied bind prevented this variant from running. The `u-run` coordinator owns the host rerun and early app database close probe. |
+| ServerRunTest.kt | H2 real MCP proposal keeps the SSE GET and POST ordered through engine cancellation | deferred | `server_run::h2_real_mcp_proposal_keeps_the_sse_get_and_post_ordered_through_engine_cancellation` mints the propose bearer through the serving token service, sends a built-in-authenticated `propose_change` POST and holds the delegate across forced shutdown. It polls every 100 ms for 8.5 s with one call still admitted, the data-directory lock held, and neither database close entered. After release, each close observes zero admissions and reads a full proposal row through the serving app database. The test compares the recorded rows and the Kotlin-asserted fields, checks the original page bytes, requires exit 0, and checks lock release. Stateless Streamable HTTP retires SSE GET ordering. The sandbox denied the port-selection bind, so the coordinator owns the host rerun before this row can be closed. |
 
 Rust-only tests: `admit_racing_close_rechecks_the_phase_under_the_ledger_lock` pauses before the lock, closes, then
 resumes and requires refusal with count zero; `an_admission_that_wins_close_stays_counted_until_its_last_clone_drops`
@@ -206,7 +206,7 @@ while the before-arm test passed. All three pass with admission restored around 
 | n/a | Rust-only header line limit, refused | `ktor_server::tests::header_line_over_8_kib_is_refused_and_connection_closes` | An 8193-byte and a 16 KiB header line each get Hyper's 400 and the connection closes. |
 
 The managed and admission drain cases send no request `Connection: close`. The Kotlin production-server declarations at
-`ServerRunTest.kt:679` and `:741` remain with the server-run suite and need its authenticated PUT and no-mutation assertions.
+`ServerRunTest.kt:679` and `:741` use authenticated PUTs and check for no mutation in the production server body drain rows below.
 
 ## HTTP engine and stop sequence
 
@@ -390,3 +390,22 @@ The independent socket-bind witness still needs a host that permits loopback bin
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | n/a | Rust-only managed refusals with the blocking worker held | `managed_admission::rust_only::managed_refusals_complete_while_the_only_blocking_worker_is_held` | Runs the Host and Origin refusal matrix over TCP while the sole blocking worker is held in an admitted hop. Bounded response reads check that the refusals can complete without the worker. Passes on the host; before the absent-Origin fix it timed out, the RED recorded in `evidence-u-server/red-host-runs.md`. |
+
+## Production server body drain
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| ServerRunTest.kt | real CIO over-cap held chunked PUT returns prompt 413 then drains before next request without mutation | deferred | `server_run::real_cio_over_cap_held_chunked_put_returns_prompt_413_then_drains_before_next_request_without_mutation` mints the commit bearer through the serving token service, requires 413 `body_too_large` with `"max_bytes":128` after 129 bytes, then completes the chunk and requires 200 from a GET on the same socket. Both responses leave the file unchanged and the real save delegate uncalled. Exit 0 and lock reacquisition follow. The sandbox denied FSEvents startup. The `u-run` coordinator owns the host rerun. |
+| ServerRunTest.kt | real CIO far over cap $framing PUT returns prompt 413 then drains a multi MiB remainder before the next request | deferred | `server_run::real_cio_far_over_cap_framing_put_returns_prompt_413_then_drains_a_multi_mib_remainder_before_the_next_request` mints through the serving token service and runs the same refusal, socket reuse, no-mutation and shutdown checks for each four MiB Content-Length and chunked PUT. Remainder write failure fails the test. The sandbox denied FSEvents startup on the first framing. The `u-run` coordinator owns the host rerun. |
+
+## H1 fixture smoke
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| n/a | Rust-only H1 fixture start and stop | deferred | `server_run::rust_only::h1_fixture_starts_and_observes_database_closes_on_stop` checks the stop barrier, one close entry and return per database, one retained stop failure, and release of the data-directory lock without a PUT in flight. The sandbox denied the port-selection bind. The `u-run` coordinator owns the host rerun. |
+
+## H2 fixture smoke
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| n/a | Rust-only H2 fixture start and stop | deferred | `server_run::rust_only::h2_fixture_starts_and_observes_database_closes_on_stop` checks exit 0, zero admissions and a successful serving-driver read at both database close entries, both close returns, and release of the data-directory lock. The sandbox denied the port-selection bind. The `u-run` coordinator owns the host rerun. |

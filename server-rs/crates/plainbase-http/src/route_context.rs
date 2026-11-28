@@ -215,6 +215,26 @@ impl RouteParts {
         self
     }
 
+    /// Wrap the composed mutation facade before the guarded route graph is sealed.
+    #[doc(hidden)]
+    pub fn with_mutating(
+        mut self,
+        wrap: impl FnOnce(Arc<dyn MutatingFacade>) -> Arc<dyn MutatingFacade>,
+    ) -> Self {
+        self.services.mutate = wrap(self.services.mutate);
+        self
+    }
+
+    /// Wrap the composed proposal facade before the guarded route graph is sealed.
+    #[doc(hidden)]
+    pub fn with_proposals(
+        mut self,
+        wrap: impl FnOnce(Arc<dyn ProposalFacade>) -> Arc<dyn ProposalFacade>,
+    ) -> Self {
+        self.services.proposals = wrap(self.services.proposals);
+        self
+    }
+
     /// A test harness can supply a fixed principal while retaining the production facade gates.
     pub fn with_extract(
         mut self,

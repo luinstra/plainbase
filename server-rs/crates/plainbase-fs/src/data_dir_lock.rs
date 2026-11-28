@@ -641,18 +641,26 @@ mod tests {
         }
     }
 
+    // Production code only: tests and comments may name the files, but no other module may build a lock path.
     fn marker_sources(directory: &Path, found: &mut Vec<PathBuf>) {
         for entry in fs::read_dir(directory).unwrap() {
             let entry = entry.unwrap();
             let path = entry.path();
             if entry.file_type().unwrap().is_dir() {
-                marker_sources(&path, found);
+                if path.file_name().is_some_and(|name| name != "tests") {
+                    marker_sources(&path, found);
+                }
             } else if path.extension().is_some_and(|extension| extension == "rs") {
                 let source = fs::read_to_string(&path).unwrap();
-                if MARKERS
-                    .into_iter()
-                    .any(|marker| source.contains(marker.file_name()))
-                {
+                let names_a_marker = source
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("//"))
+                    .any(|line| {
+                        MARKERS
+                            .into_iter()
+                            .any(|marker| line.contains(marker.file_name()))
+                    });
+                if names_a_marker {
                     found.push(path);
                 }
             }
