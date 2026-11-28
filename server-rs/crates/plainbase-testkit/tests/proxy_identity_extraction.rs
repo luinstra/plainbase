@@ -9,7 +9,7 @@ use std::sync::Arc;
 use http::{HeaderMap, HeaderName};
 use log_capture::{LogCapture, captured};
 use plainbase_domain::kt::SystemClock;
-use plainbase_domain::principal::{Human, Principal};
+use plainbase_domain::principal::{Agent, Human, Principal};
 use plainbase_domain::service::ApiTokenService;
 use plainbase_http::{
     PrincipalExtraction, PrincipalExtractionInput, PrincipalRequest, ProxyRejectReason, Resolved,
@@ -211,6 +211,50 @@ fn an_oversized_identity_right_secret_proxy_identity_rejected_oversized() {
         fixture_outcome("oversized_identity", ProxyTransport::default()),
         PrincipalExtraction::ProxyIdentityRejected(ProxyRejectReason::Oversized)
     );
+}
+
+#[test]
+fn a_256_char_identity_is_the_boundary_accepted_not_oversized() {
+    let identity = "x".repeat(256);
+    let outcome = decide(
+        &[identity.as_bytes()],
+        &[SECRET.as_bytes()],
+        ProxyTransport::default(),
+        None,
+        None,
+    );
+    assert_eq!(
+        resolved(outcome).principal,
+        Principal::Human(Human {
+            issuer: "proxy".to_owned(),
+            external_id: identity,
+        })
+    );
+}
+
+#[test]
+fn a_bearer_in_proxy_mode_still_authenticates_bearer_wins_unchanged() {
+    let agent = Principal::Agent(Agent {
+        token_id: "token-id".to_owned(),
+    });
+    let outcome = decide(
+        &[b"alice"],
+        &[SECRET.as_bytes()],
+        ProxyTransport::default(),
+        Some("pb_abc"),
+        Some(&|_| agent.clone()),
+    );
+    assert_eq!(resolved(outcome).principal, agent);
+}
+
+#[test]
+fn no_credentials_at_all_in_proxy_mode_resolved_anonymous_the_gate_does_not_fire() {
+    let transport = ProxyTransport {
+        peer: "203.0.113.9",
+        ..ProxyTransport::default()
+    };
+    let outcome = decide(&[], &[], transport, None, None);
+    assert_eq!(resolved(outcome).principal, Principal::Anonymous);
 }
 
 #[test]

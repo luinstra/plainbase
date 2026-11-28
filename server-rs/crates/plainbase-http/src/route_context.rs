@@ -83,6 +83,7 @@ impl RouteInputs {
 
 type PrincipalExtractor =
     dyn Fn(&HeaderMap, &str) -> Result<PrincipalExtraction, PrincipalExtractionError> + Send + Sync;
+type ExtractionObserver = dyn Fn(&PrincipalExtraction) + Send + Sync;
 
 /// Synchronous route dependencies. Borrow each capability so it stays inside the admitted hop.
 pub struct Services {
@@ -94,6 +95,7 @@ pub struct Services {
     id_provider: Arc<dyn IdProvider>,
     security: SecurityAssembly,
     extract_override: Option<Box<PrincipalExtractor>>,
+    extract_observer: Option<Box<ExtractionObserver>>,
 }
 
 impl fmt::Debug for Services {
@@ -121,6 +123,7 @@ impl Services {
             id_provider,
             security,
             extract_override: None,
+            extract_observer: None,
         }
     }
 
@@ -183,10 +186,14 @@ impl Services {
         headers: &HeaderMap,
         socket_peer: &str,
     ) -> Result<PrincipalExtraction, PrincipalExtractionError> {
-        match &self.extract_override {
+        let extraction = match &self.extract_override {
             Some(extract) => extract(headers, socket_peer),
             None => self.security.extract(headers, socket_peer),
+        };
+        if let (Some(observe), Ok(resolved)) = (&self.extract_observer, &extraction) {
+            observe(resolved);
         }
+        extraction
     }
 }
 
@@ -217,6 +224,16 @@ impl RouteParts {
         + 'static,
     ) -> Self {
         self.services.extract_override = Some(Box::new(extract));
+        self
+    }
+
+    /// A test harness can see each extraction the installed extractor returns, without replacing it.
+    #[doc(hidden)]
+    pub fn with_extract_observer(
+        mut self,
+        observe: impl Fn(&PrincipalExtraction) + Send + Sync + 'static,
+    ) -> Self {
+        self.services.extract_observer = Some(Box::new(observe));
         self
     }
 

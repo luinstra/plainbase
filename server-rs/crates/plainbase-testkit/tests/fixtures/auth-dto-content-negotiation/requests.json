@@ -1,0 +1,8 @@
+{
+  "setup": "{\"token\":\"$token\",\"username\":\"native-owner\",\"password\":\"old-password\"}",
+  "reset": "{\"token\":\"$token\",\"new_password\":\"new-password\"}",
+  "attacker_login": "{\"username\":\"attacker\",\"password\":\"knownPassword=\"}\r\n",
+  "alice_login": "{\"username\":\"alice\",\"password\":\"secret-pw\"}",
+  "malformed_login": "{\"username\":\"alice\"}",
+  "mint": "{\"label\":\"native\",\"mode\":\"read-only\"}"
+}

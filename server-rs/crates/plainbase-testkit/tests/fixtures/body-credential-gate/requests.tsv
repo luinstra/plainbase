@@ -5,3 +5,5 @@ blank-login-username	/api/v1/login	{"username":"","password":"secret-pw"}
 blank-login-password	/api/v1/login	{"username":"alice","password":""}
 blank-setup-token	/api/v1/setup/consume	{"token":"","username":"root","password":"pw"}
 blank-reset-password	/api/v1/password/reset/consume	{"token":"pb_x","new_password":""}
+admin-login	/api/v1/login	{"username":"boss","password":"pw"}
+blank-admin-create-username	/api/v1/admin/users	{"username":"","role":"editor"}

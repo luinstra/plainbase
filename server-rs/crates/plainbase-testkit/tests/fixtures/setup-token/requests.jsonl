@@ -1,0 +1,4 @@
+{"token":"{token}","username":"root","password":"strong-pw"}
+{"token":"{token}","username":"root","password":"pw1"}
+{"token":"{token}","username":"other","password":"pw2"}
+{"username":"root","password":"pw"}

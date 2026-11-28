@@ -21,13 +21,27 @@ use support::rest_module::rest_module_client;
 
 use support::rest::BoxError;
 use support::rest_auth::{
-    AuthResponseDecodeError, AuthRouteOptions, auth_route_test, primitive_content,
+    AuthResponseDecodeError, AuthRouteOptions, auth_route_test, cookie_client, primitive_content,
 };
 
 const REQUESTS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/body-credential-gate/requests.tsv"
 ));
+
+fn request(case: &str) -> Result<Request<Body>, BoxError> {
+    assert_eq!(REQUESTS.lines().count(), 9);
+    let (path, json) = REQUESTS
+        .lines()
+        .find_map(|row| {
+            let (name, request) = row.split_once('\t')?;
+            (name == case).then(|| request.split_once('\t')).flatten()
+        })
+        .ok_or("missing fixture request for the named case")?;
+    Ok(Request::post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json))?)
+}
 
 // Header credentials activate the transport check during extraction. These public endpoints
 // carry credentials in the body, so the handlers have to check transport before reading it.
@@ -39,14 +53,6 @@ fn assert_response(
     status: StatusCode,
     code: &str,
 ) -> Result<(), BoxError> {
-    assert_eq!(REQUESTS.lines().count(), 7);
-    let (path, json) = REQUESTS
-        .lines()
-        .find_map(|row| {
-            let (name, request) = row.split_once('\t')?;
-            (name == case).then(|| request.split_once('\t')).flatten()
-        })
-        .expect("fixture request for the named case");
     auth_route_test(
         AuthRouteOptions::default(),
         rest_module_client,
@@ -54,10 +60,7 @@ fn assert_response(
             if seed_alice {
                 harness.seed_user("alice", "secret-pw", Role::Editor, false)?;
             }
-            let request = Request::post(path)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json))?;
-            let response = client.oneshot(request).await?;
+            let response = client.oneshot(request(case)?).await?;
             assert_eq!(response.status(), status);
             let body = to_bytes(response.into_body(), usize::MAX).await?;
             assert_eq!(error_code(&body)?, code);
@@ -224,4 +227,26 @@ fn a_blank_reset_consume_new_password_400_invalid_auth_request() -> Result<(), B
         StatusCode::BAD_REQUEST,
         "invalid_auth_request",
     )
+}
+
+#[test]
+fn a_blank_admin_create_username_400_invalid_auth_request() -> Result<(), BoxError> {
+    let options = AuthRouteOptions {
+        enforced: Some(true),
+        ..AuthRouteOptions::default()
+    };
+    auth_route_test(options, rest_module_client, async |router, harness| {
+        harness.seed_user("boss", "pw", Role::Admin, false)?;
+        let mut client = cookie_client(router);
+        let login = client.request(request("admin-login")?).await?;
+        let login_body = to_bytes(login.into_body(), usize::MAX).await?;
+        let csrf = primitive_content(&login_body, &[], "csrf_token")?;
+        let mut create = request("blank-admin-create-username")?;
+        create.headers_mut().insert("x-csrf-token", csrf.parse()?);
+        let response = client.request(create).await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = to_bytes(response.into_body(), usize::MAX).await?;
+        assert_eq!(error_code(&body)?, "invalid_auth_request");
+        Ok(())
+    })
 }

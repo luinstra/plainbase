@@ -186,6 +186,63 @@ HEAD refusals and wrong-method fallbacks, exercise supported methods with encode
 interior slashes, and verify that variants of all three API fallback patterns echo the original path
 in a 404 envelope without `Allow`.
 
+## Admin reindex
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| AdminRouteTest.kt | reindex succeeds: 200 {status:ok, pages:N}, and a known term is still searchable afterward | `admin_route::reindex_succeeds_200_status_ok_pages_n_and_a_known_term_is_still_searchable_afterward` | Reindex returns 200 with `status` equal to `ok` and the current page count. `blameless` still has hits in the demo search index. |
+| AdminRouteTest.kt | reindex reports accepted pages and removes a proven victim without changing the holder | `admin_route::reindex_reports_accepted_pages_and_removes_a_proven_victim_without_changing_the_holder` | The operator proof leaves the victim searchable until reindex, then only the anchor remains. The accepted page count is one, the original two-page holder has the same identity, and the checkpoint and victim bytes are unchanged. |
+| AdminRouteTest.kt | the single-flight returns InFlight to a concurrent reindex; the flag releases for the next call | `admin_route::the_single_flight_returns_in_flight_to_a_concurrent_reindex_the_flag_releases_for_the_next_call` | A blocked search generation swap returns `InFlight` to the overlapping facade call. Releasing and joining it admits the next reindex, which returns `Done`. |
+| AdminRouteTest.kt | a thrown rebuild yields a 500 envelope but releases the flag; a follow-up POST succeeds | `admin_route::a_thrown_rebuild_yields_a_500_envelope_but_releases_the_flag_a_follow_up_post_succeeds` | The scripted engine error reaches the HTTP catch-all as 500 `internal_error`. With the engine restored, the next POST returns 200. |
+
+## Bearer CSRF and admin credentials
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| BearerExemptCsrfTest.kt | an agent bearer PUT is ACCEPTED with NO X-CSRF-Token (bearer is CSRF-exempt) | `bearer_exempt_csrf::an_agent_bearer_put_is_accepted_with_no_x_csrf_token_bearer_is_csrf_exempt` | In enforced builtin mode a commit bearer sends the original markdown PUT with the current If-Match and no CSRF token, and receives 202 Accepted. |
+| BearerExemptCsrfTest.kt | the SAME PUT via a cookie session WITHOUT a CSRF token → 403 csrf_failed | `bearer_exempt_csrf::the_same_put_via_a_cookie_session_without_a_csrf_token_403_csrf_failed` | The same markdown PUT and current If-Match use the seeded editor's session cookie without its CSRF token and receive 403 `csrf_failed`. |
+| BodyCredentialGateTest.kt | a blank admin-create username → 400 invalid_auth_request | `body_credential_gate::a_blank_admin_create_username_400_invalid_auth_request` | The seeded builtin admin sends an empty username and role `editor` with the login cookie and its CSRF token. The route returns 400 `invalid_auth_request`. |
+
+## Cookie transport refusal and session CSRF
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| CookieRefusal421Test.kt | an insecure-transport credential → 421 transport_insecure with a credential-generic message (not 'bearer') | `cookie_refusal_421::an_insecure_transport_credential_421_transport_insecure_with_a_credential_generic_message_not_bearer` | Injected extraction refusal on the original login returns 421 `transport_insecure`. The decoded message uses credential-generic wording. |
+| CookieRefusal421Test.kt | over a secure transport the same login reaches the handler (no 421) | `cookie_refusal_421::over_a_secure_transport_the_same_login_reaches_the_handler_no_421` | The original seeded editor and login request use the loopback context and avoid the insecure-transport status. |
+| CsrfTest.kt | a cookie-auth logout WITHOUT a CSRF token → 403 csrf_failed | `csrf::a_cookie_auth_logout_without_a_csrf_token_403_csrf_failed` | Logout carries the login cookie and omits the synchronizer token. The response is 403 `csrf_failed`. |
+| CsrfTest.kt | a cookie-auth logout WITH the correct CSRF token passes | `csrf::a_cookie_auth_logout_with_the_correct_csrf_token_passes` | Logout carries the login cookie and its token, omits Origin and receives 204. |
+| CsrfTest.kt | a WRONG CSRF token → 403 csrf_failed | `csrf::a_wrong_csrf_token_403_csrf_failed` | Logout carries the login cookie and the original wrong token. The assertion checks 403. |
+| CsrfTest.kt | a cross-session CSRF token (minted for session A, presented on session B) → rejected | `csrf::a_cross_session_csrf_token_minted_for_session_a_presented_on_session_b_rejected` | Bob's cookie jar sends Alice's token and receives 403. |
+| CsrfTest.kt | a present cross-origin Origin is rejected; the correct token + a same-origin/absent Origin passes | `csrf::a_present_cross_origin_origin_is_rejected_the_correct_token_a_same_origin_absent_origin_passes` | The declaration sends the correct token with `https://evil.example.com` and asserts 403. |
+
+## Retained companion auth assertions
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/local/CompanionProtectedRoutingTest.kt | builtin cookies session csrf generation origins and bearer precedence use the existing security graph | `companion_protected_routing::builtin_cookies_session_csrf_generation_origins_and_bearer_precedence_use_the_existing_security_graph` (pending host rerun) | The loopback test covers the login cookie attributes, session identity and count, missing/wrong/cross-session CSRF, foreign-Origin bearer precedence, all three accepted logout header forms, and admin versus reader route statuses. The desktop ruling retires the companion Secure attribute, its origin variants and generation transitions. The sandbox denied the bind. The round coordinator owns the host rerun. |
+| frameworks/local/CompanionProtectedRoutingTest.kt | off content ignores stale builtin cookie and proxy identity while TCP spoof cannot issue trusted context | `companion_protected_routing::off_content_ignores_stale_builtin_cookie_and_proxy_identity_while_tcp_spoof_cannot_issue_trusted_context` | The loopback test observes, through a test-only observer on the installed extractor, the production extractor answer Anonymous for the stale cookie and forged forwarding claims, and Agent for the read bearer. It also checks OFF login 404 and the separate builtin admin refusal 401. The privileged companion context is retired under the desktop ruling. Passes on the host. |
+| frameworks/local/CompanionProtectedRoutingTest.kt | actual protocol refusal and ordinary route error logs never disclose the capability | `companion_protected_routing::actual_protocol_refusal_and_ordinary_route_error_logs_never_disclose_the_capability` | The ordinary admin token GET supplies an invalid test bearer, receives 401 and checks that the body, all header values, and every captured tracing message and error chain omit it. The desktop ruling retires the capability header and private challenge 400. |
+
+## Public auth routes under enforcement
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/ktor/PublicAllowlistLetsLoginThroughTest.kt | anonymous GET /api/v1/session reaches the handler (authenticated=false), never a 401 from check* | `public_allowlist_lets_login_through::anonymous_get_api_v1_session_reaches_the_handler_authenticated_false_never_a_401_from_check` | The public session route returns 200 and primitive content `false` for an anonymous request in enforced builtin mode. |
+| frameworks/ktor/PublicAllowlistLetsLoginThroughTest.kt | a GATED route (PUT a page) anonymous → 401 unauthorized | `public_allowlist_lets_login_through::a_gated_route_put_a_page_anonymous_401_unauthorized` | The anonymous markdown PUT uses the seeded page ID and quoted current If-Match and returns 401 `unauthorized` under enforced builtin policy. |
+| frameworks/ktor/PublicAllowlistLetsLoginThroughTest.kt | under proxy mode: login/setup/admin-users STAY 404, but /session is PUBLIC (200, authenticated=false) | `public_allowlist_lets_login_through::under_proxy_mode_login_setup_admin_users_stay_404_but_session_is_public_200_authenticated_false` | Under enforced proxy mode with secret `s`, anonymous login, setup consume and admin users each return 404. Session returns 200 with primitive content `authenticated=false` and `auth_mode=proxy`. |
+
+## Bootstrap token consume
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| frameworks/ktor/SetupTokenTest.kt | a token presented via the URL/query is NOT accepted (only the body) | `setup_token::a_token_presented_via_the_url_query_is_not_accepted_only_the_body` | In enforced mode the minted token appears only in the query. The body has `root` and `pw` but no token, and the route returns 400. |
+
+## Enforced admin reindex
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| Rust only | enforced anonymous reindex returns 401 | `admin_route::rust_only::enforced_anonymous_reindex_returns_401` | The composed builtin module refuses an anonymous reindex POST with 401 under enforced policy. |
+
 ## Additional page create route cases
 
 | Kotlin file | Kotlin test name | Rust test | Reason |
