@@ -2,15 +2,17 @@
 
 #![forbid(unsafe_code)]
 
-use std::ffi::OsString;
+use std::error::Error;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::panic::{UnwindSafe, catch_unwind};
 
-use plainbase_cli::bootstrap;
 use plainbase_cli::cli::{
     AdminCommand, AdoptCommand, CommandOutput, PathsCommand, ReindexCommand, RootCommand,
-    S3SmokeCommand, system_command_output, system_paths_byte_output,
+    S3SmokeCommand, StreamCommandOutput, system_command_output, system_paths_byte_output,
 };
+use plainbase_cli::{bootstrap, report_and_exit, run_server_process};
+use plainbase_config::{ConfigLoader, InvocationInputs, PlainbaseConfig};
 use plainbase_domain::kt::error_chain;
 
 fn main() {
@@ -35,45 +37,75 @@ fn run(args: &[OsString]) -> i32 {
             return 1;
         }
     };
-    let status = dispatch(args);
+    let status = match args.split_first() {
+        // Path inspection has its own byte streams and skips the command-event setting.
+        Some((first, tail)) if first == "paths" => {
+            PathsCommand::run_as_main(tail, &system_paths_byte_output())
+        }
+        first_and_tail => match command_output() {
+            Some(output) => match first_and_tail {
+                Some((first, tail)) if first != "serve" => dispatch(first, tail, &output),
+                _ => match serve_config(&output) {
+                    Ok(Some(config)) => report_and_exit(run_server_process(
+                        &config,
+                        &output,
+                        intake,
+                        Default::default(),
+                    )),
+                    Ok(None) => 1,
+                    Err(error) => {
+                        tracing::error!(error = %error_chain(&*error), "serve failed");
+                        1
+                    }
+                },
+            },
+            None => 1,
+        },
+    };
     let _ = intake.close();
     status
 }
 
-fn dispatch(args: &[OsString]) -> i32 {
-    // The path inspection protocol has its own byte streams and skips the command-event setting.
-    if let Some((first, tail)) = args.split_first()
-        && first == "paths"
-    {
-        return PathsCommand::run_as_main(tail, &system_paths_byte_output());
-    }
+fn serve_config(
+    output: &dyn CommandOutput,
+) -> Result<Option<PlainbaseConfig>, Box<dyn Error + Send + Sync>> {
+    let inputs = InvocationInputs::capture()?;
+    let mut publication = Ok(());
+    let config = ConfigLoader::load_for_command(
+        "serve",
+        |message| publication = output.error(&message),
+        || inputs.load(),
+    )?;
+    publication?;
+    Ok(config)
+}
 
+fn command_output() -> Option<StreamCommandOutput> {
     let mode = std::env::var_os("PLAINBASE_COMMAND_EVENTS");
     let mode = mode
         .as_deref()
         .map_or("plain", |value| value.to_str().unwrap_or_default());
-    let output = match system_command_output(mode) {
-        Ok(output) => output,
+    match system_command_output(mode) {
+        Ok(output) => Some(output),
         Err(_) => {
             let _ = writeln!(
                 io::stderr().lock(),
                 "PLAINBASE_COMMAND_EVENTS must be plain or json"
             );
-            return 1;
+            None
         }
-    };
+    }
+}
 
-    let Some((first, tail)) = args.split_first() else {
-        return 1;
-    };
+fn dispatch(first: &OsStr, tail: &[OsString], output: &dyn CommandOutput) -> i32 {
     let outcome = match first.to_str() {
-        Some("adopt") => AdoptCommand::run_as_main(tail, &output),
-        Some("reindex") => ReindexCommand::run_as_main(tail, &output),
-        Some("admin") => AdminCommand::run_as_main(tail, &output),
-        Some("root") => return RootCommand::run_as_main(tail, &output),
+        Some("adopt") => AdoptCommand::run_as_main(tail, output),
+        Some("reindex") => ReindexCommand::run_as_main(tail, output),
+        Some("admin") => AdminCommand::run_as_main(tail, output),
+        Some("root") => return RootCommand::run_as_main(tail, output),
         // The credentialed object-store probe is intentionally omitted from operator usage.
         Some("s3-smoke") => {
-            return S3SmokeCommand::run_as_main(tail, &output).unwrap_or_else(|error| {
+            return S3SmokeCommand::run_as_main(tail, output).unwrap_or_else(|error| {
                 let _ = output.error(&format!("s3-smoke failed: {}", error_chain(&error)));
                 1
             });

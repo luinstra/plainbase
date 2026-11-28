@@ -619,3 +619,13 @@ needs no platform roots.
 | Kotlin file | Kotlin test name | Rust test | Reason |
 | --- | --- | --- | --- |
 | nativeTest/frameworks/cli/SearchRetirementLifecycleNativeTest.kt:29 | offline reindex after force-retire removes stale victim while preserving app authority | `search_retirement_lifecycle_native::offline_reindex_after_force_retire_removes_stale_victim_while_preserving_app_authority` | The real commands exit 0 and print the exact two-page initial summary, force-retire line and two one-page recovery summaries. Fresh handles read the unchanged stale search rows and terms after retirement and after restoring the saved search image. Both recoveries remove the victim row and hits, preserve the anchor, and leave the app binding and tombstone authority intact. The fixture refuses to replace the search image with a nonempty WAL. |
+
+## Serve process boundary
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| none (Rust-only) | Stop between signal arming and start | `process::rust_only::a_stop_between_arming_and_start_leaves_http_unbound` | The caller arm observer requests a stop on the supplied latch. The HTTP closer observes no bound address, the start seam is skipped, and the outcome maps to 0. |
+| none (Rust-only) | Process report and mapped exit | `serve_process::rust_only::report_and_exit_prints_the_report_and_uses_the_mapped_status` | The re-executed child prints the exact Construction report line to stderr and exits 1. Forcing a zero exit kept the report and failed only the status assertion in the focused test. |
+| none (Rust-only) | Real SIGTERM to an armed ordinary serve | deferred | `serve_process::rust_only::real_sigterm_to_an_armed_serve_exits_143` starts the shipped binary with `serve --ignored` and with no arguments. It waits for the bound listener before sending SIGTERM and checks exit 143, the shutdown completion diagnostic, and state lock release. The sandbox denied the first loopback bind, before signal delivery. The coordinator owns the unsandboxed run and closure. |
+| none (Rust-only) | Armed SIGTERM with a primary panic | `process::rust_only::armed_sigterm_during_a_primary_panic_exits_143` | A start-seam panic retains its typed payload. The test source supplies SIGTERM only during the final intake drain, and the reporting boundary writes the Construction diagnostic and returns 143 after the panic resumes. |
+| none (Rust-only) | Primary panic with no signal | `process::rust_only::a_primary_panic_with_no_signal_exits_one` | The same start seam retains the typed payload and prints the same diagnostic. With no signal in the final drain, the reporting boundary returns 1. |
