@@ -89,7 +89,7 @@ One row per Kotlin test that exercises these files. An em dash in a Kotlin test 
 | --- | --- | --- | --- |
 | FrontmatterIdWireTest.kt | a materialized in-file id is present in frontmatter and equals the top-level id | `frontmatter_id_wire::a_materialized_in_file_id_is_present_in_frontmatter_and_equals_the_top_level_id` | The by-path read echoes the indexed in-file UUID in both places and sets `id_materialized` to true. |
 | FrontmatterIdWireTest.kt | a REJECTED in-file id (duplicate claim) is omitted from frontmatter; the top-level id is the resolved one | `frontmatter_id_wire::a_rejected_in_file_id_duplicate_claim_is_omitted_from_frontmatter_the_top_level_id_is_the_resolved_one` | The later path reports `id_materialized: false` and a different top-level ID, omits `frontmatter.id`, and keeps the raw claim in Markdown. The first path still echoes the claimed ID twice. |
-| HealthRouteTest.kt | healthz returns ok with version | `health_route::healthz_returns_ok_with_version` | The ordinary Rust integration gate runs the Kotlin native case through the guarded service fixture. It checks 200, the JSON media type with parameters stripped, `status: ok`, and the current build version. |
+| HealthRouteTest.kt | healthz returns ok with version | `health_route::healthz_returns_ok_with_version` | The Rust integration gate runs the Kotlin native case through the composed module over the guarded service fixture. It checks 200, the JSON media type with parameters stripped, `status: ok`, and the current build version. |
 
 ## Markdown and search reads
 
@@ -168,3 +168,20 @@ results are in the [service ledger](../domain/service.md).
 | none (Rust-only) | typed reserved filename takes precedence over an unpaired surrogate in the folder | `write_route_create::typed_reserved_filename_takes_precedence_over_an_unpaired_surrogate_in_the_folder` | With a registered root, `"\uD800"`, `index` and `Reference` return the reserved `index.md` 400 message with no writes. |
 | none (Rust-only) | an enforced anonymous create refuses a lone surrogate in the folder | `write_route_create::enforced_anonymous_create_refuses_a_lone_surrogate_in_the_folder`, `write_route_create::auth_off_create_rejects_an_unpaired_surrogate_folder_without_writing` | A lone UTF-16 surrogate in `folder` is refused with 400 before authorization; Kotlin's JVM string reached the policy check and answered 401. The Rust tests assert `invalid_create_request` and no file writes. |
 | none (Rust-only) | the OKF oracle distinguishes raw and escaped NEL | `write_route_create::oracle_controls::okf_oracle_preserves_scalar_values_without_flattening_the_mapping` | Raw U+0085 in the quoted fixture folds to a space. The `\N` escape yields U+0085 in the decoded scalar. |
+
+## Composed HTTP module
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| HealthRouteTest.kt | root redirects to the primary root | `health_route::root_redirects_to_the_primary_root` | GET `/` through the composed module returns 302 with `Location: /docs`. The test client observes the redirect directly. |
+| none (Rust-only) | registrations are reached in OFF mode | `health_route::registrations_are_reached_in_off_mode` | Open tree reads and browser registrations are reachable. Password, session and token administration routes are absent. PUT to the bare by-path route with a query ID reaches save validation and returns 415 `unsupported_media_type`. |
+| none (Rust-only) | registrations are reached in enforced BUILTIN mode | `health_route::registrations_are_reached_in_enforced_builtin_mode` | Login and setup reach public request validation. Session is public, while anonymous tree, user administration and token management are refused. Removing the admin matcher makes the encoded admin probe fail. |
+| none (Rust-only) | registrations are reached in enforced PROXY mode | `health_route::registrations_are_reached_in_enforced_proxy_mode` | Password and user administration routes are absent. Session is public, while anonymous tree and token management are refused. |
+| none (Rust-only) | managed module has no MCP route | `health_route::managed_module_has_no_mcp_route` | Health returns the configured instance header for the published Host. The same Host gets the REST fallback for the MCP path. In all three unmanaged cases, the MCP registration instead reaches its credential gate. |
+| none (Rust-only) | primary root redirect preserves the query | `health_route::primary_root_redirect_preserves_the_query` | GET `/?mode=edit` returns 302 with `Location: /docs?mode=edit`. Passing an empty query to the redirect helper failed this test alone before the original bytes were restored. |
+| none (Rust-only) | mounted top-level inventory reaches handlers in every auth mode | `health_route::mounted_top_level_inventory_reaches_handlers_in_every_auth_mode` | For OFF, BUILTIN and PROXY, sends a request under each inventoried segment and checks the handler's status. An absent root outside the inventory gets the negotiated 404 from the content fallback. |
+
+The three registration tests derive expected methods from the composed router. They check explicit
+HEAD refusals and wrong-method fallbacks, exercise supported methods with encoded literals and doubled
+interior slashes, and verify that variants of all three API fallback patterns echo the original path
+in a 404 envelope without `Allow`.

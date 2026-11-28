@@ -5,7 +5,7 @@ use std::{fmt::Write as _, net::IpAddr, time::Duration};
 use axum::Router;
 use axum::extract::{FromRequest, Request, State};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::any;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use plainbase_domain::kt::{self, Clock};
 use plainbase_domain::principal::{CredentialError, MintedSession, encode_token_secret};
@@ -34,13 +34,10 @@ const SESSION_COOKIE_MAX_AGE: u64 = 7 * 24 * 60 * 60;
 pub fn auth_routes() -> Router<RouteState> {
     let api = ServerTopLevel::API;
     Router::new()
-        .route(
-            &format!("/{api}/v1/login"),
-            post(login).fallback(api_not_found),
-        )
+        .route(&format!("/{api}/v1/login"), any(api_not_found).post(login))
         .route(
             &format!("/{api}/v1/logout"),
-            post(logout).fallback(api_not_found),
+            any(api_not_found).post(logout),
         )
 }
 

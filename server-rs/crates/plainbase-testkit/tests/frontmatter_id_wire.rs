@@ -10,15 +10,14 @@ use axum::http::Request;
 use axum::response::Response;
 use indexmap::IndexMap;
 use plainbase_domain::kt;
-use plainbase_http::routes::{page_routes, with_page_route_matching};
 use plainbase_protocol::{JsonText, JsonTree};
 use plainbase_testkit::{with_temp_tree, write_page};
 use tower::ServiceExt;
 
-use rest::{TestRouteOptions, rest_test};
+use support::rest::{TestRouteOptions, rest_test};
 
-#[path = "support/rest.rs"]
-pub mod rest;
+pub mod support;
+use support::rest_module::rest_module_client;
 
 pub const CLAIMED_ID: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -77,7 +76,7 @@ fn a_materialized_in_file_id_is_present_in_frontmatter_and_equals_the_top_level_
                 root,
                 |_| Ok(()),
                 TestRouteOptions::default(),
-                |parts| with_page_route_matching(page_routes().with_state(parts.seal())),
+                rest_module_client,
                 async |client, _| {
                     let response = client
                         .oneshot(
@@ -110,7 +109,7 @@ fn a_rejected_in_file_id_duplicate_claim_is_omitted_from_frontmatter_the_top_lev
                 root,
                 |_| Ok(()),
                 TestRouteOptions::default(),
-                |parts| with_page_route_matching(page_routes().with_state(parts.seal())),
+                rest_module_client,
                 async |client, _| {
                     let response = client
                         .clone()

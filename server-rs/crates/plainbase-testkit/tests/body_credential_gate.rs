@@ -13,17 +13,16 @@ use http::{HeaderValue, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use plainbase_domain::repository::Role;
 use plainbase_http::LoginRateLimiter;
-use plainbase_http::routes::{auth_routes, setup_routes};
 use plainbase_protocol::ErrorCodes;
 use tower::ServiceExt;
 
-#[path = "support/rest.rs"]
-pub mod rest;
-#[path = "support/rest_auth.rs"]
-pub mod rest_auth;
+pub mod support;
+use support::rest_module::rest_module_client;
 
-use rest::BoxError;
-use rest_auth::{AuthResponseDecodeError, AuthRouteOptions, auth_route_test, primitive_content};
+use support::rest::BoxError;
+use support::rest_auth::{
+    AuthResponseDecodeError, AuthRouteOptions, auth_route_test, primitive_content,
+};
 
 const REQUESTS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -50,7 +49,7 @@ fn assert_response(
         .expect("fixture request for the named case");
     auth_route_test(
         AuthRouteOptions::default(),
-        |parts| auth_routes().merge(setup_routes()).with_state(parts.seal()),
+        rest_module_client,
         async |client, harness| {
             if seed_alice {
                 harness.seed_user("alice", "secret-pw", Role::Editor, false)?;
@@ -90,7 +89,7 @@ fn error_code_requires_nested_objects_and_a_primitive_code() -> Result<(), BoxEr
 fn auth_media_type_folds_only_ascii_case() -> Result<(), BoxError> {
     auth_route_test(
         AuthRouteOptions::default(),
-        |parts| auth_routes().merge(setup_routes()).with_state(parts.seal()),
+        rest_module_client,
         async |router, _| {
             for path in [
                 "/api/v1/login",
@@ -133,27 +132,23 @@ fn lone_surrogate_and_question_mark_have_distinct_login_windows() -> Result<(), 
         login_rate_limiter: Some(Arc::new(limiter)),
         ..AuthRouteOptions::default()
     };
-    auth_route_test(
-        options,
-        |parts| auth_routes().with_state(parts.seal()),
-        async |router, _| {
-            for username in [r"\uD800", "?"] {
-                for expected in [StatusCode::UNAUTHORIZED, StatusCode::TOO_MANY_REQUESTS] {
-                    let login = Request::post("/api/v1/login")
-                        .header(header::CONTENT_TYPE, "application/json")
-                        .body(Body::from(format!(
-                            r#"{{"username":"{username}","password":"wrong"}}"#
-                        )))?;
-                    assert_eq!(
-                        router.clone().oneshot(login).await?.status(),
-                        expected,
-                        "{username}"
-                    );
-                }
+    auth_route_test(options, rest_module_client, async |router, _| {
+        for username in [r"\uD800", "?"] {
+            for expected in [StatusCode::UNAUTHORIZED, StatusCode::TOO_MANY_REQUESTS] {
+                let login = Request::post("/api/v1/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"username":"{username}","password":"wrong"}}"#
+                    )))?;
+                assert_eq!(
+                    router.clone().oneshot(login).await?.status(),
+                    expected,
+                    "{username}"
+                );
             }
-            Ok(())
-        },
-    )
+        }
+        Ok(())
+    })
 }
 
 #[test]

@@ -44,9 +44,7 @@ use plainbase_guard::{
     DiscussionReadProjection, GuardedDiscussionFacade, GuardedDiscussionFacadePorts,
 };
 use plainbase_http::{
-    CSRF_HEADER, LocalAuthority, PrincipalExtraction, Resolved, Source,
-    routes::{discussion_routes, with_discussion_route_matching},
-    serve_http1,
+    CSRF_HEADER, LocalAuthority, PrincipalExtraction, Resolved, Source, serve_http1,
 };
 use plainbase_store::discussion::{DiscussionDb, JdbcDiscussionRows};
 use serde_json::Value;
@@ -58,7 +56,8 @@ use tower::ServiceExt;
 pub mod support;
 
 use support::discussion_seed::seed_transport_discussion;
-use support::rest::{BoxError, PrincipalOverride, fixed_principal, rest_client};
+use support::rest::{BoxError, PrincipalOverride, fixed_principal};
+use support::rest_module::rest_module_client;
 use support::rest_multiroot::{
     MultiRootRestHarness, MultiRootRestOptions, finish_rest_fixture, seed_page, test_root,
 };
@@ -558,11 +557,7 @@ fn with_discussion_setup<T>(
         Err(panic) => return finish_rest_fixture(Err(panic), [harness.close()]),
     };
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        let state = parts
-            .with_discussions(Some(discussion.facade.clone()))
-            .seal();
-        let routes = discussion_routes(&state).with_state(state.clone());
-        let router = rest_client(with_discussion_route_matching(routes, &state))?;
+        let router = rest_module_client(parts.with_discussions(Some(discussion.facade.clone())))?;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?

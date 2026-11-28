@@ -20,20 +20,17 @@ use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{IdMapRepository, Supersession};
 use plainbase_domain::root::{RootName, RootedPath};
 use plainbase_domain::service::SectionSplitter;
-use plainbase_http::routes::{search_route, with_page_route_matching};
 use plainbase_http::serve_http1;
 use plainbase_protocol::{JsonText, JsonTree};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
 
-use golden::RestGolden;
-use rest::{BoxError, RestHarness, TestRouteOptions, rest_test};
+use support::golden::RestGolden;
+use support::rest::{BoxError, RestHarness, TestRouteOptions, rest_test};
 
-#[path = "support/golden.rs"]
-pub mod golden;
-#[path = "support/rest.rs"]
-pub mod rest;
+pub mod support;
+use support::rest_module::rest_module_client;
 
 const SENTINEL_TERM: &str = "blameless";
 const RUNBOOK_PATH: &str = "infra/incident-runbook.md";
@@ -66,7 +63,7 @@ fn golden_test(
         demo_docs(),
         seed_runbook,
         TestRouteOptions::default(),
-        |parts| with_page_route_matching(search_route().with_state(parts.seal())),
+        rest_module_client,
         block,
     )
 }

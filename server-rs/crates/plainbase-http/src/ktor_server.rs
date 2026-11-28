@@ -1,7 +1,9 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/KtorServer.kt`.
 
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::io::{self, IoSlice};
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
@@ -11,31 +13,409 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
-use axum::response::Response;
-use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::put_service;
+use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use http_body_util::BodyExt;
 use hyper::body::{Body as HttpBody, Frame, Incoming, SizeHint};
 use hyper::server::conn::http1;
 use hyper::service::{Service as HyperService, service_fn};
 use hyper_util::rt::TokioIo;
-use plainbase_domain::kt;
+use plainbase_config::AuthMode;
+use plainbase_domain::{kt, root::ServerTopLevel};
 use plainbase_protocol::ErrorCodes;
+use rmcp::ServerHandler;
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader, ReadBuf};
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, sleep_until, timeout_at};
+use tokio_util::sync::CancellationToken;
 use tower::{Layer, Service};
 use tower_http::catch_panic::CatchPanicLayer;
 use tracing::instrument::WithSubscriber;
 
-use crate::routes::{malformed_query_message, respond_error};
+use crate::mcp::{McpAuthorityConfigError, build_plainbase_mcp_server, mcp_routes_with};
+use crate::routes::{
+    EmbeddedFrontend, ExtractedPrincipal, FrontendBundle, SpaTopLevel, admin_route,
+    admin_token_routes, admin_user_routes, api_fallback_route, asset_route, auth_routes,
+    browse_redirect_route, decode_query_component, discussion_routes, frontend_static_routes,
+    health_route, history_routes, malformed_query_message, page_create_routes, page_routes,
+    page_write_routes, permalink_route, preview_route, principal_or_refuse_to_shell,
+    proposal_routes, respond_error, respond_redirect_preserving_query, root_content_routes,
+    search_route, session_routes, setup_routes, spa_shell_routes, theme_routes, tree_route,
+    with_admin_route_matching, with_create_route_matching, with_discussion_route_matching,
+    with_page_route_matching, with_proposal_history_route_matching,
+    with_remaining_api_route_matching,
+};
 use crate::{
-    HttpAdmission, ManagedHttpPolicy, ManagedHttpPolicyRefusal, shell_security_headers_plugin,
+    Admitted, HttpAdmission, InlineScriptHashError, ManagedHttpPolicy, ManagedHttpPolicyRefusal,
+    RouteState, install_shell_security_headers, shell_security_headers_plugin,
 };
 
 /// Time from a response to the next request's headers, including any unread body.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(45);
 
 const MAX_HEADER_LINE_BYTES: usize = 8 * 1024;
+
+#[derive(Clone, Copy)]
+enum AuthSurface {
+    All,
+    Builtin,
+    Enforced,
+}
+
+impl AuthSurface {
+    #[must_use]
+    fn mounts(self, auth_mode: AuthMode) -> bool {
+        match self {
+            Self::All => true,
+            Self::Builtin => auth_mode == AuthMode::Builtin,
+            Self::Enforced => auth_mode != AuthMode::Off,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BrowserMount {
+    Assets,
+    Permalink,
+    Browse,
+    Theme,
+    Bundle,
+    RootContent,
+    Spa,
+    PrimaryRedirect,
+}
+
+enum Registration {
+    Health,
+    Rest(AuthSurface, fn() -> Router<RouteState>),
+    Pages,
+    Discussions,
+    Mcp,
+    Browser(BrowserMount),
+}
+
+const REGISTRATIONS: &[Registration] = &[
+    Registration::Health,
+    // Password routes must be absent when builtin credentials are disabled.
+    Registration::Rest(AuthSurface::Builtin, auth_routes),
+    Registration::Rest(AuthSurface::Builtin, setup_routes),
+    Registration::Rest(AuthSurface::Builtin, admin_user_routes),
+    Registration::Rest(AuthSurface::Enforced, session_routes),
+    Registration::Rest(AuthSurface::Enforced, admin_token_routes),
+    Registration::Pages,
+    Registration::Rest(AuthSurface::All, page_create_routes),
+    Registration::Rest(AuthSurface::All, proposal_routes),
+    Registration::Discussions,
+    Registration::Mcp,
+    Registration::Rest(AuthSurface::All, history_routes),
+    Registration::Rest(AuthSurface::All, preview_route),
+    Registration::Rest(AuthSurface::All, tree_route),
+    Registration::Rest(AuthSurface::All, search_route),
+    Registration::Rest(AuthSurface::All, admin_route),
+    Registration::Rest(AuthSurface::All, api_fallback_route),
+    Registration::Browser(BrowserMount::Assets),
+    Registration::Browser(BrowserMount::Permalink),
+    Registration::Browser(BrowserMount::Browse),
+    Registration::Browser(BrowserMount::Theme),
+    Registration::Browser(BrowserMount::Bundle),
+    Registration::Browser(BrowserMount::RootContent),
+    Registration::Browser(BrowserMount::Spa),
+    Registration::Browser(BrowserMount::PrimaryRedirect),
+];
+
+impl BrowserMount {
+    const fn segments(self) -> &'static [&'static str] {
+        match self {
+            Self::Assets => &[ServerTopLevel::ASSETS],
+            Self::Permalink => &[ServerTopLevel::PERMALINK],
+            Self::Browse => &[ServerTopLevel::BROWSE],
+            Self::Theme => &[ServerTopLevel::PLAINBASE],
+            Self::Spa => SpaTopLevel::SEGMENTS,
+            Self::Bundle | Self::RootContent | Self::PrimaryRedirect => &[],
+        }
+    }
+}
+
+/// The constant top-level routes mounted for this auth mode. Configured roots are parameters.
+pub fn mounted_top_level_segments(auth_mode: AuthMode) -> BTreeSet<&'static str> {
+    let mut segments = BTreeSet::new();
+    for registration in REGISTRATIONS {
+        match registration {
+            Registration::Health => {
+                segments.insert(ServerTopLevel::HEALTHZ);
+            }
+            Registration::Rest(surface, _) if surface.mounts(auth_mode) => {
+                segments.insert(ServerTopLevel::API);
+            }
+            Registration::Pages => {
+                segments.insert(ServerTopLevel::API);
+            }
+            Registration::Browser(BrowserMount::Bundle) => {
+                segments.extend(FrontendBundle::FILES);
+                segments.extend(FrontendBundle::DIRECTORIES);
+            }
+            Registration::Browser(mount) => segments.extend(mount.segments()),
+            _ => {}
+        }
+    }
+    segments
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HttpModuleError {
+    #[error(transparent)]
+    Shell(#[from] InlineScriptHashError),
+    #[error(transparent)]
+    Mcp(#[from] McpAuthorityConfigError),
+}
+
+/// The mounted HTTP routes and their request boundary. Transport-derived cookie settings are
+/// already part of the sealed state so the login and session routes agree about the cookie.
+#[derive(Debug)]
+pub struct HttpModule {
+    routes: Router,
+    state: RouteState,
+    auth_mode: AuthMode,
+    managed: Option<Arc<ManagedHttpPolicy>>,
+    shell_csp: Option<HeaderValue>,
+}
+
+impl HttpModule {
+    /// Diagnostic view of the route tree before the HTTP boundary wraps it as a service.
+    #[doc(hidden)]
+    pub fn registered_routes(&self) -> impl std::fmt::Debug + '_ {
+        &self.routes
+    }
+
+    pub fn into_router(self, admission: Arc<HttpAdmission>, read_timeout: Duration) -> Router {
+        let routes = with_remaining_api_route_matching(self.routes);
+        let routes = with_create_route_matching(routes);
+        let routes = with_admin_route_matching(routes, self.auth_mode);
+        let routes = with_proposal_history_route_matching(routes);
+        let routes = with_discussion_route_matching(routes, &self.state);
+        let routes = with_page_route_matching(routes);
+        apply_layers(
+            routes,
+            self.managed,
+            admission,
+            self.shell_csp,
+            read_timeout,
+        )
+    }
+}
+
+/// Build the same module for the server and in-process clients. Managed listeners expose the
+/// instance identity through health and never construct the MCP service.
+pub fn plainbase_module(
+    state: RouteState,
+    frontend: EmbeddedFrontend,
+    managed: Option<Arc<ManagedHttpPolicy>>,
+    cancellation_token: CancellationToken,
+) -> Result<HttpModule, HttpModuleError> {
+    plainbase_module_with_mcp(
+        state,
+        frontend,
+        managed,
+        cancellation_token,
+        build_plainbase_mcp_server,
+    )
+}
+
+/// Compose the full module with an observing MCP handler for integration tests.
+#[doc(hidden)]
+pub fn plainbase_module_with_mcp<H: ServerHandler>(
+    state: RouteState,
+    frontend: EmbeddedFrontend,
+    managed: Option<Arc<ManagedHttpPolicy>>,
+    cancellation_token: CancellationToken,
+    build_mcp_handler: impl Fn(RouteState) -> H + Send + Sync + 'static,
+) -> Result<HttpModule, HttpModuleError> {
+    let shell_csp = install_shell_security_headers(&frontend)?;
+    let auth_mode = if state.inputs().builtin_auth_enabled() {
+        AuthMode::Builtin
+    } else if state.inputs().proxy_auth_enabled() {
+        AuthMode::Proxy
+    } else {
+        AuthMode::Off
+    };
+    let mut build_mcp_handler = Some(build_mcp_handler);
+    let browser = state.clone();
+    let mut routes: Router = Router::<RouteState>::new().with_state(state.clone());
+    for registration in REGISTRATIONS {
+        match registration {
+            Registration::Health => {
+                let instance_id = managed.as_deref().map(ManagedHttpPolicy::instance_id);
+                routes = routes.merge(health_route(instance_id).with_state(state.clone()));
+            }
+            Registration::Rest(surface, mount) if surface.mounts(auth_mode) => {
+                routes = routes.merge(mount().with_state(state.clone()));
+            }
+            Registration::Pages => {
+                let writes: Router = page_write_routes().with_state(state.clone());
+                routes = routes
+                    .merge(page_routes().with_state(state.clone()))
+                    .merge(writes.clone())
+                    // Axum selects the literal path before the ID parameter, even for PUT.
+                    .route(
+                        &format!("/{}/v1/pages/by-path", ServerTopLevel::API),
+                        put_service(writes),
+                    );
+            }
+            Registration::Discussions => {
+                routes = routes.merge(discussion_routes(&state).with_state(state.clone()));
+            }
+            Registration::Mcp if managed.is_none() => {
+                if let Some(build_handler) = build_mcp_handler.take() {
+                    routes = routes.merge(mcp_routes_with(
+                        state.clone(),
+                        cancellation_token.clone(),
+                        build_handler,
+                    )?);
+                }
+            }
+            _ => {}
+        }
+    }
+    let routes = routes.fallback(move |request| dispatch_browser(browser, frontend, request));
+    Ok(HttpModule {
+        routes,
+        state,
+        auth_mode,
+        managed,
+        shell_csp,
+    })
+}
+
+async fn dispatch_browser(
+    state: RouteState,
+    frontend: EmbeddedFrontend,
+    request: Request,
+) -> Response {
+    let path = request.uri().path();
+    let mut segments = path.split('/').filter(|segment| !segment.is_empty());
+    let segment = segments
+        .next()
+        .and_then(|segment| decode_query_component(segment, false).ok());
+    let get = request.method() == Method::GET;
+    let mut content_fallback = false;
+    for registration in REGISTRATIONS {
+        let Registration::Browser(mount) = registration else {
+            continue;
+        };
+        let matches_segment = segment
+            .as_deref()
+            .is_some_and(|segment| mount.segments().contains(&segment));
+        match mount {
+            BrowserMount::Assets | BrowserMount::Permalink | BrowserMount::Browse
+                if matches_segment =>
+            {
+                if !get {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                // The handler reads the original target to validate the raw prefix and tail.
+                return match mount {
+                    BrowserMount::Assets => asset_route(state, frontend, request).await,
+                    BrowserMount::Permalink => permalink_route(state, request, frontend).await,
+                    _ => browse_redirect_route(state, request, frontend).await,
+                };
+            }
+            BrowserMount::Theme if matches_segment => {
+                return theme_routes(state, request).await;
+            }
+            BrowserMount::Bundle => {
+                if let Some(matched) = FrontendBundle::match_path(path) {
+                    return frontend_static_routes(state, frontend, matched, request).await;
+                }
+            }
+            // The parameterized content mount loses to a constant SPA registration.
+            BrowserMount::RootContent => content_fallback = true,
+            BrowserMount::Spa if matches_segment => {
+                if let Some(literal) = spa_literal(
+                    segment.as_deref().unwrap_or_default(),
+                    segments.clone().count(),
+                    path,
+                ) {
+                    return if get {
+                        spa_shell_routes(state, request, frontend).await
+                    } else if literal {
+                        StatusCode::METHOD_NOT_ALLOWED.into_response()
+                    } else {
+                        StatusCode::NOT_FOUND.into_response()
+                    };
+                }
+            }
+            BrowserMount::PrimaryRedirect if path == "/" => {
+                return if get {
+                    redirect_to_primary(state, request).await
+                } else {
+                    StatusCode::METHOD_NOT_ALLOWED.into_response()
+                };
+            }
+            _ => {}
+        }
+    }
+    if get && content_fallback {
+        return root_content_routes(state, request, frontend).await;
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
+fn spa_literal(segment: &str, tail_len: usize, path: &str) -> Option<bool> {
+    if path.ends_with('/') {
+        return None;
+    }
+    if tail_len == 0 {
+        return Some(true);
+    }
+    SpaTopLevel::PARAMETERIZED
+        .iter()
+        .filter_map(|pattern| pattern.trim_start_matches('/').split_once('/'))
+        .any(|(mount, parameters)| mount == segment && parameters.split('/').count() == tail_len)
+        .then_some(false)
+}
+
+async fn redirect_to_primary(state: RouteState, request: Request) -> Response {
+    let (request, _) = request.into_parts();
+    let method = request.method.clone();
+    let uri = request.uri.clone();
+    let internal = |error: &dyn std::error::Error| {
+        tracing::error!(error = %kt::error_chain(error), "unhandled error serving {uri}");
+        respond_error(
+            &method,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorCodes::INTERNAL_ERROR,
+            "Internal server error",
+        )
+    };
+    let Some(admitted) = request.extensions.get::<Admitted>().cloned() else {
+        return internal(&io::Error::other("request reached route without admission"));
+    };
+    let target = format!("/{}", state.inputs().primary().value());
+    state
+        .blocking()
+        .run(&admitted, move |services| {
+            let peer = request.extensions.get::<IpAddr>().map(ToString::to_string);
+            // Extract before redirecting even though the destination is a public shell.
+            match principal_or_refuse_to_shell(
+                services,
+                &request.method,
+                &request.uri,
+                &request.headers,
+                peer.as_deref().unwrap_or_default(),
+            ) {
+                ExtractedPrincipal::Refused(response) => Ok(response),
+                ExtractedPrincipal::Resolved(_) => {
+                    respond_redirect_preserving_query(&request.uri, &target, false)
+                }
+            }
+        })
+        .await
+        .map_or_else(
+            |error| internal(&error),
+            |result| result.unwrap_or_else(|error| internal(&error)),
+        )
+}
 
 /// Serve HTTP/1 with a per-line request header limit, before Hyper trims header whitespace.
 pub fn serve_http1<I, F>(

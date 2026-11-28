@@ -5,7 +5,7 @@ use std::net::IpAddr;
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, post};
+use axum::routing::any;
 use http::{HeaderMap, Method, StatusCode, Uri, header, request::Parts};
 use plainbase_domain::kt;
 use plainbase_domain::page::ProposalId;
@@ -58,18 +58,18 @@ pub fn proposal_routes() -> Router<RouteState> {
         )
         .route(
             &format!("{changes}/{{id}}/reject"),
-            post(|State(state), request| with_body(state, request, Submission::Reject))
-                .fallback(api_not_found),
+            any(api_not_found)
+                .post(|State(state), request| with_body(state, request, Submission::Reject)),
         )
         .route(
             &format!("{changes}/{{id}}/approve"),
-            post(|State(state), request| without_body(state, request, Action::Approve))
-                .fallback(api_not_found),
+            any(api_not_found)
+                .post(|State(state), request| without_body(state, request, Action::Approve)),
         )
         .route(
             &format!("{changes}/{{id}}/rebase"),
-            post(|State(state), request| without_body(state, request, Action::Rebase))
-                .fallback(api_not_found),
+            any(api_not_found)
+                .post(|State(state), request| without_body(state, request, Action::Rebase)),
         )
 }
 

@@ -3,25 +3,21 @@
 //! Fixed principals have no ambient credential, so the same route slice can exercise manage
 //! policy in builtin and proxy mode. The proxy CSRF suite uses actual proxy credentials.
 
-use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::response::Response;
 use http::{Request, StatusCode, header};
 use plainbase_config::AuthMode;
 use plainbase_domain::principal::{Human, Principal};
 use plainbase_domain::repository::Role;
-use plainbase_http::RouteParts;
-use plainbase_http::routes::{admin_route, admin_token_routes, with_admin_route_matching};
 use serde_json::Value;
 use tower::ServiceExt;
 
-#[path = "support/rest.rs"]
-pub mod rest;
-#[path = "support/rest_auth.rs"]
-pub mod rest_auth;
+pub mod support;
+use support::rest;
+use support::rest_module::rest_module_client;
 
-use rest::BoxError;
-use rest_auth::{AuthRouteOptions, auth_route_test, primitive_content};
+use support::rest::BoxError;
+use support::rest_auth::{AuthRouteOptions, auth_route_test, primitive_content};
 
 const REQUESTS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -29,19 +25,6 @@ const REQUESTS: &str = include_str!(concat!(
 ));
 const TOKENS: &str = "/api/v1/admin/tokens";
 const ROLES: &str = "/api/v1/admin/roles";
-
-pub fn mount(parts: RouteParts) -> Router {
-    mount_for_mode(parts, AuthMode::Builtin)
-}
-
-fn mount_for_mode(parts: RouteParts, auth_mode: AuthMode) -> Router {
-    with_admin_route_matching(
-        admin_token_routes()
-            .merge(admin_route())
-            .with_state(parts.seal()),
-        auth_mode,
-    )
-}
 
 pub fn admin() -> rest::PrincipalOverride {
     fixed_builtin("admin-id")
@@ -97,35 +80,39 @@ async fn assert_invalid_auth_request(response: Response, case: &str) -> Result<(
 
 #[test]
 fn encoded_tokens_segment_matches_once_without_splitting_segments() -> Result<(), BoxError> {
-    auth_route_test(enforced(admin()), mount, async |router, harness| {
-        harness.grant_role("builtin", "admin-id", Role::Admin)?;
-        for path in ["/api/v1/admin/%74okens", "/api/v1/admin//%74okens"] {
-            let request = Request::get(path).body(Body::empty())?;
-            let list = router.clone().oneshot(request).await?;
-            assert_eq!(list.status(), StatusCode::OK, "{path}");
-            let body: Value = serde_json::from_str(&body_text(list).await?)?;
-            assert_eq!(body["tokens"], serde_json::json!([]), "{path}");
-        }
+    auth_route_test(
+        enforced(admin()),
+        rest_module_client,
+        async |router, harness| {
+            harness.grant_role("builtin", "admin-id", Role::Admin)?;
+            for path in ["/api/v1/admin/%74okens", "/api/v1/admin//%74okens"] {
+                let request = Request::get(path).body(Body::empty())?;
+                let list = router.clone().oneshot(request).await?;
+                assert_eq!(list.status(), StatusCode::OK, "{path}");
+                let body: Value = serde_json::from_str(&body_text(list).await?)?;
+                assert_eq!(body["tokens"], serde_json::json!([]), "{path}");
+            }
 
-        for path in [
-            "/api/v1/admin/%2574okens",
-            "/api/v1/admin%2Ftokens",
-            "/api/v1/admin//%74okens/",
-        ] {
-            let request = Request::get(path).body(Body::empty())?;
-            assert_eq!(
-                router.clone().oneshot(request).await?.status(),
-                StatusCode::NOT_FOUND,
-                "{path}"
-            );
-        }
-        Ok(())
-    })
+            for path in [
+                "/api/v1/admin/%2574okens",
+                "/api/v1/admin%2Ftokens",
+                "/api/v1/admin//%74okens/",
+            ] {
+                let request = Request::get(path).body(Body::empty())?;
+                assert_eq!(
+                    router.clone().oneshot(request).await?.status(),
+                    StatusCode::NOT_FOUND,
+                    "{path}"
+                );
+            }
+            Ok(())
+        },
+    )
 }
 
 #[test]
 fn admin_rescan_wrong_method_omits_allow_and_reports_original_path() -> Result<(), BoxError> {
-    auth_route_test(enforced(admin()), mount, async |router, _| {
+    auth_route_test(enforced(admin()), rest_module_client, async |router, _| {
         for path in [
             "/api/v1/admin/rescan",
             "/api/v1/admin/%72escan",
@@ -148,123 +135,147 @@ fn admin_rescan_wrong_method_omits_allow_and_reports_original_path() -> Result<(
 
 #[test]
 fn mint_list_no_secret_in_the_list_revoke() -> Result<(), BoxError> {
-    auth_route_test(enforced(admin()), mount, async |router, harness| {
-        harness.grant_role("builtin", "admin-id", Role::Admin)?;
-        let mint = router.clone().oneshot(json_post(TOKENS, "mint")?).await?;
-        assert_eq!(mint.status(), StatusCode::CREATED);
-        let created = to_bytes(mint.into_body(), usize::MAX).await?;
-        let id = primitive_content(&created, &[], "id")?;
-        let plaintext = primitive_content(&created, &[], "plaintext")?;
-        assert!(plaintext.starts_with("pb_"));
+    auth_route_test(
+        enforced(admin()),
+        rest_module_client,
+        async |router, harness| {
+            harness.grant_role("builtin", "admin-id", Role::Admin)?;
+            let mint = router.clone().oneshot(json_post(TOKENS, "mint")?).await?;
+            assert_eq!(mint.status(), StatusCode::CREATED);
+            let created = to_bytes(mint.into_body(), usize::MAX).await?;
+            let id = primitive_content(&created, &[], "id")?;
+            let plaintext = primitive_content(&created, &[], "plaintext")?;
+            assert!(plaintext.starts_with("pb_"));
 
-        let list = router
-            .clone()
-            .oneshot(Request::get(TOKENS).body(Body::empty())?)
-            .await?;
-        assert_eq!(list.status(), StatusCode::OK);
-        let list_body = body_text(list).await?;
-        assert!(list_body.contains(&id));
-        // The one-time plaintext is returned only when minting.
-        assert!(!list_body.contains(&plaintext));
-        assert!(!list_body.contains("secret"));
+            let list = router
+                .clone()
+                .oneshot(Request::get(TOKENS).body(Body::empty())?)
+                .await?;
+            assert_eq!(list.status(), StatusCode::OK);
+            let list_body = body_text(list).await?;
+            assert!(list_body.contains(&id));
+            // The one-time plaintext is returned only when minting.
+            assert!(!list_body.contains(&plaintext));
+            assert!(!list_body.contains("secret"));
 
-        let revoke = Request::post(format!("{TOKENS}/{id}/revoke")).body(Body::empty())?;
-        assert_eq!(
-            router.oneshot(revoke).await?.status(),
-            StatusCode::NO_CONTENT
-        );
-        Ok(())
-    })
+            let revoke = Request::post(format!("{TOKENS}/{id}/revoke")).body(Body::empty())?;
+            assert_eq!(
+                router.oneshot(revoke).await?.status(),
+                StatusCode::NO_CONTENT
+            );
+            Ok(())
+        },
+    )
 }
 
 #[test]
 fn a_non_admin_viewer_403_on_mint() -> Result<(), BoxError> {
-    auth_route_test(enforced(viewer()), mount, async |router, harness| {
-        harness.grant_role("builtin", "viewer-id", Role::Viewer)?;
-        let mint = router.oneshot(json_post(TOKENS, "mint")?).await?;
-        assert_eq!(mint.status(), StatusCode::FORBIDDEN);
-        Ok(())
-    })
+    auth_route_test(
+        enforced(viewer()),
+        rest_module_client,
+        async |router, harness| {
+            harness.grant_role("builtin", "viewer-id", Role::Viewer)?;
+            let mint = router.oneshot(json_post(TOKENS, "mint")?).await?;
+            assert_eq!(mint.status(), StatusCode::FORBIDDEN);
+            Ok(())
+        },
+    )
 }
 
 #[test]
 fn mint_rejects_a_blank_label_and_unknown_mode() -> Result<(), BoxError> {
-    auth_route_test(enforced(admin()), mount, async |router, harness| {
-        harness.grant_role("builtin", "admin-id", Role::Admin)?;
-        for case in ["blank-label", "unknown-mode"] {
-            let response = router.clone().oneshot(json_post(TOKENS, case)?).await?;
-            assert_invalid_auth_request(response, case).await?;
-        }
+    auth_route_test(
+        enforced(admin()),
+        rest_module_client,
+        async |router, harness| {
+            harness.grant_role("builtin", "admin-id", Role::Admin)?;
+            for case in ["blank-label", "unknown-mode"] {
+                let response = router.clone().oneshot(json_post(TOKENS, case)?).await?;
+                assert_invalid_auth_request(response, case).await?;
+            }
 
-        let list = router
-            .oneshot(Request::get(TOKENS).body(Body::empty())?)
-            .await?;
-        let body: Value = serde_json::from_str(&body_text(list).await?)?;
-        assert_eq!(body["tokens"].as_array().expect("token list").len(), 0);
-        Ok(())
-    })
+            let list = router
+                .oneshot(Request::get(TOKENS).body(Body::empty())?)
+                .await?;
+            let body: Value = serde_json::from_str(&body_text(list).await?)?;
+            assert_eq!(body["tokens"].as_array().expect("token list").len(), 0);
+            Ok(())
+        },
+    )
 }
 
 #[test]
 fn role_grant_rejects_blank_subject_fields_and_an_unknown_role() -> Result<(), BoxError> {
-    auth_route_test(enforced(admin()), mount, async |router, harness| {
-        harness.grant_role("builtin", "admin-id", Role::Admin)?;
-        for case in ["blank-issuer", "blank-external-id", "unknown-role"] {
-            let response = router.clone().oneshot(json_post(ROLES, case)?).await?;
-            assert_invalid_auth_request(response, case).await?;
-        }
+    auth_route_test(
+        enforced(admin()),
+        rest_module_client,
+        async |router, harness| {
+            harness.grant_role("builtin", "admin-id", Role::Admin)?;
+            for case in ["blank-issuer", "blank-external-id", "unknown-role"] {
+                let response = router.clone().oneshot(json_post(ROLES, case)?).await?;
+                assert_invalid_auth_request(response, case).await?;
+            }
 
-        let roles = router
-            .clone()
-            .oneshot(Request::get(ROLES).body(Body::empty())?)
-            .await?;
-        assert!(body_text(roles).await?.contains("admin-id"));
-        let roles = router
-            .oneshot(Request::get(ROLES).body(Body::empty())?)
-            .await?;
-        assert!(!body_text(roles).await?.contains("carol"));
-        Ok(())
-    })
+            let roles = router
+                .clone()
+                .oneshot(Request::get(ROLES).body(Body::empty())?)
+                .await?;
+            assert!(body_text(roles).await?.contains("admin-id"));
+            let roles = router
+                .oneshot(Request::get(ROLES).body(Body::empty())?)
+                .await?;
+            assert!(!body_text(roles).await?.contains("carol"));
+            Ok(())
+        },
+    )
 }
 
 #[test]
 fn the_audit_read_returns_recent_decision_rows() -> Result<(), BoxError> {
-    auth_route_test(enforced(admin()), mount, async |router, harness| {
-        harness.grant_role("builtin", "admin-id", Role::Admin)?;
-        // A mint records a MANAGE decision that the audit route can read.
-        router
-            .clone()
-            .oneshot(json_post(TOKENS, "read-only")?)
-            .await?;
-        let audit = router
-            .oneshot(Request::get("/api/v1/admin/audit?limit=10").body(Body::empty())?)
-            .await?;
-        assert_eq!(audit.status(), StatusCode::OK);
-        let body: Value = serde_json::from_str(&body_text(audit).await?)?;
-        assert!(
-            !body["entries"]
-                .as_array()
-                .expect("audit entries")
-                .is_empty()
-        );
-        Ok(())
-    })
+    auth_route_test(
+        enforced(admin()),
+        rest_module_client,
+        async |router, harness| {
+            harness.grant_role("builtin", "admin-id", Role::Admin)?;
+            // A mint records a MANAGE decision that the audit route can read.
+            router
+                .clone()
+                .oneshot(json_post(TOKENS, "read-only")?)
+                .await?;
+            let audit = router
+                .oneshot(Request::get("/api/v1/admin/audit?limit=10").body(Body::empty())?)
+                .await?;
+            assert_eq!(audit.status(), StatusCode::OK);
+            let body: Value = serde_json::from_str(&body_text(audit).await?)?;
+            assert!(
+                !body["entries"]
+                    .as_array()
+                    .expect("audit entries")
+                    .is_empty()
+            );
+            Ok(())
+        },
+    )
 }
 
 #[test]
 fn role_list_grant() -> Result<(), BoxError> {
-    auth_route_test(enforced(admin()), mount, async |router, harness| {
-        harness.grant_role("builtin", "admin-id", Role::Admin)?;
-        let grant = router.clone().oneshot(json_post(ROLES, "grant")?).await?;
-        assert_eq!(grant.status(), StatusCode::NO_CONTENT);
+    auth_route_test(
+        enforced(admin()),
+        rest_module_client,
+        async |router, harness| {
+            harness.grant_role("builtin", "admin-id", Role::Admin)?;
+            let grant = router.clone().oneshot(json_post(ROLES, "grant")?).await?;
+            assert_eq!(grant.status(), StatusCode::NO_CONTENT);
 
-        let roles = router
-            .oneshot(Request::get(ROLES).body(Body::empty())?)
-            .await?;
-        assert_eq!(roles.status(), StatusCode::OK);
-        assert!(body_text(roles).await?.contains("carol"));
-        Ok(())
-    })
+            let roles = router
+                .oneshot(Request::get(ROLES).body(Body::empty())?)
+                .await?;
+            assert_eq!(roles.status(), StatusCode::OK);
+            assert!(body_text(roles).await?.contains("carol"));
+            Ok(())
+        },
+    )
 }
 
 #[test]
@@ -275,16 +286,12 @@ fn the_token_surface_is_reachable_under_a_proxy_harness_too_mode_independent()
         proxy_secret: Some("s".to_owned()),
         ..enforced(admin())
     };
-    auth_route_test(
-        options,
-        |parts| mount_for_mode(parts, AuthMode::Proxy),
-        async |router, harness| {
-            harness.grant_role("builtin", "admin-id", Role::Admin)?;
-            let list = router
-                .oneshot(Request::get(TOKENS).body(Body::empty())?)
-                .await?;
-            assert_eq!(list.status(), StatusCode::OK);
-            Ok(())
-        },
-    )
+    auth_route_test(options, rest_module_client, async |router, harness| {
+        harness.grant_role("builtin", "admin-id", Role::Admin)?;
+        let list = router
+            .oneshot(Request::get(TOKENS).body(Body::empty())?)
+            .await?;
+        assert_eq!(list.status(), StatusCode::OK);
+        Ok(())
+    })
 }

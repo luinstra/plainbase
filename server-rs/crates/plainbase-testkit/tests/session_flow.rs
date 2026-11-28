@@ -9,19 +9,16 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use plainbase_domain::repository::Role;
-use plainbase_http::routes::{auth_routes, session_routes, setup_routes};
-use plainbase_http::{CSRF_HEADER, RouteParts};
+use plainbase_http::CSRF_HEADER;
 use plainbase_protocol::ErrorCodes;
 use serde_json::Value;
 use tower::ServiceExt;
 
-#[path = "support/rest.rs"]
-pub mod rest;
-#[path = "support/rest_auth.rs"]
-pub mod rest_auth;
+pub mod support;
+use support::rest_module::rest_module_client;
 
-use rest::BoxError;
-use rest_auth::{
+use support::rest::BoxError;
+use support::rest_auth::{
     AuthResponseDecodeError, AuthRouteOptions, auth_route_test, cookie_client, primitive_content,
 };
 
@@ -32,13 +29,6 @@ const REQUESTS: &str = include_str!(concat!(
 const ATTACKER_COOKIE: &str = "pb_session=attacker-chosen-value";
 const SESSION_PATH: &str = "/api/v1/session";
 const LOGOUT_PATH: &str = "/api/v1/logout";
-
-fn mount(parts: RouteParts) -> Router {
-    auth_routes()
-        .merge(setup_routes())
-        .merge(session_routes())
-        .with_state(parts.seal())
-}
 
 fn json_post(path: &str, case: &str) -> Result<Request<Body>, http::Error> {
     assert_eq!(REQUESTS.lines().count(), 3);
@@ -143,7 +133,7 @@ fn login_mints_a_fresh_session_an_inbound_attacker_cookie_does_not_survive_fixat
 -> Result<(), BoxError> {
     auth_route_test(
         AuthRouteOptions::default(),
-        mount,
+        rest_module_client,
         async |router, harness| {
             harness.seed_user("alice", "pw", Role::Editor, false)?;
             let mut client = cookie_client(router.clone());
@@ -172,7 +162,7 @@ fn login_mints_a_fresh_session_an_inbound_attacker_cookie_does_not_survive_fixat
 fn logout_revokes_the_session_the_next_request_is_anonymous() -> Result<(), BoxError> {
     auth_route_test(
         AuthRouteOptions::default(),
-        mount,
+        rest_module_client,
         async |router, harness| {
             harness.seed_user("alice", "pw", Role::Editor, false)?;
             let mut client = cookie_client(router);
@@ -200,7 +190,7 @@ fn logout_revokes_the_session_the_next_request_is_anonymous() -> Result<(), BoxE
 fn a_password_change_revokes_the_session_force_re_login() -> Result<(), BoxError> {
     auth_route_test(
         AuthRouteOptions::default(),
-        mount,
+        rest_module_client,
         async |router, harness| {
             harness.seed_user("alice", "old-pw", Role::Editor, false)?;
             let mut client = cookie_client(router);
@@ -228,16 +218,20 @@ fn a_password_change_revokes_the_session_force_re_login() -> Result<(), BoxError
 
 #[test]
 fn builtin_session_reports_builtin_auth_mode() -> Result<(), BoxError> {
-    auth_route_test(AuthRouteOptions::default(), mount, async |router, _| {
-        let request = Request::get(SESSION_PATH).body(Body::empty())?;
-        let response = router.oneshot(request).await?;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), usize::MAX).await?;
-        let session: Value = serde_json::from_slice(&body)?;
-        assert_eq!(session["authenticated"], false);
-        assert_eq!(session["auth_mode"], "builtin");
-        Ok(())
-    })
+    auth_route_test(
+        AuthRouteOptions::default(),
+        rest_module_client,
+        async |router, _| {
+            let request = Request::get(SESSION_PATH).body(Body::empty())?;
+            let response = router.oneshot(request).await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), usize::MAX).await?;
+            let session: Value = serde_json::from_slice(&body)?;
+            assert_eq!(session["authenticated"], false);
+            assert_eq!(session["auth_mode"], "builtin");
+            Ok(())
+        },
+    )
 }
 
 #[test]
@@ -246,7 +240,7 @@ fn enforced_builtin_logout_without_csrf_returns_403() -> Result<(), BoxError> {
         enforced: Some(true),
         ..AuthRouteOptions::default()
     };
-    auth_route_test(options, mount, async |router, harness| {
+    auth_route_test(options, rest_module_client, async |router, harness| {
         harness.seed_user("alice", "pw", Role::Editor, false)?;
         let mut client = cookie_client(router);
         let login = client.request(json_post("/api/v1/login", "login")?).await?;

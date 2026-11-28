@@ -1,6 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/SetupRoutes.kt`.
 
-use axum::{Router, extract::State, response::Response, routing::post};
+use axum::{Router, extract::State, response::Response, routing::any};
 use http::{Method, StatusCode};
 use plainbase_domain::principal::Principal;
 use plainbase_domain::root::ServerTopLevel;
@@ -22,15 +22,15 @@ pub fn setup_routes() -> Router<RouteState> {
     Router::new()
         .route(
             &format!("/{api}/v1/setup/consume"),
-            post(consume_setup).fallback(api_not_found),
+            any(api_not_found).post(consume_setup),
         )
         .route(
             &format!("/{api}/v1/password/reset/consume"),
-            post(consume_reset).fallback(api_not_found),
+            any(api_not_found).post(consume_reset),
         )
         .route(
             &format!("/{api}/v1/password/change"),
-            post(change_password).fallback(api_not_found),
+            any(api_not_found).post(change_password),
         )
 }
 

@@ -45,7 +45,7 @@ use tempfile::TempDir;
 use time::{Date, Month, OffsetDateTime, Time};
 use tower::ServiceExt;
 
-use super::rest::{BoxError, PrincipalOverride, auth_services, rest_client};
+use super::rest::{BoxError, PrincipalOverride, auth_services};
 
 const LOCAL_ADDRESS: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
 
@@ -379,7 +379,7 @@ fn serving_runtime(
 /// Run a mounted auth slice over an in-process loopback connection.
 pub fn auth_route_test<T>(
     options: AuthRouteOptions,
-    mount: impl FnOnce(RouteParts) -> Router,
+    mount: impl FnOnce(RouteParts) -> Result<Router, BoxError>,
     block: impl AsyncFnOnce(Router, &AuthRouteHarness) -> Result<T, BoxError>,
 ) -> Result<T, BoxError> {
     let (harness, parts) = AuthRouteHarness::new(options)?;
@@ -387,7 +387,7 @@ pub fn auth_route_test<T>(
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let client = rest_client(mount(parts))?.layer(Extension(LocalAuthority(LOCAL_ADDRESS)));
+        let client = mount(parts)?.layer(Extension(LocalAuthority(LOCAL_ADDRESS)));
         runtime.block_on(block(client, &harness))
     }));
     // The router and its blocking work have been dropped before closing the fixture databases.

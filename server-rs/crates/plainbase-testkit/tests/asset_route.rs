@@ -11,67 +11,25 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Request, State};
-use axum::middleware;
-use axum::response::{IntoResponse, Response};
+use axum::extract::Request;
+use axum::response::Response;
 use http::{StatusCode, header};
 use plainbase_config::AuthMode;
 use plainbase_domain::{
     principal::Principal,
-    root::ServerTopLevel,
     theming::{ThemeMode, ThemeStylesheets},
 };
 use plainbase_fs::close_file;
-use plainbase_http::routes::{
-    EmbeddedFrontend, FrontendBundle, asset_route, bundle_resource_bytes, decode_query_component,
-    frontend_static_routes, theme_routes,
-};
-use plainbase_http::{
-    RouteParts, RouteState, bundled_shell_html, install_shell_security_headers,
-    shell_security_headers_plugin,
-};
+use plainbase_http::bundled_shell_html;
+use plainbase_http::routes::{EmbeddedFrontend, bundle_resource_bytes};
 use plainbase_testkit::{with_temp_tree, write_page};
 use regex::Regex;
 use tower::ServiceExt;
 
-use rest::{BoxError, RestHarness, TestRouteOptions, fixed_principal, rest_test};
+use support::rest::{BoxError, RestHarness, TestRouteOptions, fixed_principal, rest_test};
 
-#[path = "support/rest.rs"]
-pub mod rest;
-
-pub fn asset_test_router(parts: RouteParts) -> Router {
-    let csp = install_shell_security_headers(&EmbeddedFrontend::embedded())
-        .expect("the bundled shell has one inline script");
-    Router::new()
-        .fallback(bundle_request)
-        .with_state(parts.seal())
-        .layer(middleware::map_response(move |response| {
-            let csp = csp.clone();
-            async move {
-                match csp {
-                    Some(csp) => shell_security_headers_plugin(&csp, response),
-                    None => response,
-                }
-            }
-        }))
-}
-
-async fn bundle_request(State(state): State<RouteState>, request: Request) -> Response {
-    let frontend = EmbeddedFrontend::embedded();
-    let path = request.uri().path();
-    let mount = path
-        .split('/')
-        .find(|segment| !segment.is_empty())
-        .and_then(|segment| decode_query_component(segment, false).ok());
-    match mount.as_deref() {
-        Some(ServerTopLevel::ASSETS) => asset_route(state, frontend, request).await,
-        Some(ServerTopLevel::PLAINBASE) => theme_routes(state, request).await,
-        _ => match FrontendBundle::match_path(path) {
-            Some(matched) => frontend_static_routes(state, frontend, matched, request).await,
-            None => StatusCode::NOT_FOUND.into_response(),
-        },
-    }
-}
+pub mod support;
+use support::rest_module::rest_module_client;
 
 /// Read the actual script and stylesheet targets before seeding their content shadows.
 pub fn embedded_shell_bundle_refs() -> (String, String) {
@@ -123,7 +81,7 @@ pub fn enforced_anon_app<T>(
                     extract: Some(Box::new(fixed_principal(Principal::Anonymous))),
                     ..TestRouteOptions::default()
                 },
-                asset_test_router,
+                rest_module_client,
                 block,
             )
         },
@@ -180,7 +138,7 @@ fn a_content_tree_asset_serves_with_its_mapped_content_type() -> Result<(), BoxE
         demo_docs,
         |_| Ok(()),
         TestRouteOptions::default(),
-        asset_test_router,
+        rest_module_client,
         async |router, _| {
             let response = get(&router, "/assets/docs/infra/assets/diagram.svg").await?;
             assert_eq!(response.status(), StatusCode::OK);
@@ -217,7 +175,7 @@ fn a_lowercase_mmd_asset_returns_exact_source_bytes_as_an_octet_stream() -> Resu
                 root,
                 |_| Ok(()),
                 TestRouteOptions::default(),
-                asset_test_router,
+                rest_module_client,
                 async |router, _| {
                     let response = get(&router, "/assets/docs/diagrams/flow.mmd").await?;
                     assert_eq!(response.status(), StatusCode::OK);
@@ -248,7 +206,7 @@ fn a_non_bundle_indexed_content_asset_whose_on_disk_file_vanished_is_404() -> Re
                 root,
                 |_| Ok(()),
                 TestRouteOptions::default(),
-                asset_test_router,
+                rest_module_client,
                 async |router, _| {
                     let uri = "/assets/docs/orphan.bin";
                     assert_eq!(get(&router, uri).await?.status(), StatusCode::OK);
@@ -329,7 +287,7 @@ fn the_per_asset_sandbox_csp_is_keyed_to_the_served_content_type() -> Result<(),
                 root,
                 |_| Ok(()),
                 TestRouteOptions::default(),
-                asset_test_router,
+                rest_module_client,
                 async |router, _| {
                     for (name, _, sandbox) in cases {
                         let response = get(&router, &format!("/assets/docs/{name}")).await?;
@@ -390,7 +348,7 @@ fn theme_500_headers_on_a_hop_panic() -> Result<(), BoxError> {
                     themes: Some(themes.clone()),
                     ..TestRouteOptions::default()
                 },
-                asset_test_router,
+                rest_module_client,
                 async |router, _| {
                     let response = get(&router, "/_plainbase/theme-light.css").await?;
                     let (parts, body) = response.into_parts();

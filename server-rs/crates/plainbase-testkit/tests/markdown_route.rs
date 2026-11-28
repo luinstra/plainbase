@@ -2,7 +2,6 @@
 
 use std::{fs, path::Path};
 
-use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::response::Response;
 use http::{HeaderName, HeaderValue, Method, Request, StatusCode, header};
@@ -11,18 +10,14 @@ use plainbase_domain::kt;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{AgentMode, IdMapRepository, Supersession};
 use plainbase_domain::root::{RootName, RootedPath};
-use plainbase_domain::service::ReadFacade;
-use plainbase_http::RouteParts;
-use plainbase_http::routes::{
-    api_fallback_route, page_routes, take_media_range, with_page_route_matching,
-};
+use plainbase_http::routes::take_media_range;
 use serde_json::Value;
 use tower::ServiceExt;
 
-use rest::{BoxError, TestRouteOptions, rest_test};
+use support::rest::{BoxError, TestRouteOptions, rest_test};
 
-#[path = "support/rest.rs"]
-pub mod rest;
+pub mod support;
+use support::rest_module::rest_module_client;
 
 const DEPLOY_GUIDE_ID: &str = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
 const DEPLOY_GUIDE_PATH: &str = "guides/deploy-guide.md";
@@ -81,14 +76,6 @@ pub async fn markdown_body(response: Response) -> Result<Bytes, BoxError> {
     Ok(to_bytes(response.into_body(), usize::MAX).await?)
 }
 
-pub fn markdown_routes(parts: RouteParts, read: Option<Box<dyn ReadFacade>>) -> Router {
-    let parts = match read {
-        Some(read) => parts.with_read(read),
-        None => parts,
-    };
-    with_page_route_matching(page_routes().with_state(parts.seal()))
-}
-
 #[test]
 fn markdown_body_accepts_a_trailing_content_type_semicolon() -> Result<(), BoxError> {
     let response = Response::builder()
@@ -110,7 +97,7 @@ fn an_encoded_api_mount_uses_the_fallback_and_keeps_the_original_path() -> Resul
         demo_docs(),
         seed_deploy_guide,
         TestRouteOptions::default(),
-        |parts| with_page_route_matching(api_fallback_route().with_state(parts.seal())),
+        rest_module_client,
         async |client, _| {
             for method in [Method::GET, Method::POST, Method::HEAD] {
                 let response = client
@@ -147,7 +134,7 @@ fn rest_markdown_is_the_indexed_source_while_json_stays_byte_identical() -> Resu
         demo_docs(),
         seed_deploy_guide,
         TestRouteOptions::default(),
-        |parts| markdown_routes(parts, None),
+        rest_module_client,
         async |client, _| {
             let source = fs::read(demo_docs().join(DEPLOY_GUIDE_PATH))?;
             let uri = format!("/api/v1/pages/{DEPLOY_GUIDE_ID}");
@@ -222,7 +209,7 @@ fn a_markdown_rest_failure_remains_structured_and_carries_the_local_cache_policy
         demo_docs(),
         seed_deploy_guide,
         TestRouteOptions::default(),
-        |parts| markdown_routes(parts, None),
+        rest_module_client,
         async |client, _| {
             let response = client
                 .oneshot(
@@ -256,7 +243,7 @@ fn enforced_anonymous_page_read_returns_401_before_validators() -> Result<(), Bo
             enforced: true,
             ..TestRouteOptions::default()
         },
-        |parts| markdown_routes(parts, None),
+        rest_module_client,
         async |client, harness| {
             let uri = format!("/api/v1/pages/{DEPLOY_GUIDE_ID}");
             let bearer =

@@ -35,22 +35,17 @@ use plainbase_domain::repository::{
 use plainbase_domain::root::{AbsenceProof, AcceptedSource, BindingRef, RootName, RootedPath};
 use plainbase_domain::service::{CitationFactory, SessionService, WriteHistoryHook};
 use plainbase_fs::close_file;
-use plainbase_http::routes::{
-    api_fallback_route, page_routes, page_write_routes, preview_route, with_page_route_matching,
-};
 use plainbase_http::{CSRF_HEADER, LocalAuthority, RouteParts, SESSION_COOKIE_NAME};
 use plainbase_security::{SessionTokenMinter, TokenHasher};
 use plainbase_testkit::with_temp_tree;
 use serde_json::{Map, Value};
 use tower::ServiceExt;
 
-use rest::{BoxError, live_path_of};
-use rest_write::{WriteRestHarness, WriteRestOptions, write_rest_test};
+use support::rest::{BoxError, live_path_of};
+use support::rest_write::{WriteRestHarness, WriteRestOptions, write_rest_test};
 
-#[path = "support/rest.rs"]
-pub mod rest;
-#[path = "support/rest_write.rs"]
-pub mod rest_write;
+pub mod support;
+use support::rest_module::rest_module_client;
 
 pub const CITATIONS: CitationFactory = CitationFactory;
 pub const DEPLOY_GUIDE_ID: &str = include_str!(concat!(
@@ -146,7 +141,7 @@ pub fn count_files(root: &Path) -> io::Result<i32> {
 pub fn write_with_files<T>(
     seed: impl FnOnce(&dyn IdMapRepository) -> Result<(), BoxError>,
     files: &[(&str, &[u8])],
-    mount: impl FnOnce(RouteParts) -> Router,
+    mount: impl FnOnce(RouteParts) -> Result<Router, BoxError>,
     block: impl AsyncFnOnce(Router, &WriteRestHarness) -> Result<T, BoxError>,
 ) -> Result<T, BoxError> {
     with_temp_tree(
@@ -164,16 +159,6 @@ pub fn write_with_files<T>(
     )
 }
 
-fn mount(parts: RouteParts) -> Router {
-    with_page_route_matching(
-        page_routes()
-            .merge(page_write_routes())
-            .merge(preview_route())
-            .merge(api_fallback_route())
-            .with_state(parts.seal()),
-    )
-}
-
 fn demo_write(
     block: impl AsyncFnOnce(Router, &WriteRestHarness) -> Result<(), BoxError>,
 ) -> Result<(), BoxError> {
@@ -181,7 +166,7 @@ fn demo_write(
         demo_docs(),
         seed_demo_bindings,
         WriteRestOptions::default(),
-        mount,
+        rest_module_client,
         block,
     )
 }
@@ -269,7 +254,7 @@ fn a_bom_file_and_an_invalid_utf_8_file_each_round_trip_byte_identically_raw_pro
             bind_primary(repo, "bad.md", bad_id, true)
         },
         &[("bom.md", &bom), ("bad.md", &bad)],
-        mount,
+        rest_module_client,
         async |client, harness| {
             for (id, path, bytes) in [(bom_id, "bom.md", &bom), (bad_id, "bad.md", &bad)] {
                 let tag = get_etag(&client, id, bytes).await?;
@@ -402,7 +387,7 @@ fn a_buffer_whose_frontmatter_id_differs_from_or_removes_the_path_param_id_is_42
     write_with_files(
         |repo| bind_primary(repo, "stable.md", id, true),
         &[("stable.md", original.as_bytes())],
-        mount,
+        rest_module_client,
         async |client, _| {
             let base = CITATIONS.content_hash(original.as_bytes());
             let changed = original.replace(id, "0190ffff-bbbb-7ccc-8ddd-000000000010");
@@ -446,7 +431,7 @@ fn a_byte_identical_put_of_a_page_whose_on_disk_id_is_quoted_is_200_not_a_false_
     write_with_files(
         |repo| bind_primary(repo, "quoted.md", id, false),
         &[("quoted.md", original.as_bytes())],
-        mount,
+        rest_module_client,
         async |client, harness| {
             let base = CITATIONS.content_hash(original.as_bytes());
             let response = save(&client, id, &base, original.as_bytes().to_vec()).await?;
@@ -474,7 +459,7 @@ fn a_pure_body_edit_to_a_non_materialized_duplicate_page_on_disk_id_preserved_is
             ("a-owner.md", owner.as_bytes()),
             ("z-dup.md", duplicate.as_bytes()),
         ],
-        mount,
+        rest_module_client,
         async |client, harness| {
             let path = RootedPath {
                 root: RootName::PRIMARY,
@@ -515,7 +500,7 @@ fn a_slug_change_is_422_slug_change_unsupported_a_redirect_from_change_is_422_re
     write_with_files(
         |repo| bind_primary(repo, "slugged.md", id, true),
         &[("slugged.md", original.as_bytes())],
-        mount,
+        rest_module_client,
         async |client, _| {
             let base = CITATIONS.content_hash(original.as_bytes());
             let reslug = original.replace("slug: original-slug", "slug: new-slug");
@@ -569,7 +554,7 @@ fn a_post_write_hook_failure_is_200_with_warning_reindex_deferred_the_bytes_are_
         demo_docs(),
         seed_demo_bindings,
         options,
-        mount,
+        rest_module_client,
         async |client, harness| {
             let original = harness.disk_bytes(DEPLOY_GUIDE_PATH)?;
             let base = CITATIONS.content_hash(&original);
@@ -684,7 +669,7 @@ fn anonymous_put(
         demo_docs(),
         seed_demo_bindings,
         options,
-        |parts| mount(parts.with_write_body_cap(original_len)),
+        |parts| rest_module_client(parts.with_write_body_cap(original_len)),
         async |client, harness| {
             let original = harness.disk_bytes(DEPLOY_GUIDE_PATH)?;
             let base = etag(&CITATIONS.content_hash(&original));
@@ -724,7 +709,7 @@ fn same_origin_cookie_put_without_host_uses_the_local_authority() -> Result<(), 
         demo_docs(),
         seed_demo_bindings,
         options,
-        mount,
+        rest_module_client,
         async |client, harness| {
             let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 8765));
             let now = SystemClock.now();

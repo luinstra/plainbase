@@ -25,19 +25,15 @@ use plainbase_domain::repository::{
     AgentMode, RetirementRepository, Role, RoleRepository, UserRepository, UserRow,
 };
 use plainbase_domain::root::{AbsenceProof, AcceptedSource, BindingRef, RootName};
-use plainbase_http::routes::{
-    api_fallback_route, page_routes, proposal_routes, with_page_route_matching,
-    with_proposal_history_route_matching,
-};
 use plainbase_http::{CSRF_HEADER, LocalAuthority, RouteParts, SESSION_COOKIE_NAME};
 use plainbase_testkit::{with_temp_tree, write_page};
 use serde_json::{Map, Value};
 use tower::ServiceExt;
 
-use rest::{BoxError, RestHarness, TestRouteOptions, rest_test};
+use support::rest::{BoxError, RestHarness, TestRouteOptions, rest_test};
 
-#[path = "support/rest.rs"]
-pub mod rest;
+pub mod support;
+use support::rest_module::rest_module_client;
 
 pub const JSON: &str = "application/json";
 const CHANGES: &str = "/api/v1/changes";
@@ -51,14 +47,6 @@ const DOC_BODY: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/proposal-route/doc-body.md"
 ));
-
-pub fn mount_proposal_routes(parts: RouteParts) -> Router {
-    let routes = proposal_routes()
-        .merge(page_routes())
-        .merge(api_fallback_route())
-        .with_state(parts.seal());
-    with_proposal_history_route_matching(with_page_route_matching(routes))
-}
 
 pub async fn body(response: Response) -> Result<Map<String, Value>, BoxError> {
     let bytes = to_bytes(response.into_body(), usize::MAX).await?;
@@ -113,7 +101,7 @@ fn proposal_test(
         path,
         content,
         TestRouteOptions::default(),
-        mount_proposal_routes,
+        rest_module_client,
         block,
     )
 }
@@ -122,7 +110,7 @@ fn proposal_test_with_routes(
     path: &str,
     content: &str,
     options: TestRouteOptions,
-    mount: impl FnOnce(RouteParts) -> Router,
+    mount: impl FnOnce(RouteParts) -> Result<Router, BoxError>,
     block: impl AsyncFnOnce(Router, &RestHarness, &Path) -> Result<(), BoxError>,
 ) -> Result<(), BoxError> {
     with_temp_tree(
@@ -364,7 +352,7 @@ fn decision_routes_expose_the_terminal_state_matrix_and_cap_reject_bodies() -> R
         "doc.md",
         DOC,
         TestRouteOptions::default(),
-        |parts| mount_proposal_routes(parts.with_write_body_cap(cap)),
+        |parts| rest_module_client(parts.with_write_body_cap(cap)),
         async |client, _, _| {
             let (page_id, hash) = page(&client, "doc").await?;
             let proposed =
@@ -594,7 +582,7 @@ fn enforced_read_only_agent_cannot_propose() -> Result<(), BoxError> {
                     enforced: true,
                     ..TestRouteOptions::default()
                 },
-                mount_proposal_routes,
+                rest_module_client,
                 async |client, harness| {
                     let tokens = &harness.index.api_tokens;
                     let token = tokens.mint("reader", AgentMode::ReadOnly, None)?;
@@ -630,7 +618,7 @@ fn same_origin_proposal_without_host_uses_the_local_authority() -> Result<(), Bo
             enforced: true,
             ..TestRouteOptions::default()
         },
-        mount_proposal_routes,
+        rest_module_client,
         async |client, harness, _| {
             let index = &harness.index;
             let now = SystemClock.now();

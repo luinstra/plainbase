@@ -47,8 +47,10 @@ use plainbase_guard::{
     DiscussionReadProjection, GuardedDiscussionFacade, GuardedDiscussionFacadePorts,
 };
 use plainbase_http::mcp::MCP_PATH;
+use plainbase_http::routes::EmbeddedFrontend;
 use plainbase_http::{
-    HttpAdmission, HttpReadDeadline, READ_TIMEOUT, RouteParts, apply_layers, serve_http1,
+    HttpAdmission, HttpModule, HttpReadDeadline, READ_TIMEOUT, RouteParts, RouteState,
+    plainbase_module, plainbase_module_with_mcp, serve_http1,
 };
 use plainbase_protocol::{
     DiscussionDetailDto, DiscussionListDto, DiscussionPreviewDto, DiscussionTransportFacade,
@@ -528,11 +530,34 @@ impl McpResponse {
     }
 }
 
-/// Runs the selected router on a disposable loopback listener and closes it before the fixture databases.
+pub fn mcp_module(parts: RouteParts, token: CancellationToken) -> Result<HttpModule, BoxError> {
+    Ok(plainbase_module(
+        parts.seal(),
+        EmbeddedFrontend::embedded(),
+        None,
+        token,
+    )?)
+}
+
+pub fn mcp_module_with<H: rmcp::ServerHandler>(
+    parts: RouteParts,
+    token: CancellationToken,
+    build_server: impl Fn(RouteState) -> H + Send + Sync + 'static,
+) -> Result<HttpModule, BoxError> {
+    Ok(plainbase_module_with_mcp(
+        parts.seal(),
+        EmbeddedFrontend::embedded(),
+        None,
+        token,
+        build_server,
+    )?)
+}
+
+/// Runs the composed module on a disposable loopback listener and closes it before the fixture databases.
 /// Requests are async so a test can make a REST call during an MCP scenario on the same runtime.
 pub fn mcp_test<T>(
     options: McpHarnessOptions,
-    mount: impl FnOnce(RouteParts, CancellationToken) -> Result<Router, BoxError>,
+    mount: impl FnOnce(RouteParts, CancellationToken) -> Result<HttpModule, BoxError>,
     block: impl AsyncFnOnce(&McpHarness) -> Result<T, BoxError>,
 ) -> Result<T, BoxError> {
     with_mcp_fixture(options, mount, |runtime, router, harness, _, _| {
@@ -554,7 +579,7 @@ pub fn mcp_test<T>(
 /// peer extension so it can exercise remote transport rules from a loopback-only fixture.
 pub fn mcp_router_test<T>(
     options: McpHarnessOptions,
-    mount: impl FnOnce(RouteParts, CancellationToken) -> Result<Router, BoxError>,
+    mount: impl FnOnce(RouteParts, CancellationToken) -> Result<HttpModule, BoxError>,
     block: impl AsyncFnOnce(Router, &McpHarness) -> Result<T, BoxError>,
 ) -> Result<T, BoxError> {
     mcp_connection_test(options, mount, async move |router, harness, _, _| {
@@ -565,7 +590,7 @@ pub fn mcp_router_test<T>(
 /// Expose the router's admission and shutdown controls to tests that drive connections.
 pub fn mcp_connection_test<T>(
     options: McpHarnessOptions,
-    mount: impl FnOnce(RouteParts, CancellationToken) -> Result<Router, BoxError>,
+    mount: impl FnOnce(RouteParts, CancellationToken) -> Result<HttpModule, BoxError>,
     block: impl AsyncFnOnce(
         Router,
         &McpHarness,
@@ -584,7 +609,7 @@ pub fn mcp_connection_test<T>(
 
 fn with_mcp_fixture<T>(
     options: McpHarnessOptions,
-    mount: impl FnOnce(RouteParts, CancellationToken) -> Result<Router, BoxError>,
+    mount: impl FnOnce(RouteParts, CancellationToken) -> Result<HttpModule, BoxError>,
     block: impl FnOnce(
         &tokio::runtime::Runtime,
         Router,
@@ -605,13 +630,7 @@ fn with_mcp_fixture<T>(
                 io::Error::other("MCP fixture admission closed before mounting routes").into(),
             );
         }
-        let router = apply_layers(
-            mount(parts, token.clone())?,
-            None,
-            admission.clone(),
-            None,
-            READ_TIMEOUT,
-        );
+        let router = mount(parts, token.clone())?.into_router(admission.clone(), READ_TIMEOUT);
         block(&runtime, router, &mut harness, admission, token.clone())
     }));
     // Runtime shutdown joins blocking work even if the test unwinds while a request is pending.

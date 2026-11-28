@@ -213,7 +213,7 @@ pub fn rest_test<T>(
     root: &Path,
     seed: impl FnOnce(&dyn IdMapRepository) -> Result<(), BoxError>,
     options: TestRouteOptions,
-    mount: impl FnOnce(RouteParts) -> Router,
+    mount: impl FnOnce(RouteParts) -> Result<Router, BoxError>,
     block: impl AsyncFnOnce(Router, &RestHarness) -> Result<T, BoxError>,
 ) -> Result<T, BoxError> {
     let (harness, services) = RestHarness::new(root, seed, options)?;
@@ -221,7 +221,7 @@ pub fn rest_test<T>(
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let router = rest_client(mount(services))?;
+        let router = mount(services)?;
         runtime.block_on(block(router, &harness))
     }));
     // The runtime has joined its request work before we close databases, even on assertion unwind.

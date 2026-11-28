@@ -41,26 +41,17 @@ use plainbase_domain::repository::DirtyPageRepository;
 use plainbase_domain::root::RootName;
 use plainbase_domain::service::{CitationFactory, WriteHistoryHook};
 use plainbase_fs::close_file;
-use plainbase_http::RouteParts;
-use plainbase_http::routes::{
-    api_fallback_route, page_create_routes, page_routes, search_route, with_create_route_matching,
-    with_page_route_matching,
-};
 use serde_json::{Map, Value, json};
 use tokio::sync::Barrier;
 use tower::ServiceExt;
 
-use rest::BoxError;
-use rest_write::{WriteRestHarness, WriteRestOptions, write_rest_test};
+use support::rest::BoxError;
+use support::rest_write::{WriteRestHarness, WriteRestOptions, write_rest_test};
 
-#[path = "support/ids.rs"]
-pub mod ids;
-#[path = "support/okf_oracle.rs"]
-pub mod okf_oracle;
-#[path = "support/rest.rs"]
-pub mod rest;
-#[path = "support/rest_write.rs"]
-pub mod rest_write;
+pub mod support;
+use support::ids;
+pub use support::okf_oracle;
+use support::rest_module::rest_module_client;
 
 pub const CITATIONS: CitationFactory = CitationFactory;
 pub const FIRST_ID: &str = "01900000-0000-7000-8000-000000000001";
@@ -118,16 +109,6 @@ pub fn lying_length_json_content(
         .body(Body::from_stream(Body::from(bytes).into_data_stream()))
 }
 
-fn mount(parts: RouteParts) -> Router {
-    with_page_route_matching(with_create_route_matching(
-        page_create_routes()
-            .merge(page_routes())
-            .merge(search_route())
-            .merge(api_fallback_route())
-            .with_state(parts.seal()),
-    ))
-}
-
 fn create_rest_test(
     fixture_root: &Path,
     options: WriteRestOptions<'_>,
@@ -140,7 +121,7 @@ fn create_rest_test(
             id_provider: Some(id_provider()),
             ..options
         },
-        mount,
+        rest_module_client,
         block,
     )
 }

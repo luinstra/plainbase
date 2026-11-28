@@ -1,6 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/SessionRoutes.kt`.
 
-use axum::{Router, extract::State, response::Response, routing::get};
+use axum::{Router, extract::State, response::Response, routing::any};
 use http::{HeaderValue, Method, StatusCode, header};
 use plainbase_domain::principal::{Principal, encode_token_secret};
 use plainbase_domain::root::ServerTopLevel;
@@ -16,7 +16,7 @@ pub fn session_routes() -> Router<RouteState> {
     let api = ServerTopLevel::API;
     Router::new().route(
         &format!("/{api}/v1/session"),
-        get(session).head(api_not_found).fallback(api_not_found),
+        any(api_not_found).get(session).head(api_not_found),
     )
 }
 

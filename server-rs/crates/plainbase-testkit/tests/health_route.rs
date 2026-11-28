@@ -1,23 +1,41 @@
 //! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/HealthRouteTest.kt`.
 
-use std::error::Error;
+use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
-use http::{Request, StatusCode, header};
-use plainbase_config::PlainbaseConfig;
-use plainbase_http::routes::health_route;
+use axum::{Extension, Router};
+use http::{Method, Request, StatusCode, header};
+use plainbase_config::{AuthMode, PlainbaseConfig};
+use plainbase_domain::{
+    kt::SystemClock,
+    root::{RootName, ServerTopLevel},
+};
+use plainbase_http::mcp::MCP_PATH;
+use plainbase_http::routes::{EmbeddedFrontend, FrontendBundle};
+use plainbase_http::{
+    HttpAdmission, ManagedHttpPolicy, READ_TIMEOUT, mounted_top_level_segments, plainbase_module,
+};
+use regex::Regex;
 use serde_json::{Map, Value};
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
-use rest::{NativeRestOptions, rest_client, with_rest_services};
+use support::mcp::McpDiscussionFixture;
+use support::rest::{
+    BoxError, NativeRestOptions, RestHarness, TestRouteOptions, with_rest_services,
+};
+use support::rest_module::{assert_shell_cache_policy, bundle_top_level, module_client};
+use support::rest_multiroot::finish_rest_fixture;
 
-#[path = "support/rest.rs"]
-pub mod rest;
+pub mod support;
 
 #[test]
-fn healthz_returns_ok_with_version() -> Result<(), Box<dyn Error + Send + Sync>> {
+fn healthz_returns_ok_with_version() -> Result<(), BoxError> {
     with_rest_services(NativeRestOptions::default(), |parts| {
-        let client = rest_client(health_route(None).with_state(parts.seal()))?;
+        let client = module_client(parts, None)?;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
@@ -45,4 +63,501 @@ fn healthz_returns_ok_with_version() -> Result<(), Box<dyn Error + Send + Sync>>
                 Ok(())
             })
     })
+}
+
+#[test]
+fn registrations_are_reached_in_off_mode() -> Result<(), BoxError> {
+    verify_registrations(AuthMode::Off)
+}
+
+#[test]
+fn registrations_are_reached_in_enforced_builtin_mode() -> Result<(), BoxError> {
+    verify_registrations(AuthMode::Builtin)
+}
+
+#[test]
+fn registrations_are_reached_in_enforced_proxy_mode() -> Result<(), BoxError> {
+    verify_registrations(AuthMode::Proxy)
+}
+
+#[test]
+fn managed_module_has_no_mcp_route() -> Result<(), BoxError> {
+    with_rest_services(NativeRestOptions::default(), |parts| {
+        let policy = Arc::new(ManagedHttpPolicy::new("test-instance".to_owned()));
+        let origin = policy.bind("127.0.0.1", 8675)?;
+        let authority = origin.parse::<http::Uri>()?;
+        let authority = authority.authority().ok_or("missing managed authority")?;
+        let router = module_client(parts, Some(policy))?;
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let health = router
+                    .clone()
+                    .oneshot(
+                        Request::get("/healthz")
+                            .header(header::HOST, authority.as_str())
+                            .body(Body::empty())?,
+                    )
+                    .await?;
+                assert_eq!(health.status(), StatusCode::OK);
+                assert_eq!(
+                    health.headers()[ManagedHttpPolicy::INSTANCE_HEADER],
+                    "test-instance"
+                );
+                let mcp = request(&router, Method::GET, MCP_PATH, authority.as_str()).await?;
+                assert_api_fallback(&mcp, MCP_PATH);
+                Ok(())
+            })
+    })
+}
+
+#[test]
+fn root_redirects_to_the_primary_root() -> Result<(), BoxError> {
+    assert_root_redirect("/", "/docs")
+}
+
+#[test]
+fn primary_root_redirect_preserves_the_query() -> Result<(), BoxError> {
+    assert_root_redirect("/?mode=edit", "/docs?mode=edit")
+}
+
+#[test]
+fn mounted_top_level_inventory_reaches_handlers_in_every_auth_mode() -> Result<(), BoxError> {
+    const OUTSIDE_INVENTORY: &str = "absent-root";
+    for auth_mode in [AuthMode::Off, AuthMode::Builtin, AuthMode::Proxy] {
+        let inventory = mounted_top_level_segments(auth_mode);
+        assert!(!inventory.contains(OUTSIDE_INVENTORY));
+        with_rest_services(
+            NativeRestOptions {
+                auth_mode,
+                ..NativeRestOptions::default()
+            },
+            |parts| {
+                let router = module_client(parts, None)?;
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(async {
+                        for &segment in &inventory {
+                            let (tail, expected) = match segment {
+                                ServerTopLevel::API => (
+                                    "/v1/tree",
+                                    if auth_mode == AuthMode::Proxy {
+                                        StatusCode::UNAUTHORIZED
+                                    } else {
+                                        StatusCode::OK
+                                    },
+                                ),
+                                ServerTopLevel::ASSETS
+                                | ServerTopLevel::BROWSE
+                                | ServerTopLevel::PERMALINK => ("", StatusCode::BAD_REQUEST),
+                                ServerTopLevel::PLAINBASE => ("/theme-light.css", StatusCode::OK),
+                                directory if FrontendBundle::DIRECTORIES.contains(&directory) => {
+                                    ("/ibm-plex-sans-400.woff2", StatusCode::OK)
+                                }
+                                _ => ("", StatusCode::OK),
+                            };
+                            let path = format!("/{segment}{tail}");
+                            let response = router
+                                .clone()
+                                .oneshot(Request::get(&path).body(Body::empty())?)
+                                .await?;
+                            assert_eq!(response.status(), expected, "{auth_mode:?} {path}");
+                            if expected == StatusCode::OK {
+                                // A configured root can also answer 200 through the fallback.
+                                assert_ne!(
+                                    response.headers().get(header::VARY),
+                                    Some(&http::HeaderValue::from_static("Accept")),
+                                    "{auth_mode:?} {path} reached the root-content fallback"
+                                );
+                            }
+                        }
+                        let missing = router
+                            .oneshot(
+                                Request::get(format!("/{OUTSIDE_INVENTORY}")).body(Body::empty())?,
+                            )
+                            .await?;
+                        assert_eq!(missing.status(), StatusCode::NOT_FOUND, "{auth_mode:?}");
+                        // The root-content fallback negotiates a representation even for a miss.
+                        assert_eq!(missing.headers()[header::VARY], "Accept");
+                        Ok(())
+                    })
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn assert_root_redirect(path: &str, location: &str) -> Result<(), BoxError> {
+    with_rest_services(NativeRestOptions::default(), |parts| {
+        let router = module_client(parts, None)?;
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let response = router
+                    .oneshot(Request::get(path).body(Body::empty())?)
+                    .await?;
+                assert_eq!(response.status(), StatusCode::FOUND);
+                assert_eq!(response.headers()[header::LOCATION], location);
+                Ok(())
+            })
+    })
+}
+
+const HOST: &str = "127.0.0.1";
+
+fn verify_registrations(auth_mode: AuthMode) -> Result<(), BoxError> {
+    let content = tempfile::tempdir()?;
+    let enforced = auth_mode != AuthMode::Off;
+    let (harness, parts) = RestHarness::new(
+        content.path(),
+        |_| Ok(()),
+        TestRouteOptions {
+            auth_mode,
+            enforced,
+            ..TestRouteOptions::default()
+        },
+    )?;
+    let discussions = McpDiscussionFixture::new(
+        &harness.index,
+        [(RootName::PRIMARY, content.path().to_owned())]
+            .into_iter()
+            .collect(),
+        harness.index.resolver.clone(),
+        harness.index.absence.clone(),
+        enforced,
+        Arc::new(SystemClock),
+    )?;
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let module = plainbase_module(
+            parts
+                .with_discussions(Some(discussions.transport.clone()))
+                .seal(),
+            EmbeddedFrontend::embedded(),
+            None,
+            CancellationToken::new(),
+        )?;
+        let routes = registered_api_methods(module.registered_routes())?;
+        let admission = Arc::new(HttpAdmission::new());
+        assert!(admission.arm()?);
+        let router = module
+            .into_router(admission, READ_TIMEOUT)
+            .layer(Extension(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                verify_auth_surface(&router, auth_mode).await?;
+                verify_api_routes(&router, &routes).await
+            })
+    }));
+    finish_rest_fixture(
+        outcome,
+        [
+            discussions.close(),
+            harness.close(),
+            content.close().map_err(Into::into),
+        ],
+    )
+}
+
+fn registered_api_methods(
+    router: impl std::fmt::Debug,
+) -> Result<BTreeMap<String, Vec<Method>>, BoxError> {
+    // The pinned Axum version exposes paths and method endpoints by the same route ID.
+    let debug = format!("{router:?}");
+    let (path_router, _) = debug
+        .split_once(", fallback_router:")
+        .expect("Axum route tree format");
+    let paths = Regex::new(r#"RouteId\((\d+)\): "(/api(?:/[^"]*)?)""#)?;
+    let endpoints =
+        Regex::new(r"RouteId\((\d+)\): MethodRouter\(MethodRouter \{ (.*?), fallback:")?;
+    let endpoints: BTreeMap<_, _> = endpoints
+        .captures_iter(path_router)
+        .map(|entry| {
+            let [id, methods] = entry.extract().1;
+            (id, methods)
+        })
+        .collect();
+    let mut routes = BTreeMap::new();
+    for entry in paths.captures_iter(path_router) {
+        let [id, path] = entry.extract().1;
+        let methods = endpoints[id]
+            .split(", ")
+            .filter_map(|field| field.split_once(": "))
+            .filter(|&(_, handler)| handler != "None")
+            .map(|(method, _)| Method::from_bytes(method.to_ascii_uppercase().as_bytes()))
+            .collect::<Result<Vec<_>, _>>()?;
+        routes.insert(path.to_owned(), methods);
+    }
+    for anchor in [
+        "/api",
+        "/api/",
+        "/api/{*tail}",
+        "/api/v1/pages/by-path",
+        "/api/v1/pages/{id}",
+        "/api/v1/discussions",
+        MCP_PATH,
+    ] {
+        assert!(
+            routes.contains_key(anchor),
+            "missing {anchor} in {routes:?}"
+        );
+    }
+    // Kotlin's PUT save coexists with the GET read on the id path; losing either merge must fail here.
+    let page_methods = &routes["/api/v1/pages/{id}"];
+    for method in [Method::GET, Method::PUT] {
+        assert!(
+            page_methods.contains(&method),
+            "/api/v1/pages/{{id}} lost {method} in {page_methods:?}"
+        );
+    }
+    Ok(routes)
+}
+
+async fn verify_auth_surface(router: &Router, mode: AuthMode) -> Result<(), BoxError> {
+    let builtin = mode == AuthMode::Builtin;
+    let enforced = mode != AuthMode::Off;
+    for (method, path, status) in [
+        (Method::GET, "/healthz", 200),
+        (
+            Method::POST,
+            "/api/v1/login",
+            if builtin { 415 } else { 404 },
+        ),
+        (
+            Method::POST,
+            "/api/v1/setup/consume",
+            if builtin { 415 } else { 404 },
+        ),
+        (
+            Method::GET,
+            "/api/v1/admin/users",
+            if builtin { 401 } else { 404 },
+        ),
+        (
+            Method::GET,
+            "/api/v1/session",
+            if enforced { 200 } else { 404 },
+        ),
+        (
+            Method::GET,
+            "/api/v1/admin/tokens",
+            if enforced { 401 } else { 404 },
+        ),
+        (
+            Method::GET,
+            "/api/v1/tree",
+            if enforced { 401 } else { 200 },
+        ),
+        (Method::GET, MCP_PATH, 401),
+        (Method::GET, "/assets", 400),
+        (Method::GET, "/p", 400),
+        (Method::GET, "/browse", 400),
+        (Method::GET, "/_plainbase/theme-light.css", 200),
+        (Method::GET, "/favicon.svg", 200),
+        (Method::GET, "/fonts/ibm-plex-sans-400.woff2", 200),
+        (Method::GET, "/docs", 200),
+        (Method::GET, "/admin", 200),
+    ] {
+        let response = request(router, method.clone(), path, HOST).await?;
+        assert_eq!(
+            response.status, status,
+            "{mode:?} {method} {path}: {response:?}"
+        );
+        if status == 404 {
+            assert_api_fallback(&response, path);
+        }
+    }
+    if mode == AuthMode::Off {
+        let path = "/api/v1/pages/by-path?ID=11111111-1111-4111-8111-111111111111";
+        let response = request(router, Method::PUT, path, HOST).await?;
+        assert_eq!(
+            response.status,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{response:?}"
+        );
+        assert_eq!(response.code.as_deref(), Some("unsupported_media_type"));
+    }
+    assert!(bundle_top_level()?.contains("index.html"));
+    let shell = router
+        .clone()
+        .oneshot(Request::get("/index.html").body(Body::empty())?)
+        .await?;
+    assert_eq!(shell.status(), StatusCode::OK);
+    assert_shell_cache_policy(&shell);
+    Ok(())
+}
+
+async fn verify_api_routes(
+    router: &Router,
+    routes: &BTreeMap<String, Vec<Method>>,
+) -> Result<(), BoxError> {
+    for (pattern, methods) in routes {
+        let path = probe_path(pattern);
+        let variants = path_variants(pattern, &path);
+        if pattern == MCP_PATH {
+            // MCP has its own all-method credentials gate and authenticated method contract.
+            for method in [Method::GET, Method::POST, Method::DELETE, Method::TRACE] {
+                for target in std::iter::once(&path).chain(&variants) {
+                    let response = request(router, method.clone(), target, HOST).await?;
+                    assert_eq!(response.status, 401, "{method} {target}: {response:?}");
+                }
+            }
+            assert!(methods.is_empty(), "{pattern}: {methods:?}");
+            continue;
+        }
+        let wrong = request(router, Method::TRACE, &path, HOST).await?;
+        assert_api_fallback(&wrong, &path);
+        if matches!(pattern.as_str(), "/api" | "/api/" | "/api/{*tail}") {
+            assert!(methods.is_empty(), "{pattern}: {methods:?}");
+            for variant in variants {
+                assert_api_fallback(
+                    &request(router, Method::GET, &variant, HOST).await?,
+                    &variant,
+                );
+            }
+            continue;
+        }
+
+        assert!(!methods.is_empty(), "{pattern} has no registered methods");
+        for method in methods {
+            let direct = request(router, method.clone(), &path, HOST).await?;
+            if method == Method::HEAD {
+                // REST registers HEAD explicitly to suppress Axum's automatic GET dispatch.
+                assert_eq!(
+                    direct.status,
+                    StatusCode::NOT_FOUND,
+                    "{method} {path}: {direct:?}"
+                );
+                assert!(!direct.allow, "{method} {path}: {direct:?}");
+                continue;
+            }
+            assert!(
+                direct.status != StatusCode::METHOD_NOT_ALLOWED && !direct.is_api_fallback(),
+                "{method} {path} did not reach {pattern}: {direct:?}",
+            );
+            for variant in &variants {
+                let response = request(router, method.clone(), variant, HOST).await?;
+                // The by-path route matches decoded literals, then deliberately reads the raw
+                // target and refuses a prefix that was not spelled literally on the wire.
+                if pattern.starts_with("/api/v1/pages/by-path") && method == Method::GET {
+                    assert_eq!(response.status, 400, "{method} {variant}: {response:?}");
+                    assert_eq!(response.code.as_deref(), Some("invalid_path"));
+                    assert_eq!(
+                        response.message.as_deref(),
+                        Some("Expected a page path: /api/v1/pages/by-path/{path}"),
+                    );
+                    continue;
+                }
+                assert_eq!(
+                    (response.status, &response.code),
+                    (direct.status, &direct.code),
+                    "{method} {variant} did not reach {pattern}: {response:?}",
+                );
+                assert!(!response.is_api_fallback(), "{method} {variant}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn probe_path(pattern: &str) -> String {
+    const ID: &str = "0197c4f0-3d2e-7a18-9b6c-5e4f3a2b1c0d";
+    pattern
+        .split('/')
+        .map(|segment| match segment {
+            "{*tail}" => "unregistered-endpoint",
+            "{*path}" => "docs/guide",
+            param if param.starts_with('{') => ID,
+            literal => literal,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn path_variants(pattern: &str, path: &str) -> Vec<String> {
+    let mut offset = 0;
+    let mut variants = Vec::new();
+    for segment in pattern.split('/') {
+        if let Some(first) = segment.bytes().next().filter(|first| *first != b'{') {
+            let before = &path[..offset];
+            let after = &path[offset + 1..];
+            variants.push(format!("{before}%{first:02X}{after}"));
+        }
+        if segment.starts_with("{*") {
+            break;
+        }
+        offset += if segment.starts_with('{') {
+            36
+        } else {
+            segment.len()
+        } + 1;
+    }
+    variants.reverse();
+    if let Some((prefix, tail)) = path.split_once("/v1/") {
+        variants.push(format!("{prefix}/v1//{tail}"));
+    } else if let Some((mount, tail)) = path[1..].split_once('/')
+        && !tail.is_empty()
+    {
+        variants.push(format!("/{mount}//{tail}"));
+    }
+    variants
+}
+
+#[derive(Debug)]
+struct ApiResponse {
+    status: StatusCode,
+    code: Option<String>,
+    message: Option<String>,
+    allow: bool,
+}
+
+impl ApiResponse {
+    fn is_api_fallback(&self) -> bool {
+        self.status == StatusCode::NOT_FOUND
+            && self.code.as_deref() == Some("not_found")
+            && self
+                .message
+                .as_deref()
+                .is_some_and(|message| message.starts_with("No such API endpoint: "))
+    }
+}
+
+async fn request(
+    router: &Router,
+    method: Method,
+    path: &str,
+    authority: &str,
+) -> Result<ApiResponse, BoxError> {
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, authority)
+                .body(Body::empty())?,
+        )
+        .await?;
+    let (parts, body) = response.into_parts();
+    let bytes = to_bytes(body, 1024 * 1024).await?;
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok(ApiResponse {
+        status: parts.status,
+        code: body["error"]["code"].as_str().map(str::to_owned),
+        message: body["error"]["message"].as_str().map(str::to_owned),
+        allow: parts.headers.contains_key(header::ALLOW),
+    })
+}
+
+fn assert_api_fallback(response: &ApiResponse, path: &str) {
+    assert!(response.is_api_fallback(), "{path}: {response:?}");
+    assert_eq!(
+        response.message.as_deref(),
+        Some(format!("No such API endpoint: {path}").as_str()),
+    );
+    assert!(!response.allow, "{path}: {response:?}");
 }

@@ -12,12 +12,15 @@ use axum::{Router, extract::Request};
 use http::StatusCode;
 use http_body_util::BodyExt;
 use plainbase_domain::principal::Principal;
-use plainbase_http::mcp::{build_plainbase_mcp_server, mcp_routes, mcp_routes_with};
+use plainbase_http::mcp::build_plainbase_mcp_server;
 use plainbase_http::{PrincipalExtraction, PrincipalExtractionInput, decide_principal_extraction};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use support::mcp::{McpHarness, McpHarnessOptions, McpResponse, mcp_router_test, mcp_test};
+use support::mcp::{
+    McpHarness, McpHarnessOptions, McpResponse, mcp_module, mcp_module_with, mcp_router_test,
+    mcp_test,
+};
 use support::mcp_result::{is_err, text};
 use support::rest::BoxError;
 
@@ -43,11 +46,7 @@ fn enforced_mcp_test(
     options: McpHarnessOptions,
     test: impl AsyncFnOnce(&McpHarness) -> Result<(), BoxError>,
 ) -> Result<(), BoxError> {
-    mcp_test(
-        options,
-        |parts, token| Ok(mcp_routes(parts.seal(), token)?),
-        test,
-    )
+    mcp_test(options, mcp_module, test)
 }
 
 async fn request_through_router(
@@ -180,7 +179,7 @@ fn propose_agent_propose_change_succeeds_a_pending_proposal_and_the_reads_succee
 -> Result<(), BoxError> {
     mcp_router_test(
         McpHarnessOptions::default(),
-        |parts, token| Ok(mcp_routes(parts.seal(), token)?),
+        mcp_module,
         async |router, harness| {
             check_propose_agent(harness, async |name, args| {
                 let request = harness.tool_request(&harness.propose_bearer, name, args)?;
@@ -251,10 +250,10 @@ fn with_revoked_propose_token(
     mcp_test(
         McpHarnessOptions::default(),
         |parts, token| {
-            Ok(mcp_routes_with(parts.seal(), token, move |state| {
+            mcp_module_with(parts, token, move |state| {
                 observed.store(true, Ordering::SeqCst);
                 build_plainbase_mcp_server(state)
-            })?)
+            })
         },
         async |harness| {
             let before = harness
@@ -317,10 +316,9 @@ fn revocation_mid_session_the_next_propose_change_is_denied_the_facade_re_reads_
 }
 
 mod rust_only {
-    use plainbase_http::mcp::mcp_routes;
 
     use super::support;
-    use super::support::mcp::{McpHarnessOptions, mcp_router_test};
+    use super::support::mcp::{McpHarnessOptions, mcp_module, mcp_router_test};
     use super::support::rest::BoxError;
     use super::{
         LOOPBACK, UNAUTHORIZED_BODY, is_err, propose_args, record_token_stamps,
@@ -331,7 +329,7 @@ mod rust_only {
     fn revoked_bearer_does_not_persist_a_proposal() -> Result<(), BoxError> {
         mcp_router_test(
             McpHarnessOptions::default(),
-            |parts, token| Ok(mcp_routes(parts.seal(), token)?),
+            mcp_module,
             async |router, harness| {
                 harness.revoke_propose_token()?;
                 let args = propose_args(&harness.seed_page_id.to_string(), &harness.seed_base_hash);
@@ -351,10 +349,9 @@ mod rust_only {
         use axum::{Router, body::Body, response::Response};
         use http::{HeaderValue, Request, StatusCode, header};
         use http_body_util::BodyExt;
-        use plainbase_http::mcp::mcp_routes;
         use tower::ServiceExt;
 
-        use super::support::mcp::{McpHarness, McpHarnessOptions, mcp_router_test};
+        use super::support::mcp::{McpHarness, McpHarnessOptions, mcp_module, mcp_router_test};
         use super::support::rest::BoxError;
         use super::{LOOPBACK, record_token_stamps, token_stamps};
 
@@ -477,7 +474,7 @@ mod rust_only {
         ) -> Result<(), BoxError> {
             mcp_router_test(
                 McpHarnessOptions::default(),
-                |parts, token| Ok(mcp_routes(parts.seal(), token)?),
+                mcp_module,
                 async move |router, harness| {
                     record_token_stamps(harness)?;
                     test(router, harness).await
@@ -592,9 +589,11 @@ mod rust_only {
         use plainbase_domain::kt::{Clock, SystemClock};
         use plainbase_domain::repository::{UserRepository, UserRow};
         use plainbase_http::SESSION_COOKIE_NAME;
-        use plainbase_http::mcp::{MCP_PATH, build_plainbase_mcp_server, mcp_routes_with};
+        use plainbase_http::mcp::{MCP_PATH, build_plainbase_mcp_server};
 
-        use super::support::mcp::{McpHarness, McpHarnessOptions, mcp_router_test};
+        use super::support::mcp::{
+            McpHarness, McpHarnessOptions, mcp_module_with, mcp_router_test,
+        };
         use super::support::rest::BoxError;
         use super::{record_token_stamps, request_through_router, token_stamps};
 
@@ -661,10 +660,10 @@ mod rust_only {
             mcp_router_test(
                 McpHarnessOptions::default(),
                 |parts, token| {
-                    Ok(mcp_routes_with(parts.seal(), token, move |state| {
+                    mcp_module_with(parts, token, move |state| {
                         observed.store(true, Ordering::SeqCst);
                         build_plainbase_mcp_server(state)
-                    })?)
+                    })
                 },
                 async |router, harness| {
                     record_token_stamps(harness)?;
@@ -804,16 +803,16 @@ mod rust_only {
         use axum::body::Body;
         use http::{HeaderValue, Request, StatusCode, header};
         use plainbase_config::PlainbaseConfig;
-        use plainbase_http::mcp::{
-            MCP_PATH, PlainbaseMcpServer, build_plainbase_mcp_server, mcp_routes, mcp_routes_with,
-        };
+        use plainbase_http::mcp::{MCP_PATH, PlainbaseMcpServer, build_plainbase_mcp_server};
         use rmcp::ServerHandler;
         use rmcp::model::{
             ErrorData, InitializeRequestParams, InitializeResult, ProtocolVersion, ServerConfig,
         };
         use rmcp::service::{RequestContext, RoleServer};
 
-        use super::support::mcp::{McpHarness, McpHarnessOptions, mcp_router_test};
+        use super::support::mcp::{
+            McpHarness, McpHarnessOptions, mcp_module, mcp_module_with, mcp_router_test,
+        };
         use super::support::rest::BoxError;
         use super::{record_token_stamps, request_through_router, token_stamps};
 
@@ -829,7 +828,7 @@ mod rust_only {
         fn replay_all(cases: &[&str]) -> Result<(), BoxError> {
             mcp_router_test(
                 McpHarnessOptions::default(),
-                |parts, token| Ok(mcp_routes(parts.seal(), token)?),
+                mcp_module,
                 async |router, harness| {
                     record_token_stamps(harness)?;
                     for case in cases {
@@ -1049,9 +1048,9 @@ mod rust_only {
             mcp_router_test(
                 McpHarnessOptions::default(),
                 |parts, token| {
-                    Ok(mcp_routes_with(parts.seal(), token, |state| {
+                    mcp_module_with(parts, token, |state| {
                         InitializeObserver(build_plainbase_mcp_server(state))
-                    })?)
+                    })
                 },
                 async |router, harness| {
                     record_token_stamps(harness)?;
@@ -1098,12 +1097,13 @@ mod rust_only {
 
         use axum::{Router, body::Body};
         use http::{HeaderName, HeaderValue, Request, StatusCode, header, request::Builder};
-        use plainbase_http::mcp::{
-            MCP_PATH, build_plainbase_mcp_server, mcp_routes, mcp_routes_with,
-        };
+        use plainbase_http::mcp::{MCP_PATH, build_plainbase_mcp_server};
         use serde_json::json;
 
-        use super::support::mcp::{McpHarness, McpHarnessOptions, McpResponse, mcp_router_test};
+        use super::support::mcp::{
+            McpHarness, McpHarnessOptions, McpResponse, mcp_module, mcp_module_with,
+            mcp_router_test,
+        };
         use super::support::mcp_result::is_err;
         use super::support::rest::BoxError;
         use super::{UNAUTHORIZED_BODY, record_token_stamps, request_through_router, token_stamps};
@@ -1128,7 +1128,7 @@ mod rust_only {
         ) -> Result<(), BoxError> {
             mcp_router_test(
                 McpHarnessOptions::default(),
-                |parts, token| Ok(mcp_routes(parts.seal(), token)?),
+                mcp_module,
                 async move |router, harness| {
                     record_token_stamps(harness)?;
                     test(router, harness).await
@@ -1267,10 +1267,10 @@ mod rust_only {
             mcp_router_test(
                 McpHarnessOptions::default(),
                 |parts, token| {
-                    Ok(mcp_routes_with(parts.seal(), token, move |state| {
+                    mcp_module_with(parts, token, move |state| {
                         observed.store(true, Ordering::SeqCst);
                         build_plainbase_mcp_server(state)
-                    })?)
+                    })
                 },
                 async |router, harness| {
                     record_token_stamps(harness)?;
@@ -1410,9 +1410,7 @@ mod rust_only {
             ProposalRepository, ProposalRow, ProposalStatus, ProposalSummaryRow, StoreError,
         };
         use plainbase_http::HttpAdmission;
-        use plainbase_http::mcp::{
-            PlainbaseMcpServer, build_plainbase_mcp_server, mcp_routes, mcp_routes_with,
-        };
+        use plainbase_http::mcp::{PlainbaseMcpServer, build_plainbase_mcp_server};
         use rmcp::ServerHandler;
         use rmcp::model::{CallToolRequestParams, CallToolResponse, ErrorData, ServerConfig};
         use rmcp::service::{RequestContext, RoleServer};
@@ -1429,8 +1427,8 @@ mod rust_only {
         use tracing::instrument::WithSubscriber;
 
         use super::support::mcp::{
-            McpHarness, McpHarnessOptions, mcp_connection_test, mcp_http1_request, mcp_router_test,
-            serve_mcp_connection,
+            McpHarness, McpHarnessOptions, mcp_connection_test, mcp_http1_request, mcp_module,
+            mcp_module_with, mcp_router_test, serve_mcp_connection,
         };
         use super::support::rest::BoxError;
         use super::{
@@ -1495,11 +1493,7 @@ mod rust_only {
         fn with_mounted_router(
             test: impl AsyncFnOnce(Router, &McpHarness) -> Result<(), BoxError>,
         ) -> Result<(), BoxError> {
-            mcp_router_test(
-                McpHarnessOptions::default(),
-                |parts, token| Ok(mcp_routes(parts.seal(), token)?),
-                test,
-            )
+            mcp_router_test(McpHarnessOptions::default(), mcp_module, test)
         }
 
         fn assert_invalid_id(result: &Value, spelling: &str) -> Result<(), BoxError> {
@@ -1598,10 +1592,10 @@ mod rust_only {
             mcp_router_test(
                 McpHarnessOptions::default(),
                 |parts, token| {
-                    Ok(mcp_routes_with(parts.seal(), token, move |state| {
+                    mcp_module_with(parts, token, move |state| {
                         observed.store(true, Ordering::SeqCst);
                         build_plainbase_mcp_server(state)
-                    })?)
+                    })
                 },
                 async |router, harness| {
                     record_token_stamps(harness)?;
@@ -1699,9 +1693,9 @@ mod rust_only {
             mcp_connection_test(
                 McpHarnessOptions::default(),
                 |parts, token| {
-                    Ok(mcp_routes_with(parts.seal(), token, move |state| {
+                    mcp_module_with(parts, token, move |state| {
                         ObservingTool(build_plainbase_mcp_server(state), barrier.clone())
-                    })?)
+                    })
                 },
                 async |router, harness, admission, _| {
                     record_token_stamps(harness)?;
@@ -1836,9 +1830,9 @@ mod rust_only {
                     ..McpHarnessOptions::default()
                 },
                 |parts, token| {
-                    Ok(mcp_routes_with(parts.seal(), token, move |state| {
+                    mcp_module_with(parts, token, move |state| {
                         ObservingTool(build_plainbase_mcp_server(state), observe.clone())
-                    })?)
+                    })
                 },
                 async |router, harness, admission, shutdown| {
                     let held = HeldProposal {

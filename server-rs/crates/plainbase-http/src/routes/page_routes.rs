@@ -7,7 +7,7 @@ use axum::Router;
 use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use axum::routing::{MethodRouter, get};
+use axum::routing::{MethodRouter, any};
 use http::{Method, StatusCode, Uri, request::Parts};
 use plainbase_domain::root::ServerTopLevel;
 use plainbase_domain::service::{PagePayload, ServiceError};
@@ -46,9 +46,9 @@ enum PageProjection {
 impl PageRead {
     fn route(self) -> MethodRouter<RouteState> {
         // Axum's implicit HEAD would otherwise run GET instead of the API fallback.
-        get(move |State(state), request| read_page(state, request, self))
+        any(api_not_found)
+            .get(move |State(state), request| read_page(state, request, self))
             .head(api_not_found)
-            .fallback(api_not_found)
     }
 }
 
@@ -87,42 +87,108 @@ pub(super) fn page_request_uri(request: &Request) -> &Uri {
         .map_or(request.uri(), |raw| &raw.0)
 }
 
-/// Wrap the router before applying the common HTTP layers. Read route matching skips interior
-/// empty segments and decodes literal route names. The raw target still drives responses and logs.
+/// Match page reads, saves and asset uploads before applying the common HTTP layers.
+/// The raw target still drives responses and logs.
 pub fn with_page_route_matching(routes: Router) -> Router {
     Router::new()
         .fallback_service(routes)
-        .layer(middleware::from_fn(match_read_path))
+        .layer(middleware::from_fn(match_page_path))
 }
 
-async fn match_read_path(mut request: Request, next: Next) -> Response {
-    if let Some(uri) = read_match_uri(request.uri(), request.method()) {
+async fn match_page_path(mut request: Request, next: Next) -> Response {
+    if let Some(uri) = page_match_uri(request.uri(), request.method()) {
         let raw = std::mem::replace(request.uri_mut(), uri);
         request.extensions_mut().insert(RawPageUri(raw));
     }
     next.run(request).await
 }
 
-fn read_match_uri(uri: &Uri, method: &Method) -> Option<Uri> {
-    let path = uri.path();
-    if uri.scheme().is_some()
-        || uri.authority().is_some()
-        || (!path.contains("//") && !path.contains('%'))
-    {
+/// Match health and the literal API endpoints without a family matcher.
+pub fn with_remaining_api_route_matching(routes: Router) -> Router {
+    Router::new()
+        .fallback_service(routes)
+        .layer(middleware::from_fn(match_remaining_api_path))
+}
+
+async fn match_remaining_api_path(mut request: Request, next: Next) -> Response {
+    let uri = request.uri();
+    let mut segments = uri.path().split('/').filter(|segment| !segment.is_empty());
+    let mount = segments.next();
+    let decoded = mount.and_then(|segment| decode_query_component(segment, false).ok());
+    let is_api = decoded.as_deref() == Some(ServerTopLevel::API);
+    if needs_literal_matching(uri) {
+        let target = match decoded.as_deref() {
+            Some(ServerTopLevel::HEALTHZ)
+                if segments.next().is_none() && !uri.path().ends_with('/') =>
+            {
+                Some(format!("/{}", ServerTopLevel::HEALTHZ))
+            }
+            Some(ServerTopLevel::API) => remaining_api_target(segments, uri.path().ends_with('/')),
+            _ => None,
+        };
+        if let Some(matched) = target.and_then(|target| matched_uri(uri, target)) {
+            let raw = std::mem::replace(request.uri_mut(), matched);
+            if request.extensions().get::<RawPageUri>().is_none() {
+                request.extensions_mut().insert(RawPageUri(raw));
+            }
+        } else if is_api
+            && !uri
+                .path()
+                .strip_prefix('/')
+                .is_some_and(|path| path.split('/').next() == Some(ServerTopLevel::API))
+        {
+            // A nonliteral API mount must not fall through into browser dispatch.
+            return api_not_found(request).await;
+        }
+    }
+    let mut response = next.run(request).await;
+    // The method router may synthesize Allow after the REST fallback has answered 404.
+    if is_api && response.status() == StatusCode::NOT_FOUND {
+        response.headers_mut().remove(http::header::ALLOW);
+    }
+    response
+}
+
+fn remaining_api_target<'a>(
+    mut segments: impl Iterator<Item = &'a str>,
+    trailing_slash: bool,
+) -> Option<String> {
+    let api = ServerTopLevel::API;
+    let Some(version) = segments.next() else {
+        return Some(if trailing_slash {
+            format!("/{api}/")
+        } else {
+            format!("/{api}")
+        });
+    };
+    if trailing_slash || decode_query_component(version, false).ok()? != "v1" {
         return None;
     }
-    let target = path.trim_start_matches('/');
-    let mut segments = target.split('/').filter(|segment| !segment.is_empty());
-    let mount = segments.next()?;
-    let mut matched = match decode_query_component(mount, false).ok()?.as_ref() {
-        ServerTopLevel::HEALTHZ if segments.next().is_none() && !path.ends_with('/') => {
-            format!("/{}", ServerTopLevel::HEALTHZ)
-        }
-        ServerTopLevel::API => match_api_read_path(segments, method, path.ends_with('/'))
-            .unwrap_or_else(|| format!("/{}{}", ServerTopLevel::API, &target[mount.len()..])),
+    let mut literals = segments.map(|segment| decode_query_component(segment, false));
+    let endpoint = literals.next()?.ok()?;
+    let action = literals.next().transpose().ok()?;
+    let leaf = literals.next().transpose().ok()?;
+    if literals.next().is_some() {
+        return None;
+    }
+    let suffix = match (endpoint.as_ref(), action.as_deref(), leaf.as_deref()) {
+        ("search" | "tree" | "preview" | "login" | "logout" | "session" | "mcp", None, None) => "",
+        ("setup", Some("consume"), None) => "/consume",
+        ("password", Some("change"), None) => "/change",
+        ("password", Some("reset"), Some("consume")) => "/reset/consume",
         _ => return None,
     };
-    if path == matched {
+    Some(format!("/{api}/v1/{endpoint}{suffix}"))
+}
+
+fn needs_literal_matching(uri: &Uri) -> bool {
+    uri.scheme().is_none()
+        && uri.authority().is_none()
+        && (uri.path().contains("//") || uri.path().contains('%'))
+}
+
+fn matched_uri(uri: &Uri, mut matched: String) -> Option<Uri> {
+    if uri.path() == matched {
         return None;
     }
     if let Some(query) = uri.query() {
@@ -132,32 +198,48 @@ fn read_match_uri(uri: &Uri, method: &Method) -> Option<Uri> {
     matched.parse().ok()
 }
 
-fn match_api_read_path<'a>(
-    mut segments: impl Iterator<Item = &'a str>,
-    method: &Method,
-    trailing_slash: bool,
-) -> Option<String> {
-    if decode_query_component(segments.next()?, false).ok()? != "v1" {
+fn page_match_uri(uri: &Uri, method: &Method) -> Option<Uri> {
+    if !needs_literal_matching(uri) {
         return None;
     }
-    let endpoint = decode_query_component(segments.next()?, false).ok()?;
-    let mut matched = match endpoint.as_ref() {
-        "search" | "tree" if segments.next().is_none() => {
-            format!("/{}/v1/{endpoint}", ServerTopLevel::API)
+    let path = uri.path();
+    let trailing_slash = path.ends_with('/');
+    let mut segments = path.split('/').filter(|segment| !segment.is_empty());
+    for expected in [ServerTopLevel::API, "v1", "pages"] {
+        if decode_query_component(segments.next()?, false).ok()? != expected {
+            return None;
         }
-        "pages" if method == Method::GET => match_page_segments(segments)?,
+    }
+    let mut matched = match *method {
+        Method::GET => match_page_segments(segments)?,
+        Method::PUT if !trailing_slash => {
+            let id = segments.next()?;
+            if segments.next().is_some() {
+                return None;
+            }
+            format!("{}{id}", PAGE_PREFIX.as_str())
+        }
+        Method::POST if !trailing_slash => {
+            let id = segments.next()?;
+            if decode_query_component(segments.next()?, false).ok()? != "assets"
+                || segments.next().is_some()
+            {
+                return None;
+            }
+            format!("{}{id}/assets", PAGE_PREFIX.as_str())
+        }
         _ => return None,
     };
     if trailing_slash {
         matched.push('/');
     }
-    Some(matched)
+    matched_uri(uri, matched)
 }
 
 fn match_page_segments<'a>(mut segments: impl Iterator<Item = &'a str>) -> Option<String> {
     let id = segments.next()?;
     let mut matched = PAGE_PREFIX.clone();
-    if decode_query_component(id, false).ok()? == "by-path" {
+    if decode_query_component(id, false).is_ok_and(|decoded| decoded == "by-path") {
         matched.push_str("by-path");
         for tail in segments {
             matched.push('/');

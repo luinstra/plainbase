@@ -12,11 +12,10 @@ use plainbase_domain::page::ProposalId;
 use plainbase_domain::repository::{
     ProposalRepository, ProposalRow, ProposalSummaryRow, StoreError,
 };
-use plainbase_http::mcp::mcp_routes;
 use serde_json::json;
 use time::OffsetDateTime;
 
-use support::mcp::{McpHarnessOptions, mcp_test};
+use support::mcp::{McpHarnessOptions, mcp_module, mcp_test};
 use support::mcp_result::{is_err, text};
 use support::rest::BoxError;
 
@@ -82,7 +81,7 @@ fn list_changes_recovers_after_one_repository_failure_and_checks_revocation_befo
     });
     mcp_test(
         failure_options(probe.clone()),
-        |parts, token| Ok(mcp_routes(parts.seal(), token)?),
+        mcp_module,
         async |harness| {
             tokio::time::timeout(Duration::from_secs(15), async {
                 probe.fail_once.store(true, Ordering::SeqCst);
@@ -136,11 +135,10 @@ mod rust_only {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use http::StatusCode;
-    use plainbase_http::mcp::mcp_routes;
     use serde_json::json;
     use tower::ServiceExt;
 
-    use super::support::mcp::mcp_router_test;
+    use super::support::mcp::{mcp_module, mcp_router_test};
     use super::support::rest::BoxError;
     use super::{FailureProbe, failure_options};
 
@@ -152,7 +150,7 @@ mod rust_only {
         });
         mcp_router_test(
             failure_options(probe.clone()),
-            |parts, token| Ok(mcp_routes(parts.seal(), token)?),
+            mcp_module,
             async |router, harness| {
                 harness.revoke_propose_token()?;
                 let mut request =

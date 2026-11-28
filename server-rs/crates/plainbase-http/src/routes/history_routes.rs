@@ -8,7 +8,7 @@ use axum::Router;
 use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::any;
 use http::{Method, StatusCode, Uri, request::Parts};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::kt;
@@ -38,15 +38,15 @@ pub fn history_routes() -> Router<RouteState> {
     Router::new()
         .route(
             &format!("{page}/history"),
-            get(|State(state), request| read_history(state, request, HistoryRead::Commits))
-                .head(api_not_found)
-                .fallback(api_not_found),
+            any(api_not_found)
+                .get(|State(state), request| read_history(state, request, HistoryRead::Commits))
+                .head(api_not_found),
         )
         .route(
             &format!("{page}/diff"),
-            get(|State(state), request| read_history(state, request, HistoryRead::Diff))
-                .head(api_not_found)
-                .fallback(api_not_found),
+            any(api_not_found)
+                .get(|State(state), request| read_history(state, request, HistoryRead::Diff))
+                .head(api_not_found),
         )
 }
 

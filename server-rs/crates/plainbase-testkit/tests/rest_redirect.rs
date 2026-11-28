@@ -19,15 +19,14 @@ use plainbase_domain::search::{
     PageDocuments, PageSearchState, PageStreamError, RebuildError, SearchProvider, SearchQuery,
     SearchResults,
 };
-use plainbase_http::routes::{EmbeddedFrontend, browser_a_test_routes};
 use plainbase_testkit::{with_temp_tree, write_page};
 use serde_json::Value;
 use tower::ServiceExt;
 
-use rest::{BoxError, RestHarness, TestRouteOptions, rest_test};
+use support::rest::{BoxError, RestHarness, TestRouteOptions, rest_test};
 
-#[path = "support/rest.rs"]
-pub mod rest;
+pub mod support;
+use support::rest_module::rest_module_client;
 
 const DOC: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -46,13 +45,7 @@ fn redirect_test(
     options: TestRouteOptions,
     block: impl AsyncFnOnce(Router, &RestHarness) -> Result<(), BoxError>,
 ) -> Result<(), BoxError> {
-    rest_test(
-        root,
-        |_| Ok(()),
-        options,
-        |parts| browser_a_test_routes(EmbeddedFrontend::embedded()).with_state(parts.seal()),
-        block,
-    )
+    rest_test(root, |_| Ok(()), options, rest_module_client, block)
 }
 
 async fn get(client: &Router, path: &str, accept: Option<&str>) -> Result<Response, BoxError> {

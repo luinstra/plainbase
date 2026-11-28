@@ -21,7 +21,7 @@ use plainbase_store::search::Fts5SearchProvider;
 use plainbase_testkit::{IndexHarness, IndexHarnessOptions};
 use tempfile::TempDir;
 
-use super::rest::{BoxError, TestRouteOptions, rest_client, test_route_context};
+use super::rest::{BoxError, TestRouteOptions, test_route_context};
 
 pub type WriteStoreOverride<'a> =
     Box<dyn FnOnce(LocalContentStore) -> Result<Arc<dyn ContentStore>, BoxError> + 'a>;
@@ -200,12 +200,12 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Runs the selected route slice over a freshly copied write fixture.
+/// Runs the composed module over a freshly copied write fixture.
 pub fn write_rest_test<T>(
     fixture_root: &Path,
     seed: impl FnOnce(&dyn IdMapRepository) -> Result<(), BoxError>,
     options: WriteRestOptions<'_>,
-    mount: impl FnOnce(RouteParts) -> Router,
+    mount: impl FnOnce(RouteParts) -> Result<Router, BoxError>,
     block: impl AsyncFnOnce(Router, &WriteRestHarness) -> Result<T, BoxError>,
 ) -> Result<T, BoxError> {
     let (harness, services) = WriteRestHarness::new(fixture_root, seed, options)?;
@@ -213,7 +213,7 @@ pub fn write_rest_test<T>(
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let router = write_client(mount(services))?;
+        let router = mount(services)?;
         runtime.block_on(block(router, &harness))
     }));
     // The runtime joins admitted work before the databases and the private content tree close.
@@ -252,9 +252,4 @@ fn finish_write_test<T>(
             }
         }
     }
-}
-
-/// Exposes raw responses, including redirects, through the common in-process REST layers.
-pub fn write_client(router: Router) -> Result<Router, BoxError> {
-    rest_client(router)
 }
