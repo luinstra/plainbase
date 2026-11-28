@@ -129,7 +129,7 @@ also resolves the same scheme-relative authority, so the fixture expects the gua
 
 ## Proxy identity extraction
 
-The HTTP layer should map `PrincipalExtractionError::SessionCookie` to the Kotlin
+The HTTP layer maps `PrincipalExtractionError::SessionCookie` and the logout route's cookie error to the Kotlin
 [`URLDecodeException` handler](../../../server/src/main/kotlin/com/plainbase/frameworks/ktor/KtorServer.kt#L581),
 which returns 400 `invalid_query` with `malformedQueryMessage(call.request.rawQueryParameters)`.
 The Rust error text `malformed percent escape in session cookie` omits the Ktor exception detail
@@ -152,6 +152,8 @@ which returns 500 `internal_error`.
 | ProxyIdentityExtractionTest.kt:100 | a control-char identity (right secret) → ProxyIdentityRejected(CONTROL_CHARS) | `proxy_identity_extraction::a_control_char_identity_right_secret_proxy_identity_rejected_control_chars` | The same embedded NUL and correct secret yield the control-character rejection. |
 | ProxyIdentityExtractionTest.kt:107 | an oversized identity (right secret) → ProxyIdentityRejected(OVERSIZED) | `proxy_identity_extraction::an_oversized_identity_right_secret_proxy_identity_rejected_oversized` | The same 257 ASCII characters and correct secret yield the oversized rejection. |
 | none (Rust-only) | secret-mismatch INFO line names the socket peer | `proxy_identity_extraction::secret_mismatch_info_names_the_socket_peer` | Pins the diagnostic from `PrincipalExtraction.kt:244` at the HTTP header adapter. A wrong secret over trusted HTTPS resolves anonymously and emits one INFO message naming the socket peer, with two distinct forwarded values present. Substituting the first forwarded value in the diagnostic alone fails the message assertion. |
+| none (Rust-only) | malformed session cookie on an ordinary route answers 400 `invalid_query` | `rest_error_contract::malformed_session_cookie_on_tree_answers_invalid_query` | Enforced builtin auth, `GET /api/v1/tree` with `Cookie: pb_session=%zz` answers 400 `invalid_query` with `query string contains malformed percent-encoding`. Seen red as 500 `internal_error`. |
+| none (Rust-only) | malformed session cookie on logout answers 400 `invalid_query` | `rest_error_contract::malformed_session_cookie_on_logout_answers_invalid_query` | The same cookie on `POST /api/v1/logout` takes the auth route's cookie error to the same 400 `invalid_query`. Seen red as 500 `internal_error`. The MCP mount resolves bearer tokens only and never decodes the cookie, so it answers 401 and needs no arm. |
 
 ## Sealed route context
 

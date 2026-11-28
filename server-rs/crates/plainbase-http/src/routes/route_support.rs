@@ -282,11 +282,24 @@ impl PrincipalRefusal {
                 ErrorCodes::CROSS_ORIGIN,
                 "Cross-origin request rejected",
             ),
+            Self::Extraction(PrincipalExtractionError::SessionCookie(_)) => {
+                respond_malformed_session_cookie(method, uri)
+            }
             Self::MissingCsrfToken | Self::Extraction(_) => {
                 respond_unhandled_route_error(method, uri, &self)
             }
         }
     }
+}
+
+/// The session cookie is decoded eagerly, so a bad escape is answered like an undecodable query.
+pub(super) fn respond_malformed_session_cookie(method: &Method, uri: &Uri) -> Response {
+    respond_error(
+        method,
+        StatusCode::BAD_REQUEST,
+        ErrorCodes::INVALID_QUERY,
+        &malformed_query_message(uri.query().unwrap_or_default()),
+    )
 }
 
 /// Resolve the principal for a gated route inside the caller's admitted blocking hop.

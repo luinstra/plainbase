@@ -17,8 +17,8 @@ use zeroize::Zeroizing;
 
 use super::{
     MissingAdmission, PrincipalRefusal, api_not_found, enforce_csrf, receive_auth_request,
-    refuse_if_insecure_context, resolve_or_refuse, respond_error, respond_no_content, respond_rest,
-    respond_unhandled_route_error, take_media_range,
+    refuse_if_insecure_context, resolve_or_refuse, respond_error, respond_malformed_session_cookie,
+    respond_no_content, respond_rest, respond_unhandled_route_error, take_media_range,
 };
 use crate::csrf_guard::{InvalidHostPort, NO_REQUEST_AUTHORITY, request_authority};
 use crate::login_rate_limiter::Decision;
@@ -431,6 +431,7 @@ impl AuthRouteError {
                 ErrorCodes::UNAUTHORIZED,
                 &self.to_string(),
             ),
+            Self::Cookie(_) => respond_malformed_session_cookie(method, uri),
             Self::Refused(response) => *response,
             error => respond_unhandled_route_error(method, uri, &error),
         }

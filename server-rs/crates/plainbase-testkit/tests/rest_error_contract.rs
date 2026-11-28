@@ -106,6 +106,48 @@ fn request_bodies() -> [&'static str; 5] {
     serde_json::from_str(REQUEST_BODIES).expect("five request body cases")
 }
 
+fn malformed_session_cookie(method: Method, path: &str) -> Result<(), BoxError> {
+    rest_test(
+        demo_docs(),
+        |_| Ok(()),
+        TestRouteOptions {
+            enforced: true,
+            ..TestRouteOptions::default()
+        },
+        rest_module_client,
+        async |router, _| {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, "localhost")
+                .header(header::COOKIE, "pb_session=%zz")
+                .body(Body::empty())?;
+            let response = router.oneshot(request).await?;
+            let status = response.status();
+            let (code, message) = error_body(response).await?;
+            assert_eq!(
+                (status, code.as_str(), message.as_str()),
+                (
+                    StatusCode::BAD_REQUEST,
+                    "invalid_query",
+                    "query string contains malformed percent-encoding",
+                )
+            );
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn malformed_session_cookie_on_tree_answers_invalid_query() -> Result<(), BoxError> {
+    malformed_session_cookie(Method::GET, "/api/v1/tree")
+}
+
+#[test]
+fn malformed_session_cookie_on_logout_answers_invalid_query() -> Result<(), BoxError> {
+    malformed_session_cookie(Method::POST, "/api/v1/logout")
+}
+
 struct FailedRequestStream {
     prefix: Option<Bytes>,
     failure: Option<io::Error>,
