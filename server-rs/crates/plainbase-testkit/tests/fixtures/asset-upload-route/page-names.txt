@@ -1,0 +1,6 @@
+evil.md
+EVIL.MD
+_folder.yaml
+_folder.YAML
+_FOLDER.yaml
+_Folder.Yaml

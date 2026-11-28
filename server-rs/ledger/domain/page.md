@@ -82,9 +82,9 @@ In the first FrontmatterBridgeTest row, the dash the Kotlin name uses is written
 Left out because they use these types only as fixtures or tools for a different subject:
 - About 140 JVM test files that use `Frontmatter.EMPTY`, `PageId.require`, `ProposalId.of` or `Heading` as fixture
   values.
-- Tests that run `FrontmatterBlock.detect` as an oracle on another component's bytes: `domain/service/FrontmatterPatcherOracleTest.kt:84`
-  and `frameworks/ktor/OkfDocumentInteropTest.kt:102` (both assert `detect(...) is Present` on output another
-  component wrote), and `ReanchorGoldenTest.kt:47`, `SelectionResolverTest.kt:187-250`,
+- Tests that run `FrontmatterBlock.detect` as an oracle: `domain/service/FrontmatterPatcherOracleTest.kt:84` checks
+  patcher output. `frameworks/ktor/OkfDocumentInteropTest.kt:102` checks an authored dotted closer in the reader
+  and raw-save suite tracked in `ledger/markdown/markdown.md`. `ReanchorGoldenTest.kt:47`, `SelectionResolverTest.kt:187-250`,
   `DiscussionCodecOracleTest.kt:87-187`, `SelectionResolverRenderedTest.kt:37` and `AdoptionPassTest.kt:855` (which
   take `bodyStart` or the block offsets as a reference value).
 - `frameworks/markdown/FrontmatterExtractionTest.kt` covers the reader's value parsing, including subset enforcement,
@@ -203,14 +203,14 @@ reason.
 | frameworks/ktor/WriteGoldenTest.kt | the 201 identity falls back to the /p/{root}/{id} permalink for a path-space loser (no fabricated /docs/<raw path>) | deferred | Needs the create route, not ported. The fallback is taken because the loser's `IndexedPage.url` is null (`PageCreateRoutes.kt:388`) |
 | frameworks/ktor/WriteGoldenTest.kt | the 201 resolves by the WRITTEN LOCATION, so a bare id held by another root can never leak its url | deferred | Needs the create route, not ported. Asserts the `url` of the page at the written location |
 | frameworks/ktor/WriteRouteCreateTest.kt | a supplied slug drives the filename and the canonical url/slug | `write_route_create::a_supplied_slug_drives_the_filename_and_the_canonical_url_slug` | Creates `guides/short.md`. Reading by the seeded ID returns slug `short` and a canonical URL ending in `short`. |
-| frameworks/ktor/AssetUploadRouteTest.kt | an asset upload round-trips and is reachable via /assets after the post-write rebuild | deferred | Needs the asset upload route, not ported. Asserts `url` `/assets/docs/guides/diagram.png`, from the root view's `assetUrl` (`GuardedMutatingFacade.kt:581`) |
-| frameworks/ktor/AssetUploadRouteTest.kt | a + in the filename query becomes a space; an encoded %2B stays a literal + | deferred | Needs the asset upload route, not ported. Asserts `url` `/assets/docs/guides/my%20file.png` from `assetUrl` |
+| frameworks/ktor/AssetUploadRouteTest.kt | an asset upload round-trips and is reachable via /assets after the post-write rebuild | `asset_upload_route::an_asset_upload_round_trips_and_is_reachable_via_assets_after_the_post_write_rebuild` | Upload returns 201 with URL `/assets/docs/guides/diagram.png` and stored path `guides/diagram.png`. The PNG is unchanged on disk and served with status 200 immediately after the rebuild. |
+| frameworks/ktor/AssetUploadRouteTest.kt | a + in the filename query becomes a space; an encoded %2B stays a literal + | `asset_upload_route::a_plus_in_the_filename_query_becomes_a_space_an_encoded_2b_stays_a_literal_plus` | Both uploads return 201. `my+file.png` is written as `my file.png` and served verbatim at `/assets/docs/guides/my%20file.png`. `a%2Bb.png` is written as `a+b.png` with the same bytes. |
 | frameworks/ktor/SearchGoldenTest.kt | GET /api/v1/search matches the frozen sentinel single-hit golden (score-normalized) | `search_golden::get_api_v1_search_matches_the_frozen_sentinel_single_hit_golden_score_normalized` | The frozen search hit carries the exact page URL `/docs/infra/incident-runbook`. |
 | frameworks/ktor/SearchGoldenTest.kt | nullable hit fields serialize present-and-NULL on the wire (§A2: url, heading_id, heading_text, commit) | `search_golden::nullable_hit_fields_serialize_present_and_null_on_the_wire_a2_url_heading_id_heading_text_commit` | Searching `quagga` across the same-folder slug collision yields exactly two hits, with `/docs/a/clash` and a present-null URL in either order. |
 | frameworks/ktor/SearchInvariantTest.kt | url and title agree with the tree endpoint (§B7: snapshot fields, never engine copies) | `search_invariant::url_and_title_agree_with_the_tree_endpoint_b7_snapshot_fields_never_engine_copies` | The real search and tree routes agree on URL and title for each matching page ID in the same demo-docs index. |
 | native: frameworks/ktor/RestApiNativeTest.kt | rest surface serves page json, tree, error envelope, and permalink natively | deferred | Needs the REST routes in the native image, not ported. Asserts the page `url` `/docs/guides/native` |
 | native: frameworks/ktor/SearchRouteNativeTest.kt | search endpoint serves assembled hits and the invalid_query envelope natively | `search_route_native::search_endpoint_serves_assembled_hits_and_the_invalid_query_envelope_natively` | The compiled route emits the indexed page's canonical `/docs/guides/search-smoke` URL and assembles the `usage` heading citation. |
-| native: frameworks/ktor/AssetUploadNativeTest.kt | an asset uploads and serves back, natively | deferred | Needs the asset upload route in the native image, not ported. Asserts `url` `/assets/docs/guides/n.png` |
+| native: frameworks/ktor/AssetUploadNativeTest.kt | an asset uploads and serves back, natively | `asset_upload_native::an_asset_uploads_and_serves_back_natively` | POST of the original eight bytes returns 201 and a nonempty URL equal to `/assets/docs/guides/n.png`. GET of that URL through the fixture-backed module returns 200 and the same bytes. |
 | acceptance/ForeverApiGoldenSuite.kt | PB-REST-1: the REST snapshot corpus (8 frozen-shape tests) | deferred | Reruns `RestGoldenTest` through `SelectedSuite`; its rows are above |
 | acceptance/ForeverApiGoldenSuite.kt | PB-SEARCH-1: the search snapshot corpus (5 frozen-shape tests, score-normalized) | deferred | Reruns `SearchGoldenTest`; its rows are above |
 | acceptance/ForeverApiGoldenSuite.kt | PB-WRITE-1: the write snapshot corpus (13 tests; raw round-trip, 409/422 split, present-null commit, 201 create id+url + url-divergence, unindexed-create url:null, loser permalink fallback, P5 PUT degrade 202 DTO + C1 create degrade 202 DTO) | deferred | Reruns `WriteGoldenTest`; its rows are above |
@@ -232,7 +232,7 @@ Left out (the other 80 of the 126 blocks):
   preserve an unread incumbent and publish a fresh peer on a complete walk" and "should publish fresh peer content while
   omitting an incumbent from an incomplete walk", `frameworks/objectstore/ObjectListReadCompletenessTest.kt` (2),
   `frameworks/ktor/AssetUploadRouteTest.kt` "a retry after a written-but-unindexed upload self-heals: the Exists branch
-  rebuilds, then 409, and the asset is now served".
+  rebuilds, then 409, and the asset is now served" (ported in [the HTTP ledger](../http/ktor-routes.md)).
 - A root view handed to a renderer, asserting render cost or determinism (3): `frameworks/markdown/RenderCorpusPerfTest.kt`,
   `domain/service/MultiRootCorpusPerfTest.kt`, `native: acceptance/Phase1AcceptanceNativeTest.kt`.
 - A `url` or `permalink` of another type (22): `LinkOutcome.url` over `FixtureIndexStub`

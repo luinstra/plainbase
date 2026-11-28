@@ -225,7 +225,7 @@ single-threaded in-memory database shape as these Kotlin tests. The auth concurr
 Fixture-only uses excluded: IndexHarness, IndexBuilderCheckpointTest, DiscussionWriterTest,
 NativeRestWiring, ProposalDtoNativeTest, BearerExtractionTest and TokenAntiEnumerationTest.
 Policy/approval matrix cases without audit or store-output assertions test policy decisions, not this adapter.
-Route, facade and MCP tests (for example AuthMatrixTest and WriteAuthzOrderAndAuditOnceTest, which read
+`WriteAuthzOrderAndAuditOnceTest` is covered by the [Rust audit-once integration test](../../crates/plainbase-testkit/tests/write_authz_order_and_audit_once.rs#L144). Route, facade and MCP tests (for example AuthMatrixTest, which reads
 `audit.recent(50)` to count decision rows) take these adapters from IndexHarness through RestHarness,
 AuthRouteHarness, MultiRootRestHarness or McpDiscussionFixture. Their subject is the route or facade, and they move
 with those unported harnesses.

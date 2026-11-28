@@ -1,0 +1,4 @@
+x.svg
+x.js
+x.mjs
+x.pdf

@@ -1,0 +1,2 @@
+CON.foo.png
+COM1.backup.bin
