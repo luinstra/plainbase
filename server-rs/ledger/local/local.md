@@ -143,10 +143,17 @@
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
-| LocalProvisionCliTest.kt | real legacy root commands stage while another owner retains plainbase lock | deferred | later-RootCommand needs a real CLI test that runs `root add` and `root remove` while another owner holds `plainbase.lock`. Both commands must stage under `roots.lock` alone, exit 0, and leave `plainbase.db` absent. |
+| LocalProvisionCliTest.kt | real legacy root commands stage while another owner retains plainbase lock | plainbase-cli `local_provision_cli::real_legacy_root_commands_stage_while_another_owner_retains_plainbase_lock` | Both real offline commands exit 0 while the parent retains `plainbase.lock`. After release `plainbase.db` is still absent. |
 
 ## Ordinary listener readiness
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | frameworks/local/CompanionReadinessTest.kt | actual Ordinary ServerReady notifies once with bound TCP and open admission | `server_lifecycle::companion_readiness::actual_ordinary_server_ready_notifies_once_with_bound_tcp_and_open_admission` (pending host rerun) | Observes the ordinary listener's positive bound port and open admission once, after synchronous start. The coordinator must rerun with loopback available because the sandbox denied the bind. Companion callback plumbing and duplicate and late readiness delivery are retired. |
+
+## Ordinary CLI lock and readiness controls
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| LocalProvisionCliTest.kt | real serve and provision name unsupported fresh final symlinks without changing empty targets | deferred | `plainbase-cli` `local_provision_cli::real_serve_and_provision_name_unsupported_fresh_final_symlinks_without_changing_empty_targets` starts ordinary `serve` with implicit HOME state and observes `Responding at`, the lock and DB in the empty link target, exit 143 on SIGTERM, lock reacquisition and the unchanged link. R5-A17 replaces the enrollment-era refusal and the `local provision` invocations retire. The coordinator owns the unsandboxed run and closure because FSEvents failed before readiness. |
+| LocalStatusNoLockTest.kt | held actual missing discovery decision permits ordinary serve while exclusive probe control prevents it | deferred | `plainbase-cli` `local_status_no_lock::held_actual_missing_discovery_decision_permits_ordinary_serve_while_exclusive_probe_control_prevents_it` observed exit 1 and the contention diagnostic while the parent held `plainbase.lock`. The post-release retry requires `Responding at`. Local status, its discovery checks and its fixture output retire. The coordinator owns the unsandboxed retry and closure because FSEvents failed before readiness. |

@@ -3059,7 +3059,7 @@ Left out, read and judged to need no row here:
   six object-client lifecycle cases and the preflight refusal of an unavailable root
   (`refuseUnavailableRoots`, AdoptCommand.kt:190, before the pass is built). Those scenarios belong to the
   command integration suite.
-- `InstallationAdmissionTest.kt:590`, `:647-655` (admission refusals before the pass runs) and `ServerHomeCliTest.kt:108`
+- `InstallationAdmissionTest.kt:590`, `:647-655` (successful `--write-ids --dry-run`, status 0) and `ServerHomeCliTest.kt:108`
   (config loading).
 - `IndexCollaboratorAuthorityTest.kt` names `AdoptionPass` in lexical-scanner fixtures and source inventories (:287,
   :2232-2281, :4410, :4495-4498); those tests are source fences with not-applicable rows under "Round 6 U8" and

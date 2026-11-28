@@ -408,6 +408,7 @@ pub fn run_owned_server(
             (false, Some((RunFailureSource::Boot, failure)))
         }
     };
+    crate::process::park_if_exiting();
     let mut report = resources.shutdown();
     // The HTTP closer drains admitted calls and application tasks, including failures during disposal.
     let engine_failure = engine.and_then(|engine| engine.join_engine(&mut || {}));

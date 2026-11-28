@@ -1,0 +1,5 @@
+[
+  ["local", "desktop-ensure-extra"],
+  ["other", "local", "desktop-ensure"],
+  ["serve"]
+]

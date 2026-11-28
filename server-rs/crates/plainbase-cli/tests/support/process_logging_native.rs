@@ -19,6 +19,10 @@ const LEVEL_CASES: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/process-logging/levels.json"
 ));
+const ORDINARY_ARGV: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/process-logging/ordinary-argv.json"
+));
 const PROBE: &str = "PLAINBASE_TEST_PROCESS_LOGGING_PROBE";
 const PROBE_TEST: &str = concat!(
     "process_logging_native::",
@@ -28,6 +32,12 @@ const ORDINARY: &str = "plainbase::synthetic::ordinary";
 const EXPLICIT: &str = "plainbase::synthetic::explicit";
 const RMCP: &str = "rmcp::synthetic";
 const CAUSE_CHAIN: &str = "synthetic failure: synthetic cause";
+const SENTINELS: [&str; 4] = [
+    "synthetic-info",
+    "synthetic-warn",
+    "synthetic-error",
+    "synthetic-named-helper-error",
+];
 
 #[derive(Debug, Deserialize)]
 struct LevelCase<'a> {
@@ -44,14 +54,9 @@ fn ordinary_shipped_sinks_retain_info_warn_error_and_named_helper_thread_emissio
 
     for layout in ["plain", "json"] {
         for level in ["INFO", "TRACE"] {
-            let output = probe_output(&mut probe_command(layout, Some(level)));
+            let output = probe_output(&mut probe_command(layout, Some(level), &[]));
             let stderr = std::str::from_utf8(&output.stderr).unwrap();
-            for sentinel in [
-                "synthetic-info",
-                "synthetic-warn",
-                "synthetic-error",
-                "synthetic-named-helper-error",
-            ] {
+            for sentinel in SENTINELS {
                 assert!(
                     stderr.contains(sentinel),
                     "missing {sentinel} in {layout} at {level}"
@@ -62,8 +67,64 @@ fn ordinary_shipped_sinks_retain_info_warn_error_and_named_helper_thread_emissio
 }
 
 #[test]
+fn dedicated_lifecycle_commands_suppress_real_configured_sinks_and_joined_helper_emissions() {
+    let cases: Vec<Vec<&str>> = serde_json::from_str(ORDINARY_ARGV).unwrap();
+    assert_eq!(cases.len(), 3);
+    for layout in ["plain", "json"] {
+        for level in [None, Some("INFO"), Some("TRACE")] {
+            for args in &cases {
+                let output = probe_output(&mut probe_command(layout, level, args));
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                for sentinel in SENTINELS {
+                    assert!(
+                        stderr.contains(sentinel),
+                        "missing {sentinel} for {args:?} in {layout} at {level:?}: {stderr}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+mod rust_only {
+    use super::*;
+
+    #[test]
+    fn near_miss_lifecycle_argv_bootstraps_before_dispatch() {
+        let cases: Vec<Vec<&str>> = serde_json::from_str(ORDINARY_ARGV).unwrap();
+        let args = &cases[0];
+        let fixture = tempfile::tempdir().unwrap();
+
+        // Force the signal socket pair to fail so the real binary reveals bootstrap before dispatch.
+        let mut fault = Command::new("/bin/sh");
+        fault
+            .args(["-c", "set -e\nulimit -Sn 4\nexec \"$@\"", "logging-probe"])
+            .arg(env!("CARGO_BIN_EXE_plainbase"))
+            .args(args)
+            .current_dir(fixture.path())
+            .env_clear();
+        let output = run_child(&mut fault, Duration::from_secs(5));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let expected = format!("{}: cannot install signal handlers:", args[0]);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(stderr.starts_with(&expected), "{args:?}: {stderr}");
+
+        let output = run_child(
+            Command::new(env!("CARGO_BIN_EXE_plainbase"))
+                .args(args)
+                .current_dir(fixture.path())
+                .env_clear(),
+            Duration::from_secs(5),
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains("Unknown command: local"), "{stderr}");
+    }
+}
+
+#[test]
 fn plain_log_timestamps_follow_process_timezone() {
-    let mut command = probe_command("plain", Some("INFO"));
+    let mut command = probe_command("plain", Some("INFO"), &[]);
     command.env("TZ", "GMT-09");
     let utc_hour_before = OffsetDateTime::now_utc().hour();
     let output = probe_output(&mut command);
@@ -118,10 +179,12 @@ fn repeat_bootstrap_returns_logging_setup_error() {
     }
 }
 
-fn probe_command(layout: &str, input: Option<&str>) -> Command {
+fn probe_command(layout: &str, input: Option<&str>, args: &[&str]) -> Command {
     // Give the configured subscriber its own stderr and process lifetime so the test runner's logging stays intact.
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
+        // Keep the command tokens first. Libtest treats them as extra exact test filters.
+        .args(args)
         .args(["--exact", PROBE_TEST, "--nocapture"])
         .env_clear()
         .env(PROBE, "1")
@@ -144,7 +207,7 @@ fn probe_output(command: &mut Command) -> Output {
 }
 
 fn assert_emission(layout: &str, input: Option<&str>, root_levels: &[&str]) {
-    let output = probe_output(&mut probe_command(layout, input));
+    let output = probe_output(&mut probe_command(layout, input, &[]));
     let stderr = std::str::from_utf8(&output.stderr).unwrap();
     let stdout = std::str::from_utf8(&output.stdout).unwrap();
     assert!(!stdout.contains("synthetic-"), "{stdout}");

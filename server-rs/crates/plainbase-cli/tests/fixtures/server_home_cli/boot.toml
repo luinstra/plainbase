@@ -1,0 +1,9 @@
+host = "127.0.0.1"
+port = 0
+contentDir = @CONTENT@
+
+[git]
+enabled = false
+
+[auth]
+mode = "off"

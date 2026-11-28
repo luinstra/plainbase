@@ -1,0 +1,4 @@
+{}
+{"protocol":2,"nonce":"<nonce>"}
+{"protocol":1,"nonce":"short"}
+{"protocol":1,"nonce":"<nonce>","extra":1}

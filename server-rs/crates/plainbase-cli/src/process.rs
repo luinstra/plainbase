@@ -6,6 +6,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use plainbase_config::PlainbaseConfig;
 use plainbase_domain::kt::{Clock, SystemClock};
@@ -49,6 +50,15 @@ impl Error for BootstrapError {
     }
 }
 
+static UNARMED_EXIT: AtomicBool = AtomicBool::new(false);
+
+/// Parks the calling thread for good once an unarmed termination signal is exiting the process.
+pub(crate) fn park_if_exiting() {
+    while UNARMED_EXIT.load(Ordering::SeqCst) {
+        std::thread::park();
+    }
+}
+
 /// Sets up process diagnostics and the boot-mode signal intake before any command touches state.
 pub fn bootstrap() -> Result<SignalIntake, BootstrapError> {
     install_logging().map_err(BootstrapError::Logging)?;
@@ -59,6 +69,8 @@ pub fn bootstrap() -> Result<SignalIntake, BootstrapError> {
         }
     }
     let intake = SignalIntake::start(&signals, |signo| {
+        // Killing Git wakes the boot thread, which must not start teardown before this exit.
+        UNARMED_EXIT.store(true, Ordering::SeqCst);
         plainbase_git::kill_live_groups();
         // Logging writes synchronously to stderr. Finish any pending output before the immediate exit.
         let _ = io::stderr().flush();
