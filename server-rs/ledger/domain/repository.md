@@ -104,7 +104,7 @@ units and are not rows here.
 - frameworks/local (plainbase-local): CompanionAttachmentTest, CompanionClientIsolationObservation,
   CompanionProtectedRoutingTest.
 - frameworks/cli (plainbase-testkit): GrantRoleCommandTest, with the cases in `ledger/store/sqldelight.md` and `ledger/cli/cli.md`. Root package (plainbase-cli): ServerRunTest.
-- frameworks/koin (not applicable, Koin is dropped): DiscussionConfigWiringTest. See `ledger/cli/runtime.md` for `RepositoryModuleWiringTest`.
+- frameworks/koin: `discussion_config_wiring::production_policy_and_facade_honor_disabled_detail_and_purge_with_an_enabled_sibling` exercises the production audit repository and checks the denied and allowed decisions in newest-first order. See `ledger/cli/runtime.md` for `RepositoryModuleWiringTest`.
 - nativeTest (the native tier is dropped; scenarios move with their units): ServerLifecycleLauncher,
   frameworks/cli/MintTokenCommandNativeTest, frameworks/ktor/AgentDirectCommitNativeTest, BearerExtractionTest,
   NativeRestWiring, ProposalDtoNativeTest, TokenAntiEnumerationTest.
@@ -236,7 +236,7 @@ not rows here.
   IndexRuntimeFactoryTest, LostDataDirRecoveryTest, DiscussionReparseInterleavingTest, ServerRunTest,
   ChokePointArchitectureTest, RuntimeCompositionArchitectureTest.
 - perf: the other tests of WriteLockHoldProbeTest (CAL-LONG-HOLD, H1, C2 spot-check), whose rows are under "Write-lock hold probe, other tests" at the end of this file.
-- frameworks/koin (not applicable, Koin is dropped): IndexModuleWiringTest, SearchModuleWiringTest, ThemeDataDirExclusionTest. See `ledger/cli/runtime.md` for `RepositoryModuleWiringTest`.
+- frameworks/koin: `IndexModuleWiringTest`, `RepositoryModuleWiringTest`, `SearchModuleWiringTest`, and `ThemeDataDirExclusionTest` have composition rows in `ledger/cli/runtime.md`. The theme suite seeds the real proposal repository and verifies that the refused create stays pending.
   ContentModuleWiringTest :84 and :92 are in `ledger/cli/runtime.md` and `ledger/cli/lifecycle.md`; the composition assertions and remaining verification are in `ledger/domain/history.md`.
 - nativeTest (the native tier is dropped; scenarios move with their units): acceptance/Phase1AcceptanceNativeTest,
   domain/service/IndexBuilderNativeTest, WritePipelineNativeTest, frameworks/cli/ForceRetireCommandNativeTest,
@@ -375,11 +375,11 @@ are not rows here.
   IndexRuntimeFactoryTest, ForceRetireCommandTest, ForceRetireSearchRecoveryTest, LostDataDirRecoveryTest,
   ReindexCommandTest, RuntimeCompositionArchitectureTest, ServerRunTest.
 - perf: WriteLockHoldProbeTest (its `applyProofs` rows are recorded above; the C2 tombstone spot-check is under "Write-lock hold probe, other tests" at the end of this file).
-- frameworks/koin (not applicable, Koin is dropped): SearchModuleWiringTest. See `ledger/cli/runtime.md` for `RepositoryModuleWiringTest`.
+- frameworks/koin: See `ledger/cli/runtime.md` for the explicit composition ports of `SearchModuleWiringTest` and `RepositoryModuleWiringTest`.
   ContentModuleWiringTest :84 and :92 are in `ledger/cli/runtime.md` and `ledger/cli/lifecycle.md`; the composition assertions and remaining verification are in `ledger/domain/history.md`.
 - nativeTest (the native tier is dropped; scenarios move with their units): acceptance/Phase1AcceptanceNativeTest,
   domain/service/IndexBuilderNativeTest, WritePipelineNativeTest, frameworks/cli/ForceRetireCommandNativeTest,
-  SearchRetirementLifecycleNativeTest, frameworks/ktor/NativeRestWiring,
+  SearchRetirementLifecycleNativeTest (ported in `ledger/cli/cli.md`), frameworks/ktor/NativeRestWiring,
   frameworks/search/SearchRetirementWiringNativeTest, frameworks/sqldelight/AppDbMigrationNativeTest.
   The `ObjectMirrorReadAfterCompleteScanNativeTest` declarations are recorded as ported below.
 
@@ -438,7 +438,7 @@ Remaining publication cases have their fixture requirements in their rows.
 | frameworks/objectstore/ObjectMirrorReadAfterCompleteScanTest.kt | should preserve the renamed page when its mirror bytes remain readable | `object_mirror_read_after_complete_scan::should_preserve_the_renamed_page_when_its_mirror_bytes_remain_readable` | The same rename poll with readable bytes moves the materialized ID from A to B without retirement. Both checkpoint keys and their URL values are checked, and limbo stays empty. |
 | frameworks/objectstore/ObjectMirrorReadAfterCompleteScanTest.kt | should retire the old binding when the bucket genuinely deletes the page | `object_mirror_read_after_complete_scan::should_retire_the_old_binding_when_the_bucket_genuinely_deletes_the_page` | A complete deletion poll and read of the anchor retire A, remove its checkpoint and preserve the anchor's exact checkpoint. |
 | frameworks/runtime/IndexRuntimeFactoryTest.kt | observed and offline profiles forward real sources and keep authority boundaries distinct | `plainbase_cli::runtime::index_runtime_factory::tests::observed_and_offline_profiles_forward_real_sources_and_keep_authority_boundaries_distinct` | Ported in the CLI runtime ledger. The real app DB checkpoint contains exactly the snapshot's rooted IDs and URLs after the offline rebuild, with two loads and one replace. |
-| frameworks/koin/CheckpointModuleWiringTest.kt | the serve module graph collects both publication listeners; a rebuild persists the checkpoint | not applicable | Koin is dropped. The plainbase-cli composition root must register `replace_from` as a publication listener, and its own wiring test replaces this one |
+| frameworks/koin/CheckpointModuleWiringTest.kt | the serve module graph collects both publication listeners; a rebuild persists the checkpoint | `checkpoint_module_wiring::the_serve_module_graph_collects_both_publication_listeners_a_rebuild_persists_the_checkpoint` | The production content module arms the observation epoch, and the composed builder has two publication listeners. A rebuild leaves the exact snapshot rooted-ID to URL map in the real checkpoint. |
 | nativeTest frameworks/objectstore/ObjectMirrorReadAfterCompleteScanNativeTest.kt | renamed page disappearing after a complete scan retains the materialized binding | `object_mirror_read_after_complete_scan::native::renamed_page_disappearing_after_a_complete_scan_retains_the_materialized_binding` | Closes the original hybrid, reopens its mirror state and hydrates against the same file-backed app database. Post-scan mirror loss leaves the manifest, materialized bindings and both checkpoints intact, with only A in limbo. |
 | nativeTest frameworks/objectstore/ObjectMirrorReadAfterCompleteScanNativeTest.kt | readable rename preserves the materialized page without retirement | `object_mirror_read_after_complete_scan::native::readable_rename_preserves_the_materialized_page_without_retirement` | After close, reopen and hydrate, B is read with the exact victim bytes and keeps the same materialized ID. There is no tombstone. The victim checkpoint follows the new canonical URL and the anchor checkpoint stays fixed. |
 | nativeTest frameworks/objectstore/ObjectMirrorReadAfterCompleteScanNativeTest.kt | genuine deletion retires the old binding while the anchor remains | `object_mirror_read_after_complete_scan::native::genuine_deletion_retires_the_old_binding_while_the_anchor_remains` | After close, reopen and hydrate, LIST and scan contain only the readable anchor. The file-backed app database holds A's tombstone and only the original anchor checkpoint. |
@@ -464,7 +464,7 @@ Left out, by the row rule:
   recovery; the checkpoint is part of the application-metadata snapshot that must not move); `AdminRouteTest` "reindex
   reports accepted pages and removes a proven victim without changing the holder"; `ManagedAdmissionTest` "managed refusal
   precedes collaborators body entry and all index or filesystem effects"; `SearchModuleWiringTest` "production
-  search-only rebuild uses shared durable retirement authority and leaves checkpoints unchanged" (Koin, dropped);
+  search-only rebuild uses shared durable retirement authority and leaves checkpoints unchanged" (ported in `ledger/cli/runtime.md`);
   `nativeTest SearchRetirementWiringNativeTest` "sequential retirement exclusion refusal reclaim and targeted upsert use
   real callbacks in-image".
 - The checkpoint change is `apply_proofs`' row delete under a failed render, with no publication: `SearchRetirementRecoveryTest`

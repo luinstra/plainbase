@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use super::link_checker::LinkReport;
-use super::page_service::{PageHtmlPayload, PagePayload};
+use super::page_service::{PageHtmlPayload, PagePayload, PageService};
 use super::policy_service::ServiceError;
+use super::search_service::SearchService;
 use crate::content::TreePath;
 use crate::history::{Commit, FileDiff};
 use crate::page::{IndexedPage, PageId, PageIndex};
@@ -33,6 +34,11 @@ use crate::root::{RootName, RootedPath};
 /// when its provider lookup fails for an unregistered root. The `# Errors` note on each method lists
 /// the other variants it can produce, and any further `Internal` source.
 pub trait ReadFacade: Send + Sync {
+    #[doc(hidden)]
+    fn shares_read_services_for_tests(&self, _page: &PageService, _search: &SearchService) -> bool {
+        false
+    }
+
     /// The full page payload for `id`, or `None`. `root` is the optional `?root=` pin: `None` resolves the owning root
     /// id_map-first (a bare read). A present pin is coherent-stale on a snapshot hit and durable-validated on a miss. An
     /// unregistered or non-owner pin resolves to `None` (404) AFTER the read check. A bare id held by more than one root is

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::policy_service::ServiceError;
-use super::write_pipeline::CreateIntent;
+use super::write_pipeline::{CreateIntent, WritePipeline};
 use crate::content::TreePath;
 use crate::history::CommitIdentity;
 use crate::model::WriteOutcome;
@@ -24,6 +24,11 @@ use crate::root::RootName;
 ///
 /// Every method fails with a `ServiceError`. The `# Errors` note on each method lists the variants it can produce.
 pub trait MutatingFacade: Send + Sync {
+    #[doc(hidden)]
+    fn shares_write_pipeline_for_tests(&self, _pipeline: &WritePipeline) -> bool {
+        false
+    }
+
     /// EDIT: `PolicyService.checkEdit` FIRST (audited: a denied save writes the denied-EDIT row BEFORE any read), THEN
     /// the snapshot resolution + the PB-WRITE-1 id-tamper validation + `WritePipeline.write(grant, ...)`, all inside the
     /// facade so the route NEVER does a read-check ahead of the audited edit-check. The route hands the RAW

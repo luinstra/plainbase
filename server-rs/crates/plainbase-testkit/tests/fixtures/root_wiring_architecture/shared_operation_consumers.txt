@@ -1,0 +1,3 @@
+plainbase-cli/src/composition_root.rs
+plainbase-cli/src/cli/reindex_command.rs
+plainbase-cli/src/cli/adopt_command.rs

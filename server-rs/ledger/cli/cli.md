@@ -613,3 +613,9 @@ needs no platform roots.
 | frameworks/cli/SetupTokenCommandTest.kt | --force mints regardless of DB state | `setup_token_command::force_mints_regardless_of_db_state` | The test consumes the first token as setup, then checks that `setup-token --force` exits 0 against the same database. |
 | frameworks/cli/SetupTokenCommandTest.kt | non-builtin mode refuses (exit 2) | `setup_token_command::non_builtin_mode_refuses_exit_2` | `setup-token` exits 2 in both proxy and off modes. |
 | frameworks/cli/SetupTokenCommandTest.kt | trailing junk after --force is a usage error (exit 2), not silently accepted | `setup_token_command::trailing_junk_after_force_is_a_usage_error_exit_2_not_silently_accepted` | `--force extra`, `extra`, and `--frce` each exit 2 in builtin mode. |
+
+## Offline search retirement lifecycle
+
+| Kotlin file | Kotlin test name | Rust test | Reason |
+| --- | --- | --- | --- |
+| nativeTest/frameworks/cli/SearchRetirementLifecycleNativeTest.kt:29 | offline reindex after force-retire removes stale victim while preserving app authority | `search_retirement_lifecycle_native::offline_reindex_after_force_retire_removes_stale_victim_while_preserving_app_authority` | The real commands exit 0 and print the exact two-page initial summary, force-retire line and two one-page recovery summaries. Fresh handles read the unchanged stale search rows and terms after retirement and after restoring the saved search image. Both recoveries remove the victim row and hits, preserve the anchor, and leave the app binding and tombstone authority intact. The fixture refuses to replace the search image with a nonempty WAL. |

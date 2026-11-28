@@ -1,12 +1,13 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/GuardedDiscussionFacade.kt`.
 
+use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 
 use plainbase_domain::content::{ContentRead, ContentStore};
 use plainbase_domain::discussion::{
-    Actor, Anchor, Author, AuthorKind, CommentId, DiscussionId, DiscussionStatus, PageRef,
-    Quote as QuoteAnchor, SelectionResolver, SelectionResult,
+    Actor, Anchor, Author, AuthorKind, CommentId, DiscussionId, DiscussionPageSource,
+    DiscussionStatus, PageRef, Quote as QuoteAnchor, SelectionResolver, SelectionResult,
 };
 use plainbase_domain::page::{IndexedPage, PageId, PageIndex};
 use plainbase_domain::principal::{DiscussionGrant, Principal, SubjectKey};
@@ -78,6 +79,13 @@ impl fmt::Debug for GuardedDiscussionFacade {
 }
 
 impl GuardedDiscussionFacade {
+    #[doc(hidden)]
+    pub fn page_source_for_tests(&self) -> Option<&dyn DiscussionPageSource> {
+        (self.writer.as_ref() as &dyn Any)
+            .downcast_ref::<DiscussionWriter>()
+            .map(DiscussionWriter::page_source_for_tests)
+    }
+
     /// Wires the policy gate, the discussion reads and writer, root authority and the read projection.
     pub fn new(ports: GuardedDiscussionFacadePorts) -> Self {
         Self {
@@ -985,7 +993,7 @@ impl DiscussionClaims for DiscussionReads {
 }
 
 /// The raw writer, reached only with a grant the gate minted.
-trait DiscussionWrites: Send + Sync {
+trait DiscussionWrites: Any + Send + Sync {
     fn write(
         &self,
         grant: &DiscussionGrant,

@@ -321,6 +321,11 @@ impl GuardedProposalFacade {
 }
 
 impl ProposalFacade for GuardedProposalFacade {
+    #[doc(hidden)]
+    fn shares_proposal_service_for_tests(&self, proposals: &ProposalService) -> bool {
+        std::ptr::eq(self.ports.proposals.as_ref(), proposals)
+    }
+
     fn propose(
         &self,
         principal: &Principal,

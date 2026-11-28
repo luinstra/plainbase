@@ -4,9 +4,9 @@
 //! **Primary is chosen by the ROOT MODEL and never re-derived by its consumers.** No production source may ask whether
 //! a `Root` is primary by comparing names, except in the boundary files that define or parse it: `root_registry.rs`
 //! derives the model, `config_boot_inspector.rs` performs the filesystem inspection, `roots_config.rs` owns the typed
-//! primary/extras partition, and `config_decoder.rs` parses and validates file topology. Parsing operator argv for
-//! `root add|remove` is the remaining boundary: text cannot be made to fail typecheck, so primary's protection there is
-//! a runtime refusal. `application.rs` is deliberately absent: the boot gate must not know primary's name. Per-root
+//! primary/extras partition, and `config_decoder.rs` parses and validates file topology. `root_command.rs` parses
+//! operator argv for `root add|remove`, so primary's protection there is a runtime refusal. `application.rs` is
+//! deliberately absent: the boot gate must not know primary's name. Per-root
 //! wiring takes primary from `registry.primary()` and folds `registry.extras()`.
 //!
 //! The bug this guards against shipped once: `HistoryModule`'s per-root provider map had a
@@ -72,11 +72,11 @@ static REGISTRY_PRIMARY_COMPARISONS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
 const MODEL: &str = "plainbase-domain/src/root/root_registry.rs";
 static IS_PRIMARY_BODY: LazyLock<Regex> = LazyLock::new(|| regex(r"^(\s*)pub fn is_primary\("));
 
-// Only a `.name` receiver counts, so a bare `name == RootName::PRIMARY` over an already resolved name does not.
+// Count name fields and getters so the CLI's mutation guard has the same boundary check as the root model.
 static CONSTANT_COMPARISONS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
     [
-        regex(r"\.name\s*[!=]=\s*&?RootName::PRIMARY\b"),
-        regex(r"RootName::PRIMARY\s*[!=]=\s*&?\w+(?:\.\w+)*\.name\b"),
+        regex(r"\.name\b(?:\s*\(\s*\))?\s*[!=]=\s*&?RootName::PRIMARY\b"),
+        regex(r"RootName::PRIMARY\s*[!=]=\s*&?\w+(?:\.\w+)*\.name\b(?:\s*\(\s*\))?"),
     ]
 });
 
@@ -100,6 +100,8 @@ fn constant_comparison_ledger() -> BTreeMap<String, usize> {
         // degraded to 503 for an extra: two behaviors for one condition, chosen by which root it happened to be. The
         // gate probes EVERY root and does not know main's name at all. A comparison appearing there is that special
         // case coming back, and it should fail this test.
+        // Operator arguments are text. The command rejects attempts to manage the primary at its parse boundary.
+        ("root_command.rs", 1),
     ])
 }
 
@@ -284,6 +286,28 @@ fn the_scan_sees_the_whole_main_source_tree_and_all_config_wiring_files_anti_vac
         missing.is_empty(),
         "missing from the production scan: {missing:?}"
     );
+}
+
+#[test]
+fn every_primary_and_roots_consumer_uses_the_shared_operations_exactly_once() {
+    let consumers = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/root_wiring_architecture/shared_operation_consumers.txt"
+    ));
+    let expected_consumers: BTreeMap<String, usize> = consumers
+        .split_terminator('\n')
+        .map(|path| (path.to_owned(), 1))
+        .collect();
+    assert_eq!(expected_consumers.len(), 3);
+
+    for operation in ["primary", "roots"] {
+        let call = regex(&format!(r"\bRootStoreFactory\s*::\s*{operation}\s*\("));
+        assert_eq!(
+            counts_by_path(|file| call.find_iter(&code(&file.text)).count()),
+            expected_consumers,
+            "RootStoreFactory::{operation} callers"
+        );
+    }
 }
 
 #[test]

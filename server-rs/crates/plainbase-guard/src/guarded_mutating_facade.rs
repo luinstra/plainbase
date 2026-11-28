@@ -598,6 +598,11 @@ impl GuardedMutatingFacade {
 }
 
 impl MutatingFacade for GuardedMutatingFacade {
+    #[doc(hidden)]
+    fn shares_write_pipeline_for_tests(&self, pipeline: &WritePipeline) -> bool {
+        std::ptr::eq(self.ports.write_pipeline.as_ref(), pipeline)
+    }
+
     fn save(
         &self,
         principal: &Principal,

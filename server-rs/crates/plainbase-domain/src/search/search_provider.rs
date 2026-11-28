@@ -1,5 +1,7 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/search/SearchProvider.kt`.
 
+use std::any::TypeId;
+
 use indexmap::{IndexMap, IndexSet};
 
 use crate::content::TreePath;
@@ -29,6 +31,14 @@ pub enum RebuildError {
 /// Atomicity tiers (frozen behavior, engine-agnostic): `index` replaces per page atomically; `rebuild` is
 /// generation/atomic-swapped, so concurrent searches never error and always see one complete corpus, old or new.
 pub trait SearchProvider: Send + Sync {
+    #[doc(hidden)]
+    fn concrete_type_id_for_tests(&self) -> TypeId
+    where
+        Self: 'static,
+    {
+        TypeId::of::<Self>()
+    }
+
     /// Replaces each page's document set (atomic per page: old or new, never half).
     // Publication-listener sync failures are logged by IndexBuilder and leave the published snapshot intact.
     // For targeted page sync, the write pipeline answers WrittenButUnindexed for creates and saves and keeps

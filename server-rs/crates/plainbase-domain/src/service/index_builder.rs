@@ -227,6 +227,11 @@ fn internal(failure: impl Error + Send + Sync + 'static) -> ServiceError {
 }
 
 impl IndexBuilder {
+    #[doc(hidden)]
+    pub fn publication_listener_count_for_tests(&self) -> usize {
+        self.listeners.len()
+    }
+
     /// Validates and orders `sources` by `root_rank`, then wires the collaborators.
     pub fn new(
         sources: Vec<IndexBuilderSource>,

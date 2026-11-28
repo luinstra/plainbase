@@ -105,7 +105,7 @@ One row per Kotlin test exercising this job. Names are verbatim; Rust names drop
 | frameworks/ktor/ProxyCsrfRouteTest.kt | a proxy-Human mutation with a WRONG X-CSRF-Token → 403 | deferred | needs unported HTTP CSRF guard and enforced proxy-auth harness |
 | frameworks/ktor/ProxyCsrfRouteTest.kt | a cross-site forged mutation (no pb_proxy_csrf cookie to echo) → 403 | deferred | needs unported HTTP CSRF guard, routes and cookie client |
 | frameworks/ktor/ProxyCsrfRouteTest.kt | a pb_ bearer mutation in proxy mode is STILL CSRF-exempt (regression) | deferred | needs unported HTTP CSRF guard, auth extraction and mutation routes |
-| RuntimeCompositionArchitectureTest.kt | ServingRuntime has one declaration, one scoped construction, and a concrete projection | not applicable | scans Kotlin composition source, including ProxyCsrf construction sites, rather than crypto behavior |
+| RuntimeCompositionArchitectureTest.kt | ServingRuntime has one declaration, one scoped construction, and a concrete projection | `runtime_composition_architecture::serving_runtime_has_one_declaration_one_scoped_construction_and_a_concrete_projection` | The production scan forbids constructing `ProxyCsrf` with an inline byte array or vector. The guarded projection's security inputs and extraction are pinned in `ledger/cli/runtime.md`. |
 
 DummyPasswordHash.kt has no dedicated Kotlin test. Its Rust-only test records exactly one hash of the fixed passphrase
 and verifies a real dummy PHC with the supplied parameters. Service and route harnesses that merely construct these

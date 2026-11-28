@@ -249,6 +249,11 @@ struct Replacement<T> {
 }
 
 impl DiscussionWriter {
+    #[doc(hidden)]
+    pub fn page_source_for_tests(&self) -> &dyn DiscussionPageSource {
+        self.ports.pages.as_ref()
+    }
+
     /// A writer hashing page bytes with [`CitationFactory::content_hash`], Kotlin's default `hasher`.
     pub fn new(ports: DiscussionWriterPorts) -> Self {
         Self {

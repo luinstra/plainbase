@@ -5,8 +5,8 @@ use crate::page::{PageId, ProposalId};
 use crate::principal::Principal;
 use crate::root::RootName;
 use crate::service::{
-    ApplyOutcome, ProposalSummaryView, ProposalView, ProposeOutcome, RebaseOutcome, RejectOutcome,
-    ServiceError,
+    ApplyOutcome, ProposalService, ProposalSummaryView, ProposalView, ProposeOutcome,
+    RebaseOutcome, RejectOutcome, ServiceError,
 };
 
 /// The guarded PROPOSE and decision surface. Every method takes a [`Principal`], calls the matching `PolicyService`
@@ -27,6 +27,11 @@ use crate::service::{
 /// Each method returns `Result<_, ServiceError>`: Kotlin throws `AccessDenied` from every gate, and the conditions the
 /// reads and writes behind a gate throw reach the edge the same way.
 pub trait ProposalFacade: Send + Sync {
+    #[doc(hidden)]
+    fn shares_proposal_service_for_tests(&self, _proposals: &ProposalService) -> bool {
+        false
+    }
+
     /// Authorizes and routes the command to `propose_edit` or `propose_create`. The author snapshot is resolved from
     /// the principal.
     fn propose(

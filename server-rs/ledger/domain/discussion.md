@@ -309,10 +309,10 @@ Kotlin declares it a `fun interface`. Its `read` returns `Result<ContentRead, Se
 implementation (DiscussionModule.kt:94-99) throws `AbsenceUnverified` from `requireVerifiedAbsence`, which only
 `ServiceError` can carry as itself.
 
-No Kotlin test has the port as its subject. Every test that names it passes a lambda or the Koin-built source to a
-different subject (DiscussionWriterTest, DiscussionAnchorMatchesTest and DiscussionWriterGitTest for `DiscussionWriter`,
-DiscussionWorld, DiscussionBootTest, DiscussionRoutesTest, McpDiscussionFixture, IndexModuleWiringTest and
-DiscussionConfigRestartNativeTest), so no row is added. Reproduce with:
+`IndexModuleWiringTest.kt:136` asserts that the composed page source uses current indexed bytes despite a stale marker
+path. Its Rust reattach witness is recorded in `ledger/cli/runtime.md`. Other uses supply a source to a different subject:
+DiscussionWriterTest, DiscussionAnchorMatchesTest, DiscussionWriterGitTest, DiscussionWorld, DiscussionBootTest,
+DiscussionRoutesTest, McpDiscussionFixture and DiscussionConfigRestartNativeTest. Reproduce with:
 
 ```text
 rg -l "DiscussionPageSource" server/src/test/kotlin server/src/nativeTest/kotlin

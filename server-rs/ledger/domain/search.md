@@ -151,7 +151,7 @@ the unit that ports that consumer. Per-test rows are not written here, so this l
 - `test/acceptance/` (Phase1AcceptanceTest, Phase2AcceptanceTest, ForeverApiGoldenSuite) and
   `test/domain/discussion/SelectionResolverTest.kt`, `test/domain/page/PageIndexPerRootIdTest.kt`,
   `test/ServerRunOwnershipTest.kt`, `test/DomainPurityTest.kt`: consumers or whole-tree scans.
-- `native:` consumers: `frameworks/search/SearchRetirementWiringNativeTest.kt`, `frameworks/cli/SearchRetirementLifecycleNativeTest.kt`,
+- `native:` consumers: `frameworks/search/SearchRetirementWiringNativeTest.kt`, `frameworks/cli/SearchRetirementLifecycleNativeTest.kt` (ported in `ledger/cli/cli.md`),
   `frameworks/cli/ReindexCommandNativeTest.kt` (ported in `ledger/cli/cli.md`), `frameworks/ktor/SearchRouteNativeTest.kt`,
   `frameworks/ktor/NativeRestWiring.kt`, `domain/service/IndexBuilderNativeTest.kt`,
   `domain/service/WritePipelineNativeTest.kt`, `domain/discussion/SelectionResolverNativeTest.kt`,

@@ -247,6 +247,12 @@ impl GuardedReadFacade {
 }
 
 impl ReadFacade for GuardedReadFacade {
+    #[doc(hidden)]
+    fn shares_read_services_for_tests(&self, page: &PageService, search: &SearchService) -> bool {
+        std::ptr::eq(self.ports.page_service.as_ref(), page)
+            && std::ptr::eq(self.ports.search_service.as_ref(), search)
+    }
+
     /// Reads a page from one published snapshot using the optional root pin.
     fn page_by_id(
         &self,
