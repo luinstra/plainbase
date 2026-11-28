@@ -25,13 +25,15 @@ use plainbase_domain::content::{ContentRead, TreePath};
 use plainbase_domain::discussion::{
     BootTombstone, CollectionVisit, CommentId, DiscussionId, DiscussionIndex, DiscussionRows,
     DiscussionStore, EntriesRead, EntryListing, EntryName, EntryPath, EntryPut, EntryVersion,
-    PageRef, RowUpdate, Stamp, StoreWrite, Tombstone,
+    IdentityDigest, PageRef, RowUpdate, Stamp, StoreWrite, Tombstone,
 };
 use plainbase_domain::kt::Clock;
 use plainbase_domain::page::IndexedPage;
-use plainbase_domain::principal::{Human, Principal};
-use plainbase_domain::repository::AuditRepository;
-use plainbase_domain::root::{HistoryMode, Root, RootBackend, RootName, RootedPageId, RootedPath};
+use plainbase_domain::principal::{Agent, Human, Principal, SubjectKey};
+use plainbase_domain::repository::{AgentMode, AuditRepository, Role, RoleRepository};
+use plainbase_domain::root::{
+    HistoryMode, Root, RootBackend, RootName, RootedPageId, RootedPath, UnavailableCause,
+};
 use plainbase_domain::service::{
     AnchorMatches, ContentWriteMonitor, DiscussionFullReads, DiscussionIdProvider,
     DiscussionPageResolver, DiscussionReadMethod, DiscussionReads, DiscussionSyncState,
@@ -56,6 +58,7 @@ use tower::ServiceExt;
 pub mod support;
 
 use support::discussion_seed::seed_transport_discussion;
+use support::golden::RestGolden;
 use support::rest::{BoxError, PrincipalOverride, fixed_principal};
 use support::rest_module::rest_module_client;
 use support::rest_multiroot::{
@@ -530,6 +533,7 @@ fn with_discussion_routes(
                 .then(|| Box::new(fixed_principal(Principal::Anonymous)) as PrincipalOverride),
             ..Default::default()
         },
+        None,
         |_| Ok(()),
         async |router, discussion, ()| test(router, discussion).await,
     )
@@ -539,6 +543,7 @@ fn with_discussion_setup<T>(
     root: &Path,
     roots: Vec<Root>,
     options: MultiRootRestOptions,
+    write_body_cap: Option<i64>,
     prepare: impl FnOnce(&MultiRootRestHarness) -> Result<T, BoxError>,
     test: impl AsyncFnOnce(Router, &DiscussionHttpFixture<'_>, T) -> Result<(), BoxError>,
 ) -> Result<(), BoxError> {
@@ -557,7 +562,12 @@ fn with_discussion_setup<T>(
         Err(panic) => return finish_rest_fixture(Err(panic), [harness.close()]),
     };
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        let router = rest_module_client(parts.with_discussions(Some(discussion.facade.clone())))?;
+        let parts = parts.with_discussions(Some(discussion.facade.clone()));
+        let parts = match write_body_cap {
+            Some(cap) => parts.with_write_body_cap(cap),
+            None => parts,
+        };
+        let router = rest_module_client(parts)?;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
@@ -614,14 +624,30 @@ async fn request_with_headers(
     json_body: &str,
     expected: StatusCode,
 ) -> Result<(HeaderMap, Bytes), BoxError> {
+    send_request(
+        router,
+        method.clone(),
+        uri,
+        (method == Method::POST).then_some("application/json"),
+        Body::from(json_body.to_owned()),
+        expected,
+    )
+    .await
+}
+
+async fn send_request(
+    router: &Router,
+    method: Method,
+    uri: &str,
+    content_type: Option<&str>,
+    body: Body,
+    expected: StatusCode,
+) -> Result<(HeaderMap, Bytes), BoxError> {
     let mut request = Request::builder().method(method.clone()).uri(uri);
-    if method == Method::POST {
-        request = request.header(header::CONTENT_TYPE, "application/json");
+    if let Some(content_type) = content_type {
+        request = request.header(header::CONTENT_TYPE, content_type);
     }
-    let response = router
-        .clone()
-        .oneshot(request.body(Body::from(json_body.to_owned()))?)
-        .await?;
+    let response = router.clone().oneshot(request.body(body)?).await?;
     let (parts, body) = response.into_parts();
     let body = to_bytes(body, usize::MAX).await?;
     assert_eq!(
@@ -631,6 +657,51 @@ async fn request_with_headers(
         String::from_utf8_lossy(&body)
     );
     Ok((parts.headers, body))
+}
+
+async fn post(
+    router: &Router,
+    uri: &str,
+    json_body: &str,
+    expected: StatusCode,
+) -> Result<Bytes, BoxError> {
+    request(router, Method::POST, uri, json_body, expected).await
+}
+
+fn switchable_extraction(
+    enforced: bool,
+    principal: Principal,
+) -> (MultiRootRestOptions, Arc<Mutex<PrincipalExtraction>>) {
+    let active = Arc::new(Mutex::new(PrincipalExtraction::Resolved(
+        Resolved::without_source(principal),
+    )));
+    let extraction = active.clone();
+    let options = MultiRootRestOptions {
+        enforced,
+        extract: Some(Box::new(move |_, _| Ok(extraction.lock().unwrap().clone()))),
+        ..Default::default()
+    };
+    (options, active)
+}
+
+fn fixture_text(template: &str, substitutions: &[(&str, &str)]) -> String {
+    // Every substitution is a canonical ID or digest, which needs no JSON escaping.
+    let mut text = template.to_owned();
+    for (key, value) in substitutions {
+        text = text.replace(&format!("{{{{{key}}}}}"), value);
+    }
+    text
+}
+
+fn assert_golden(
+    body: &[u8],
+    golden: &str,
+    substitutions: &[(&str, &str)],
+) -> Result<(), BoxError> {
+    let actual: Value = serde_json::from_slice(body)?;
+    let expected: Value = serde_json::from_str(&fixture_text(golden, substitutions))?;
+    assert_eq!(actual, expected);
+    Ok(())
 }
 
 fn page_discussions_url(page: &IndexedPage) -> String {
@@ -673,6 +744,7 @@ fn read_only_plus_configured_false_preserves_http_topology_precedence_without_di
             extract: Some(Box::new(fixed_principal(Principal::Anonymous))),
             ..Default::default()
         },
+        None,
         |harness| {
             let snapshot = harness.builder().current();
             let [page] = snapshot.pages() else {
@@ -751,6 +823,1137 @@ fn read_only_plus_configured_false_preserves_http_topology_precedence_without_di
                 );
             }
             assert_eq!(discussion_files(root.path())?, before);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn disabled_rest_reads_preview_and_eight_writes_preserve_files_and_the_missing_id_audit_gate()
+-> Result<(), BoxError> {
+    let root = tempfile::Builder::new()
+        .prefix("plainbase-discussions-disabled-rest")
+        .tempdir()?;
+    seed_page(root.path(), "guide/example.md", "Example", "body.")?;
+    let mut configured = test_root("docs", root.path(), true, HistoryMode::Off)?;
+    configured.discussions_enabled = false;
+    let id = DiscussionId::require("01900000-0000-7000-8000-000000000099")?;
+    let comment = CommentId::require("01900000-0000-7000-8000-000000000098")?;
+    let (options, active) = switchable_extraction(false, Principal::Anonymous);
+    with_discussion_setup(
+        root.path(),
+        vec![configured],
+        options,
+        None,
+        |harness| {
+            let snapshot = harness.builder().current();
+            let [page] = snapshot.pages() else {
+                panic!("expected exactly one seeded page");
+            };
+            seed_transport_discussion(root.path(), page, id.clone(), comment.clone())?;
+            Ok((page.clone(), discussion_files(root.path())?))
+        },
+        async |router, discussion, (page, before)| {
+            let base = page_discussions_url(&page);
+            let detail = format!("/api/v1/discussions/{id}");
+            for url in [
+                "/api/v1/discussions?root=docs".to_owned(),
+                format!("{base}?root=docs"),
+                format!("{detail}?root=docs"),
+            ] {
+                let body = request(&router, Method::GET, &url, "", StatusCode::OK).await?;
+                let body = std::str::from_utf8(&body)?;
+                assert!(body.contains("disabled_by_config"), "{url}: {body}");
+                assert!(!body.contains("Preserved comment"), "{url}: {body}");
+            }
+            request(&router, Method::GET, &detail, "", StatusCode::NOT_FOUND).await?;
+            let quote = format!(
+                r#"{{"kind":"quote","content_hash":"{}","selected_text":"Example"}}"#,
+                page.content_hash,
+            );
+            let preview = post(
+                &router,
+                &format!("{base}/anchor-preview?root=docs"),
+                &quote,
+                StatusCode::FORBIDDEN,
+            )
+            .await?;
+            assert_eq!(error_code(&preview)?, "discussions_disabled");
+            let audit = discussion.harness.audit();
+            assert!(audit.recent(100)?.is_empty());
+
+            let writes: [(String, String); 8] = serde_json::from_str(&fixture_text(
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/discussion_routes/disabled-writes.json"
+                )),
+                &[
+                    ("page_id", &page.id.to_string()),
+                    ("discussion_id", &id.to_string()),
+                    ("comment_id", &comment.to_string()),
+                    ("content_hash", &page.content_hash),
+                ],
+            ))?;
+            for (index, (path, body)) in writes.iter().enumerate() {
+                let response = post(
+                    &router,
+                    &format!("/api/v1{path}?root=docs"),
+                    body,
+                    StatusCode::FORBIDDEN,
+                )
+                .await?;
+                assert_eq!(error_code(&response)?, "discussions_disabled");
+                assert_eq!(audit.recent(100)?.len(), index + 1);
+                assert_eq!(audit.recent(1)?[0].decision, "denied");
+            }
+            for (path, body) in &writes[1..] {
+                let response = post(
+                    &router,
+                    &format!("/api/v1{path}"),
+                    body,
+                    StatusCode::NOT_FOUND,
+                )
+                .await?;
+                assert_eq!(error_code(&response)?, "discussion_not_found");
+                let rows = audit.recent(1)?;
+                assert_eq!(rows[0].decision, "allowed");
+                assert!(!rows[0].resource.starts_with("docs:"));
+            }
+            let token =
+                discussion
+                    .harness
+                    .index()
+                    .api_tokens
+                    .mint("read", AgentMode::ReadOnly, None)?;
+            *active.lock().unwrap() =
+                PrincipalExtraction::Resolved(Resolved::without_source(Principal::Agent(Agent {
+                    token_id: token.id,
+                })));
+            for (path, body) in &writes[1..] {
+                post(
+                    &router,
+                    &format!("/api/v1{path}"),
+                    body,
+                    StatusCode::FORBIDDEN,
+                )
+                .await?;
+                assert_eq!(audit.recent(1)?[0].decision, "denied");
+            }
+            assert_eq!(discussion.store_calls(), 0);
+            assert_eq!(discussion_files(root.path())?, before);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn resolved_discussion_rejects_a_new_comment_but_permits_the_authors_edit_and_retract()
+-> Result<(), BoxError> {
+    let root = tempfile::Builder::new()
+        .prefix("plainbase-c4-resolved")
+        .tempdir()?;
+    seed_page(root.path(), "guide/example.md", "Example", "body.")?;
+    let configured = test_root("docs", root.path(), true, HistoryMode::Off)?;
+    let alice = Principal::Human(Human {
+        issuer: "builtin".to_owned(),
+        external_id: "alice".to_owned(),
+    });
+    let (options, active) = switchable_extraction(true, alice.clone());
+    with_discussion_setup(
+        root.path(),
+        vec![configured],
+        options,
+        None,
+        |harness| {
+            let index = harness.index();
+            let token = index
+                .api_tokens
+                .mint("proposer", AgentMode::Propose, None)?;
+            index.role_repository.upsert(
+                "builtin",
+                "alice",
+                Role::Viewer,
+                OffsetDateTime::now_utc(),
+            )?;
+            Ok(Principal::Agent(Agent { token_id: token.id }))
+        },
+        async |router, discussion, proposer| {
+            let page = indexed_page(discussion, "guide/example.md")?;
+            let base = format!("{}?root=docs", page_discussions_url(&page));
+            let started = start_discussion(&router, &base, &page, "first").await?;
+            let id = primitive_content(started.get("id"), "id")?;
+            let comment_id = primitive_content(started.get("comment_id"), "comment_id")?;
+            let thread = format!("/api/v1/discussions/{id}");
+
+            *active.lock().unwrap() =
+                PrincipalExtraction::Resolved(Resolved::without_source(proposer));
+            post(
+                &router,
+                &format!("{thread}/resolve?root=docs"),
+                "",
+                StatusCode::OK,
+            )
+            .await?;
+            *active.lock().unwrap() =
+                PrincipalExtraction::Resolved(Resolved::without_source(alice));
+            let refused = post(
+                &router,
+                &format!("{thread}/comments?root=docs"),
+                r#"{"body":"later"}"#,
+                StatusCode::CONFLICT,
+            )
+            .await?;
+            assert_eq!(error_code(&refused)?, "discussion_resolved");
+            let comment = format!("{thread}/comments/{comment_id}");
+            post(
+                &router,
+                &format!("{comment}/edit?root=docs"),
+                r#"{"body":"edited"}"#,
+                StatusCode::OK,
+            )
+            .await?;
+            post(
+                &router,
+                &format!("{comment}/retract?root=docs"),
+                "",
+                StatusCode::OK,
+            )
+            .await?;
+
+            let audits = discussion.harness.audit().recent(10)?;
+            assert_eq!(audits.len(), 5);
+            let comment_resource = format!("docs:discussion/{id}/comment/{comment_id}");
+            // Preserve the audit repository's newest-first order, including the allowed conflict.
+            assert_eq!(
+                audits.iter().map(|row| &row.resource).collect::<Vec<_>>(),
+                [
+                    &comment_resource,
+                    &comment_resource,
+                    &format!("docs:discussion/{id}/comment"),
+                    &format!("docs:discussion/{id}"),
+                    &format!("docs:{}/discussions", page.id),
+                ],
+            );
+            assert!(audits.iter().all(|row| row.decision == "allowed"));
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn real_http_writes_publish_immediately_and_preserve_mutation_nulls() -> Result<(), BoxError> {
+    let root = tempfile::Builder::new()
+        .prefix("plainbase-c4-routes")
+        .tempdir()?;
+    seed_page(
+        root.path(),
+        "guide/example.md",
+        "Example",
+        "A target sentence.",
+    )?;
+    let configured = test_root("docs", root.path(), true, HistoryMode::Off)?;
+    with_discussion_routes(
+        root.path(),
+        vec![configured],
+        false,
+        async |router, discussion| {
+            let page = indexed_page(discussion, "guide/example.md")?;
+            let base = page_discussions_url(&page);
+            // Send the duplicate keys as written so the parser has to retain the final body.
+            let start = start_body(&page, r#""old","body":"first""#);
+            let started = post(&router, &base, &start, StatusCode::CREATED).await?;
+            let mutation: Value = serde_json::from_slice(&started)?;
+            let id = primitive_content(mutation.get("id"), "id")?;
+            let starter = primitive_content(mutation.get("comment_id"), "comment_id")?;
+            assert_eq!(starter.encode_utf16().count(), 36);
+            assert_eq!(mutation.get("commit"), Some(&Value::Null));
+            assert_golden(
+                &started,
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/discussion_routes/discussion-mutation.json"
+                )),
+                &[("discussion_id", &id), ("comment_id", &starter)],
+            )?;
+
+            let list = request(&router, Method::GET, &base, "", StatusCode::OK).await?;
+            let content_hash = RestGolden::content_hash_of(&root.path().join("guide/example.md"))?;
+            assert_eq!(content_hash, page.content_hash);
+            let page_id = page.id.to_string();
+            let author_key = IdentityDigest::of(&SubjectKey::of(&Principal::Anonymous)?)?;
+            let substitutions = [
+                ("discussion_id", id.as_str()),
+                ("comment_id", starter.as_str()),
+                ("page_id", page_id.as_str()),
+                ("content_hash", content_hash.as_str()),
+                ("author_key", author_key.as_str()),
+            ];
+            let list_golden = include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/discussion_routes/discussion-list-page.json"
+            ));
+            assert_golden(&list, list_golden, &substitutions)?;
+            let root_list = request(
+                &router,
+                Method::GET,
+                "/api/v1/discussions?root=docs",
+                "",
+                StatusCode::OK,
+            )
+            .await?;
+            assert_golden(&root_list, list_golden, &substitutions)?;
+
+            let thread = format!("/api/v1/discussions/{id}");
+            let detail = request(
+                &router,
+                Method::GET,
+                &format!("{thread}?limit=1"),
+                "",
+                StatusCode::OK,
+            )
+            .await?;
+            assert_golden(
+                &detail,
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/discussion_routes/discussion-detail-page.json"
+                )),
+                &substitutions,
+            )?;
+            let first: Value = serde_json::from_slice(&detail)?;
+            let comments = first["comments"].as_array().expect("comments array");
+            assert_eq!(comments.len(), 1);
+            assert_eq!(comments[0]["markdown"], "first");
+
+            let reply = post(
+                &router,
+                &format!("{thread}/comments"),
+                r#"{"body":"second"}"#,
+                StatusCode::CREATED,
+            )
+            .await?;
+            let reply: Value = serde_json::from_slice(&reply)?;
+            let comment_id = primitive_content(reply.get("comment_id"), "comment_id")?;
+            let comment = format!("{thread}/comments/{comment_id}");
+            let edit = post(
+                &router,
+                &format!("{comment}/edit"),
+                r#"{"body":"changed"}"#,
+                StatusCode::OK,
+            )
+            .await?;
+            let edited: Value = serde_json::from_slice(&edit)?;
+            assert_eq!(edited.get("comment_id"), Some(&Value::Null));
+            for (url, body) in [
+                (format!("{comment}/retract"), ""),
+                (format!("{comment}/purge"), "{}"),
+                (format!("{thread}/resolve"), ""),
+                (format!("{thread}/reopen"), "{}"),
+            ] {
+                post(&router, &url, body, StatusCode::OK).await?;
+            }
+
+            let quote = format!(
+                r#"{{"kind":"quote","content_hash":"{}","selected_text":"A target sentence."}}"#,
+                page.content_hash,
+            );
+            let preview = post(
+                &router,
+                &format!("{base}/anchor-preview"),
+                &quote,
+                StatusCode::OK,
+            )
+            .await?;
+            assert_golden(
+                &preview,
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/discussion_routes/discussion-preview.json"
+                )),
+                &substitutions,
+            )?;
+            let quoted = post(
+                &router,
+                &base,
+                &format!(r#"{{"anchor":{quote},"body":"quote thread"}}"#),
+                StatusCode::CREATED,
+            )
+            .await?;
+            let quoted: Value = serde_json::from_slice(&quoted)?;
+            let quote_id = primitive_content(quoted.get("id"), "id")?;
+            let reattach = format!(r#"{{"anchor":{quote}}}"#);
+            post(
+                &router,
+                &format!("/api/v1/discussions/{quote_id}/reattach"),
+                &reattach,
+                StatusCode::OK,
+            )
+            .await?;
+            post(
+                &router,
+                &format!("{thread}/reattach"),
+                &reattach,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .await?;
+            request(
+                &router,
+                Method::GET,
+                "/api/v1/discussions?root=docs&state=page_level",
+                "",
+                StatusCode::OK,
+            )
+            .await?;
+            let rows = discussion.harness.audit().recent(50)?;
+            assert_eq!(rows.iter().filter(|row| row.action == "DISCUSS").count(), 9);
+            assert_eq!(rows.iter().filter(|row| row.action == "PURGE").count(), 1);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn body_cap_and_malformed_json_stop_before_the_audited_facade() -> Result<(), BoxError> {
+    example_fixture("plainbase-c4-preflight", async |router, discussion, _| {
+        let page = indexed_page(discussion, "guide/example.md")?;
+        let base = page_discussions_url(&page);
+        // The body cap is evaluated before the malformed root pin.
+        post(
+            &router,
+            &format!("{base}?root=bad+root"),
+            &"x".repeat(524_289),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        )
+        .await?;
+        post(&router, &base, "{", StatusCode::BAD_REQUEST).await?;
+        let audit = discussion.harness.audit();
+        assert_eq!(
+            audit
+                .recent(50)?
+                .iter()
+                .filter(|row| row.action == "DISCUSS")
+                .count(),
+            0
+        );
+
+        let unregistered = post(
+            &router,
+            &format!("{base}?root=other"),
+            &start_body(&page, r#""hello""#),
+            StatusCode::BAD_REQUEST,
+        )
+        .await?;
+        assert_golden(
+            &unregistered,
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/discussion_routes/discussion-invalid-root.json"
+            )),
+            &[],
+        )?;
+        let rows: Vec<_> = audit
+            .recent(50)?
+            .into_iter()
+            .filter(|row| row.action == "DISCUSS")
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].resource, format!("{}/discussions", page.id));
+        assert_eq!(rows[0].decision, "allowed");
+        Ok(())
+    })
+}
+
+#[test]
+fn post_extraction_and_preflight_refuse_before_gate_or_file_access() -> Result<(), BoxError> {
+    let root = tempfile::Builder::new()
+        .prefix("plainbase-c4-preflight-matrix")
+        .tempdir()?;
+    seed_page(
+        root.path(),
+        "guide/example.md",
+        "Example",
+        "A target sentence.",
+    )?;
+    let configured = test_root("docs", root.path(), true, HistoryMode::Off)?;
+    let viewer = Principal::Human(Human {
+        issuer: "builtin".to_owned(),
+        external_id: "viewer".to_owned(),
+    });
+    let (options, extraction) = switchable_extraction(true, viewer.clone());
+    with_discussion_setup(
+        root.path(),
+        vec![configured],
+        options,
+        None,
+        |harness| {
+            harness.index().role_repository.upsert(
+                "builtin",
+                "viewer",
+                Role::Viewer,
+                OffsetDateTime::now_utc(),
+            )?;
+            Ok(())
+        },
+        async |router, discussion, ()| {
+            let page = indexed_page(discussion, "guide/example.md")?;
+            let base = page_discussions_url(&page);
+            let valid = start_body(&page, r#""hello""#);
+            *extraction.lock().unwrap() = PrincipalExtraction::InsecureTransportRefused;
+            send_request(
+                &router,
+                Method::POST,
+                &format!("{base}?root=bad+root"),
+                Some("text/plain"),
+                Body::from("not json"),
+                StatusCode::MISDIRECTED_REQUEST,
+            )
+            .await?;
+            *extraction.lock().unwrap() = PrincipalExtraction::Resolved(Resolved {
+                principal: viewer.clone(),
+                csrf_token: Some(vec![7; 32]),
+                source: Some(Source::Cookie),
+            });
+            let (_, csrf) = send_request(
+                &router,
+                Method::POST,
+                &base,
+                Some("text/plain"),
+                Body::from("not json"),
+                StatusCode::FORBIDDEN,
+            )
+            .await?;
+            assert_eq!(error_code(&csrf)?, "csrf_failed");
+            *extraction.lock().unwrap() =
+                PrincipalExtraction::Resolved(Resolved::without_source(viewer));
+            // Ktor's client sends a string body as text/plain.
+            let (_, media) = send_request(
+                &router,
+                Method::POST,
+                &base,
+                Some("text/plain; charset=UTF-8"),
+                Body::from(valid.clone()),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            )
+            .await?;
+            assert_eq!(error_code(&media)?, "unsupported_media_type");
+
+            // Keep the malformed bodies as text so the route sees the escaped lone surrogate.
+            let invalid_cases: [(String, String); 4] = serde_json::from_str(&fixture_text(
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/discussion_routes/invalid-request-bodies.json"
+                )),
+                &[("content_hash", &page.content_hash)],
+            ))?;
+            for (body, expected) in invalid_cases {
+                let response = post(&router, &base, &body, StatusCode::BAD_REQUEST).await?;
+                assert_eq!(error_code(&response)?, expected);
+            }
+            let (_, invalid_bytes) = send_request(
+                &router,
+                Method::POST,
+                &base,
+                Some("application/json"),
+                Body::from(&[0xC3, 0x28][..]),
+                StatusCode::BAD_REQUEST,
+            )
+            .await?;
+            assert_eq!(error_code(&invalid_bytes)?, "invalid_utf8");
+            let quote = format!(
+                r#"{{"kind":"quote","content_hash":"{}","selected_text":"{}"}}"#,
+                page.content_hash,
+                "q".repeat(16_385),
+            );
+            let selection = post(
+                &router,
+                &format!("{base}/anchor-preview"),
+                &quote,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .await?;
+            assert_eq!(error_code(&selection)?, "anchor_too_large");
+            let comment = post(
+                &router,
+                &base,
+                &valid.replace("hello", &"q".repeat(65_537)),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .await?;
+            assert_eq!(error_code(&comment)?, "comment_too_large");
+            let oversized = post(
+                &router,
+                &format!("{base}?root=bad+root"),
+                &"x".repeat(524_289),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            )
+            .await?;
+            assert_eq!(error_code(&oversized)?, "body_too_large");
+            assert!(discussion.harness.audit().recent(100)?.is_empty());
+            assert!(discussion_files(root.path())?.is_empty());
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn read_only_topology_returns_unavailable_reads_without_consulting_discussion_files()
+-> Result<(), BoxError> {
+    let root = tempfile::Builder::new()
+        .prefix("plainbase-c4-readonly")
+        .tempdir()?;
+    seed_page(root.path(), "guide/example.md", "Example", "body.")?;
+    let configured = test_root("docs", root.path(), false, HistoryMode::Off)?;
+    with_discussion_routes(
+        root.path(),
+        vec![configured],
+        false,
+        async |router, discussion| {
+            let page = indexed_page(discussion, "guide/example.md")?;
+            let base = page_discussions_url(&page);
+            for url in [
+                base.clone(),
+                format!("{base}?root=docs"),
+                "/api/v1/discussions?root=docs".to_owned(),
+            ] {
+                let body = request(&router, Method::GET, &url, "", StatusCode::OK).await?;
+                let envelope: Value = serde_json::from_slice(&body)?;
+                assert_eq!(
+                    primitive_content(
+                        envelope.get("discussions_available"),
+                        "discussions_available"
+                    )?,
+                    "false"
+                );
+                assert_eq!(envelope["reason"], "read_only_root");
+            }
+            let detail = request(
+                &router,
+                Method::GET,
+                "/api/v1/discussions/01900000-0000-7000-8000-000000000001?root=docs",
+                "",
+                StatusCode::OK,
+            )
+            .await?;
+            let detail: Value = serde_json::from_slice(&detail)?;
+            assert_eq!(
+                primitive_content(detail.get("discussions_available"), "discussions_available")?,
+                "false"
+            );
+            let quote = format!(
+                r#"{{"kind":"quote","content_hash":"{}","selected_text":"body."}}"#,
+                page.content_hash
+            );
+            post(
+                &router,
+                &format!("{base}/anchor-preview"),
+                &quote,
+                StatusCode::FORBIDDEN,
+            )
+            .await?;
+            post(
+                &router,
+                &base,
+                &start_body(&page, r#""hello""#),
+                StatusCode::FORBIDDEN,
+            )
+            .await?;
+            assert_eq!(discussion.store_calls(), 0);
+            let rows = discussion.harness.audit().recent(100)?;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].decision, "denied");
+            assert_eq!(rows[0].resource, format!("docs:{}/discussions", page.id));
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn revoked_and_expired_bearer_credentials_refuse_before_discussion_facade() -> Result<(), BoxError>
+{
+    let root = tempfile::Builder::new()
+        .prefix("plainbase-c4-bearer")
+        .tempdir()?;
+    seed_page(root.path(), "guide/example.md", "Example", "body.")?;
+    let configured = test_root("docs", root.path(), true, HistoryMode::Off)?;
+    with_discussion_routes(
+        root.path(),
+        vec![configured],
+        true,
+        async |router, discussion| {
+            let page = indexed_page(discussion, "guide/example.md")?;
+            let tokens = &discussion.harness.index().api_tokens;
+            let token = tokens.mint("revoked", AgentMode::Propose, None)?;
+            let expired = tokens.mint("expired", AgentMode::Propose, Some(Duration::ZERO))?;
+            let url = format!("{}?root=docs", page_discussions_url(&page));
+            let bearer = format!("Bearer {}", token.plaintext);
+            let read = |authorization: &str| {
+                Request::get(&url)
+                    .header(header::AUTHORIZATION, authorization)
+                    .body(Body::empty())
+            };
+            let response = router.clone().oneshot(read(&bearer)?).await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            tokens.revoke(&token.id)?;
+            for authorization in [bearer, format!("bEaReR  {}", expired.plaintext)] {
+                let response = router
+                    .clone()
+                    .oneshot(
+                        Request::post(&url)
+                            .header(header::AUTHORIZATION, &authorization)
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Body::from(start_body(&page, r#""hello""#)))?,
+                    )
+                    .await?;
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+                let response = router.clone().oneshot(read(&authorization)?).await?;
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            }
+            assert!(discussion.harness.audit().recent(100)?.is_empty());
+            assert!(discussion_files(root.path())?.is_empty());
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn configured_body_cap_wins_over_valid_comment_size() -> Result<(), BoxError> {
+    let root = tempfile::Builder::new()
+        .prefix("plainbase-c4-small-cap")
+        .tempdir()?;
+    seed_page(root.path(), "guide/example.md", "Example", "body.")?;
+    let configured = test_root("docs", root.path(), true, HistoryMode::Off)?;
+    with_discussion_setup(
+        root.path(),
+        vec![configured],
+        MultiRootRestOptions {
+            extract: Some(Box::new(fixed_principal(Principal::Anonymous))),
+            ..Default::default()
+        },
+        Some(32),
+        |_| Ok(()),
+        async |router, discussion, ()| {
+            let page = indexed_page(discussion, "guide/example.md")?;
+            let body = post(
+                &router,
+                &page_discussions_url(&page),
+                &start_body(&page, r#""hi""#),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            )
+            .await?;
+            let refusal: Value = serde_json::from_slice(&body)?;
+            assert_eq!(refusal["error"]["code"], "body_too_large");
+            assert_eq!(refusal["error"]["max_bytes"], 32);
+            assert!(discussion.harness.audit().recent(100)?.is_empty());
+            assert!(discussion_files(root.path())?.is_empty());
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn page_root_and_detail_cursors_preserve_immediate_visibility_and_preview_ranges()
+-> Result<(), BoxError> {
+    let root = tempfile::Builder::new()
+        .prefix("plainbase-c4-pagination")
+        .tempdir()?;
+    seed_page(
+        root.path(),
+        "guide/example.md",
+        "Example",
+        "A target sentence.",
+    )?;
+    let configured = test_root("docs", root.path(), true, HistoryMode::Off)?;
+    with_discussion_routes(
+        root.path(),
+        vec![configured],
+        false,
+        async |router, discussion| {
+            let page = indexed_page(discussion, "guide/example.md")?;
+            let base = page_discussions_url(&page);
+            let quote = format!(
+                r#"{{"kind":"quote","content_hash":"{}","selected_text":"A target sentence."}}"#,
+                page.content_hash
+            );
+            let preview = post(
+                &router,
+                &format!("{base}/anchor-preview"),
+                &quote,
+                StatusCode::OK,
+            )
+            .await?;
+            let preview: Value = serde_json::from_slice(&preview)?;
+            let first = start_discussion(&router, &base, &page, "first").await?;
+            let first = primitive_content(first.get("id"), "id")?;
+            start_discussion(&router, &base, &page, "first").await?;
+            let quoted = post(
+                &router,
+                &base,
+                &format!(r#"{{"anchor":{quote},"body":"first"}}"#),
+                StatusCode::CREATED,
+            )
+            .await?;
+            let quoted: Value = serde_json::from_slice(&quoted)?;
+            let quoted = primitive_content(quoted.get("id"), "id")?;
+            let get = async |url: &str| -> Result<Value, BoxError> {
+                let body = request(&router, Method::GET, url, "", StatusCode::OK).await?;
+                Ok(serde_json::from_slice(&body)?)
+            };
+            let first_page = get(&format!("{base}?limit=1")).await?;
+            assert_eq!(
+                first_page["discussions"]
+                    .as_array()
+                    .expect("discussions")
+                    .len(),
+                1
+            );
+            let cursor = primitive_content(first_page.get("next"), "next")?;
+            let second_page = get(&format!("{base}?limit=1&cursor={cursor}")).await?;
+            assert_eq!(
+                second_page["discussions"]
+                    .as_array()
+                    .expect("discussions")
+                    .len(),
+                1
+            );
+            let root_page = get("/api/v1/discussions?root=docs&limit=1").await?;
+            assert_eq!(primitive_content(root_page.get("next"), "next")?, cursor);
+            let page_level = get("/api/v1/discussions?root=docs&state=page_level").await?;
+            let page_level = page_level["discussions"].as_array().expect("discussions");
+            assert_eq!(page_level.len(), 2);
+            let exact = get("/api/v1/discussions?root=docs&state=exact").await?;
+            let exact = exact["discussions"].as_array().expect("discussions");
+            assert_eq!(exact.len(), 1);
+            assert_eq!(exact[0]["id"], quoted);
+            assert_eq!(exact[0]["range_content_hash"], page.content_hash);
+            for row in page_level {
+                assert_eq!(row.get("range_content_hash"), Some(&Value::Null));
+            }
+            let quoted_detail = get(&format!("/api/v1/discussions/{quoted}")).await?;
+            assert_eq!(
+                quoted_detail["discussion"]["range_content_hash"],
+                page.content_hash
+            );
+            for field in ["byte_start", "byte_end"] {
+                let bound = preview.get(field).expect("preview byte bound");
+                assert_eq!(exact[0]["range"].get(field), Some(bound));
+            }
+
+            let thread = format!("/api/v1/discussions/{first}");
+            for number in 0..7 {
+                post(
+                    &router,
+                    &format!("{thread}/comments"),
+                    &format!(r#"{{"body":"comment {number}"}}"#),
+                    StatusCode::CREATED,
+                )
+                .await?;
+            }
+            let detail_one = get(&format!("{thread}?limit=1")).await?;
+            assert_eq!(
+                detail_one["comments"].as_array().expect("comments").len(),
+                1
+            );
+            let comment_cursor = primitive_content(detail_one.get("next"), "next")?;
+            let detail_seven = get(&format!("{thread}?limit=7&cursor={comment_cursor}")).await?;
+            assert_eq!(
+                detail_seven["comments"].as_array().expect("comments").len(),
+                7
+            );
+            assert_eq!(detail_seven.get("next"), Some(&Value::Null));
+            let before_stale = discussion_files(root.path())?;
+            let stale = format!(
+                r#"{{"anchor":{{"kind":"page","content_hash":"sha256:{}"}},"body":"stale"}}"#,
+                "0".repeat(64)
+            );
+            let refusal = post(&router, &base, &stale, StatusCode::CONFLICT).await?;
+            assert_eq!(error_code(&refusal)?, "page_changed");
+            assert_eq!(discussion_files(root.path())?, before_stale);
+            let rows = discussion.harness.audit().recent(100)?;
+            let audits: Vec<_> = rows.iter().filter(|row| row.action == "DISCUSS").collect();
+            assert_eq!(audits.len(), 11);
+            assert_eq!(audits[0].decision, "allowed");
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn unknown_claimant_outranks_a_known_holder_until_a_root_pin_resolves_it() -> Result<(), BoxError> {
+    let root = tempfile::Builder::new()
+        .prefix("plainbase-c4-known")
+        .tempdir()?;
+    let other = tempfile::Builder::new()
+        .prefix("plainbase-c4-unknown")
+        .tempdir()?;
+    seed_page(root.path(), "guide/example.md", "Example", "body.")?;
+    let roots = vec![
+        test_root("docs", root.path(), true, HistoryMode::Off)?,
+        test_root("draft", other.path(), true, HistoryMode::Off)?,
+    ];
+    with_discussion_routes(root.path(), roots, false, async |router, discussion| {
+        let page = indexed_page(discussion, "guide/example.md")?;
+        let base = format!("{}?root=docs", page_discussions_url(&page));
+        let started = start_discussion(&router, &base, &page, "first").await?;
+        let id = primitive_content(started.get("id"), "id")?;
+        let before = discussion_files(root.path())?;
+        let availability = discussion.harness.availability();
+        let audit = discussion.harness.audit();
+        let comments = format!("/api/v1/discussions/{id}/comments");
+        availability.mark_unavailable(&RootName::require("draft")?, UnavailableCause::Vanished);
+        let (headers, refusal) = request_with_headers(
+            &router,
+            Method::POST,
+            &comments,
+            r#"{"body":"ambiguous ownership"}"#,
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+        .await?;
+        assert_eq!(error_code(&refusal)?, "root_unavailable");
+        assert_eq!(headers[header::RETRY_AFTER], "300");
+        assert_eq!(discussion_files(root.path())?, before);
+        let rows = audit.recent(100)?;
+        assert_eq!(rows[0].resource, format!("discussion/{id}/comment"));
+        assert_eq!(rows[0].decision, "allowed");
+
+        let pinned = format!("{comments}?root=docs");
+        let rooted_resource = format!("docs:discussion/{id}/comment");
+        post(
+            &router,
+            &pinned,
+            r#"{"body":"known holder"}"#,
+            StatusCode::CREATED,
+        )
+        .await?;
+        assert_eq!(audit.recent(100)?[0].resource, rooted_resource);
+        availability.mark_unavailable(&RootName::PRIMARY, UnavailableCause::Vanished);
+        let (headers, refusal) = request_with_headers(
+            &router,
+            Method::POST,
+            &pinned,
+            r#"{"body":"root lost"}"#,
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+        .await?;
+        assert_eq!(error_code(&refusal)?, "root_unavailable");
+        assert_eq!(headers[header::RETRY_AFTER], "300");
+        assert_eq!(audit.recent(100)?[0].resource, rooted_resource);
+        Ok(())
+    })
+}
+
+#[test]
+fn enforced_anonymous_and_read_only_agent_writes_audit_one_denial_without_touching_files()
+-> Result<(), BoxError> {
+    let root = tempfile::Builder::new()
+        .prefix("plainbase-c4-authz")
+        .tempdir()?;
+    seed_page(root.path(), "guide/example.md", "Example", "body.")?;
+    let configured = test_root("docs", root.path(), true, HistoryMode::Off)?;
+    let (options, active) = switchable_extraction(true, Principal::Anonymous);
+    with_discussion_setup(
+        root.path(),
+        vec![configured],
+        options,
+        None,
+        |harness| {
+            let token = harness
+                .index()
+                .api_tokens
+                .mint("read", AgentMode::ReadOnly, None)?;
+            Ok(Principal::Agent(Agent { token_id: token.id }))
+        },
+        async |router, discussion, readonly| {
+            let page = indexed_page(discussion, "guide/example.md")?;
+            let url = format!("{}?root=docs", page_discussions_url(&page));
+            let body = start_body(&page, r#""hello""#);
+            for (principal, write_status, read_status) in [
+                (
+                    Principal::Anonymous,
+                    StatusCode::UNAUTHORIZED,
+                    StatusCode::UNAUTHORIZED,
+                ),
+                (readonly, StatusCode::FORBIDDEN, StatusCode::OK),
+            ] {
+                *active.lock().unwrap() =
+                    PrincipalExtraction::Resolved(Resolved::without_source(principal));
+                post(&router, &url, &body, write_status).await?;
+                request(&router, Method::GET, &url, "", read_status).await?;
+            }
+            let rows = discussion.harness.audit().recent(50)?;
+            let rows: Vec<_> = rows.iter().filter(|row| row.action == "DISCUSS").collect();
+            assert_eq!(rows.len(), 2);
+            let resource = format!("docs:{}/discussions", page.id);
+            for row in rows {
+                assert_eq!(row.decision, "denied");
+                assert_eq!(row.resource, resource);
+            }
+            assert!(!root.path().join(".plainbase/discussions").try_exists()?);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn enforced_role_and_agent_decisions_use_one_rooted_audit_row_and_preserve_denied_files()
+-> Result<(), BoxError> {
+    let root = tempfile::Builder::new()
+        .prefix("plainbase-c4-authz-matrix")
+        .tempdir()?;
+    seed_page(
+        root.path(),
+        "guide/example.md",
+        "Example",
+        "A target sentence.",
+    )?;
+    let configured = test_root("docs", root.path(), true, HistoryMode::Off)?;
+    let alice = Principal::Human(Human {
+        issuer: "builtin".to_owned(),
+        external_id: "alice".to_owned(),
+    });
+    let (options, active) = switchable_extraction(true, alice);
+    with_discussion_setup(
+        root.path(),
+        vec![configured],
+        options,
+        None,
+        |harness| {
+            let index = harness.index();
+            let mut principals = IndexMap::new();
+            for (name, role) in [
+                ("alice", Role::Viewer),
+                ("bob", Role::Viewer),
+                ("admin", Role::Admin),
+            ] {
+                index
+                    .role_repository
+                    .upsert("builtin", name, role, OffsetDateTime::now_utc())?;
+                principals.insert(
+                    name,
+                    Principal::Human(Human {
+                        issuer: "builtin".to_owned(),
+                        external_id: name.to_owned(),
+                    }),
+                );
+            }
+            for (name, mode) in [
+                ("read", AgentMode::ReadOnly),
+                ("propose", AgentMode::Propose),
+                ("commit", AgentMode::Commit),
+            ] {
+                let token = index.api_tokens.mint(name, mode, None)?;
+                principals.insert(name, Principal::Agent(Agent { token_id: token.id }));
+            }
+            Ok(principals)
+        },
+        async |router, discussion, principals| {
+            let page = indexed_page(discussion, "guide/example.md")?;
+            let base = format!("{}?root=docs", page_discussions_url(&page));
+            let audit = discussion.harness.audit();
+            let post_as = async |actor: &str,
+                                 url: &str,
+                                 body: &str,
+                                 expected: StatusCode|
+                   -> Result<Bytes, BoxError> {
+                *active.lock().unwrap() = PrincipalExtraction::Resolved(Resolved::without_source(
+                    principals[actor].clone(),
+                ));
+                let before = audit.recent(100)?.len();
+                let files = discussion_files(root.path())?;
+                let response = post(&router, url, body, expected).await?;
+                let rows = audit.recent(100)?;
+                assert_eq!(rows.len(), before + 1, "{actor} POST {url}");
+                let denied = matches!(expected, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED);
+                assert_eq!(
+                    rows[0].decision,
+                    if denied { "denied" } else { "allowed" },
+                    "{actor} POST {url}"
+                );
+                let path = url.split_once('?').map_or(url, |(path, _)| path);
+                assert_eq!(
+                    rows[0].action,
+                    if path.ends_with("/purge") {
+                        "PURGE"
+                    } else {
+                        "DISCUSS"
+                    },
+                    "{actor} POST {url}"
+                );
+                if denied {
+                    assert_eq!(discussion_files(root.path())?, files, "{actor} POST {url}");
+                }
+                Ok(response)
+            };
+            let started = post_as(
+                "alice",
+                &base,
+                &start_body(&page, r#""first""#),
+                StatusCode::CREATED,
+            )
+            .await?;
+            let started: Value = serde_json::from_slice(&started)?;
+            let id = primitive_content(started.get("id"), "id")?;
+            let discussion_url = format!("/api/v1/discussions/{id}?root=docs");
+            assert_eq!(
+                audit.recent(100)?[0].resource,
+                format!("docs:{}/discussions", page.id)
+            );
+            let comments = format!("/api/v1/discussions/{id}/comments?root=docs");
+            post_as("read", &comments, r#"{"body":"no"}"#, StatusCode::FORBIDDEN).await?;
+            let before_reads = audit.recent(100)?.len();
+            request(&router, Method::GET, &base, "", StatusCode::OK).await?;
+            assert_eq!(audit.recent(100)?.len(), before_reads);
+
+            let commented =
+                post_as("bob", &comments, r#"{"body":"bob's"}"#, StatusCode::CREATED).await?;
+            let commented: Value = serde_json::from_slice(&commented)?;
+            let comment_id = primitive_content(commented.get("comment_id"), "comment_id")?;
+            assert_eq!(
+                audit.recent(100)?[0].resource,
+                format!("docs:discussion/{id}/comment")
+            );
+            type Case<'a> = (&'a str, &'a str, Value, u16, Option<&'a str>);
+            let cases = fixture_text(
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/discussion_routes/discussion-authz-matrix.json"
+                )),
+                &[
+                    ("id", &id),
+                    ("comment_id", &comment_id),
+                    ("content_hash", &page.content_hash),
+                ],
+            );
+            let cases: [Case<'_>; 9] = serde_json::from_str(&cases)?;
+            for (actor, path, body, status, resource) in cases {
+                let url = format!("/api/v1/discussions/{path}?root=docs");
+                post_as(
+                    actor,
+                    &url,
+                    &body.to_string(),
+                    StatusCode::from_u16(status)?,
+                )
+                .await?;
+                if let Some(resource) = resource {
+                    assert_eq!(audit.recent(100)?[0].resource, resource);
+                }
+            }
+            let quote = format!(
+                r#"{{"kind":"quote","content_hash":"{}","selected_text":"A target sentence."}}"#,
+                page.content_hash
+            );
+            *active.lock().unwrap() = PrincipalExtraction::Resolved(Resolved::without_source(
+                principals["alice"].clone(),
+            ));
+            let before_preview = audit.recent(100)?.len();
+            post(
+                &router,
+                &format!("{}/anchor-preview?root=docs", page_discussions_url(&page)),
+                &quote,
+                StatusCode::OK,
+            )
+            .await?;
+            request(&router, Method::GET, &discussion_url, "", StatusCode::OK).await?;
+            assert_eq!(audit.recent(100)?.len(), before_preview);
             Ok(())
         },
     )
@@ -1298,6 +2501,76 @@ fn fixture_teardown_keeps_callback_failure_and_ordered_close_failures() {
 }
 
 #[test]
+fn off_mode_permits_anonymous_purge_but_still_restricts_agents() -> Result<(), BoxError> {
+    let root = tempfile::Builder::new()
+        .prefix("plainbase-c4-authz-off")
+        .tempdir()?;
+    seed_page(root.path(), "guide/example.md", "Example", "body.")?;
+    let configured = test_root("docs", root.path(), true, HistoryMode::Off)?;
+    let (options, active) = switchable_extraction(false, Principal::Anonymous);
+    with_discussion_setup(
+        root.path(),
+        vec![configured],
+        options,
+        None,
+        |_| Ok(()),
+        async |router, discussion, ()| {
+            let page = indexed_page(discussion, "guide/example.md")?;
+            let started = post(
+                &router,
+                &format!("{}?root=docs", page_discussions_url(&page)),
+                &start_body(&page, r#""hello""#),
+                StatusCode::CREATED,
+            )
+            .await?;
+            let created: Value = serde_json::from_slice(&started)?;
+            let id = primitive_content(created.get("id"), "id")?;
+            let comment_id = primitive_content(created.get("comment_id"), "comment_id")?;
+            let uri = format!("/api/v1/discussions/{id}/comments/{comment_id}/purge?root=docs");
+            let purge_request = || {
+                Request::post(&uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::empty())
+            };
+            let set_principal = |principal| -> Result<(), BoxError> {
+                *active
+                    .lock()
+                    .map_err(|_| io::Error::other("fixture principal lock poisoned"))? =
+                    PrincipalExtraction::Resolved(Resolved::without_source(principal));
+                Ok(())
+            };
+            let agent =
+                discussion
+                    .harness
+                    .index()
+                    .api_tokens
+                    .mint("agent", AgentMode::Commit, None)?;
+            set_principal(Principal::Agent(Agent { token_id: agent.id }))?;
+            let audit = discussion.harness.audit();
+            let before = audit.recent(100)?.len();
+            let denied = router.clone().oneshot(purge_request()?).await?;
+            assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+            let rows = audit.recent(100)?;
+            assert_eq!(rows.len(), before + 1);
+            assert_eq!(rows[0].action, "PURGE");
+            assert_eq!(rows[0].decision, "denied");
+
+            set_principal(Principal::Anonymous)?;
+            let allowed = router.oneshot(purge_request()?).await?;
+            assert_eq!(allowed.status(), StatusCode::OK);
+            let rows = audit.recent(100)?;
+            let latest = rows.first().ok_or("expected a purge audit row")?;
+            assert_eq!(latest.decision, "allowed");
+            assert_eq!(
+                latest.resource,
+                format!("docs:discussion/{id}/comment/{comment_id}")
+            );
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn same_origin_discussion_write_uses_local_authority_without_host() -> Result<(), BoxError> {
     let root = tempfile::Builder::new()
         .prefix("plainbase-discussion-local-authority")
@@ -1322,6 +2595,7 @@ fn same_origin_discussion_write_uses_local_authority_without_host() -> Result<()
             })),
             ..Default::default()
         },
+        None,
         |_| Ok(()),
         async |router, discussion, ()| {
             let page = indexed_page(discussion, "guide/example.md")?;
@@ -1379,4 +2653,53 @@ fn enforced_anonymous_discussion_write_returns_401() -> Result<(), BoxError> {
             Ok(())
         },
     )
+}
+
+mod rust_only {
+    use super::*;
+
+    #[test]
+    fn enforced_discussion_read_requires_credentials_and_accepts_a_read_only_token()
+    -> Result<(), BoxError> {
+        let root = TempDir::new()?;
+        seed_page(root.path(), "guide/example.md", "Example", "body.")?;
+        let configured = test_root("docs", root.path(), true, HistoryMode::Off)?;
+        with_discussion_routes(
+            root.path(),
+            vec![configured],
+            true,
+            async |router, discussion| {
+                let page = indexed_page(discussion, "guide/example.md")?;
+                let id = DiscussionId::require("01900000-0000-7000-8000-000000000099")?;
+                let comment = CommentId::require("01900000-0000-7000-8000-000000000098")?;
+                seed_transport_discussion(root.path(), &page, id.clone(), comment.clone())?;
+                discussion.publish(&RootName::PRIMARY, &id)?;
+
+                let url = format!("/api/v1/discussions/{id}?root=docs");
+                let refusal =
+                    request(&router, Method::GET, &url, "", StatusCode::UNAUTHORIZED).await?;
+                assert_eq!(error_code(&refusal)?, "unauthorized");
+
+                let token = discussion.harness.index().api_tokens.mint(
+                    "reader",
+                    AgentMode::ReadOnly,
+                    None,
+                )?;
+                let response = router
+                    .oneshot(
+                        Request::get(url)
+                            .header(header::AUTHORIZATION, format!("Bearer {}", token.plaintext))
+                            .body(Body::empty())?,
+                    )
+                    .await?;
+                assert_eq!(response.status(), StatusCode::OK);
+                let detail: Value =
+                    serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await?)?;
+                assert_eq!(detail["discussion"]["id"], id.value());
+                assert_eq!(detail["comments"][0]["id"], comment.value());
+                assert!(discussion.harness.audit().recent(10)?.is_empty());
+                Ok(())
+            },
+        )
+    }
 }

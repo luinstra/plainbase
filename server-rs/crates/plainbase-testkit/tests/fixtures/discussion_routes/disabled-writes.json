@@ -1,0 +1,10 @@
+[
+  ["/pages/{{page_id}}/discussions", "{\"anchor\":{\"kind\":\"page\",\"content_hash\":\"{{content_hash}}\"},\"body\":\"start\"}"],
+  ["/discussions/{{discussion_id}}/comments", "{\"body\":\"reply\"}"],
+  ["/discussions/{{discussion_id}}/comments/{{comment_id}}/edit", "{\"body\":\"edit\"}"],
+  ["/discussions/{{discussion_id}}/comments/{{comment_id}}/retract", "{}"],
+  ["/discussions/{{discussion_id}}/resolve", "{}"],
+  ["/discussions/{{discussion_id}}/reopen", "{}"],
+  ["/discussions/{{discussion_id}}/reattach", "{\"anchor\":{\"kind\":\"quote\",\"content_hash\":\"{{content_hash}}\",\"selected_text\":\"Example\"}}"],
+  ["/discussions/{{discussion_id}}/comments/{{comment_id}}/purge", "{}"]
+]
