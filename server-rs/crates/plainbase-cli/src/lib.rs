@@ -9,7 +9,5 @@ mod composition_root;
 mod process;
 
 pub use application::*;
-#[allow(unused_imports)]
 pub use composition_root::*;
-#[allow(unused_imports)]
 pub use process::*;

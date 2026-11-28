@@ -29,60 +29,33 @@ mod spa_shell_route;
 mod theme_route;
 mod tree_route;
 
-#[allow(unused_imports)]
 pub use admin_route::*;
-#[allow(unused_imports)]
 pub use admin_token_routes::*;
-#[allow(unused_imports)]
 pub use admin_user_routes::*;
-#[allow(unused_imports)]
 pub use api_fallback_route::*;
-#[allow(unused_imports)]
 pub use asset_route::*;
-#[allow(unused_imports)]
 pub use auth_routes::*;
-#[allow(unused_imports)]
 pub use browse_redirect_route::*;
 pub use create_document_composer::*;
 pub use create_document_validation::*;
-#[allow(unused_imports)]
 pub use discussion_routes::*;
-#[allow(unused_imports)]
 pub use frontend_static_route::*;
-#[allow(unused_imports)]
 pub use health_route::*;
-#[allow(unused_imports)]
 pub use history_routes::*;
-#[allow(unused_imports)]
 pub use markdown_negotiation::*;
-#[allow(unused_imports)]
 pub use page_create_routes::*;
 pub use page_representation::*;
-#[allow(unused_imports)]
 pub use page_routes::*;
-#[allow(unused_imports)]
 pub use page_write_routes::*;
-#[allow(unused_imports)]
 pub use permalink_route::*;
-#[allow(unused_imports)]
 pub use preview_route::*;
-#[allow(unused_imports)]
 pub use proposal_routes::*;
-#[allow(unused_imports)]
 pub use root_content_route::*;
-#[allow(unused_imports)]
 pub use route_boundary_support::*;
-#[allow(unused_imports)]
 pub use route_support::*;
-#[allow(unused_imports)]
 pub use search_route::*;
-#[allow(unused_imports)]
 pub use session_routes::*;
-#[allow(unused_imports)]
 pub use setup_routes::*;
-#[allow(unused_imports)]
 pub use spa_shell_route::*;
-#[allow(unused_imports)]
 pub use theme_route::*;
-#[allow(unused_imports)]
 pub use tree_route::*;
