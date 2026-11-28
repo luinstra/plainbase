@@ -1,0 +1,7 @@
+spawn_blocking	pub fn fixture() { drop(tokio::task::spawn_blocking(|| ())); }
+block_in_place	pub fn fixture() { tokio::task::block_in_place(|| ()); }
+block_on	pub fn fixture(handle: &tokio::runtime::Handle) { handle.block_on(async {}); }
+lookup_host	pub fn fixture() { drop(tokio::net::lookup_host("localhost:80")); }
+blocking_send	pub fn fixture(sender: &tokio::sync::mpsc::Sender<()>) { let _ = sender.blocking_send(()); }
+handle_spawn_blocking	pub fn fixture(handle: &tokio::runtime::Handle) { drop(handle.spawn_blocking(|| ())); }
+runtime_spawn_blocking	pub fn fixture(runtime: &tokio::runtime::Runtime) { drop(runtime.spawn_blocking(|| ())); }
