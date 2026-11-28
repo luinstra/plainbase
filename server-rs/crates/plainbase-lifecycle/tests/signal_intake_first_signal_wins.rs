@@ -15,7 +15,7 @@ use signal_hook::low_level::raise;
 fn the_first_armed_signal_wins() {
     let boot_runs = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&boot_runs);
-    let mut intake = SignalIntake::start(&TerminationSignal::ALL, move |_| {
+    let intake = SignalIntake::start(&TerminationSignal::ALL, move |_| {
         counter.fetch_add(1, Ordering::SeqCst);
     })
     .expect("start the signal intake");
@@ -31,9 +31,7 @@ fn the_first_armed_signal_wins() {
     }
     raise(SIGINT).expect("raise SIGINT");
     raise(SIGHUP).expect("raise SIGHUP");
-    intake.close();
-
-    assert_eq!(intake.first_signal(), Some(SIGTERM));
+    assert_eq!(intake.close(), Some(SIGTERM));
     assert!(matches!(latch.wait(), Some(StopCause::Signal(SIGTERM))));
     assert!(!latch.request(StopCause::StdinClosed));
     assert_eq!(boot_runs.load(Ordering::SeqCst), 0);

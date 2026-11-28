@@ -29,8 +29,8 @@ struct LatchState {
 
 /// The one stop request the serving main thread blocks on.
 ///
-/// The first cause wins and later ones are absorbed, so a second signal or a late engine failure changes neither the
-/// teardown nor the exit status.
+/// The first cause wins and later ones are absorbed here. Signal intake and the engine record their exit evidence
+/// independently of the latch.
 #[derive(Debug, Default)]
 pub struct StopLatch {
     state: Mutex<LatchState>,
@@ -56,8 +56,9 @@ impl StopLatch {
         self.lock().requested
     }
 
-    /// Blocks until a stop is requested and hands the first cause to the caller, so an engine failure's error can be
-    /// recorded. Later requests stay absorbed; a second waiter gets `None`.
+    /// Blocks until a stop is requested and hands the first cause to the caller. The accept loop records its failure
+    /// before requesting a stop. Application-task failures are collected separately at the engine join.
+    /// Later requests stay absorbed, and a second waiter gets `None`.
     #[must_use]
     pub fn wait(&self) -> Option<StopCause> {
         let mut state = self
@@ -124,7 +125,7 @@ impl IntakeShared {
             }
             Mode::Armed(latch) => {
                 // Kept apart from the latch's first cause, because a stdin close or an engine failure can win the latch
-                // and the exit status still reports this signal. Recorded before the latch wakes main, which reads it.
+                // and the exit status still reports this signal after the intake closes.
                 let _ = self.first_signal.set(signo);
                 latch.request(StopCause::Signal(signo));
             }
@@ -141,14 +142,12 @@ impl IntakeShared {
 pub struct SignalIntake {
     shared: Arc<IntakeShared>,
     handle: Handle,
-    worker: Option<JoinHandle<()>>,
+    worker: JoinHandle<()>,
 }
 
 impl fmt::Debug for SignalIntake {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SignalIntake")
-            .field("first_signal", &self.first_signal())
-            .finish_non_exhaustive()
+        f.debug_struct("SignalIntake").finish_non_exhaustive()
     }
 }
 
@@ -161,7 +160,30 @@ impl SignalIntake {
         signals: &[TerminationSignal],
         on_boot_signal: impl FnMut(i32) + Send + 'static,
     ) -> io::Result<Self> {
-        let mut registered = Signals::new(signals.iter().map(|signal| signal.number()))?;
+        let registered = Signals::new(signals.iter().map(|signal| signal.number()))?;
+        Self::spawn(registered, on_boot_signal, |_| None)
+    }
+
+    /// Starts the same reader without process-wide handlers and supplies a signal only after close wakes it.
+    #[doc(hidden)]
+    pub fn with_test_source(
+        on_boot_signal: impl FnMut(i32) + Send + 'static,
+        pending: impl FnOnce() -> Option<i32> + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::spawn(
+            Signals::new([] as [i32; 0])?,
+            on_boot_signal,
+            move |signals| {
+                if signals.is_closed() { pending() } else { None }
+            },
+        )
+    }
+
+    fn spawn(
+        mut registered: Signals,
+        on_boot_signal: impl FnMut(i32) + Send + 'static,
+        test_pending: impl FnOnce(&Signals) -> Option<i32> + Send + 'static,
+    ) -> io::Result<Self> {
         let handle = registered.handle();
         let shared = Arc::new(IntakeShared::new(on_boot_signal));
         let worker_shared = Arc::clone(&shared);
@@ -174,7 +196,8 @@ impl SignalIntake {
                         worker_shared.dispatch(signo);
                     }
                     // Close can end the blocking iterator before it yields signals that were already delivered.
-                    for signo in registered.pending() {
+                    let test_signal = test_pending(&registered);
+                    for signo in registered.pending().chain(test_signal) {
                         worker_shared.dispatch(signo);
                     }
                 });
@@ -182,7 +205,7 @@ impl SignalIntake {
         Ok(Self {
             shared,
             handle,
-            worker: Some(worker),
+            worker,
         })
     }
 
@@ -191,23 +214,16 @@ impl SignalIntake {
         *self.shared.mode() = Mode::Armed(latch);
     }
 
-    /// The first signal received after arming. It sets the exit status, 128 plus its number, whatever stopped first.
-    #[must_use]
-    pub fn first_signal(&self) -> Option<i32> {
-        self.shared.first_signal.get().copied()
-    }
-
-    /// Stops the intake thread once it has handled every signal already delivered, and joins it.
+    /// Drains delivered signals, joins the intake thread, and returns the first signal received after arming.
     ///
     /// The handlers stay installed with nothing behind them (signal-hook cannot restore a default disposition), so a
     /// later signal is ignored rather than ending the process: close only when the process is about to exit.
-    pub fn close(&mut self) {
+    #[must_use]
+    pub fn close(self) -> Option<i32> {
         self.handle.close();
-        if let Some(worker) = self.worker.take() {
-            // The boot action runs under `catch_unwind`, so only signal-hook's own descriptor failure can end this
-            // thread with a panic, and nothing is left to release then.
-            let _ = worker.join();
-        }
+        // A boot-action panic is contained on the worker. A descriptor failure can still leave the thread panicked.
+        let _ = self.worker.join();
+        self.shared.first_signal.get().copied()
     }
 }
 
@@ -249,5 +265,18 @@ mod tests {
         shared.dispatch(SIGTERM);
 
         assert_eq!(*seen.lock().unwrap(), [SIGHUP, SIGTERM]);
+    }
+
+    #[test]
+    fn close_returns_the_signal_from_the_post_close_pending_pass() -> io::Result<()> {
+        let intake = SignalIntake::with_test_source(|_| {}, || Some(SIGTERM))?;
+        let latch = Arc::new(StopLatch::default());
+        intake.arm(Arc::clone(&latch));
+
+        assert!(!latch.is_requested());
+        assert_eq!(intake.close(), Some(SIGTERM));
+        assert!(latch.is_requested());
+        assert!(matches!(latch.wait(), Some(StopCause::Signal(SIGTERM))));
+        Ok(())
     }
 }

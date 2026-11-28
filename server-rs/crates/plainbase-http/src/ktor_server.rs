@@ -243,6 +243,27 @@ struct ApplicationTask {
     observed: oneshot::Sender<()>,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+struct EngineErrorDiagnostic {
+    message: String,
+    #[source]
+    source: Option<Box<Self>>,
+}
+
+impl EngineErrorDiagnostic {
+    fn capture(error: &dyn Error) -> Self {
+        let message = error.to_string();
+        let causes: Vec<_> = std::iter::successors(error.source(), |&source| source.source())
+            .map(ToString::to_string)
+            .collect();
+        let source = causes.into_iter().rev().fold(None, |source, message| {
+            Some(Box::new(Self { message, source }))
+        });
+        Self { message, source }
+    }
+}
+
 struct EngineFailures {
     sink: FailureSink,
     first: Mutex<Option<HttpFailure>>,
@@ -250,18 +271,29 @@ struct EngineFailures {
 
 impl EngineFailures {
     fn record(&self, failure: HttpFailure) {
-        // Format outside the lock: an error whose Display panics must not cost the report its Construction entry.
-        let text = |describe: &dyn Fn() -> String| {
-            catch_unwind(AssertUnwindSafe(describe))
-                .unwrap_or_else(|_| "engine failure (formatting its message panicked)".to_owned())
+        // Snapshot the cause chain outside the lock so delivery keeps sole ownership of the original payload.
+        let (diagnostic, report_error): (String, BoxError) = match &failure {
+            HttpFailure::Error(error) => {
+                match catch_unwind(AssertUnwindSafe(|| {
+                    EngineErrorDiagnostic::capture(error.as_ref())
+                })) {
+                    Ok(error) => (kt::error_chain(&error), Box::new(error)),
+                    Err(_) => (
+                        "engine failure (formatting its message panicked)".to_owned(),
+                        "failure could not be rendered".into(),
+                    ),
+                }
+            }
+            HttpFailure::Panic(_) => {
+                let message = failure.message();
+                (message.clone(), message.into())
+            }
         };
-        let message = text(&|| failure.message());
-        let diagnostic = text(&|| failure.diagnostic());
         {
             let mut first = self.first.lock().unwrap_or_else(PoisonError::into_inner);
             if first.is_none() {
+                self.sink.record(CleanupDomain::Construction, report_error);
                 *first = Some(failure);
-                self.sink.record(CleanupDomain::Construction, message);
             }
         }
         tracing::error!(error = %diagnostic, "Uncaught server coroutine failure retained for its lifecycle owner");
@@ -372,9 +404,20 @@ impl HttpServer {
         configured_host: &str,
         failure_owner: EngineFailureOwner,
     ) -> Result<SocketAddr, HttpStartError> {
+        self.start_with_pre_bind(runtime, configured_host, failure_owner, || Ok(address))
+    }
+
+    /// Runs the caller's startup diagnostic and obtains the bind address after start is admitted.
+    pub fn start_with_pre_bind(
+        &self,
+        runtime: &Handle,
+        configured_host: &str,
+        failure_owner: EngineFailureOwner,
+        before_bind: impl FnOnce() -> io::Result<SocketAddr>,
+    ) -> Result<SocketAddr, HttpStartError> {
         let mut state = self.admit_start(failure_owner)?;
         let started = catch_unwind(AssertUnwindSafe(move || {
-            let listener = std::net::TcpListener::bind(address)?;
+            let listener = std::net::TcpListener::bind(before_bind()?)?;
             listener.set_nonblocking(true)?;
             let address = listener.local_addr()?;
             let listener = {
@@ -433,7 +476,10 @@ impl HttpServer {
         failure_owner: EngineFailureOwner,
     ) -> Result<MutexGuard<'_, ServerState>, HttpStartError> {
         let mut state = self.lock();
-        if matches!(state.phase, ServerPhase::Stopping | ServerPhase::Stopped) {
+        // The latch read under the server lock orders start admission against a stop request.
+        if self.stop_latch.is_requested()
+            || matches!(state.phase, ServerPhase::Stopping | ServerPhase::Stopped)
+        {
             return Err(HttpStartError::Stopping);
         }
         if self.admission.is_closed() {
@@ -631,13 +677,17 @@ impl HttpServer {
         let engine_failure = (owner == Some(EngineFailureOwner::Stop))
             .then(|| self.failures.take())
             .flatten();
-        let stop_failure = stop_failures.first().map(|failure| match failure {
-            HttpFailure::Error(_) => StopFailureReplay::Error(
-                catch_unwind(AssertUnwindSafe(|| failure.diagnostic()))
-                    .unwrap_or_else(|_| "HTTP teardown error could not be formatted".to_owned()),
-            ),
-            HttpFailure::Panic(_) => StopFailureReplay::Panic(failure.message()),
-        });
+        let stop_failure = stop_failures
+            .first()
+            .or(engine_failure.as_ref())
+            .map(|failure| match failure {
+                HttpFailure::Error(_) => StopFailureReplay::Error(
+                    catch_unwind(AssertUnwindSafe(|| failure.diagnostic())).unwrap_or_else(|_| {
+                        "HTTP teardown error could not be formatted".to_owned()
+                    }),
+                ),
+                HttpFailure::Panic(_) => StopFailureReplay::Panic(failure.message()),
+            });
         let mut state = self.lock();
         state.stop_failure = stop_failure;
         state.stop_outcome = HttpStopOutcome {
@@ -2538,13 +2588,9 @@ mod tests {
         failures.record(HttpFailure::Error(Box::new(UnprintableError)));
         let kept = failures.take().expect("the first failure is kept");
         assert!(matches!(&kept, HttpFailure::Error(error) if error.is::<UnprintableError>()));
-        assert_eq!(
-            owner.shutdown().failures(),
-            [(
-                CleanupDomain::Construction,
-                "engine failure (formatting its message panicked)".to_owned()
-            )]
-        );
+        let mut written = Vec::new();
+        owner.shutdown().write_to(&mut written).unwrap();
+        assert_eq!(written, b"Construction: failure could not be rendered\n");
     }
 
     fn engine_test_runtime() -> Runtime {
@@ -2751,6 +2797,43 @@ mod tests {
     struct EngineErrorWithCause(#[source] EngineError);
 
     #[test]
+    fn engine_error_reaches_first_stop_typed_and_later_stop_as_diagnostic() {
+        let runtime = engine_test_runtime();
+        let (server, report) = engine_fixture(HttpServerControl::default(), engine_probe());
+        server.arm(|| {}).unwrap();
+        let _accept = start_in_memory(&server, &runtime, EngineFailureOwner::Stop);
+        let receipt = server
+            .launch_application_child(|shutdown| async move {
+                shutdown.cancelled().await;
+                Err(Box::new(EngineErrorWithCause(EngineError)) as BoxError)
+            })
+            .unwrap();
+
+        let error = server.stop(&mut || {}).unwrap_err();
+        assert!(error.downcast::<EngineErrorWithCause>().is_ok());
+        engine_wait(&runtime, receipt).unwrap();
+        let replay = server.stop(&mut || {}).unwrap_err();
+        assert!(!replay.is::<EngineErrorWithCause>());
+        assert_eq!(
+            replay.to_string(),
+            "outer engine failure: typed engine failure"
+        );
+        assert_eq!(
+            report.failures(),
+            [(
+                CleanupDomain::Construction,
+                "outer engine failure".to_owned()
+            )]
+        );
+        let mut written = Vec::new();
+        report.write_to(&mut written).unwrap();
+        assert_eq!(
+            written,
+            b"Construction: outer engine failure: typed engine failure\n"
+        );
+    }
+
+    #[test]
     fn engine_task_failure_logs_both_and_delivers_first_construction_payload_once() {
         let runtime = engine_test_runtime();
         let (server, report) = engine_fixture(HttpServerControl::default(), engine_probe());
@@ -2778,7 +2861,11 @@ mod tests {
         });
         let payload = catch_unwind(AssertUnwindSafe(|| server.stop(&mut || {}))).unwrap_err();
         assert_eq!(*payload.downcast::<EnginePanic>().unwrap(), EnginePanic(7));
-        server.stop(&mut || {}).unwrap();
+        let replay = catch_unwind(AssertUnwindSafe(|| server.stop(&mut || {}))).unwrap_err();
+        assert_eq!(
+            *replay.downcast::<String>().unwrap(),
+            "non-string panic payload"
+        );
         assert!(!server.stop_latch.is_requested());
         assert_eq!(
             report.failures(),
@@ -2884,20 +2971,16 @@ mod tests {
     fn engine_terminal_accept_failure_records_once_and_preserves_first_stop_cause() {
         let runtime = engine_test_runtime();
         for eof_first in [false, true] {
-            let control = HttpServerControl {
-                before_accept: Some(Arc::new(move || {
-                    if eof_first {
-                        AcceptAction::Terminate(io::Error::other("accept terminated"))
-                    } else {
-                        panic!("accept terminated");
-                    }
-                })),
-                ..Default::default()
-            };
-            let (server, report) = engine_fixture(control, engine_probe());
-            if eof_first {
-                assert!(server.stop_latch.request(StopCause::StdinClosed));
-            }
+            let (mut server, report) = engine_fixture(HttpServerControl::default(), engine_probe());
+            let latch = Arc::clone(&server.stop_latch);
+            server.control.before_accept = Some(Arc::new(move || {
+                if eof_first {
+                    assert!(latch.request(StopCause::StdinClosed));
+                    AcceptAction::Terminate(io::Error::other("accept terminated"))
+                } else {
+                    panic!("accept terminated");
+                }
+            }));
             server.arm(|| {}).unwrap();
             let _accept = start_in_memory(&server, &runtime, EngineFailureOwner::Stop);
             await_engine_condition(&runtime, || {

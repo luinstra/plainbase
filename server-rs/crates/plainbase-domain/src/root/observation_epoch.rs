@@ -1,7 +1,7 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/root/ObservationEpoch.kt`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use arc_swap::ArcSwap;
 use indexmap::IndexSet;
@@ -64,6 +64,8 @@ pub struct ObservationEpoch {
     retirements: Arc<dyn RetirementRepository>,
     /// Watch coverage, read (never written) here: an epoch may not OPEN on a tree whose watcher cannot see all of it.
     convergence: Arc<RootConvergence>,
+    // Shutdown is permanent for this run, even if a racing watcher replaces a holder snapshot.
+    stopped: RwLock<HashSet<RootName>>,
     // Kotlin `AtomicReference<Map<RootName, Epoch>>` with plain `load` and `store`: each is atomic and a load
     // sees every store that completed before it, but `store(load() + pair)` is two operations, so a racing store can
     // lose a write. That is deliberate and the type KDoc names what makes it safe (the token re-check in `live_epoch`
@@ -158,6 +160,7 @@ impl ObservationEpoch {
         ObservationEpoch {
             retirements,
             convergence,
+            stopped: RwLock::default(),
             holder: ArcSwap::from_pointee(HashMap::new()),
         }
     }
@@ -166,7 +169,20 @@ impl ObservationEpoch {
     /// [`scanned`](Self::scanned)).
     // Kotlin throws from `retirements.observation`. No production code calls this; tests do.
     pub fn is_open(&self, root: &RootName) -> Result<bool, StoreError> {
+        let stopped = self.stopped.read().unwrap_or_else(PoisonError::into_inner);
+        if stopped.contains(root) {
+            return Ok(false);
+        }
         Ok(self.live_epoch(root)?.is_some())
+    }
+
+    /// Withdraws this watcher's absence authority before waiting for it to stop.
+    pub fn stop_observing(&self, root: &RootName) -> Result<(), StoreError> {
+        let mut stopped = self.stopped.write().unwrap_or_else(PoisonError::into_inner);
+        stopped.insert(root.clone());
+        self.store(self.load_plus(root, Epoch::Unobserved));
+        self.retirements.revoke(root)?;
+        Ok(())
     }
 
     /// **`root` is now under continuous, break-reporting observation** - called from the one place that can say so:
@@ -204,7 +220,8 @@ impl ObservationEpoch {
     // The scheduler logs `scheduled rebuild failed`; the write pipeline reports a create as written but
     // unindexed, and the mutating facade does the same for assets.
     pub fn establish(&self, root: &RootName) -> Result<Option<ObservationId>, StoreError> {
-        if self.is_unobserved(root) {
+        let stopped = self.stopped.read().unwrap_or_else(PoisonError::into_inner);
+        if stopped.contains(root) || self.is_unobserved(root) {
             return Ok(None); // nobody is watching: there is no epoch to be earned here
         }
         if !self.convergence.is_whole(root) {
@@ -289,6 +306,10 @@ impl ObservationEpoch {
         unread: &HashSet<TreePath>,
         durable: &IndexSet<BindingRef>,
     ) -> Result<Option<EpochConfirmation>, StoreError> {
+        let stopped = self.stopped.read().unwrap_or_else(PoisonError::into_inner);
+        if stopped.contains(root) {
+            return Ok(None);
+        }
         let unobserved = self.is_unobserved(root);
         let epoch = self.live_epoch(root)?;
         if unobserved {
@@ -468,6 +489,10 @@ impl BreakCause {
 }
 
 #[cfg(test)]
+#[path = "../../../plainbase-testkit/tests/support/log_capture.rs"]
+mod log_capture;
+
+#[cfg(test)]
 mod tests {
     use std::sync::{Barrier, Mutex};
 
@@ -599,6 +624,36 @@ mod tests {
         epochs
             .scanned(&stamps(), root, &paths(witnessed), &HashSet::new(), durable)
             .unwrap()
+    }
+
+    #[test]
+    fn quiet_shutdown_revokes_the_token_and_disarms_a_finishing_scan() -> Result<(), StoreError> {
+        let root = handbook();
+        let epochs = watching(&root);
+        let page = binding("guides/deploy.md");
+        let durable = durable(&[&page]);
+        scanned(&epochs, &root, &[&page.path], &durable);
+        let in_flight = epochs.establish(&root)?.unwrap();
+        let stale_snapshot = HashMap::clone(&epochs.load());
+
+        let capture = super::log_capture::LogCapture::new(tracing::Level::WARN, None);
+        tracing::subscriber::with_default(capture.clone(), || epochs.stop_observing(&root))?;
+
+        assert_ne!(epochs.retirements.observation(&root)?, in_flight);
+        // A callback may have prepared its holder update before shutdown revoked the token.
+        epochs.store(stale_snapshot);
+        assert_eq!(
+            epochs.scanned(&stamps(), &root, &HashSet::new(), &HashSet::new(), &durable)?,
+            None
+        );
+        assert!(epochs.establish(&root)?.is_none());
+        assert!(!epochs.is_open(&root)?);
+        assert!(
+            super::log_capture::captured(&capture)
+                .iter()
+                .all(|(message, _)| !message.contains("BROKE"))
+        );
+        Ok(())
     }
 
     #[test]

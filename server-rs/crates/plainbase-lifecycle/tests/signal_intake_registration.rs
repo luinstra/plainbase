@@ -14,7 +14,7 @@ use signal_hook::low_level::raise;
 fn install_hook_registers_a_real_jvm_shutdown_hook() {
     let boot_runs = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&boot_runs);
-    let mut intake = SignalIntake::start(&TerminationSignal::ALL, move |_| {
+    let intake = SignalIntake::start(&TerminationSignal::ALL, move |_| {
         counter.fetch_add(1, Ordering::SeqCst);
     })
     .expect("start the signal intake");
@@ -22,9 +22,7 @@ fn install_hook_registers_a_real_jvm_shutdown_hook() {
     intake.arm(Arc::clone(&latch));
 
     raise(SIGTERM).expect("raise SIGTERM");
-    intake.close();
-
-    assert_eq!(intake.first_signal(), Some(SIGTERM));
+    assert_eq!(intake.close(), Some(SIGTERM));
     assert!(latch.is_requested());
     assert!(matches!(latch.wait(), Some(StopCause::Signal(SIGTERM))));
     assert_eq!(boot_runs.load(Ordering::SeqCst), 0);

@@ -91,7 +91,7 @@ fn configured_level_rows_keep_rmcp_at_warn() {
 #[test]
 fn repeat_bootstrap_returns_logging_setup_error() {
     if std::env::var_os(PROBE).is_some() {
-        bootstrap()
+        let _ = bootstrap()
             .expect("install logging and signal intake")
             .close();
         assert!(matches!(bootstrap(), Err(BootstrapError::Logging(_))));
@@ -191,7 +191,7 @@ fn assert_emission(layout: &str, input: Option<&str>, root_levels: &[&str]) {
 }
 
 fn emit_probe_events() {
-    let mut intake = bootstrap().expect("install logging and signal intake");
+    let intake = bootstrap().expect("install logging and signal intake");
     let failure = ProbeFailure(io::Error::other("synthetic cause"));
     tracing::trace!(target: ORDINARY, "synthetic-trace");
     tracing::debug!(target: ORDINARY, "synthetic-debug");
@@ -216,7 +216,7 @@ fn emit_probe_events() {
     tracing::info!(target: RMCP, "synthetic-rmcp-info");
     tracing::warn!(target: RMCP, "synthetic-rmcp-warn");
     tracing::error!(target: RMCP, "synthetic-rmcp-error");
-    intake.close();
+    let _ = intake.close();
 }
 
 #[derive(Debug)]

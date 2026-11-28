@@ -28,7 +28,7 @@ fn run(args: &[OsString]) -> i32 {
     let command = args
         .first()
         .map_or_else(|| "serve".into(), |arg| arg.to_string_lossy());
-    let mut intake = match bootstrap() {
+    let intake = match bootstrap() {
         Ok(intake) => intake,
         Err(error) => {
             let _ = writeln!(io::stderr().lock(), "{command}: {error}");
@@ -36,7 +36,7 @@ fn run(args: &[OsString]) -> i32 {
         }
     };
     let status = dispatch(args);
-    intake.close();
+    let _ = intake.close();
     status
 }
 

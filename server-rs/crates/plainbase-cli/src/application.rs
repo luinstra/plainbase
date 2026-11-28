@@ -2,29 +2,757 @@
 
 use std::error::Error;
 use std::fmt;
+use std::io;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use indexmap::{IndexMap, IndexSet};
 use plainbase_config::{
-    ConfigBootInspectionError, ConfigBootInspector, ConfigValuePolicy, PlainbaseConfig,
+    AuthMode, ConfigBootInspectionError, ConfigBootInspector, ConfigValuePolicy, PlainbaseConfig,
     StorageBackend, TransportSecurityPolicy,
 };
-use plainbase_domain::history::HistoryProvider;
+use plainbase_domain::content::{ContentStore, WatchCallbacks, WatchCoverage, WatchHandle};
+use plainbase_domain::discussion::{DiscussionId, DiscussionWatchSink};
+use plainbase_domain::history::{HistoryProvider, HistoryProviders};
 use plainbase_domain::kt;
+use plainbase_domain::kt::Clock as _;
 use plainbase_domain::repository::NoRetirements;
 use plainbase_domain::root::{
-    BootRefusal, DetachedRoots, Kind, ObservationEpoch, Root, RootAvailability, RootConvergence,
-    RootName, RootRegistry, UnavailableCause, Verdict,
+    BindingStatus, BootRefusal, DetachedRoots, Kind, ObservationEpoch, Root, RootAvailability,
+    RootConvergence, RootName, RootRegistry, UnavailableCause, Verdict,
 };
-use plainbase_domain::service::RootStoreError;
+use plainbase_domain::service::{
+    ContentWriteMonitor, DiscussionReparseExecutor, RebuildScheduler, RootStoreError,
+};
+use plainbase_fs::{DataDirLock, DiscussionWatcher, Marker, absolute_normalized, epoch_eligible};
+use plainbase_http::routes::EmbeddedFrontend;
+use plainbase_http::{
+    EngineFailureOwner, HTTP_STOP_BOUND_MILLIS, HttpFailure, HttpServer, HttpStartError,
+    http_runtime,
+};
+use plainbase_lifecycle::scheduling::ExecutorAlarm;
+use plainbase_lifecycle::{
+    CleanupDomain, CleanupReport, Closer, LifecycleFailure, Phase, ServerResources, StopLatch,
+};
+use plainbase_objectstore::ObjectStoreBuildError;
+use plainbase_protocol::kotlin_double_text;
 
 use crate::cli::{CommandOutput, CommandOutputError};
-use crate::lifecycle::GitMaintenanceTasks;
+use crate::lifecycle::{GitMaintenanceTasks, ServerRunControl, own_maintenance};
 use crate::runtime::{
-    BootRootSignalsError, RootBootInputs, RootBootPreparationError, RootBootProbe, ServerOpeners,
+    BootRootSignalsError, IndexRuntimeInputs, ObjectHistoryCallbacks, ObservedIndexInputs,
+    RootBootInputs, RootBootPreparationError, RootBootProbe, RootHistorySelection, ServerOpeners,
     prepare_root_boot_inputs,
 };
+use crate::{
+    ContentModule, ContentModuleError, DiscussionListeners, RestModuleInputs, ServingDependencies,
+    checkpoint_module, create_content_module, create_git_bundle_dr, create_repository_module,
+    create_rest_module, create_search_module, discussion_module, history_module, index_module,
+    index_support, proxy_csrf_for_serving, security_module, serving_absence,
+};
+
+type BoxError = Box<dyn Error + Send + Sync>;
+
+/// The source that decides which failure is delivered to the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunFailureSource {
+    Boot,
+    Engine,
+    Cleanup,
+}
+
+/// The server's outcome after all its resources and engine work have joined.
+#[derive(Debug)]
+pub struct RunOutcome {
+    pub report: CleanupReport,
+    pub primary: Option<(RunFailureSource, LifecycleFailure)>,
+    pub boot_refused: bool,
+    /// Filled by the process boundary from the closed signal intake.
+    pub armed_signal: Option<i32>,
+}
+
+#[must_use]
+pub fn exit_code(outcome: &RunOutcome) -> i32 {
+    outcome.armed_signal.map_or_else(
+        || {
+            i32::from(
+                outcome.boot_refused || !outcome.report.is_clean() || outcome.primary.is_some(),
+            )
+        },
+        |signo| 128 + signo,
+    )
+}
+
+/// Boots and serves one configured application with ordered teardown, even on boot failure.
+pub fn run_server(
+    config: &PlainbaseConfig,
+    output: &dyn CommandOutput,
+    openers: &ServerOpeners,
+    control: ServerRunControl,
+) -> RunOutcome {
+    let control = Arc::new(control);
+    run_owned_server(|resources, engine| {
+        let maintenance = own_maintenance(resources, GitMaintenanceTasks::new());
+        // Gate warnings precede later refusals, and the gate opens no app state.
+        consume_config_boot_gate(config, output)?;
+        let boot = prepare_root_boot_inputs(config, &*openers.open_local, maintenance).map_err(
+            |error| -> BoxError {
+                match error {
+                    RootBootPreparationError::OpenLocal(error) => Box::new(error),
+                    error => Box::new(error),
+                }
+            },
+        )?;
+        consume_root_boot_gate(config, &boot, output)?;
+        (control.on_boot_availability)(&boot.availability);
+        let primary = &boot.registry.primary().name;
+        let history = boot
+            .history
+            .by_root
+            .get(primary)
+            .ok_or_else(|| format!("Key {primary} is missing in the map."))?;
+        if let Some(warning) = object_mode_git_disabled_warning(config, history.provider().as_ref())
+        {
+            tracing::warn!("{warning}");
+        }
+
+        // Ordinary serve follows an existing state-directory symlink. The lock protects its target.
+        let lock = DataDirLock::try_acquire(&config.data_dir, Marker::DataDir)?.ok_or_else(|| {
+            refuse_serve(output, &format!(
+                "another Plainbase process is holding {} - stop it before starting a second instance",
+                config.data_dir.display()
+            ))
+        })?;
+        resources.own(
+            Phase::DataDirLock,
+            Phase::DataDirLock.label(),
+            Closer::new(move || Ok(lock.release()?)),
+        );
+        // Opening SQLite may migrate it. Every stateful constructor follows lock acquisition.
+        let close_driver = Arc::clone(&control);
+        let repositories =
+            create_repository_module(config, resources, &*openers.open_driver, move |db| {
+                (close_driver.close_driver)(db)
+            })?;
+        let records = repositories.content_repositories();
+        let close_object = Arc::clone(&control);
+        let content = create_content_module(
+            config,
+            &boot,
+            records,
+            &*openers.open_object,
+            move |store| (close_object.close_object)(store),
+            resources,
+        )
+        .map_err(|error| -> BoxError {
+            match error {
+                ContentModuleError::Object(ObjectStoreBuildError::Client(error)) => Box::new(error),
+                error => Box::new(error),
+            }
+        })?;
+        let histories = history_module(&boot.history);
+        let configured = boot
+            .registry
+            .roots()
+            .iter()
+            .map(|root| root.name.clone())
+            .collect();
+        if let Some(refusal) = detached_roots_refusal(&records.id_map.roots()?, &configured) {
+            return Err(refuse_serve(output, &refusal).into());
+        }
+        // The ID map guard needs only app state and runs before touching the bucket or mirror.
+        hydrate_object_mode(config, &boot, &content, output, &control, resources)?;
+
+        let now = kt::SystemClock.now();
+        repositories.sessions.prune(now)?;
+        repositories.setup_tokens.prune(now)?;
+        let proxy_csrf = proxy_csrf_for_serving(&repositories)?;
+        if config.auth.mode == AuthMode::Builtin && repositories.users.count_enabled_admins()? == 0
+        {
+            tracing::warn!(
+                "Setup required: run `plainbase admin setup-token` to mint the first-admin bootstrap token"
+            );
+        }
+        // Prepare before history reads can walk up to an unrelated ancestor repository.
+        prepare_histories(
+            config,
+            &boot.registry,
+            &histories.providers,
+            &boot.history,
+            &boot.availability,
+            output,
+        )?;
+
+        let registry = Arc::new(boot.registry);
+        let support = index_support(records)?;
+        let frontmatter_parser = Arc::clone(&support.frontmatter_parser);
+        let citations = support.citations;
+        let dependencies = ServingDependencies::new(
+            config,
+            &repositories,
+            &registry,
+            &boot.policies,
+            &support.id_provider,
+        );
+        let close_search = Arc::clone(&control);
+        let search = create_search_module(
+            config,
+            resources,
+            Arc::clone(&support.id_map),
+            boot.policies.clone(),
+            &*openers.open_search,
+            move |db| (close_search.close_search)(db),
+        )?;
+        let checkpoint = checkpoint_module(Arc::clone(&support.checkpoint));
+        let listeners = DiscussionListeners::default();
+        let index = index_module(
+            IndexRuntimeInputs {
+                registry: Arc::clone(&registry),
+                policies: boot.policies,
+                stores: content.stores,
+                support,
+                retirements: Arc::clone(&records.retirements),
+                search_indexer: Some(Arc::clone(&search.indexer)),
+            },
+            ObservedIndexInputs {
+                histories: boot
+                    .history
+                    .by_root
+                    .iter()
+                    .map(|(root, history)| (root.clone(), history.provider()))
+                    .collect(),
+                availability: Arc::clone(&content.availability),
+                convergence: Arc::clone(&content.convergence),
+                limbo: content.limbo,
+                epochs: Arc::clone(&content.epoch),
+                bindings: content.binding_latch,
+                listeners: vec![listeners.publication_listener()],
+                page_listeners: vec![listeners.page_reindex_listener()],
+            },
+            Some(checkpoint),
+            None,
+        )?;
+        let scheduler = (control.create_scheduler)(Arc::clone(&index.builder))?;
+        let owned_scheduler = Arc::clone(&scheduler);
+        resources.own(
+            Phase::Scheduler,
+            "rebuild scheduler",
+            Closer::new(move || owned_scheduler.close()),
+        );
+        let discussion = discussion_module(
+            config,
+            Arc::clone(&registry),
+            Arc::clone(&content.availability),
+            histories.providers,
+            Arc::new(ContentWriteMonitor::default()),
+            dependencies,
+            resources,
+        )?;
+        discussion.run_boot()?;
+        let reparse = discussion.start_reparse_executor(&listeners, resources)?;
+        let absence = serving_absence(&repositories, &index);
+        listeners.start_precompute(&discussion, &index, Arc::clone(&absence), resources)?;
+
+        // Register watchers before the full scan so intervening changes schedule a follow-up pass.
+        let available = content.availability.current();
+        let mut watcher_count = 0;
+        for root in registry
+            .roots()
+            .iter()
+            .filter(|root| available.is_available(&root.name))
+        {
+            (control.on_watcher_registration)(&root.name);
+            let store = index.stores.get(&root.name)?;
+            start_content_watcher(
+                root,
+                store.as_ref(),
+                &index,
+                &scheduler,
+                &control,
+                resources,
+            )?;
+            watcher_count += 1;
+        }
+        start_discussion_watcher(
+            &registry,
+            &content.availability,
+            &reparse,
+            &config.data_dir,
+            resources,
+        )?;
+
+        let credentials = security_module(Arc::clone(&repositories.api_tokens));
+        serve_route_parts(
+            RestModuleInputs {
+                config,
+                repositories: &repositories,
+                credentials: &credentials,
+                index,
+                search: &search,
+                frontmatter_parser,
+                citations,
+                write_history: histories.write_hook,
+                absence,
+                discussion: &discussion,
+                proxy_csrf,
+            },
+            resources,
+            engine,
+            &control,
+            watcher_count + 1,
+        )
+    })
+}
+
+fn start_content_watcher(
+    root: &Root,
+    store: &dyn ContentStore,
+    index: &plainbase_guard::ObservedIndexRuntime,
+    scheduler: &Arc<RebuildScheduler>,
+    control: &Arc<ServerRunControl>,
+    resources: &mut ServerResources,
+) -> Result<(), BoxError> {
+    let scheduler = Arc::clone(scheduler);
+    let mut callbacks = WatchCallbacks::new(move |_| scheduler.schedule());
+    let availability = Arc::clone(&index.availability);
+    let name = root.name.clone();
+    callbacks.on_failure = Box::new(move |error| {
+        tracing::error!(error = %kt::error_chain(&error), "the watcher for root '{name}' died; marking it unavailable");
+        availability.mark_unavailable(&name, UnavailableCause::WatcherFailed);
+        Ok(())
+    });
+    let convergence = Arc::clone(&index.convergence);
+    let name = root.name.clone();
+    callbacks.on_coverage = Box::new(move |coverage| {
+        convergence.record(&name, coverage == WatchCoverage::Whole);
+        Ok(())
+    });
+    let epochs = Arc::clone(&index.epochs);
+    let name = root.name.clone();
+    callbacks.on_break = Box::new(move |cause| Ok(epochs.broke(&name, cause)?));
+
+    if root.local_path().is_some_and(epoch_eligible) {
+        let epochs = Arc::clone(&index.epochs);
+        let name = root.name.clone();
+        // observing changes the in-memory state before its fallible durable revoke.
+        resources.own(
+            Phase::Watchers,
+            format!("observation for {name}"),
+            Closer::new(move || Ok(epochs.stop_observing(&name)?)),
+        );
+        index.epochs.observing(&root.name)?;
+    }
+
+    let watcher: Arc<dyn WatchHandle> = store.watch(callbacks)?.into();
+    let owned = Arc::clone(&watcher);
+    let name = root.name.clone();
+    let close = Arc::clone(control);
+    resources.own(
+        Phase::Watchers,
+        format!("watcher for {name}"),
+        Closer::new(move || (close.close_watcher)(owned.as_ref())),
+    );
+    (control.on_watcher_acquired)(&root.name, watcher.as_ref());
+    Ok(())
+}
+
+/// Contains the owned boot and serve body, drains everything, then collects the waiting engine's result.
+pub fn run_owned_server(
+    boot_and_serve: impl FnOnce(
+        &mut ServerResources,
+        &mut Option<Arc<HttpServer>>,
+    ) -> Result<(), BoxError>,
+) -> RunOutcome {
+    let mut resources = ServerResources::new();
+    let mut engine = None;
+    let sink = resources.failure_sink();
+    let boot = catch_unwind(AssertUnwindSafe(|| {
+        boot_and_serve(&mut resources, &mut engine)
+    }));
+    let (boot_refused, primary) = match boot {
+        Ok(Ok(())) => (false, None),
+        Ok(Err(error))
+            if matches!(
+                error.downcast_ref::<BootGateError>(),
+                Some(BootGateError::Refused)
+            ) =>
+        {
+            resources.record_reported_refusal();
+            (true, None)
+        }
+        Ok(Err(error)) => {
+            let error = Arc::from(error);
+            sink.record_failure(
+                CleanupDomain::Construction,
+                LifecycleFailure::Error(Arc::clone(&error)),
+            );
+            (
+                false,
+                Some((RunFailureSource::Boot, LifecycleFailure::Error(error))),
+            )
+        }
+        Err(payload) => {
+            let failure = LifecycleFailure::Panic(payload);
+            sink.record_failure(
+                CleanupDomain::Construction,
+                LifecycleFailure::error(failure.render()),
+            );
+            (false, Some((RunFailureSource::Boot, failure)))
+        }
+    };
+    let mut report = resources.shutdown();
+    // The HTTP closer drains admitted calls and application tasks, including failures during disposal.
+    let engine_failure = engine.and_then(|engine| engine.join_engine(&mut || {}));
+    let primary = if boot_refused {
+        None
+    } else {
+        primary
+            .or_else(|| {
+                engine_failure.map(|failure| (RunFailureSource::Engine, lifecycle_failure(failure)))
+            })
+            .or_else(|| {
+                report
+                    .take_cleanup_primary()
+                    .map(|failure| (RunFailureSource::Cleanup, failure))
+            })
+    };
+    RunOutcome {
+        report,
+        primary,
+        boot_refused,
+        armed_signal: None,
+    }
+}
+
+fn lifecycle_failure(failure: HttpFailure) -> LifecycleFailure {
+    match failure {
+        HttpFailure::Error(error) => LifecycleFailure::error(error),
+        HttpFailure::Panic(payload) => LifecycleFailure::Panic(payload),
+    }
+}
+
+/// Watches discussion-enabled local roots in registry order, after their reparse worker is owned.
+pub fn start_discussion_watcher(
+    registry: &RootRegistry,
+    availability: &RootAvailability,
+    executor: &Arc<DiscussionReparseExecutor>,
+    data_dir: &Path,
+    resources: &mut ServerResources,
+) -> Result<(), BoxError> {
+    let mut paths = Vec::new();
+    let mut roots_by_path = IndexMap::new();
+    for root in watcher_roots(registry, availability) {
+        let local = root.local_path().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("discussion root '{}' has no local path", root.name),
+            )
+        })?;
+        let path = absolute_normalized(local)?;
+        roots_by_path.insert(path.clone(), &root.name);
+        paths.push(path);
+    }
+    let watcher = DiscussionWatcher::start(
+        &paths,
+        &data_dir.join("runtime/discussion-watch-sentinel"),
+        |path| {
+            let sink = || -> Result<Box<dyn DiscussionWatchSink>, BoxError> {
+                let root = roots_by_path.get(path).ok_or_else(|| {
+                    format!("no discussion root for watcher path {}", path.display())
+                })?;
+                Ok(executor.sink_for(root)?)
+            };
+            match sink() {
+                Ok(sink) => Arc::from(sink),
+                Err(error) => {
+                    tracing::warn!(error = %kt::error_chain(error.as_ref()), "discussion watcher sink could not be created for {}", path.display());
+                    Arc::new(NoOpDiscussionSink)
+                }
+            }
+        },
+    )?;
+    resources.own(
+        Phase::Watchers,
+        "discussion watcher",
+        Closer::new(move || Ok(watcher.close()?)),
+    );
+    Ok(())
+}
+
+struct NoOpDiscussionSink;
+
+impl DiscussionWatchSink for NoOpDiscussionSink {
+    fn discussion_changed(&self, _: &DiscussionId) {}
+    fn collection_changed(&self) {}
+}
+
+/// Completes the serving graph after the boot owner has registered its watchers and background workers.
+pub fn serve_route_parts(
+    inputs: RestModuleInputs<'_>,
+    resources: &mut ServerResources,
+    engine: &mut Option<Arc<HttpServer>>,
+    control: &Arc<ServerRunControl>,
+    watcher_count: i64,
+) -> Result<(), BoxError> {
+    let config = inputs.config;
+    let builder = Arc::clone(&inputs.index.builder);
+    let frontend = EmbeddedFrontend::embedded();
+    let mut recovery = None;
+    let parts = create_rest_module(
+        inputs,
+        frontend,
+        |build| (control.build_route_parts)(build),
+        |runtime, _| {
+            recovery = Some((
+                Arc::clone(&runtime.write_pipeline),
+                Arc::clone(&runtime.proposal_service),
+            ))
+        },
+        |parts| (control.after_route_parts_built)(parts),
+    )?;
+    (control.on_runtime_context)(&parts);
+
+    let latch = Arc::new(StopLatch::default());
+    let sink = resources.failure_sink();
+    let mut http = control.http.clone();
+    if let Some(observer) = &control.body_entry_observer {
+        http.body_entry_observer = Some(Arc::clone(observer));
+    }
+    let application_start = Instant::now();
+    let server = (control.create_http_server)(
+        config,
+        parts.seal(),
+        frontend,
+        sink.clone(),
+        Arc::clone(&latch),
+        http,
+    )?;
+    *engine = Some(Arc::clone(&server));
+    let (closing, joining, admission) = (
+        Arc::clone(&server),
+        Arc::clone(&server),
+        Arc::clone(&server),
+    );
+    let close_control = Arc::clone(control);
+    let join_sink = sink.clone();
+    resources.own(
+        Phase::Http,
+        Phase::Http.label(),
+        Closer::new(move || {
+            let mut failures = (close_control.close_http)(&closing)
+                .stop_failures
+                .into_iter()
+                .map(lifecycle_failure);
+            if let Some(primary) = failures.next() {
+                sink.record_close_failure(Phase::Http, primary);
+            }
+            for failure in failures {
+                sink.record_failure(CleanupDomain::Resource, failure);
+            }
+            Ok(())
+        })
+        .with_join(move || {
+            // Drain even if a closer override unwinds before calling stop. The engine returns its failures only once.
+            for failure in joining.stop_retaining(&mut || {}).stop_failures {
+                join_sink.record_failure(CleanupDomain::Resource, lifecycle_failure(failure));
+            }
+            Ok(())
+        }),
+    );
+    resources.on_admission_close(move || {
+        admission.close_admission();
+        Ok(())
+    });
+    server.arm(|| {})?;
+    (control.on_http_acquired)(&server);
+
+    resources.set_phase_bound(Phase::Http, HTTP_STOP_BOUND_MILLIS);
+    resources.set_phase_bound(
+        Phase::Watchers,
+        watcher_count * <dyn ContentStore>::WATCH_CLOSE_BOUND_MILLIS,
+    );
+    resources.set_phase_bound(Phase::Scheduler, 3 * ExecutorAlarm::CLOSE_BOUND_MILLIS);
+    resources.set_phase_bound(Phase::DisasterRecovery, plainbase_git::CLOSE_BOUND_MILLIS);
+
+    let (writes, proposals) =
+        recovery.ok_or("route construction did not collect the serving services")?;
+    // Recovery needs the rebuilt index and precedes the first live write.
+    (control.initial_rebuild)(&builder)?;
+    writes.reconcile_dirty_pages()?;
+    proposals.reconcile_applying()?;
+    // Boot signals still take the crash-safe boot path through the rebuild and both reconciles.
+    if let Some(arm) = &control.arm {
+        arm(Arc::clone(&latch));
+    }
+    let runtime = http_runtime()?;
+    let handle = runtime.handle().clone();
+    resources.own(
+        Phase::Runtime,
+        Phase::Runtime.label(),
+        Closer::new(move || {
+            drop(runtime);
+            Ok(())
+        }),
+    );
+    if latch.is_requested() {
+        return Ok(());
+    }
+    (control.start_server)(
+        &server,
+        Box::new(|| {
+            let bound = match server.start_with_pre_bind(
+                &handle,
+                &config.host,
+                EngineFailureOwner::Join,
+                || {
+                    let seconds = application_start.elapsed().as_millis() as f64 / 1000.0;
+                    tracing::info!(
+                        "Application started in {} seconds.",
+                        kotlin_double_text(seconds)
+                    );
+                    resolve_bind_address(config)
+                },
+            ) {
+                Ok(bound) => bound,
+                Err(HttpStartError::Stopping) if latch.is_requested() => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
+            if let Some(ready) = &control.on_ready
+                && !latch.is_requested()
+            {
+                ready(&server, bound)?;
+            }
+            let _ = latch.wait();
+            Ok(())
+        }),
+    )
+}
+
+fn resolve_bind_address(config: &PlainbaseConfig) -> io::Result<SocketAddr> {
+    let port = u16::try_from(config.port).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("port out of range: {}", config.port),
+        )
+    })?;
+    (config.host.as_str(), port)
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::AddrNotAvailable,
+                format!("no address for {}", config.host),
+            )
+        })
+}
+
+/// Latches the bucket binding, restores history, hydrates the mirror, then reconciles the restored tip.
+pub fn hydrate_object_mode(
+    config: &PlainbaseConfig,
+    boot: &RootBootInputs,
+    content: &ContentModule,
+    output: &dyn CommandOutput,
+    control: &Arc<ServerRunControl>,
+    resources: &mut ServerResources,
+) -> Result<(), BoxError> {
+    if config.storage.backend != StorageBackend::Object {
+        return Ok(());
+    }
+    let object = content
+        .object
+        .as_ref()
+        .ok_or("the object graph has no object store")?;
+    if content
+        .binding_latch
+        .observe(&boot.registry.primary().name, object.store.binding())?
+        != BindingStatus::Trusted
+    {
+        object.store.rebind();
+    }
+    let mut hydrate = || -> Result<(), BoxError> {
+        if config.git.enabled != Some(true) {
+            // The stored binding and first LIST are still checked when history is disabled.
+            object.store.hydrate(false, || object.dirty_paths())?;
+            return Ok(());
+        }
+        let close = Arc::clone(control);
+        let dr = create_git_bundle_dr(
+            config,
+            &boot.history,
+            Arc::clone(&object.store),
+            resources,
+            |dr| (control.on_dr_acquired)(dr),
+            move |dr| (close.close_dr)(dr),
+        )?;
+        let mirror = Arc::clone(object.store.mirror());
+        let ship = Arc::clone(&dr);
+        (control.arm_object_history)(
+            &boot.history.object_history,
+            ObjectHistoryCallbacks {
+                repo_path: Arc::new(move |path| Ok(mirror.resolve_repo_relative_path(path))),
+                on_commit: Arc::new(move || {
+                    ship.on_commit_async();
+                    Ok(())
+                }),
+            },
+        )?;
+        (control.after_dr_arm)(&dr);
+        boot.history.object_history.require_ready()?;
+        let restored = (control.restore_bundle)(&dr)?;
+        (control.after_dr_restore)(&dr);
+        (control.hydrate_object)(object, restored.is_restored())?;
+        (control.after_object_hydrate)(&object.store);
+        (control.reconcile_bundle)(&dr, &restored)?;
+        (control.after_dr_reconcile)(&dr);
+        Ok(())
+    };
+    hydrate().map_err(|error| {
+        boot_operation_refusal(
+            output,
+            "serve object hydrate or bundle restore failed",
+            error,
+        )
+    })
+}
+
+/// Prepares each available root's history in registry order before the first index scan can read it.
+pub fn prepare_histories(
+    config: &PlainbaseConfig,
+    registry: &RootRegistry,
+    histories: &HistoryProviders,
+    selection: &RootHistorySelection,
+    availability: &RootAvailability,
+    output: &dyn CommandOutput,
+) -> Result<(), BoxError> {
+    let prepare = || -> Result<(), BoxError> {
+        if config.storage.backend == StorageBackend::Object && config.git.enabled == Some(true) {
+            selection.object_history.require_ready()?;
+        }
+        let serving = availability.current();
+        for root in registry
+            .roots()
+            .iter()
+            .filter(|root| serving.is_available(&root.name))
+        {
+            histories.get(&root.name)?.prepare()?;
+        }
+        Ok(())
+    };
+    prepare()
+        .map_err(|error| boot_operation_refusal(output, "serve history preparation failed", error))
+}
+
+fn boot_operation_refusal(
+    output: &dyn CommandOutput,
+    diagnostic: &str,
+    error: BoxError,
+) -> BoxError {
+    tracing::error!(error = %kt::error_chain(error.as_ref()), "{diagnostic}");
+    refuse_serve(output, &error.to_string()).into()
+}
 
 /// Selects discussion watcher roots in registry order from one availability snapshot.
 pub fn watcher_roots<'a>(
@@ -406,6 +1134,918 @@ pub fn object_mode_git_disabled_warning(
 mod log_capture;
 
 #[cfg(test)]
+mod rust_only {
+    use std::fs;
+    use std::future::pending;
+    use std::net::TcpListener;
+    use std::panic::panic_any;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Duration;
+
+    use plainbase_config::{AuthMode, ConfigLoader};
+    use plainbase_domain::page::PageId;
+    use plainbase_domain::repository::{
+        BindOutcome, IdMapRepository, RetirementRepository, StoreError, Supersession,
+    };
+    use plainbase_domain::root::RootedPath;
+    use plainbase_domain::service::ContentWriteMonitor;
+    use plainbase_fs::{DataDirLock, LocalContentStore, Marker};
+    use plainbase_git::Restored;
+    use plainbase_http::HttpServerControl;
+    use plainbase_lifecycle::StopCause;
+    use plainbase_store::sqldelight::{
+        DatabaseFactory, SqlDelightIdMapRepository, SqlDelightRetirementRepository,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::runtime::{IndexRuntimeInputs, ObservedIndexInputs};
+    use crate::{
+        ServingDependencies, content_module, discussion_module, history_module, index_module,
+        index_support, proxy_csrf_for_serving, repository_module, search_module, security_module,
+        serving_absence,
+    };
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct PanicToken(&'static str);
+
+    fn assert_primary_panic(outcome: &RunOutcome, source: RunFailureSource, token: &'static str) {
+        let Some((actual_source, LifecycleFailure::Panic(payload))) = &outcome.primary else {
+            panic!("expected a primary panic, got {:?}", outcome.primary);
+        };
+        assert_eq!(*actual_source, source);
+        assert_eq!(
+            payload.downcast_ref::<PanicToken>(),
+            Some(&PanicToken(token))
+        );
+    }
+
+    fn own_data_dir_lock(resources: &mut ServerResources, data: &Path) -> Result<(), BoxError> {
+        let lock = DataDirLock::try_acquire(data, Marker::DataDir)?
+            .ok_or("fixture DATA_DIR lock is already held")?;
+        resources.own(
+            Phase::DataDirLock,
+            Phase::DataDirLock.label(),
+            Closer::new(move || Ok(lock.release()?)),
+        );
+        Ok(())
+    }
+
+    // Assemble the real route graph and closer around the injected start or rebuild operation.
+    fn run_owned_http(control: ServerRunControl, admission_panics: bool) -> io::Result<RunOutcome> {
+        let fixture = tempfile::tempdir()?;
+        let content = fixture.path().join("docs");
+        let data = fixture.path().join("data");
+        fs::create_dir(&content)?;
+        fs::create_dir(&data)?;
+        let mut config = PlainbaseConfig::new(content, data, "127.0.0.1".into(), 0);
+        config.auth.mode = AuthMode::Off;
+        config.git.enabled = Some(false);
+        let control = Arc::new(control);
+        Ok(run_owned_server(|resources, engine| {
+            own_data_dir_lock(resources, &config.data_dir)?;
+            if admission_panics {
+                resources.on_admission_close(|| panic_any(PanicToken("admission")));
+            }
+            let openers = ServerOpeners::default();
+            let boot = prepare_root_boot_inputs(
+                &config,
+                &*openers.open_local,
+                Arc::new(GitMaintenanceTasks::inert()),
+            )?;
+            let repositories = repository_module(&config, resources)?;
+            let records = repositories.content_repositories();
+            let content =
+                content_module(&config, &boot, records, &*openers.open_object, resources)?;
+            let histories = history_module(&boot.history);
+            let credentials = security_module(Arc::clone(&repositories.api_tokens));
+            let support = index_support(records)?;
+            let frontmatter_parser = Arc::clone(&support.frontmatter_parser);
+            let citations = support.citations;
+            let registry = Arc::new(boot.registry);
+            let policies = boot.policies;
+            let dependencies = ServingDependencies::new(
+                &config,
+                &repositories,
+                &registry,
+                &policies,
+                &support.id_provider,
+            );
+            let search = search_module(
+                &config,
+                resources,
+                Arc::clone(&records.id_map),
+                policies.clone(),
+            )?;
+            let discussion = discussion_module(
+                &config,
+                Arc::clone(&registry),
+                Arc::clone(&content.availability),
+                Arc::clone(&histories.providers),
+                Arc::new(ContentWriteMonitor::default()),
+                dependencies,
+                resources,
+            )?;
+            let index = index_module(
+                IndexRuntimeInputs {
+                    registry,
+                    policies,
+                    stores: content.stores,
+                    support,
+                    retirements: Arc::clone(&records.retirements),
+                    search_indexer: Some(Arc::clone(&search.indexer)),
+                },
+                ObservedIndexInputs {
+                    histories: boot
+                        .history
+                        .by_root
+                        .iter()
+                        .map(|(name, history)| (name.clone(), history.provider()))
+                        .collect(),
+                    availability: content.availability,
+                    convergence: content.convergence,
+                    limbo: content.limbo,
+                    epochs: content.epoch,
+                    bindings: content.binding_latch,
+                    listeners: Vec::new(),
+                    page_listeners: Vec::new(),
+                },
+                None,
+                None,
+            )?;
+            serve_route_parts(
+                RestModuleInputs {
+                    config: &config,
+                    repositories: &repositories,
+                    credentials: &credentials,
+                    absence: serving_absence(&repositories, &index),
+                    index,
+                    search: &search,
+                    frontmatter_parser,
+                    citations,
+                    write_history: histories.write_hook,
+                    discussion: &discussion,
+                    proxy_csrf: proxy_csrf_for_serving(&repositories)?,
+                },
+                resources,
+                engine,
+                &control,
+                0,
+            )
+        }))
+    }
+
+    const HTTP_DEADLINE: Duration = Duration::from_secs(5);
+
+    // The real engine serves and drains the test transport even when a sandbox forbids binds.
+    fn run_started_http(
+        http: HttpServerControl,
+        admission_panics: bool,
+        exercise: impl Fn(
+            &HttpServer,
+            &tokio::runtime::Runtime,
+            &mpsc::UnboundedSender<DuplexStream>,
+            &StopLatch,
+        ) -> Result<(), BoxError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> io::Result<RunOutcome> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        let latch = Arc::new(OnceLock::new());
+        let armed = Arc::clone(&latch);
+        run_owned_http(
+            ServerRunControl {
+                http,
+                arm: Some(Box::new(move |stop| {
+                    armed.set(stop).expect("one latch per run");
+                })),
+                start_server: Box::new(move |server, _| {
+                    let (incoming, accept) = mpsc::unbounded_channel();
+                    let accept = Arc::new(tokio::sync::Mutex::new(accept));
+                    server.start_with_test_acceptor(
+                        runtime.handle(),
+                        EngineFailureOwner::Join,
+                        move |_| {
+                            let accept = Arc::clone(&accept);
+                            async move {
+                                let io = accept.lock().await.recv().await;
+                                match io {
+                                    Some(io) => Ok((
+                                        io,
+                                        ([127, 0, 0, 1], 30000).into(),
+                                        ([127, 0, 0, 1], 8080).into(),
+                                    )),
+                                    None => pending().await,
+                                }
+                            }
+                        },
+                    )?;
+                    exercise(
+                        server,
+                        &runtime,
+                        &incoming,
+                        latch.get().expect("intake is armed"),
+                    )
+                }),
+                ..ServerRunControl::default()
+            },
+            admission_panics,
+        )
+    }
+
+    async fn assert_health(incoming: &mpsc::UnboundedSender<DuplexStream>) -> Result<(), BoxError> {
+        let (mut client, server) = tokio::io::duplex(4096);
+        incoming.send(server)?;
+        tokio::time::timeout(HTTP_DEADLINE, async {
+            client
+                .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .await?;
+            let mut bytes = Vec::new();
+            client.read_to_end(&mut bytes).await?;
+            assert!(
+                bytes.starts_with(b"HTTP/1.1 200 OK\r\n"),
+                "{}",
+                String::from_utf8_lossy(&bytes)
+            );
+            Ok(())
+        })
+        .await?
+    }
+
+    #[test]
+    fn detached_roots_refusal_stays_primary_when_the_driver_close_fails() -> Result<(), BoxError> {
+        let fixture = tempfile::tempdir()?;
+        let content = fixture.path().join("docs");
+        let data = fixture.path().join("data");
+        fs::create_dir(&content)?;
+        fs::create_dir(&data)?;
+        let mut config = PlainbaseConfig::new(content, data, "127.0.0.1".into(), 0);
+        config.auth.mode = AuthMode::Off;
+        config.git.enabled = Some(false);
+        let db = Arc::new(DatabaseFactory::create_driver(&config.app_database_path())?);
+        let path = RootedPath {
+            root: RootName::require("detached")?,
+            path: plainbase_domain::content::TreePath::require("page.md")?,
+        };
+        let page = PageId::require("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a")?;
+        assert_eq!(
+            SqlDelightIdMapRepository::new(Arc::clone(&db)).bind(
+                &path,
+                page,
+                true,
+                &Supersession::none(),
+            )?,
+            BindOutcome::Bound
+        );
+        db.close()?;
+        let output = crate::cli::system_command_output("plain")?;
+        let outcome = run_server(
+            &config,
+            &output,
+            &ServerOpeners::default(),
+            ServerRunControl {
+                close_driver: Box::new(|db| {
+                    db.close()?;
+                    Err(StoreError::new("driver close failed"))
+                }),
+                ..ServerRunControl::default()
+            },
+        );
+        assert!(outcome.boot_refused);
+        assert!(outcome.primary.is_none(), "{:?}", outcome.primary);
+        assert_eq!(exit_code(&outcome), 1);
+        assert_eq!(rendered(&outcome)?, "Resource: driver close failed\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_ineligible_watcher_start_leaves_observation_unrevoked() -> Result<(), BoxError> {
+        let fixture = tempfile::tempdir()?;
+        let content = fixture.path().join("docs");
+        fs::create_dir(&content)?;
+        let mut config = PlainbaseConfig::new(
+            content.clone(),
+            fixture.path().join("data"),
+            "127.0.0.1".into(),
+            0,
+        );
+        config.auth.mode = AuthMode::Off;
+        config.git.enabled = Some(false);
+        let output = crate::cli::system_command_output("plain")?;
+        let outcome = run_server(
+            &config,
+            &output,
+            &ServerOpeners {
+                // This store has no watch DATA_DIR, so watch fails before starting a native backend.
+                open_local: Arc::new(|inputs| Ok(Arc::new(LocalContentStore::new(inputs.root)?))),
+                ..ServerOpeners::default()
+            },
+            ServerRunControl {
+                on_watcher_registration: Box::new(move |_| {
+                    // The missing path also denies eligibility on Linux, after the boot probe passed.
+                    fs::remove_dir(&content).expect("remove content after availability probe");
+                    assert!(!epoch_eligible(&content));
+                }),
+                ..ServerRunControl::default()
+            },
+        );
+        assert!(matches!(
+            &outcome.primary,
+            Some((RunFailureSource::Boot, LifecycleFailure::Error(_)))
+        ));
+        assert!(rendered(&outcome)?.contains("content watching requires an explicit DATA_DIR"));
+        let db = DatabaseFactory::create_driver(&config.app_database_path())?;
+        let observations = SqlDelightRetirementRepository::new(Arc::new(db)).observations()?;
+        assert!(
+            !observations.contains_key(&RootName::PRIMARY),
+            "{observations:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn boot_panic_reaches_run_outcome_with_its_payload() -> Result<(), BoxError> {
+        let fixture = tempfile::tempdir()?;
+        let data = fixture.path().join("data");
+        let mirror = data.join("mirror");
+        let mut env = super::tests::object_env(&data);
+        env.insert("PLAINBASE_S3_ENDPOINT".into(), "https://127.0.0.1:1".into());
+        env.insert("PLAINBASE_GIT_ENABLED".into(), "true".into());
+        let mut config = ConfigLoader::from_env(&env, fixture.path())?;
+        config.auth.mode = AuthMode::Off;
+        config.storage.poll_seconds = 3600;
+        let output = crate::cli::system_command_output("plain")?;
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let record = |event| {
+            let events = Arc::clone(&events);
+            move || events.lock().unwrap().push(event)
+        };
+        let record_close = |event| {
+            let record = record(event);
+            let data = data.clone();
+            move || {
+                assert!(
+                    DataDirLock::try_acquire(&data, Marker::DataDir)
+                        .expect("probe the DATA_DIR lock during cleanup")
+                        .is_none(),
+                    "DATA_DIR lock already released at {event}"
+                );
+                record();
+            }
+        };
+        let dr_acquired = record("DR acquired");
+        let watcher_acquired = record("watcher acquired");
+        let rebuilding = record("first rebuild");
+        let watcher_closed = record_close("watcher closed");
+        let dr_closed = record_close("DR closed");
+        let driver_closed = record_close("app database closed");
+
+        let outcome = run_server(
+            &config,
+            &output,
+            &ServerOpeners::default(),
+            ServerRunControl {
+                // Model an empty bucket by leaving an empty mirror for Git to prepare.
+                restore_bundle: Box::new(|_| Ok(Restored::NOT_RESTORED)),
+                hydrate_object: Box::new(move |_, _| Ok(fs::create_dir_all(&mirror)?)),
+                on_dr_acquired: Box::new(move |_| {
+                    dr_acquired();
+                    Ok(())
+                }),
+                on_watcher_acquired: Box::new(move |_, _| watcher_acquired()),
+                initial_rebuild: Box::new(move |_| {
+                    rebuilding();
+                    panic_any(PanicToken("first rebuild"));
+                }),
+                close_watcher: Box::new(move |watcher| {
+                    watcher.close()?;
+                    watcher_closed();
+                    Ok(())
+                }),
+                close_dr: Box::new(move |dr| {
+                    dr.close()?;
+                    dr_closed();
+                    Ok(())
+                }),
+                close_driver: Box::new(move |db| {
+                    db.close()?;
+                    driver_closed();
+                    Ok(())
+                }),
+                ..ServerRunControl::default()
+            },
+        );
+        assert_eq!(
+            outcome.report.failures(),
+            [(CleanupDomain::Construction, "cleanup step panicked".into(),)]
+        );
+        assert_eq!(
+            *events.lock().unwrap(),
+            [
+                "DR acquired",
+                "watcher acquired",
+                "first rebuild",
+                "watcher closed",
+                "DR closed",
+                "app database closed",
+            ]
+        );
+        DataDirLock::try_acquire(&data, Marker::DataDir)?
+            .expect("the owner released its DATA_DIR lock")
+            .release()?;
+        assert_primary_panic(&outcome, RunFailureSource::Boot, "first rebuild");
+        Ok(())
+    }
+
+    #[test]
+    fn closer_panic_keeps_its_payload_beside_its_report_entry() {
+        let mut resources = ServerResources::new();
+        resources.own(
+            Phase::Watchers,
+            "watcher",
+            Closer::new(|| panic!("watcher close")),
+        );
+        let mut report = resources.shutdown();
+        let expected = [(CleanupDomain::Resource, "watcher close".to_owned())];
+        assert_eq!(report.failures(), expected);
+        let Some(LifecycleFailure::Panic(payload)) = report.take_cleanup_primary() else {
+            panic!("closer payload missing from report");
+        };
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"watcher close"));
+        assert_eq!(report.failures(), expected);
+    }
+
+    #[test]
+    fn engine_task_panic_reaches_run_outcome_at_the_join() -> Result<(), BoxError> {
+        let outcome = run_started_http(
+            HttpServerControl::default(),
+            false,
+            |server, runtime, incoming, latch| {
+                runtime.block_on(assert_health(incoming))?;
+                let observed = server.launch_application_child(|_| async {
+                    panic_any(PanicToken("engine child"))
+                })?;
+                runtime
+                    .block_on(async { tokio::time::timeout(HTTP_DEADLINE, observed).await })??;
+                assert!(!latch.is_requested());
+                runtime.block_on(assert_health(incoming))?;
+                Ok(())
+            },
+        )?;
+        assert_eq!(
+            outcome.report.failures(),
+            [(
+                CleanupDomain::Construction,
+                "non-string panic payload".into(),
+            )]
+        );
+        assert_primary_panic(&outcome, RunFailureSource::Engine, "engine child");
+        Ok(())
+    }
+
+    #[test]
+    fn admission_panic_stays_primary_when_the_http_closer_also_panics() -> Result<(), BoxError> {
+        let outcome = run_started_http(
+            HttpServerControl {
+                after_engine_stop: Some(Arc::new(|| panic!("after engine stop"))),
+                ..HttpServerControl::default()
+            },
+            true,
+            |_, _, _, _| Ok(()),
+        )?;
+        assert_eq!(
+            outcome.report.failures(),
+            [
+                (CleanupDomain::Admission, "cleanup step panicked".into()),
+                (CleanupDomain::Resource, "after engine stop".into()),
+            ]
+        );
+        assert_primary_panic(&outcome, RunFailureSource::Cleanup, "admission");
+        Ok(())
+    }
+
+    #[test]
+    fn http_closer_panic_precedes_its_single_stop_secondary() -> Result<(), BoxError> {
+        let outcome = run_started_http(
+            HttpServerControl {
+                before_engine_stop: Some(Arc::new(|| panic_any(PanicToken("before engine stop")))),
+                after_engine_stop: Some(Arc::new(|| {
+                    Err(io::Error::other("after engine stop").into())
+                })),
+                ..HttpServerControl::default()
+            },
+            false,
+            |_, _, _, _| Ok(()),
+        )?;
+        assert_eq!(
+            outcome.report.failures(),
+            [
+                (CleanupDomain::Resource, "cleanup step panicked".into()),
+                (CleanupDomain::Resource, "after engine stop".into()),
+            ]
+        );
+        assert_primary_panic(&outcome, RunFailureSource::Cleanup, "before engine stop");
+        Ok(())
+    }
+
+    #[test]
+    fn forecast_panic_stays_primary_after_the_lock_is_released() -> Result<(), BoxError> {
+        let data = tempfile::tempdir()?;
+        let closer_data = data.path().to_owned();
+        let outcome = run_owned_server(|resources, _| {
+            own_data_dir_lock(resources, data.path())?;
+            resources.forecast_maintenance(|| panic_any(PanicToken("forecast")), || 0);
+            resources.own(
+                Phase::Watchers,
+                "watcher",
+                Closer::new(move || {
+                    assert!(DataDirLock::try_acquire(&closer_data, Marker::DataDir)?.is_none());
+                    Err("later close".into())
+                }),
+            );
+            Ok(())
+        });
+        let lock = DataDirLock::try_acquire(data.path(), Marker::DataDir)?
+            .expect("the owner released its DATA_DIR lock");
+        assert_eq!(
+            outcome.report.failures(),
+            [
+                (CleanupDomain::Finalization, "cleanup step panicked".into()),
+                (CleanupDomain::Resource, "later close".into()),
+            ]
+        );
+        assert_primary_panic(&outcome, RunFailureSource::Cleanup, "forecast");
+        lock.release()?;
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct BrokenDisplay(Arc<()>);
+
+    impl fmt::Display for BrokenDisplay {
+        fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+            panic!("display panic");
+        }
+    }
+
+    impl Error for BrokenDisplay {}
+
+    fn rendered(outcome: &RunOutcome) -> Result<String, BoxError> {
+        let mut output = Vec::new();
+        outcome.report.write_to(&mut output)?;
+        Ok(String::from_utf8(output)?)
+    }
+
+    fn capture_startup(
+        port: i32,
+        control: ServerRunControl,
+    ) -> Result<(RunOutcome, Vec<String>), BoxError> {
+        let fixture = tempfile::tempdir()?;
+        let content = fixture.path().join("docs");
+        // A missing root still serves. It keeps this log witness independent of native watchers.
+        let mut config = PlainbaseConfig::new(
+            content,
+            fixture.path().join("data"),
+            "127.0.0.1".into(),
+            port,
+        );
+        config.auth.mode = AuthMode::Off;
+        config.git.enabled = Some(false);
+        let output = crate::cli::system_command_output("plain")?;
+        let capture = super::log_capture::LogCapture::new(tracing::Level::INFO, None);
+        let outcome = tracing::subscriber::with_default(capture.clone(), || {
+            run_server(&config, &output, &ServerOpeners::default(), control)
+        });
+        let messages = super::log_capture::captured(&capture)
+            .into_iter()
+            .map(|(message, _)| message)
+            .filter(|message| {
+                message.starts_with("Application started in ")
+                    || message.starts_with("Responding at ")
+            })
+            .collect();
+        Ok((outcome, messages))
+    }
+
+    fn assert_application_started_line(message: &str) -> Result<(), BoxError> {
+        let time = message
+            .strip_prefix("Application started in ")
+            .and_then(|message| message.strip_suffix(" seconds."))
+            .ok_or("expected the application startup line")?;
+        let seconds: f64 = time.parse()?;
+        assert!(seconds.is_finite() && seconds >= 0.0);
+        assert_eq!(time, kotlin_double_text(seconds));
+        Ok(())
+    }
+
+    #[test]
+    fn application_startup_is_logged_before_bind_and_responding_only_after_success()
+    -> Result<(), BoxError> {
+        let stop = Arc::new(OnceLock::<Arc<StopLatch>>::new());
+        let stop_at_ready = Arc::clone(&stop);
+        let bound = Arc::new(OnceLock::new());
+        let record_bound = Arc::clone(&bound);
+        let (success, lines) = capture_startup(
+            0,
+            ServerRunControl {
+                arm: Some(Box::new(move |latch| {
+                    let _ = stop.set(latch);
+                })),
+                on_ready: Some(Box::new(move |_, address| {
+                    let _ = record_bound.set(address);
+                    stop_at_ready
+                        .get()
+                        .ok_or("ready before arm")?
+                        .request(StopCause::StdinClosed);
+                    Ok(())
+                })),
+                ..ServerRunControl::default()
+            },
+        )?;
+        assert_application_started_line(lines.first().ok_or("missing application startup line")?)?;
+        assert!(success.report.is_clean(), "{success:?}");
+        let [_, responding] = lines.as_slice() else {
+            panic!("expected the ordered startup pair, got {lines:?}");
+        };
+        assert_eq!(
+            responding,
+            &format!(
+                "Responding at http://{}",
+                bound.get().ok_or("missing ready address")?
+            )
+        );
+
+        let occupied = TcpListener::bind("127.0.0.1:0")?;
+        let (failure, lines) = capture_startup(
+            i32::from(occupied.local_addr()?.port()),
+            ServerRunControl::default(),
+        )?;
+        assert!(matches!(failure.primary,
+            Some((RunFailureSource::Boot, LifecycleFailure::Error(error)))
+            if matches!(error.downcast_ref::<HttpStartError>(), Some(HttpStartError::Bind(error)) if error.kind() == io::ErrorKind::AddrInUse)
+        ));
+        let [application] = lines.as_slice() else {
+            panic!("expected only the application line, got {lines:?}");
+        };
+        assert_application_started_line(application)
+    }
+
+    #[test]
+    fn failed_first_rebuild_and_stop_before_start_emit_neither_startup_line() -> Result<(), BoxError>
+    {
+        let (failure, lines) = capture_startup(
+            0,
+            ServerRunControl {
+                initial_rebuild: Box::new(|_| Err("first rebuild failed".into())),
+                ..ServerRunControl::default()
+            },
+        )?;
+        assert_eq!(
+            failure.report.failures(),
+            [(CleanupDomain::Construction, "first rebuild failed".into())]
+        );
+        assert!(lines.is_empty(), "{lines:?}");
+
+        let (stopped, lines) = capture_startup(
+            0,
+            ServerRunControl {
+                arm: Some(Box::new(|latch| {
+                    latch.request(StopCause::StdinClosed);
+                })),
+                start_server: Box::new(|_, _| Err("start called with a pending stop".into())),
+                ..ServerRunControl::default()
+            },
+        )?;
+        assert!(stopped.report.is_clean(), "{stopped:?}");
+        assert!(lines.is_empty(), "{lines:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn stop_at_start_seam_leaves_http_unbound_without_startup_lines() -> Result<(), BoxError> {
+        let latch = Arc::new(OnceLock::<Arc<StopLatch>>::new());
+        let armed = Arc::clone(&latch);
+        let stop_at_start = Arc::clone(&latch);
+        let (stopped, lines) = capture_startup(
+            0,
+            ServerRunControl {
+                arm: Some(Box::new(move |stop| {
+                    armed.set(stop).expect("one latch per run");
+                })),
+                start_server: Box::new(move |server, start| {
+                    assert!(
+                        stop_at_start
+                            .get()
+                            .expect("intake is armed")
+                            .request(StopCause::StdinClosed)
+                    );
+                    let result = start();
+                    assert!(server.bound_address().is_none());
+                    result
+                }),
+                ..ServerRunControl::default()
+            },
+        )?;
+        assert!(latch.get().is_some_and(|stop| stop.is_requested()));
+        assert!(lines.is_empty(), "{lines:?}");
+        assert!(stopped.report.is_clean(), "{stopped:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_panicking_display_keeps_the_primary_and_later_diagnostics_under_sigterm()
+    -> Result<(), BoxError> {
+        let original = Arc::new(());
+        let token = Arc::clone(&original);
+        let mut outcome = run_owned_server(|resources, _| {
+            resources.own(
+                Phase::Watchers,
+                "broken display",
+                Closer::new(move || Err(Box::new(BrokenDisplay(token)))),
+            );
+            resources.own(
+                Phase::AppDatabase,
+                "later close",
+                Closer::new(|| Err("later close".into())),
+            );
+            Ok(())
+        });
+        outcome.armed_signal = Some(libc::SIGTERM);
+        assert_eq!(
+            rendered(&outcome)?,
+            concat!(
+                "Resource: failure could not be rendered\n",
+                "Finalization: display panic\n",
+                "Resource: later close\n",
+            )
+        );
+        let Some((RunFailureSource::Cleanup, LifecycleFailure::Error(error))) = &outcome.primary
+        else {
+            panic!(
+                "expected the original cleanup error, got {:?}",
+                outcome.primary
+            );
+        };
+        assert!(Arc::ptr_eq(
+            &error.downcast_ref::<BrokenDisplay>().unwrap().0,
+            &original
+        ));
+        assert_eq!(exit_code(&outcome), 143);
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct LateEngineFailure(io::Error);
+
+    impl fmt::Display for LateEngineFailure {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("application disposal failed")
+        }
+    }
+
+    impl Error for LateEngineFailure {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    fn run_late_engine_failure(
+        after_engine_stop: Option<plainbase_http::HttpEngineHook>,
+    ) -> io::Result<RunOutcome> {
+        run_started_http(
+            HttpServerControl {
+                after_engine_stop,
+                ..HttpServerControl::default()
+            },
+            false,
+            |server, _, _, _| {
+                // The child can first fail when the real stop signals application disposal.
+                let _observed = server.launch_application_child(|shutdown| async move {
+                    shutdown.cancelled().await;
+                    Err(
+                        Box::new(LateEngineFailure(io::Error::other("disposal source")))
+                            as BoxError,
+                    )
+                })?;
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    fn late_engine_failure_alone_is_reported_once_and_exits_one() -> Result<(), BoxError> {
+        let outcome = run_late_engine_failure(None)?;
+        assert_eq!(
+            outcome.report.failures(),
+            [(
+                CleanupDomain::Construction,
+                "application disposal failed".into()
+            )]
+        );
+        assert!(
+            matches!(&outcome.primary, Some((RunFailureSource::Engine, LifecycleFailure::Error(error))) if error.is::<LateEngineFailure>())
+        );
+        assert_eq!(exit_code(&outcome), 1);
+        assert_eq!(
+            rendered(&outcome)?,
+            "Construction: application disposal failed: disposal source\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn late_engine_and_distinct_stop_failures_are_each_reported_once() -> Result<(), BoxError> {
+        let capture = super::log_capture::LogCapture::new(tracing::Level::WARN, None);
+        let outcome = tracing::subscriber::with_default(capture.clone(), || {
+            run_late_engine_failure(Some(Arc::new(|| {
+                Err(io::Error::other("after engine stop").into())
+            })))
+        })?;
+        let close_warnings: Vec<_> = super::log_capture::captured(&capture)
+            .into_iter()
+            .map(|(message, _)| message)
+            .filter(|message| message.starts_with("closing http server failed"))
+            .collect();
+        assert_eq!(
+            close_warnings,
+            ["closing http server failed: after engine stop"]
+        );
+        assert_eq!(
+            outcome.report.failures(),
+            [
+                (
+                    CleanupDomain::Construction,
+                    "application disposal failed".into()
+                ),
+                (CleanupDomain::Resource, "after engine stop".into()),
+            ]
+        );
+        assert!(
+            matches!(&outcome.primary, Some((RunFailureSource::Engine, LifecycleFailure::Error(error))) if error.is::<LateEngineFailure>())
+        );
+        assert_eq!(exit_code(&outcome), 1);
+        assert_eq!(
+            rendered(&outcome)?,
+            concat!(
+                "Construction: application disposal failed: disposal source\n",
+                "Resource: after engine stop\n",
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_clean_report_exits_zero() {
+        let outcome = run_owned_server(|_, _| Ok(()));
+        assert_eq!(exit_code(&outcome), 0);
+    }
+
+    #[test]
+    fn a_cleanup_failure_exits_one() {
+        let outcome = run_owned_server(|resources, _| {
+            resources.own(
+                Phase::Watchers,
+                "watcher",
+                Closer::new(|| Err("watcher close failed".into())),
+            );
+            Ok(())
+        });
+        assert_eq!(exit_code(&outcome), 1);
+    }
+
+    #[test]
+    fn a_construction_only_report_exits_one_without_a_primary() {
+        let outcome = run_owned_server(|resources, _| {
+            resources.record(CleanupDomain::Construction, "construction failed");
+            Ok(())
+        });
+        assert!(outcome.primary.is_none());
+        assert_eq!(exit_code(&outcome), 1);
+    }
+
+    #[test]
+    fn sigterm_takes_exit_precedence_over_a_late_engine_failure() -> Result<(), BoxError> {
+        let mut outcome = run_late_engine_failure(None)?;
+        assert!(
+            matches!(&outcome.primary, Some((RunFailureSource::Engine, LifecycleFailure::Error(error))) if error.is::<LateEngineFailure>())
+        );
+        outcome.armed_signal = Some(libc::SIGTERM);
+        assert_eq!(exit_code(&outcome), 143);
+        assert_eq!(
+            rendered(&outcome)?,
+            "Construction: application disposal failed: disposal source\n"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
@@ -619,7 +2259,7 @@ mod tests {
     }
 
     /// The environment of an object-backed server over the `docs` bucket, with `data` as DATA_DIR.
-    fn object_env(data: &Path) -> IndexMap<String, String> {
+    pub(super) fn object_env(data: &Path) -> IndexMap<String, String> {
         let fixture = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/root_boot_preparation/object-env.tsv"

@@ -3,6 +3,7 @@
 use std::any::Any;
 use std::error::Error;
 use std::fmt;
+use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -12,8 +13,10 @@ use plainbase_domain::kt::error_chain;
 use crate::{CleanupWarningState, CompletionWait, Forecast};
 
 type BoxError = Box<dyn Error + Send + Sync>;
+type SharedError = Arc<dyn Error + Send + Sync>;
+type PanicPayload = Box<dyn Any + Send>;
 type Step = Box<dyn FnOnce() -> Result<(), BoxError> + Send>;
-type Failures = Vec<(CleanupDomain, BoxError)>;
+type Failures = Vec<(CleanupDomain, SharedError, Option<PanicPayload>)>;
 type ForecastMillis = Box<dyn FnOnce() -> i64 + Send>;
 
 /// Ownership slots for the server's acquired resources. Declaration order is the teardown order.
@@ -84,6 +87,47 @@ pub enum CleanupDomain {
     Finalization,
 }
 
+#[derive(Debug)]
+struct ReportedRefusal;
+
+impl fmt::Display for ReportedRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("serve refused")
+    }
+}
+
+impl Error for ReportedRefusal {}
+
+/// The original failure delivered to the lifecycle caller after teardown.
+#[derive(Debug)]
+pub enum LifecycleFailure {
+    Error(SharedError),
+    Panic(PanicPayload),
+}
+
+impl LifecycleFailure {
+    pub fn error(error: impl Into<BoxError>) -> Self {
+        Self::Error(Arc::from(error.into()))
+    }
+
+    fn diagnostic_error(&self) -> SharedError {
+        match self {
+            Self::Error(error) => Arc::clone(error),
+            Self::Panic(payload) => Arc::new(Panicked(panic_text(payload.as_ref()))),
+        }
+    }
+
+    /// Renders the diagnostic even when the original error has a broken formatter.
+    pub fn render(&self) -> String {
+        render_error(self.diagnostic_error().as_ref())
+    }
+}
+
+fn render_error(error: &dyn Error) -> String {
+    catch_unwind(AssertUnwindSafe(|| error_chain(error)))
+        .unwrap_or_else(|_| "failure could not be rendered".to_owned())
+}
+
 /// A shared, ordered failure list. Closers and controllers that cannot borrow the owner record
 /// through a clone, also after the walk has returned; the walk's report reads the same list.
 #[derive(Debug, Clone, Default)]
@@ -91,7 +135,24 @@ pub struct FailureSink(Arc<Mutex<Failures>>);
 
 impl FailureSink {
     pub fn record(&self, domain: CleanupDomain, error: impl Into<BoxError>) {
-        self.lock().push((domain, error.into()));
+        self.record_failure(domain, LifecycleFailure::error(error));
+    }
+
+    /// Keeps the diagnostic with its original payload, in the same occurrence order.
+    pub fn record_failure(&self, domain: CleanupDomain, failure: LifecycleFailure) {
+        let error = failure.diagnostic_error();
+        let payload = match failure {
+            LifecycleFailure::Error(_) => None,
+            LifecycleFailure::Panic(payload) => Some(payload),
+        };
+        self.lock().push((domain, error, payload));
+    }
+
+    /// Records a closer's primary failure and emits its phase warning.
+    pub fn record_close_failure(&self, phase: Phase, failure: LifecycleFailure) {
+        record_and_log(self, CleanupDomain::Resource, failure, |chain| {
+            tracing::warn!("closing {} failed: {chain}", phase.label());
+        });
     }
 
     fn lock(&self) -> MutexGuard<'_, Failures> {
@@ -117,7 +178,7 @@ impl CleanupReport {
         self.failures
             .lock()
             .iter()
-            .any(|(failed, _)| *failed == domain)
+            .any(|(failed, ..)| *failed == domain)
     }
 
     #[must_use]
@@ -127,10 +188,47 @@ impl CleanupReport {
 
     /// Each failure's domain and message, in occurrence order.
     pub fn failures(&self) -> Vec<(CleanupDomain, String)> {
+        self.diagnostics()
+            .into_iter()
+            .map(|(domain, error)| (domain, error.to_string()))
+            .collect()
+    }
+
+    /// Delivers the first teardown failure's original payload while leaving its diagnostic in the report.
+    #[must_use]
+    pub fn take_cleanup_primary(&mut self) -> Option<LifecycleFailure> {
+        let mut failures = self.failures.lock();
+        let (_, error, payload) = failures.iter_mut().find(|(domain, error, _)| {
+            *domain != CleanupDomain::Construction && !error.is::<ReportedRefusal>()
+        })?;
+        if error.is::<Panicked>() {
+            return payload.take().map(LifecycleFailure::Panic);
+        }
+        Some(LifecycleFailure::Error(Arc::clone(error)))
+    }
+
+    /// Writes each failure and its source chain. The exit status survives a closed diagnostic pipe.
+    pub fn write_to(&self, mut output: impl Write) -> io::Result<()> {
+        let result = (|| {
+            for (domain, error) in self.diagnostics() {
+                if !error.is::<ReportedRefusal>() {
+                    writeln!(output, "{domain:?}: {}", render_error(error.as_ref()))?;
+                }
+            }
+            output.flush()
+        })();
+        match result {
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            result => result,
+        }
+    }
+
+    fn diagnostics(&self) -> Vec<(CleanupDomain, SharedError)> {
+        // Calling user formatters or writers under the recorder lock could deadlock another producer.
         self.failures
             .lock()
             .iter()
-            .map(|(domain, error)| (*domain, error.to_string()))
+            .map(|(domain, error, _)| (*domain, Arc::clone(error)))
             .collect()
     }
 }
@@ -261,6 +359,11 @@ impl ServerResources {
         self.failures.record(domain, error);
     }
 
+    /// Retains the status of an admission refusal whose complete diagnostic was already published.
+    pub fn record_reported_refusal(&self) {
+        self.record(CleanupDomain::Admission, ReportedRefusal);
+    }
+
     pub fn failure_sink(&self) -> FailureSink {
         self.failures.clone()
     }
@@ -347,22 +450,23 @@ impl ServerResources {
                 }
                 Ok(())
             }) {
-                failures.record(CleanupDomain::Drain, failure);
+                failures.record_failure(CleanupDomain::Drain, failure);
             }
             while let Some(OwnedEntry { closer, .. }) =
                 entries.next_if(|entry| entry.phase == phase)
             {
                 let Closer { stop, join } = closer;
-                record_close_failure(&failures, phase, contained(stop));
-                if let Some(join) = join {
-                    record_close_failure(&failures, phase, contained(join));
+                for step in std::iter::once(stop).chain(join) {
+                    if let Err(failure) = contained(step) {
+                        failures.record_close_failure(phase, failure);
+                    }
                 }
             }
             // Retiring logs every warning due by now, so a subscriber failure lands here too.
             diagnostic(&failures, || warnings.complete_phase(phase.label()));
         }
         if let Some(Err(failure)) = ticker.map(Ticker::stop) {
-            failures.record(CleanupDomain::Finalization, failure);
+            failures.record_failure(CleanupDomain::Finalization, failure);
         }
         // The ticker has stopped, so a warning due since its last poll is logged here, before the
         // completion line, and none is lost.
@@ -405,13 +509,11 @@ impl Ticker {
         Ok(Self { stopped, thread })
     }
 
-    fn stop(self) -> Result<(), BoxError> {
+    fn stop(self) -> Result<(), LifecycleFailure> {
         let (stop, changed) = &*self.stopped;
         *stop.lock().unwrap_or_else(PoisonError::into_inner) = true;
         changed.notify_all();
-        self.thread
-            .join()
-            .map_err(|payload| Panicked(panic_text(&*payload)).into())
+        self.thread.join().map_err(LifecycleFailure::Panic)
     }
 }
 
@@ -437,9 +539,10 @@ fn panic_text(payload: &(dyn Any + Send)) -> String {
 }
 
 /// Runs one cleanup step so that a panic becomes that step's failure instead of skipping the rest.
-fn contained(step: impl FnOnce() -> Result<(), BoxError>) -> Result<(), BoxError> {
+fn contained(step: impl FnOnce() -> Result<(), BoxError>) -> Result<(), LifecycleFailure> {
     catch_unwind(AssertUnwindSafe(step))
-        .unwrap_or_else(|payload| Err(Box::new(Panicked(panic_text(&*payload)))))
+        .map_err(LifecycleFailure::Panic)?
+        .map_err(LifecycleFailure::error)
 }
 
 /// Logging is diagnostic: a failing log subscriber is recorded and never skips cleanup.
@@ -448,7 +551,7 @@ fn diagnostic(failures: &FailureSink, log: impl FnOnce()) {
         log();
         Ok(())
     }) {
-        failures.record(CleanupDomain::Finalization, failure);
+        failures.record_failure(CleanupDomain::Finalization, failure);
     }
 }
 
@@ -458,24 +561,93 @@ fn diagnostic(failures: &FailureSink, log: impl FnOnce()) {
 fn record_and_log(
     failures: &FailureSink,
     domain: CleanupDomain,
-    failure: BoxError,
+    failure: LifecycleFailure,
     log: impl FnOnce(&str),
 ) {
+    let error = failure.diagnostic_error();
+    failures.record_failure(domain, failure);
     let logged = contained(|| {
-        log(&error_chain(&*failure));
+        log(&error_chain(error.as_ref()));
         Ok(())
     });
-    failures.record(domain, failure);
     if let Err(log_failure) = logged {
-        failures.record(CleanupDomain::Finalization, log_failure);
+        failures.record_failure(CleanupDomain::Finalization, log_failure);
     }
 }
 
-fn record_close_failure(failures: &FailureSink, phase: Phase, result: Result<(), BoxError>) {
-    if let Err(failure) = result {
-        record_and_log(failures, CleanupDomain::Resource, failure, |chain| {
-            tracing::warn!("closing {} failed: {chain}", phase.label());
-        });
+#[cfg(test)]
+mod rust_only {
+    use super::*;
+
+    #[derive(Debug)]
+    struct Diagnostic(&'static str, Option<&'static Self>);
+
+    impl fmt::Display for Diagnostic {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str(self.0)
+        }
+    }
+
+    impl Error for Diagnostic {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            self.1.map(|cause| cause as &dyn Error)
+        }
+    }
+
+    struct ClosedPipe {
+        fail_on_flush: bool,
+        flushed: bool,
+    }
+
+    impl Write for ClosedPipe {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.fail_on_flush {
+                Ok(bytes.len())
+            } else {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushed = true;
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn write_to_renders_each_full_cause_chain_and_tolerates_a_broken_pipe() -> io::Result<()> {
+        let resources = ServerResources::new();
+        resources.record(
+            CleanupDomain::Construction,
+            Diagnostic(
+                "boot",
+                Some(&Diagnostic("database", Some(&Diagnostic("disk", None)))),
+            ),
+        );
+        resources.record(
+            CleanupDomain::Resource,
+            Diagnostic(
+                "close",
+                Some(&Diagnostic("watcher", Some(&Diagnostic("worker", None)))),
+            ),
+        );
+        let report = resources.shutdown();
+        let mut output = Vec::new();
+        report.write_to(&mut output)?;
+        assert_eq!(
+            output,
+            b"Construction: boot: database: disk\nResource: close: watcher: worker\n"
+        );
+
+        for fail_on_flush in [false, true] {
+            let mut pipe = ClosedPipe {
+                fail_on_flush,
+                flushed: false,
+            };
+            report.write_to(&mut pipe)?;
+            assert_eq!(pipe.flushed, fail_on_flush);
+        }
+        Ok(())
     }
 }
 
@@ -1128,7 +1300,7 @@ mod tests {
         assert_eq!(entries(&closed), ["lock"]);
         // The report's own rendering would call the panicking `Display` again, so read it directly.
         let recorded = report.failures.lock();
-        let domains: Vec<CleanupDomain> = recorded.iter().map(|(domain, _)| *domain).collect();
+        let domains: Vec<CleanupDomain> = recorded.iter().map(|(domain, ..)| *domain).collect();
         assert_eq!(
             domains,
             [CleanupDomain::Resource, CleanupDomain::Finalization]
