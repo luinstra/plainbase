@@ -1,0 +1,14 @@
+[
+  ["plain", ["text/plain"]],
+  ["missing", []],
+  ["blank", [""]],
+  ["whitespace", ["   "]],
+  ["form", ["application/x-www-form-urlencoded"]],
+  ["multipart", ["multipart/form-data; boundary=fixture"]],
+  ["wildcard", ["*/*"]],
+  ["subtype wildcard", ["application/*"]],
+  ["malformed", ["json"]],
+  ["extra slash", ["application/json/extra"]],
+  ["alternatives", ["application/json, text/plain"]],
+  ["duplicate fields", ["application/json", "application/json"]]
+]

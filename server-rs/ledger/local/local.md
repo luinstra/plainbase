@@ -144,3 +144,9 @@
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
 | LocalProvisionCliTest.kt | real legacy root commands stage while another owner retains plainbase lock | deferred | later-RootCommand needs a real CLI test that runs `root add` and `root remove` while another owner holds `plainbase.lock`. Both commands must stage under `roots.lock` alone, exit 0, and leave `plainbase.db` absent. |
+
+## Ordinary listener readiness
+
+| Kotlin file | Kotlin test name | Rust test | reason |
+| --- | --- | --- | --- |
+| frameworks/local/CompanionReadinessTest.kt | actual Ordinary ServerReady notifies once with bound TCP and open admission | `server_lifecycle::companion_readiness::actual_ordinary_server_ready_notifies_once_with_bound_tcp_and_open_admission` (pending host rerun) | Observes the ordinary listener's positive bound port and open admission once, after synchronous start. The coordinator must rerun with loopback available because the sandbox denied the bind. Companion callback plumbing and duplicate and late readiness delivery are retired. |

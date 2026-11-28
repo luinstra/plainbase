@@ -41,7 +41,8 @@ impl HostOriginPolicy {
         }) {
             return Some(ManagedHttpPolicyRefusal::Host);
         }
-        if !matches!(method, "GET" | "HEAD" | "OPTIONS") && !origins.is_empty() {
+        // Kotlin requires exactly the one bound Origin on an unsafe method; an absent Origin is refused too.
+        if !matches!(method, "GET" | "HEAD" | "OPTIONS") {
             let [origin] = origins else {
                 return Some(ManagedHttpPolicyRefusal::Origin);
             };
@@ -254,7 +255,11 @@ mod tests {
                 policy.refusal("POST", &[&bound.authority], &[&bound.origin]),
                 None
             );
-            assert_eq!(policy.refusal("POST", &[&bound.authority], &[]), None);
+            // An unsafe method needs exactly the bound Origin; none at all is refused, as in Kotlin.
+            assert_eq!(
+                policy.refusal("POST", &[&bound.authority], &[]),
+                Some(ManagedHttpPolicyRefusal::Origin)
+            );
             let error = policy.bind(&bound.host, bound.port).unwrap_err();
             assert_eq!(error, ManagedHttpPolicyError::AlreadyPublished);
             assert_eq!(error.to_string(), cases.published_message);

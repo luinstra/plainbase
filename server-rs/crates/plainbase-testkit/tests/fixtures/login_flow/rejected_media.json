@@ -1,0 +1,15 @@
+[
+  ["valid cross-site plain form", ["text/plain"]],
+  ["plain with charset", ["text/plain; charset=UTF-8"]],
+  ["missing", []],
+  ["blank", [""]],
+  ["whitespace", ["   "]],
+  ["urlencoded", ["application/x-www-form-urlencoded"]],
+  ["multipart", ["multipart/form-data; boundary=fixture"]],
+  ["all wildcard", ["*/*"]],
+  ["subtype wildcard", ["application/*"]],
+  ["suffix JSON", ["application/problem+json"]],
+  ["plain then JSON list", ["text/plain, application/json"]],
+  ["JSON then plain list", ["application/json, text/plain"]],
+  ["duplicate JSON list", ["application/json, application/json"]]
+]

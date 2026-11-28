@@ -1,0 +1,5 @@
+[
+  "{\"username\":\"alice\",\"password\":\"secret-pw\"}",
+  "{\"username\":\"alice\",\"password\":\"WRONG\"}",
+  "{\"username\":\"alice\"}"
+]

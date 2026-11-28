@@ -1,0 +1,8 @@
+[
+  ["bare JSON CLI", ["application/json", null]],
+  ["case-insensitive JSON", ["APPLICATION/JSON", null]],
+  ["token charset", ["application/json; charset=UTF-8", null]],
+  ["quoted charset", ["application/json; charset=\"UTF-8\"", null]],
+  ["quoted parameter comma", ["application/json; note=\"a,b\"; charset=UTF-8", null]],
+  ["same-origin JSON", ["application/json", "http://localhost"]]
+]
