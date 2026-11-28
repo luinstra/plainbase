@@ -8,8 +8,9 @@ use std::io::{self, Write};
 use std::panic::{UnwindSafe, catch_unwind};
 
 use plainbase_cli::cli::{
-    AdminCommand, AdoptCommand, CommandOutput, PathsCommand, ReindexCommand, RootCommand,
-    S3SmokeCommand, StreamCommandOutput, system_command_output, system_paths_byte_output,
+    AdminCommand, AdoptCommand, CommandOutput, DesktopServeCommand, PathsCommand, ReindexCommand,
+    RootCommand, S3SmokeCommand, StreamCommandOutput, system_command_output,
+    system_paths_byte_output,
 };
 use plainbase_cli::{bootstrap, report_and_exit, run_server_process};
 use plainbase_config::{ConfigLoader, InvocationInputs, PlainbaseConfig};
@@ -41,6 +42,10 @@ fn run(args: &[OsString]) -> i32 {
         // Path inspection has its own byte streams and skips the command-event setting.
         Some((first, tail)) if first == "paths" => {
             PathsCommand::run_as_main(tail, &system_paths_byte_output())
+        }
+        // The private protocol chooses its own streams before ordinary event-mode validation.
+        Some((first, tail)) if first == "desktop-serve" => {
+            return DesktopServeCommand::run_process(tail, intake);
         }
         first_and_tail => match command_output() {
             Some(output) => match first_and_tail {

@@ -30,8 +30,7 @@ use plainbase_domain::service::{
 use plainbase_fs::{DataDirLock, DiscussionWatcher, Marker, absolute_normalized, epoch_eligible};
 use plainbase_http::routes::EmbeddedFrontend;
 use plainbase_http::{
-    EngineFailureOwner, HTTP_STOP_BOUND_MILLIS, HttpFailure, HttpServer, HttpStartError,
-    http_runtime,
+    HTTP_STOP_BOUND_MILLIS, HttpFailure, HttpServer, HttpStartError, http_runtime,
 };
 use plainbase_lifecycle::scheduling::ExecutorAlarm;
 use plainbase_lifecycle::{
@@ -542,9 +541,8 @@ pub fn serve_route_parts(
         Phase::Http,
         Phase::Http.label(),
         Closer::new(move || {
-            let mut failures = (close_control.close_http)(&closing)
-                .stop_failures
-                .into_iter()
+            let mut failures = closing
+                .closer_failures((close_control.close_http)(&closing))
                 .map(lifecycle_failure);
             if let Some(primary) = failures.next() {
                 sink.record_close_failure(Phase::Http, primary);
@@ -556,7 +554,7 @@ pub fn serve_route_parts(
         })
         .with_join(move || {
             // Drain even if a closer override unwinds before calling stop. The engine returns its failures only once.
-            for failure in joining.stop_retaining(&mut || {}).stop_failures {
+            for failure in joining.closer_failures(joining.stop_retaining(&mut || {})) {
                 join_sink.record_failure(CleanupDomain::Resource, lifecycle_failure(failure));
             }
             Ok(())
@@ -606,7 +604,7 @@ pub fn serve_route_parts(
             let bound = match server.start_with_pre_bind(
                 &handle,
                 &config.host,
-                EngineFailureOwner::Join,
+                server.configured_engine_failure_owner(),
                 || {
                     let seconds = application_start.elapsed().as_millis() as f64 / 1000.0;
                     tracing::info!(
@@ -1151,7 +1149,7 @@ mod rust_only {
     use plainbase_domain::service::ContentWriteMonitor;
     use plainbase_fs::{DataDirLock, LocalContentStore, Marker};
     use plainbase_git::Restored;
-    use plainbase_http::HttpServerControl;
+    use plainbase_http::{EngineFailureOwner, HttpServerControl};
     use plainbase_lifecycle::StopCause;
     use plainbase_store::sqldelight::{
         DatabaseFactory, SqlDelightIdMapRepository, SqlDelightRetirementRepository,
@@ -1606,6 +1604,72 @@ mod rust_only {
             )]
         );
         assert_primary_panic(&outcome, RunFailureSource::Engine, "engine child");
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_closer_takes_the_typed_engine_failure_once_after_the_stop_steps()
+    -> Result<(), BoxError> {
+        for fail_stop in [false, true] {
+            let runtime = http_runtime()?;
+            let observed = Arc::new(Mutex::new(Vec::new()));
+            let before = Arc::clone(&observed);
+            let after = Arc::clone(&observed);
+            let outcome = run_owned_http(
+                ServerRunControl {
+                    create_http_server: Box::new(|_, state, frontend, sink, latch, http| {
+                        Ok(Arc::new(
+                            HttpServer::new(state, frontend, None, sink, latch, http)?
+                                .with_engine_failure_owner(EngineFailureOwner::Closer),
+                        ))
+                    }),
+                    http: HttpServerControl {
+                        before_engine_stop: Some(Arc::new(move || {
+                            before.lock().unwrap().push("before");
+                            Ok(())
+                        })),
+                        after_engine_stop: Some(Arc::new(move || {
+                            after.lock().unwrap().push("after");
+                            if fail_stop {
+                                return Err("after engine stop".into());
+                            }
+                            Ok(())
+                        })),
+                        ..HttpServerControl::default()
+                    },
+                    start_server: Box::new(move |server, _| {
+                        server.start_with_test_acceptor::<DuplexStream, _>(
+                            runtime.handle(),
+                            server.configured_engine_failure_owner(),
+                            |_| pending(),
+                        )?;
+                        let receipt = server.launch_application_child(|_| async {
+                            panic_any(PanicToken("desktop engine child"))
+                        })?;
+                        runtime.block_on(async {
+                            tokio::time::timeout(HTTP_DEADLINE, receipt).await
+                        })??;
+                        Ok(())
+                    }),
+                    ..ServerRunControl::default()
+                },
+                false,
+            )?;
+            assert_eq!(*observed.lock().unwrap(), ["before", "after"]);
+            let engine = (CleanupDomain::Resource, "cleanup step panicked".to_owned());
+            if fail_stop {
+                let stop = (CleanupDomain::Resource, "after engine stop".to_owned());
+                assert_eq!(outcome.report.failures(), [stop, engine]);
+                assert!(matches!(
+                    outcome.primary,
+                    Some((RunFailureSource::Cleanup, LifecycleFailure::Error(error)))
+                    if error.to_string() == "after engine stop"
+                ));
+            } else {
+                assert_eq!(outcome.report.failures(), [engine]);
+                assert_primary_panic(&outcome, RunFailureSource::Cleanup, "desktop engine child");
+            }
+        }
         Ok(())
     }
 

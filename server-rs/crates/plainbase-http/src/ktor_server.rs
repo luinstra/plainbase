@@ -117,8 +117,15 @@ impl HttpFailure {
 pub struct HttpStopOutcome {
     /// First failure and subsequent failures, in stop-step order.
     pub stop_failures: Vec<HttpFailure>,
-    /// An application failure already entered in the owner's Construction report.
+    /// The original application failure, delivered after the stop steps to its selected owner.
     pub engine_failure: Option<HttpFailure>,
+}
+
+impl HttpStopOutcome {
+    /// Teardown failures precede the engine failure delivered by stop.
+    fn into_failures(self) -> impl Iterator<Item = HttpFailure> {
+        self.stop_failures.into_iter().chain(self.engine_failure)
+    }
 }
 
 #[derive(Clone)]
@@ -131,6 +138,8 @@ enum StopFailureReplay {
 pub enum EngineFailureOwner {
     Stop,
     Join,
+    /// The HTTP closer reports the failure at its teardown position.
+    Closer,
 }
 
 pub type HttpEngineHook = Arc<dyn Fn() -> Result<(), BoxError> + Send + Sync>;
@@ -270,7 +279,7 @@ struct EngineFailures {
 }
 
 impl EngineFailures {
-    fn record(&self, failure: HttpFailure) {
+    fn record(&self, failure: HttpFailure, owner: EngineFailureOwner) {
         // Snapshot the cause chain outside the lock so delivery keeps sole ownership of the original payload.
         let (diagnostic, report_error): (String, BoxError) = match &failure {
             HttpFailure::Error(error) => {
@@ -292,7 +301,10 @@ impl EngineFailures {
         {
             let mut first = self.first.lock().unwrap_or_else(PoisonError::into_inner);
             if first.is_none() {
-                self.sink.record(CleanupDomain::Construction, report_error);
+                // The closer records its own failure when it reaches this payload during teardown.
+                if owner != EngineFailureOwner::Closer {
+                    self.sink.record(CleanupDomain::Construction, report_error);
+                }
                 *first = Some(failure);
             }
         }
@@ -314,6 +326,7 @@ pub struct HttpServer {
     admission: Arc<HttpAdmission>,
     router: Router,
     control: HttpServerControl,
+    configured_failure_owner: EngineFailureOwner,
     failures: Arc<EngineFailures>,
     stop_latch: Arc<StopLatch>,
     shutdown: CancellationToken,
@@ -365,6 +378,7 @@ impl HttpServer {
             admission,
             router,
             control,
+            configured_failure_owner: EngineFailureOwner::Join,
             failures: Arc::new(EngineFailures {
                 sink,
                 first: Mutex::default(),
@@ -379,6 +393,17 @@ impl HttpServer {
 
     pub fn admission(&self) -> &Arc<HttpAdmission> {
         &self.admission
+    }
+
+    /// Selects which lifecycle boundary receives an application-task failure.
+    #[must_use]
+    pub fn with_engine_failure_owner(mut self, owner: EngineFailureOwner) -> Self {
+        self.configured_failure_owner = owner;
+        self
+    }
+
+    pub fn configured_engine_failure_owner(&self) -> EngineFailureOwner {
+        self.configured_failure_owner
     }
 
     pub fn arm(&self, on_terminal: impl FnOnce() + Send + 'static) -> Result<(), HttpStartError> {
@@ -424,7 +449,7 @@ impl HttpServer {
                 let _runtime = runtime.enter();
                 Arc::new(TcpListener::from_std(listener)?)
             };
-            self.spawn_engine(&mut state, runtime, move || {
+            self.spawn_engine(&mut state, runtime, failure_owner, move || {
                 let listener = listener.clone();
                 async move {
                     let (socket, peer) = listener.accept().await?;
@@ -467,7 +492,7 @@ impl HttpServer {
     {
         let mut state = self.admit_start(failure_owner)?;
         let mcp = self.mcp.clone();
-        self.spawn_engine(&mut state, runtime, move || accept(&mcp));
+        self.spawn_engine(&mut state, runtime, failure_owner, move || accept(&mcp));
         Ok(())
     }
 
@@ -499,6 +524,7 @@ impl HttpServer {
         &self,
         state: &mut ServerState,
         runtime: &Handle,
+        failure_owner: EngineFailureOwner,
         accept: impl FnMut() -> F + Send + 'static,
     ) where
         I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -511,6 +537,7 @@ impl HttpServer {
             admission: self.admission.clone(),
             router: self.router.clone(),
             control: self.control.clone(),
+            failure_owner,
             failures: self.failures.clone(),
             stop_latch: self.stop_latch.clone(),
             shutdown: self.shutdown.clone(),
@@ -530,7 +557,7 @@ impl HttpServer {
                 if let Err(error) = worker.await
                     && error.is_panic()
                 {
-                    failures.record(HttpFailure::Panic(error.into_panic()));
+                    failures.record(HttpFailure::Panic(error.into_panic()), failure_owner);
                 }
                 let _ = engine_joined.send(());
             }
@@ -584,11 +611,7 @@ impl HttpServer {
 
     /// Blocks on the teardown thread. Running hops own tickets past forced connection close.
     pub fn stop(&self, tick: &mut dyn FnMut()) -> Result<(), BoxError> {
-        let HttpStopOutcome {
-            stop_failures,
-            engine_failure,
-        } = self.stop_retaining(tick);
-        let mut failures = stop_failures.into_iter().chain(engine_failure);
+        let mut failures = self.stop_retaining(tick).into_failures();
         if let Some(primary) = failures.next() {
             self.stop_secondaries
                 .lock()
@@ -614,10 +637,22 @@ impl HttpServer {
         )
     }
 
-    /// The resource owner uses this form to preserve stop order and avoid re-reporting Construction.
+    /// The resource owner uses this form to preserve stop order and claim the closer's engine failure.
     /// Payloads for the resource report are delivered once across all stop callers.
     pub fn stop_retaining(&self, tick: &mut dyn FnMut()) -> HttpStopOutcome {
         std::mem::take(&mut self.drain_stop(tick).stop_outcome)
+    }
+
+    /// Delivers the failures that belong in the HTTP closer's resource report.
+    pub fn closer_failures(
+        &self,
+        mut stopped: HttpStopOutcome,
+    ) -> impl Iterator<Item = HttpFailure> {
+        // A direct stop owner already recorded its engine diagnostic at construction.
+        if self.lock().failure_owner != Some(EngineFailureOwner::Closer) {
+            stopped.engine_failure = None;
+        }
+        stopped.into_failures()
     }
 
     fn drain_stop(&self, tick: &mut dyn FnMut()) -> MutexGuard<'_, ServerState> {
@@ -674,9 +709,12 @@ impl HttpServer {
                 receive_engine(&engine.joined, tick, || {})
             });
         }
-        let engine_failure = (owner == Some(EngineFailureOwner::Stop))
-            .then(|| self.failures.take())
-            .flatten();
+        let engine_failure = matches!(
+            owner,
+            Some(EngineFailureOwner::Stop | EngineFailureOwner::Closer)
+        )
+        .then(|| self.failures.take())
+        .flatten();
         let stop_failure = stop_failures.first().map(|failure| match failure {
             HttpFailure::Error(_) => StopFailureReplay::Error(
                 catch_unwind(AssertUnwindSafe(|| failure.diagnostic()))
@@ -787,6 +825,7 @@ struct RunningEngine {
     admission: Arc<HttpAdmission>,
     router: Router,
     control: HttpServerControl,
+    failure_owner: EngineFailureOwner,
     failures: Arc<EngineFailures>,
     stop_latch: Arc<StopLatch>,
     shutdown: CancellationToken,
@@ -818,12 +857,13 @@ impl RunningEngine {
 
     fn spawn_application(&self, tasks: &mut JoinSet<()>, task: ApplicationTask) {
         let failures = self.failures.clone();
+        let owner = self.failure_owner;
         tasks.spawn(
             async move {
                 match contain_future(task.future).await {
                     Ok(Ok(())) => {}
-                    Ok(Err(error)) => failures.record(HttpFailure::Error(error)),
-                    Err(payload) => failures.record(HttpFailure::Panic(payload)),
+                    Ok(Err(error)) => failures.record(HttpFailure::Error(error), owner),
+                    Err(payload) => failures.record(HttpFailure::Panic(payload), owner),
                 }
                 let _ = task.observed.send(());
             }
@@ -835,7 +875,8 @@ impl RunningEngine {
         if let Err(error) = result
             && error.is_panic()
         {
-            self.failures.record(HttpFailure::Panic(error.into_panic()));
+            self.failures
+                .record(HttpFailure::Panic(error.into_panic()), self.failure_owner);
         }
     }
 
@@ -2581,7 +2622,10 @@ mod tests {
             sink: owner.failure_sink(),
             first: Mutex::default(),
         };
-        failures.record(HttpFailure::Error(Box::new(UnprintableError)));
+        failures.record(
+            HttpFailure::Error(Box::new(UnprintableError)),
+            EngineFailureOwner::Join,
+        );
         let kept = failures.take().expect("the first failure is kept");
         assert!(matches!(&kept, HttpFailure::Error(error) if error.is::<UnprintableError>()));
         let mut written = Vec::new();
