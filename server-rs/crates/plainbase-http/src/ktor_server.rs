@@ -596,7 +596,7 @@ impl HttpServer {
                 .extend(failures);
             return primary.into_result();
         }
-        // The owning caller takes the original payloads. Future callers still see the failure.
+        // Only teardown failures replay after the original payload has been claimed.
         let failure = self.lock().stop_failure.clone();
         match failure {
             Some(StopFailureReplay::Error(message)) => Err(message.into()),
@@ -677,17 +677,13 @@ impl HttpServer {
         let engine_failure = (owner == Some(EngineFailureOwner::Stop))
             .then(|| self.failures.take())
             .flatten();
-        let stop_failure = stop_failures
-            .first()
-            .or(engine_failure.as_ref())
-            .map(|failure| match failure {
-                HttpFailure::Error(_) => StopFailureReplay::Error(
-                    catch_unwind(AssertUnwindSafe(|| failure.diagnostic())).unwrap_or_else(|_| {
-                        "HTTP teardown error could not be formatted".to_owned()
-                    }),
-                ),
-                HttpFailure::Panic(_) => StopFailureReplay::Panic(failure.message()),
-            });
+        let stop_failure = stop_failures.first().map(|failure| match failure {
+            HttpFailure::Error(_) => StopFailureReplay::Error(
+                catch_unwind(AssertUnwindSafe(|| failure.diagnostic()))
+                    .unwrap_or_else(|_| "HTTP teardown error could not be formatted".to_owned()),
+            ),
+            HttpFailure::Panic(_) => StopFailureReplay::Panic(failure.message()),
+        });
         let mut state = self.lock();
         state.stop_failure = stop_failure;
         state.stop_outcome = HttpStopOutcome {
@@ -2797,7 +2793,7 @@ mod tests {
     struct EngineErrorWithCause(#[source] EngineError);
 
     #[test]
-    fn engine_error_reaches_first_stop_typed_and_later_stop_as_diagnostic() {
+    fn engine_error_reaches_first_stop_typed_once() {
         let runtime = engine_test_runtime();
         let (server, report) = engine_fixture(HttpServerControl::default(), engine_probe());
         server.arm(|| {}).unwrap();
@@ -2812,12 +2808,7 @@ mod tests {
         let error = server.stop(&mut || {}).unwrap_err();
         assert!(error.downcast::<EngineErrorWithCause>().is_ok());
         engine_wait(&runtime, receipt).unwrap();
-        let replay = server.stop(&mut || {}).unwrap_err();
-        assert!(!replay.is::<EngineErrorWithCause>());
-        assert_eq!(
-            replay.to_string(),
-            "outer engine failure: typed engine failure"
-        );
+        server.stop(&mut || {}).unwrap();
         assert_eq!(
             report.failures(),
             [(
@@ -2861,11 +2852,7 @@ mod tests {
         });
         let payload = catch_unwind(AssertUnwindSafe(|| server.stop(&mut || {}))).unwrap_err();
         assert_eq!(*payload.downcast::<EnginePanic>().unwrap(), EnginePanic(7));
-        let replay = catch_unwind(AssertUnwindSafe(|| server.stop(&mut || {}))).unwrap_err();
-        assert_eq!(
-            *replay.downcast::<String>().unwrap(),
-            "non-string panic payload"
-        );
+        server.stop(&mut || {}).unwrap();
         assert!(!server.stop_latch.is_requested());
         assert_eq!(
             report.failures(),
