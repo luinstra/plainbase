@@ -29,7 +29,7 @@ Test names are verbatim, except that an em dash in a Kotlin name is written as a
 | ProposalGoldenTest.kt | change-detail.json: a get_change ChangeDetail (all fields, decision fields null while pending) | `proposal_dtos::tests::change_detail_json_a_get_change_change_detail_all_fields_decision_fields_null_while_pending` | Same assertion as `protocol/protocol.md:45`. |
 | ProposalGoldenTest.kt | reject-rejected.json: a 200 reject ChangeDetail (status REJECTED, decision fields populated) | `proposal_dtos::tests::reject_rejected_json_a_200_reject_change_detail_status_rejected_decision_fields_populated` | Same assertion as `protocol/protocol.md:47`. |
 | ProposalGoldenTest.kt | rebase-pending.json: a 200 RebasedResponse (status=PENDING, re-pinned base + recomputed diff) | `rest::proposal_dtos::tests::rebase_pending_json_a_200_rebased_response_status_pending_re_pinned_base_recomputed_diff` | Same assertion as `protocol/protocol.md:58`. |
-| McpSurfaceTest.kt | propose_change is STRUCTURAL parity with POST /api/v1/changes (all fields except the freshly minted id) | deferred | asserts `mcp.unifiedDiff shouldBe rest.unifiedDiff` at :136 across the MCP and REST adapters. Needs the MCP and REST harness, outside this unit |
+| McpSurfaceTest.kt | propose_change is STRUCTURAL parity with POST /api/v1/changes (all fields except the freshly minted id) | `mcp_surface::propose_change_is_structural_parity_with_post_api_v1_changes_all_fields_except_the_freshly_minted_id` | The same base and edit produce equal decoded status and unified diff fields, distinct string proposal IDs, and a canonical MCP ID. |
 | acceptance/ForeverApiGoldenSuite.kt | PB-DIFF-1: the unified-diff algorithm output + its frozen format rules are frozen | ported | Matches the seven-test floor with the six original byte-pair goldens (`domain/service.md:14`, `domain/service.md:15`, `domain/service.md:16`, `domain/service.md:17`, `domain/service.md:18`, `domain/service.md:19`) and the identical-input empty-diff test (`domain/service.md:20`). |
 | nativeTest/.../ProposalDtoNativeTest.kt | unifiedDiff completes on a large input under the image (no OOM, no stall) | `unified_diff::tests::unified_diff_completes_on_a_large_input_under_the_image_no_oom_no_stall` | ported, same 20,000 `base-N` and `prop-N` lines and the single `@@ ` assertion (:192-198). The test needs only the function; the Rust test is already native code under `cargo test` |
 | frameworks/ktor/ProposalRouteTest.kt | the happy propose(edit)/list/get/reject round-trip | `proposal_route::the_happy_propose_edit_list_get_reject_round_trip` | The same edit returns `+New.` in the 201 response and in the stored detail read. The byte-pair unit witness remains `unified_diff::tests::the_proposal_route_round_trip_edit_diff_shows_the_new_line`. |
@@ -832,8 +832,8 @@ Left out, because no assertion reads the report's content:
 - `frameworks/mcp/McpSurfaceTest.kt` "the six read/list/get tools are BYTE-identical to their REST endpoints (same fixture +
   input)" (MCP against REST, one report through two transports), "the tool surface has the seven existing and four
   discussion tools" and "page tools reject missing, non-string, and non-canonical ids with the frozen invalid_page_id
-  envelope"; `McpServerEnforcedTest.kt` "READ_ONLY agent: the read tools SUCCEED but propose_change is FORBIDDEN" ([HTTP MCP ledger](../http/mcp.md#tool-result-containment));
-  `McpRootPinTest.kt` "get_page_metadata + validate_links honor the same root pin (root=ghost -> invalid_root)".
+  envelope" ([HTTP MCP ledger](../http/mcp.md)); `McpServerEnforcedTest.kt` "READ_ONLY agent: the read tools SUCCEED but propose_change is FORBIDDEN" ([HTTP MCP ledger](../http/mcp.md#tool-result-containment));
+  `McpRootPinTest.kt` checks the `get_page_metadata` and `validate_links` root-pin refusals in the [HTTP MCP ledger](../http/mcp.md#root-pin-results).
 - `frameworks/ktor/ReadAuthzRouteTest.kt` "enforced: an unauthorized $suffix read DENIES present and absent ALIKE (no
   existence leak)" for `validate-links` (status only) and "routing precedence: GET /{id}/metadata + /{id}/validate-links
   are NOT shadowed by GET /{id}" (asserts the `broken` key is an array).
@@ -1196,14 +1196,14 @@ Left out, read and judged to need no row:
   by `rg -c` over both test trees: `frameworks/ktor/RootPolicyAuthzMatrixTest.kt`, `MultiRootRuntimeTest.kt`,
   `AssetUploadRouteTest.kt`, `DiscussionRoutesTest.kt`, `RootedPermalinkMatrixTest.kt`, `WriteRouteTest.kt`,
   `ObjectHybridRouteParityTest.kt`, `RootPinRestTest.kt`, `ProposalRouteTest.kt`, `WriteGoldenTest.kt`,
-  `routes/ProposeCommandParserTest.kt`, `frameworks/mcp/McpAvailabilityResultTest.kt`, `McpDiscussionTest.kt`,
+  `routes/ProposeCommandParserTest.kt`, `frameworks/mcp/McpDiscussionTest.kt`,
   `McpServerEnforcedTest.kt`, `McpRootPinTest.kt`, the harness `McpHarness.kt`, `ServerRunTest.kt`,
   `acceptance/ForeverApiGoldenSuite.kt`, `domain/service/DiscussionWriterTest.kt` (the `absence_unverified` refusal
   code), `nativeTest/PendingLaunchLifecycleLauncher.kt`, and the name of a `LocalContentStoreRootLossNativeTest.kt` test
   already in a row above. `AbsenceUnverifiedWireTest.kt`'s other four tests (an honest 404, a retired 410, the
   self-heal, which asserts only the 503 status, and `/healthz`) are left out for the same reason. The 401 `unauthorized`
   and 403 `forbidden` assertions across the route and MCP suites follow the same rule; they are too many to list and
-  were not enumerated.
+  were not enumerated. The MCP availability tests are recorded in the [HTTP MCP ledger](../http/mcp.md#tool-availability-results).
 - `frameworks/sqldelight/SqlDelightAuditRepositoryTest.kt:43` round-trips the string `EDIT` through the audit table; no
   `Action` is involved.
 - `RootDeleteAuthorityTest.kt`, `DiscussionWatcherTest.kt`, `ObjectContentStoreQ8Test.kt`, `EnrolledRootNativeTest.kt`,
@@ -1821,10 +1821,10 @@ ledger and in `model.md` that named `ProposalService` or `PageRootResolver` as t
 | frameworks/ktor/AgentDirectCommitAuthzRouteTest.kt | PUT-path stale_base 400: a COMMIT agent out-of-glob whose base_hash no longer matches disk → 400 stale_base; no proposal | deferred | The degrade path is ported in `guarded_mutating_facade.rs` (plainbase-guard) and lands in `ProposalService`, which is ported. Needs the REST harness (T3) |
 | nativeTest/frameworks/sqldelight/DualRootIdentitySurvivalTest.kt | a cross-root duplicate id survives displacement and reclaim in-image | plainbase-store `sql_delight_id_map_repository::tests::a_cross_root_duplicate_id_survives_displacement_and_reclaim_in_image` | Ported in the store crate over the real identity map adapter and `PageRootResolver`; asserts `IdResolution::Ambiguous` with a retired candidate. See `ledger/store/sqldelight.md` |
 | nativeTest/frameworks/cli/ForceRetireCommandNativeTest.kt | force-retire un-wedges the id - a fresh resolver over the same file reads it as gone | `force_retire_command_native::force_retire_un_wedges_the_id_a_fresh_resolver_over_the_same_file_reads_it_as_gone` | Reopening the app database after command exit preserves the tombstone. The fresh `PageRootResolver` returns `IdResolution::None` and answers false for `binds_live` in `extra`. |
-| frameworks/mcp/McpRootPinTest.kt | propose_change edit pin: root=docs (holds it) proceeds; root=ghost (non-owner) is stale_base, never a re-resolve | deferred | Needs the MCP server harness (T3), which in Kotlin runs `plainbaseModule` on CIO with `testRouteContext`. `IndexHarness` (T1) is ported. The MCP twin of the `EditProposalRootPinTest` rows. The pin validation is `PageRootResolver::resolve_pinned`, which is ported. |
+| frameworks/mcp/McpRootPinTest.kt | propose_change edit pin: root=docs (holds it) proceeds; root=ghost (non-owner) is stale_base, never a re-resolve | `mcp_root_pin::propose_change_edit_pin_root_docs_holds_it_proceeds_root_ghost_non_owner_is_stale_base_never_a_re_resolve` | The enforced module accepts the seeded edit on `docs` with the PROPOSE bearer, answers `stale_base` on the unregistered `ghost` pin, and answers `invalid_root` for the malformed `a/b` pin. |
 | frameworks/mcp/McpServerEnforcedTest.kt | PROPOSE agent: propose_change SUCCEEDS (a PENDING proposal) and the reads succeed too | [`mcp_server_enforced::propose_agent_propose_change_succeeds_a_pending_proposal_and_the_reads_succeed_too_in_process`](../../crates/plainbase-testkit/tests/mcp_server_enforced.rs) | Passed through the enforced production router with the original seeded page read, edit and persisted PROPOSE bearer. Both tools returned successful results and the edit result contained `PENDING`. The socket variant uses the same assertions and is pending the coordinator's rerun after the macOS sandbox refused loopback bind with `PermissionDenied`. This is the MCP twin of the `ProposalAuthzRouteTest` allowed-propose row. |
-| frameworks/mcp/McpSurfaceTest.kt | proposed_content round-trips as UTF-8 bytes (no base64): multi-byte content stores verbatim | deferred | Needs the MCP server harness (T3), which in Kotlin runs `plainbaseModule` on CIO with `testRouteContext`. `IndexHarness` (T1) is ported. `ProposalService` is ported. Asserts the stored `proposed_content` bytes. |
-| frameworks/mcp/McpSurfaceTest.kt | propose_change maps malformed argument shapes and stale bases to stable client errors | deferred | Needs the MCP server harness (T3), which in Kotlin runs `plainbaseModule` on CIO with `testRouteContext`. `IndexHarness` (T1) is ported. `ProposalService` is ported. Its stale half is `ProposeOutcome::StaleBase` from a base-hash mismatch, the service half of `an_edit_base_hash_mismatch_is_stale_base_and_persists_nothing_hole_2_mismatch_branch`. |
+| frameworks/mcp/McpSurfaceTest.kt | proposed_content round-trips as UTF-8 bytes (no base64): multi-byte content stores verbatim | `mcp_surface::proposed_content_round_trips_as_utf_8_bytes_no_base64_multi_byte_content_stores_verbatim` | The proposal repository returns the exact UTF-8 bytes sent through MCP, including the emoji and Japanese text. |
+| frameworks/mcp/McpSurfaceTest.kt | propose_change maps malformed argument shapes and stale bases to stable client errors | `mcp_surface::propose_change_maps_malformed_argument_shapes_and_stale_bases_to_stable_client_errors` | The composed MCP path observes `invalid_propose_request` for the three malformed operations and `stale_base` for an all-zero base hash on the live page. |
 
 Rust-only tests (no Kotlin counterpart), each for the containment site, an `Err` path or a rule read from the Kotlin:
 
@@ -1864,9 +1864,9 @@ Left out (fixture use; not rows):
   is the auth gate's order; the resolver is fixture), `ServerRunTest.kt` "H2 real MCP proposal keeps the SSE GET and POST
   ordered through engine cancellation" (its subject is the engine's cancellation ordering; a fake facade returns the
   `ProposeOutcome`), `frameworks/mcp/McpErrorContainmentTest.kt` "list_changes recovers after one repository failure and
-  checks revocation before repository access" ([HTTP MCP ledger](../http/mcp.md#http-tool-result-containment)) and
-  `McpAvailabilityResultTest.kt` "propose_change maps a root outage inside the outer
-  MCP error boundary" (the facade's availability gate answers before the service is called).
+  checks revocation before repository access" ([HTTP MCP ledger](../http/mcp.md#http-tool-result-containment)). The
+  [MCP availability rows](../http/mcp.md#tool-availability-results) record the proposal outage, which the facade's
+  availability gate answers before the service is called.
 - Source and wiring inventories: `IndexCollaboratorAuthorityTest.kt` (:4421-4423, :4466-4468, :4583-4603, already recorded
   as the service declaration inventories), `GrantUnforgeabilityTest.kt:57` (not applicable under the grant mint, round 6
   U1a), `RuntimeCompositionArchitectureTest.kt:170`, `:180`, and `frameworks/koin/IndexModuleWiringTest.kt` (Koin is
@@ -2211,7 +2211,7 @@ Rust server threads have no interrupt flags.
 | domain/service/DiscussionAnchorMatchesTest.kt | a reattach on an unchanged page recomputes | plainbase-testkit `discussion_anchor::a_reattach_on_an_unchanged_page_recomputes` | The real writer replaces the marker hash and drops the cached match. Reinserting the old cache on the unchanged page forces a second computation and fresh cache hashes. |
 | frameworks/ktor/DiscussionRoutesTest.kt | resolved discussion rejects a new comment but permits the author's edit and retract | deferred | asserts the writer's `discussion_resolved` through REST. Needs the discussion routes and the REST harness (T3) |
 | frameworks/ktor/DiscussionRoutesTest.kt | page root and detail cursors preserve immediate visibility and preview ranges | deferred | asserts the writer's `page_changed` through REST, among cursor assertions. Needs the REST harness (T3) |
-| frameworks/mcp/McpDiscussionTest.kt | should match REST refusal codes for stale pages and resolved discussions | deferred | asserts the writer's `page_changed` through MCP and REST. Needs the MCP and REST harnesses (T3) |
+| frameworks/mcp/McpDiscussionTest.kt | should match REST refusal codes for stale pages and resolved discussions | `mcp_discussion::should_match_rest_refusal_codes_for_stale_pages_and_resolved_discussions` | Both stale responses contain `page_changed`. The absent-quote MCP response contains `invalid_anchor`. Both adapters provide equal `error.code` values for the absent quote and the reply after a REST resolve. MCP flags the reply as an error. |
 | frameworks/koin/IndexModuleWiringTest.kt | the serving projection keeps the observed graph shared and defers request-time root status | deferred | asserts the writer and the write pipeline hold one `ContentWriteMonitor` instance (:212-216); in Rust `Arc::ptr_eq` on `DiscussionWriterPorts::monitor`. Needs the composition root (`plainbase-cli`) and `WritePipeline` (U9). Round 6 U9 has since ported `WritePipeline`, so it no longer blocks this row; the test runs on the composition root (`plainbase-cli`). |
 | nativeTest/frameworks/discussion/DiscussionConfigRestartNativeTest.kt | disable boot preserves authoritative bytes and history and reenable reparses and writes | `discussion_config_restart_native::disable_boot_preserves_authoritative_bytes_and_history_and_reenable_reparses_and_writes` | After re-enable, SQLite lists the preserved reply and the writer returns the exact added-comment outcome with no commit in history-off mode. The derived count increases from one to two. |
 
@@ -2928,8 +2928,8 @@ facade method exercise `GuardedMutatingFacade` and `GuardedReadFacade` through H
 and route units' ledgers own them. The search route tests that assert the grammar's messages, accepted values or echoed
 `query` are rows below (found by `rg` for the four messages and `invalid_query`). Left out of `SearchGrammarTest.kt`, whose
 subject is the route or the engine: the two root tests (`invalid_root` comes from `GuardedReadFacade`), `+` decoding, the
-repeated `q`, unknown parameters, operator characters and malformed percent-escapes. `McpSurfaceTest.kt` (:113) compares the
-MCP search tool with REST and belongs to the MCP unit.
+repeated `q`, unknown parameters, operator characters and malformed percent-escapes. The [HTTP MCP ledger](../http/mcp.md)
+records `McpSurfaceTest.kt` comparing the raw MCP search text with the REST body for `q=Doc`.
 
 | Kotlin file | Kotlin test name | Rust test | reason |
 | --- | --- | --- | --- |
@@ -3287,9 +3287,9 @@ method names (`pageById`, `pageByUrlPath`, `pageHtml`, `validateLinks`, `pageMet
 `resolveRootContentRedirect`, `permalink`, `permalinkAt`, `assetRead`, `gitEnabled`, `currentSnapshot`, `preview`, `tree`,
 `history`, `diff`, `search`) on the receivers that hold a `ReadFacade`. Each hit was read for whether the assertion is on this
 unit's output. No Kotlin test exercises this unit alone, so every row is deferred or not applicable. Left out as fixtures for
-another subject: `frameworks/mcp/McpFacadeIdentityTest.kt`. Its recording factory checks that the MCP server receives the same
-guarded `read` instance (:167), and its tests assert MCP identity and the 401 path; no assertion reads a value this trait
-returns. No test in `server/src/test` or `server/src/nativeTest` calls `history`, `diff` or `search` on a `ReadFacade`
+another subject: `frameworks/mcp/McpFacadeIdentityTest.kt`. The [MCP identity tests](../http/mcp.md#mounted-facade-identity)
+compare the guarded `read` instance with the one supplied to the module and assert the mount's 401 path.
+No test in `server/src/test` or `server/src/nativeTest` calls `history`, `diff` or `search` on a `ReadFacade`
 receiver: those reads reach the trait only through HTTP or MCP, and the history and diff ones are the `HistoryRoutesTest.kt`
 and `MultiRootRuntimeTest.kt` rows of this ledger. `nativeTest` names none of the three types. Comment-only mentions with no test: `ForeverApiGoldenSuite.kt` (:173), `RestHarness.kt` (:106) and
 `AmbiguousIdMap.kt` (:158). The `preview`, `tree` and `history` calls in the CLI, protocol and

@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"start_discussion","arguments":{"page_id":"@page@","anchor":{"kind":"page","content_hash":"@hash@"},"body":"old","body":"  final 😀  "}}}

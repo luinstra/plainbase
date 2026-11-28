@@ -1,0 +1,10 @@
+[
+  ["list_discussions", {"page_id":null,"root":"docs"}, "invalid_request_body"],
+  ["list_discussions", {"root":null}, "invalid_root"],
+  ["get_discussion", {"id":null}, "invalid_request_body"],
+  ["get_discussion", {"id":3}, "invalid_request_body"],
+  ["start_discussion", {"page_id":"@page@","anchor":{"kind":"page","content_hash":"@hash@"},"body":null}, "invalid_request_body"],
+  ["start_discussion", {"page_id":"@page@","anchor":{"kind":"page","content_hash":"@hash@"},"body":"  first 😀  ","commit":"bad"}, "invalid_request_body"],
+  ["add_comment", {"id":"bad","body":null}, "invalid_request_body"],
+  ["add_comment", {"id":"bad","body":3}, "invalid_request_body"]
+]

@@ -1,0 +1,39 @@
+{
+  "search": {
+    "properties": {
+      "q": {"type":"string","description":"The search query (the PB-SEARCH-1 §A1 grammar)."},
+      "limit": {"type":"string","description":"Maximum number of hits to return (optional; the server validates the range)."},
+      "offset": {"type":"string","description":"Result offset for pagination (optional)."}
+    },
+    "required": ["q"]
+  },
+  "page": {
+    "properties": {
+      "id": {"type":"string","description":"The canonical-shape page UUID."},
+      "root": {"type":"string","description":"Optional root name to disambiguate an id held by more than one root; omit unless a read returned ambiguous_page_id, which lists the candidate roots. Use the names `list` shows on the tree."}
+    },
+    "required": ["id"]
+  },
+  "propose_change": {
+    "properties": {
+      "operation": {"type":"string","enum":["edit","create"],"description":"edit an existing page or create a new one."},
+      "root": {"type":"string","description":"Which document directory a CREATE lands in - REQUIRED for a create, there is no default. Optional for an edit as a disambiguation pin: name it when the tool answers ambiguous_page_id, otherwise omit it. Use the names `list` shows on the tree."},
+      "page_id": {"type":"string","description":"The page to edit (an edit requires it; a create omits it)."},
+      "base_hash": {"type":"string","description":"The sha256:<64-hex> content hash you edited against (an edit requires it)."},
+      "target_path": {"type":"string","description":"A create's content-relative path (required for create); optional for an edit."},
+      "proposed_content": {"type":"string","description":"The full UTF-8 markdown source of the page after your edit (frontmatter header + body)."},
+      "rationale": {"type":"string","description":"A short human-readable reason for the change."}
+    },
+    "required": ["operation", "proposed_content", "rationale"]
+  },
+  "list_changes": {
+    "properties": {},
+    "required": []
+  },
+  "get_change": {
+    "properties": {
+      "id": {"type":"string","description":"The canonical-shape proposal UUID."}
+    },
+    "required": ["id"]
+  }
+}
