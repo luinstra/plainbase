@@ -6,6 +6,7 @@ use std::os::fd::AsFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,7 @@ use rustix::process::{
 use crate::git_bundle_dr::ShipStop;
 
 static LIVE_GROUPS: Mutex<Vec<(Pid, &'static str)>> = Mutex::new(Vec::new());
+static EXITING: AtomicBool = AtomicBool::new(false);
 
 fn resolve_git_binary(binary: &OsStr, path: Option<&OsStr>) -> io::Result<PathBuf> {
     if binary.as_encoded_bytes().contains(&b'/') {
@@ -66,12 +68,12 @@ fn pending_helpers(stdout: bool, stderr: bool, stdin: bool) -> String {
 
 /// Kills the currently owned Git groups before an early server exit.
 pub fn kill_live_groups() {
+    EXITING.store(true, Ordering::SeqCst);
     let deadline =
         Instant::now() + Duration::from_secs(GitExecutor::DEFAULT_TIMEOUT_SECONDS as u64);
     let mut warned = Vec::new();
     loop {
         let groups = LIVE_GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut pending = false;
         for &(group, operation) in groups.iter() {
             if let Err(failure) = terminate_group(group)
                 && !warned.contains(&group)
@@ -79,17 +81,8 @@ pub fn kill_live_groups() {
                 warn_termination_unavailable(operation, failure);
                 warned.push(group);
             }
-            match group_has_live_members(group) {
-                Ok(live) => pending |= live,
-                Err(failure) => {
-                    pending = true;
-                    if !warned.contains(&group) {
-                        tracing::warn!(error = %kt::error_chain(&failure), "git {operation} process group observation was unavailable");
-                        warned.push(group);
-                    }
-                }
-            }
         }
+        let pending = !groups.is_empty();
         drop(groups);
         if !pending || Instant::now() >= deadline {
             break;
@@ -520,6 +513,10 @@ impl GitExecutor {
             {
                 causes.helper_failed(failure.into(), operation);
             }
+        }
+        // The group has been retired, so the exit can finish without reporting a Git failure.
+        while EXITING.load(Ordering::SeqCst) {
+            std::thread::park();
         }
         let captured_stderr = kt::decode_to_string(&stderr.bytes);
         let Some(cause) = causes.cause() else {
@@ -1611,12 +1608,12 @@ fi"#,
     }
 
     #[test]
-    fn the_live_group_registry_kills_and_retires_only_its_owned_invocations() {
+    fn the_live_group_registry_reaps_killed_groups_and_parks_their_owners() {
         const CHILD_ENV: &str = "PLAINBASE_GIT_REGISTRY_CHILD";
         if std::env::var_os(CHILD_ENV).is_none() {
             // Re-exec just this test so its process-wide kill cannot affect parallel tests.
             let output = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "git_executor::tests::the_live_group_registry_kills_and_retires_only_its_owned_invocations"])
+                .args(["--exact", "git_executor::tests::the_live_group_registry_reaps_killed_groups_and_parks_their_owners"])
                 .env(CHILD_ENV, "1").output().unwrap();
             assert!(
                 output.status.success(),
@@ -1630,15 +1627,21 @@ fi"#,
         for _ in 0..32 {
             let fixture = FakeGit::new(fixture!("fork-loop.sh"));
             let mut invocation = ControlledInvocation::start(&fixture, 30, &[], Vec::new());
-            invocation.pid("group.pid");
+            let group = invocation.pid("group.pid");
             kill_live_groups();
-            assert_eq!(invocation.finish().exit_code, 137);
             assert!(
                 LIVE_GROUPS
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .is_empty()
             );
+            assert_eq!(test_kill_process_group(group), Err(Errno::SRCH));
+            let result = invocation.receive.recv_timeout(Duration::from_millis(100));
+            assert!(
+                matches!(result, Err(mpsc::RecvTimeoutError::Timeout)),
+                "{result:?}"
+            );
+            drop(invocation.worker.take());
             cases += 1;
         }
         assert_eq!(cases, 32);

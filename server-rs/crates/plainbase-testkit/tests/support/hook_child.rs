@@ -82,7 +82,8 @@ pub fn run_if_child() -> Result<(), CommandFixtureError> {
         PlainbaseConfig::DEFAULT_HOST.to_owned(),
         arguments.port,
     );
-    config.git.enabled = Some(arguments.path("--git-write").is_some());
+    config.git.enabled =
+        Some(scenario == "boot-git-gate" || arguments.path("--git-write").is_some());
     if scenario == "loopback-log" {
         config.auth.insecure_http = InvocationInputs::capture()?.load()?.auth.insecure_http;
     }

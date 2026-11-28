@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::fmt;
 use std::io;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -643,15 +643,59 @@ fn resolve_bind_address(config: &PlainbaseConfig) -> io::Result<SocketAddr> {
             format!("port out of range: {}", config.port),
         )
     })?;
-    (config.host.as_str(), port)
+    let host = config.host.as_str();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .filter(|host| {
+            let address = host.split_once('%').map_or(*host, |(address, _)| address);
+            address.parse::<Ipv6Addr>().is_ok()
+        })
+        .unwrap_or(host);
+    // The JVM prefers IPv4 by default and preserves resolver order within each family.
+    (host, port)
         .to_socket_addrs()?
-        .next()
+        .min_by_key(SocketAddr::is_ipv6)
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::AddrNotAvailable,
                 format!("no address for {}", config.host),
             )
         })
+}
+
+#[cfg(test)]
+mod bind_address_tests {
+    use plainbase_config::ConfigLoader;
+
+    use super::{IndexMap, Path, SocketAddr, resolve_bind_address};
+
+    fn assert_bind_address(host: &str, expected: &str) {
+        let env = IndexMap::from([
+            (
+                "DATA_DIR".to_owned(),
+                "/plainbase-config-test-unused".to_owned(),
+            ),
+            ("PLAINBASE_HOST".to_owned(), host.to_owned()),
+            ("PLAINBASE_PORT".to_owned(), "8675".to_owned()),
+        ]);
+        let config = ConfigLoader::from_env(&env, Path::new("/")).unwrap();
+        let address = resolve_bind_address(&config)
+            .unwrap_or_else(|error| panic!("resolving {host}: {error}"));
+        assert_eq!(address, expected.parse::<SocketAddr>().unwrap(), "{host}");
+    }
+
+    #[test]
+    fn loopback_literals_resolve_to_the_configured_address() {
+        assert_bind_address("[::1]", "[::1]:8675");
+        assert_bind_address("::1", "[::1]:8675");
+        assert_bind_address("127.0.0.1", "127.0.0.1:8675");
+    }
+
+    #[test]
+    fn localhost_prefers_ipv4() {
+        assert_bind_address("localhost", "127.0.0.1:8675");
+    }
 }
 
 /// Latches the bucket binding, restores history, hydrates the mirror, then reconciles the restored tip.

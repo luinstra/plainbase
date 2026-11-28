@@ -25,6 +25,23 @@ const IO_LIMIT: Duration = Duration::from_secs(5);
 
 #[test]
 fn sigterm_during_boot_exits_143_kills_git_and_skips_the_close_receipts() -> HookResult<()> {
+    exercise_boot_git("boot-git")?;
+    Ok(())
+}
+
+#[test]
+fn sigterm_during_the_git_startup_gate_exits_without_a_failure_diagnostic() -> HookResult<()> {
+    let stderr = exercise_boot_git("boot-git-gate")?;
+    assert!(
+        !stderr
+            .lines()
+            .any(|line| line.starts_with("serve:") || line.contains(" ERROR ")),
+        "boot signal emitted a failure diagnostic\n{stderr}"
+    );
+    Ok(())
+}
+
+fn exercise_boot_git(scenario: &str) -> HookResult<String> {
     with_parent_watchdog(|watchdog| {
         let fixture = HookFixture::new("plainbase-boot-git")?;
         let base = fixture.base.path();
@@ -49,8 +66,11 @@ fn sigterm_during_boot_exits_143_kills_git_and_skips_the_close_receipts() -> Hoo
         )?);
 
         let arm = base.join("armed");
-        let mut command =
-            fixture.child_command(0, "boot-git", &[("--boot-git", base), ("--hook", &arm)])?;
+        let mut markers = vec![("--hook", arm.as_path())];
+        if scenario == "boot-git" {
+            markers.push(("--boot-git", base));
+        }
+        let mut command = fixture.child_command(0, scenario, &markers)?;
         command.env("PATH", bin);
         let mut child = HookRunningChild::launch(command, watchdog, 0)?;
         child.await_marker(&base.join("git-started"), "boot Git start")?;
@@ -94,7 +114,7 @@ fn sigterm_during_boot_exits_143_kills_git_and_skips_the_close_receipts() -> Hoo
                 && !armed,
             "boot signal entered graceful shutdown: armed={armed}, receipts={receipts:?}\n{stderr}"
         );
-        Ok(())
+        Ok(stderr)
     })
 }
 
