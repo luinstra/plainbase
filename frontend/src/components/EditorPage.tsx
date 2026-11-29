@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter, useRouterState } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, createPage, putPageRaw, type SaveResult } from "../api/client";
+import { RetainedReadNotice } from "./RetainedReadNotice";
 import { byPathKeyForUrl, encodeTreePath, invalidateAfterWrite, pageByPathQuery, previewQuery, treeQuery } from "../api/queries";
 import type { WriteConflictReason } from "../api/types";
 import { frontmatterValue, splitFrontmatter } from "../lib/frontmatter";
@@ -65,7 +66,8 @@ export function EditorPage({ path, property }: { path: string; property?: "statu
       </p>
     );
   }
-  if (page.isError) {
+  // A failed refresh cannot discard the current document's mounted draft, even on 400/404.
+  if (!page.data) {
     if (page.error instanceof ApiError && (page.error.isNotFound || page.error.status === 400)) return <NotFoundView />;
     return <QueryErrorView error={page.error} />;
   }
@@ -75,6 +77,8 @@ export function EditorPage({ path, property }: { path: string; property?: "statu
   // a remount, and an id-only key would keep root A's buffer and CAS token while `root` had flipped to
   // B - so the save lands B's disk with A's bytes, and on byte-identical copies the CAS passes.
   return (
+    <>
+    {<RetainedReadNotice key={`edit-lookup:${path}`} error={page.isRefetchError ? page.error : null} subject="page" fetching={page.isFetching} retry={() => void page.refetch()} />}
     <Editor
       key={`${page.data.root}:${page.data.id}`}
       id={page.data.id}
@@ -86,6 +90,7 @@ export function EditorPage({ path, property }: { path: string; property?: "statu
       title={page.data.title}
       property={property}
     />
+    </>
   );
 }
 

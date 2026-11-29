@@ -1,4 +1,6 @@
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
+import { readSessionForClient } from "./adminReadLifetime";
+import { sessionKey } from "./sessionObservation";
 import { getJson, getText, pageEndpoint, previewRaw } from "./client";
 import type {
   ChangeDetail,
@@ -9,7 +11,6 @@ import type {
   PageResponse,
   PreviewResponse,
   SearchResponse,
-  SessionResponse,
   TreeResponse,
 } from "./types";
 
@@ -46,7 +47,7 @@ export const diagramSourceQuery = (root: string, path: string) =>
 
 export const treeQuery = queryOptions({
   queryKey: ["tree"],
-  queryFn: () => getJson<TreeResponse>("/api/v1/tree"),
+  queryFn: ({ signal }) => getJson<TreeResponse>("/api/v1/tree", signal),
   staleTime: 60_000,
 });
 
@@ -63,7 +64,7 @@ export function byPathKeyForUrl(url: string | null): string | null {
 export const pageByPathQuery = (path: string) =>
   queryOptions({
     queryKey: ["page", "by-path", path],
-    queryFn: () => getJson<PageResponse>(`/api/v1/pages/by-path/${encodeTreePath(path)}`),
+    queryFn: ({ signal }) => getJson<PageResponse>(`/api/v1/pages/by-path/${encodeTreePath(path)}`, signal),
     staleTime: 30_000,
   });
 
@@ -97,14 +98,14 @@ export const pageHistoryKey = (id: string) => ["page", "history", id] as const;
 export const pageQuery = (id: string, root: string | null) =>
   queryOptions({
     queryKey: [...pageKey(id), root],
-    queryFn: () => getJson<PageResponse>(`${pageEndpoint(id)}${rootQuery(root)}`),
+    queryFn: ({ signal }) => getJson<PageResponse>(`${pageEndpoint(id)}${rootQuery(root)}`, signal),
     staleTime: 30_000,
   });
 
 export const pageHtmlQuery = (id: string, root: string | null) =>
   queryOptions({
     queryKey: [...pageHtmlKey(id), root],
-    queryFn: () => getJson<PageHtmlResponse>(`${pageEndpoint(id)}/html${rootQuery(root)}`),
+    queryFn: ({ signal }) => getJson<PageHtmlResponse>(`${pageEndpoint(id)}/html${rootQuery(root)}`, signal),
     staleTime: 30_000,
   });
 
@@ -237,12 +238,16 @@ export function invalidateAfterWrite(queryClient: QueryClient, { id, url }: { id
 /**
  * The auth/session read (A4b) — `authenticated` / `username` / `csrf_token` / `auth_mode`, nothing more (no
  * role, no capabilities — F8). The Shell gates the "Review" nav link on `authenticated`; the review route uses
- * it too. csrf.ts keeps its OWN independent `/session` fetch (the mutation-token cache) — leave it.
+ * it too. The mutation-token cache remains independent, but both readers share identity evidence and retirement.
  */
 export const sessionQuery = queryOptions({
-  queryKey: ["session"],
-  queryFn: () => getJson<SessionResponse>("/api/v1/session"),
+  queryKey: sessionKey,
+  queryFn: ({ signal, client }) => readSessionForClient(client, signal),
+  // Preserve the exact verified object carrying the owner's read ticket through query publication.
+  structuralSharing: false,
   staleTime: 60_000,
+  // Surface verification uncertainty promptly; the account UI offers an explicit retry without replacing drafts.
+  retry: false,
 });
 
 /**

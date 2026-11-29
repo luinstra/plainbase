@@ -7,6 +7,7 @@ import {
   notFound,
   redirect,
   useRouterState,
+  Link,
   type RouterHistory,
 } from "@tanstack/react-router";
 import { Admin } from "./components/Admin";
@@ -21,13 +22,14 @@ import { ReviewQueue } from "./components/ReviewQueue";
 import { Shell } from "./components/Shell";
 import { DiscussionsIndex } from "./components/DiscussionsIndex";
 import { DiscussionThread } from "./components/DiscussionThread";
-import { treeQuery } from "./api/queries";
+import { ApiError } from "./api/client";
+import { sessionQuery, treeQuery } from "./api/queries";
 import { entryFor, primaryEntry } from "./lib/tree";
 
 /**
- * Route table (chunk 7 + the chunk-6 amendment):
+ * SPA/in-app route table after the shell has loaded (a full HTTP GET / may redirect before React mounts):
  *
- *   /          → redirect to the primary root's server-issued url
+ *   /          → anonymous builtin and proxy stay at IndexHome; eligible loaded sessions follow the server-issued primary url
  *   /$         → canonical root-qualified page route; the splat is the by-path key. `?mode=edit` mounts the
  *                editor, `?mode=history` is the W7 history seam; absent = the clean read view.
  *   /new       → new-page creation (no path exists pre-create — the server mints it)
@@ -50,13 +52,30 @@ const rootRoute = createRootRouteWithContext<RouterContext>()({
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
+  component: IndexHome,
   beforeLoad: async ({ context }) => {
+    let session;
+    try { session = await context.queryClient.ensureQueryData(sessionQuery); }
+    catch (error) {
+      // Auth-off intentionally has no session endpoint. Other failures leave Account recovery at the root.
+      if (!(error instanceof ApiError && error.status === 404)) return;
+    }
+    if (session && session.auth_mode !== "off" && !session.authenticated) return;
     const tree = await context.queryClient.ensureQueryData(treeQuery);
     const primary = primaryEntry(tree.roots);
     if (!primary?.tree.url) throw new Error("The primary root has no server-issued URL");
     throw redirect({ href: primary.tree.url, replace: true });
   },
 });
+
+function IndexHome() {
+  const session = useQuery(sessionQuery);
+  const tree = useQuery({ ...treeQuery, enabled: session.data?.authenticated === true ||
+    session.data === undefined && session.error instanceof ApiError && session.error.status === 404 });
+  const primary = tree.data ? primaryEntry(tree.data.roots) : null;
+  return primary?.tree.url ? <Link to={primary.tree.url} className="text-link underline">Open workspace</Link> :
+    <p className="text-sm text-muted">Verify access to view this workspace.</p>;
+}
 
 /** The `/$` query mode: `edit` (the editor), `history` (W7 seam), or absent (the read view). */
 interface DocsSearch {

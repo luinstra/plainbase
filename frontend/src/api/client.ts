@@ -1,4 +1,4 @@
-import { withCsrf } from "./csrf";
+import { MutationSessionChangedError, withCsrf } from "./csrf";
 import type {
   AmbiguousCandidate,
   BodyTooLargeEnvelope,
@@ -34,6 +34,11 @@ export class ApiError extends Error {
   get isNotFound(): boolean {
     return this.status === 404;
   }
+}
+
+/** A transient/session read failure must not discard an already mounted editor or discussion draft. */
+export function isRetriableReadFailure(error: unknown): boolean {
+  return !(error instanceof ApiError) || error.status === 401 || error.status === 403 || error.status === 408 || error.status === 429 || error.status >= 500;
 }
 
 /**
@@ -142,9 +147,9 @@ export async function putPageRaw(id: string, root: string, body: string, baseHas
         body,
       }),
     );
-  } catch {
-    // fetch rejects on offline/timeout (TypeError) — surface it as the transient error the editor retries.
-    return { kind: "error", error: networkError() };
+  } catch (error) {
+    // Transport failures and local MutationSessionChangedError refusals use the editor's explicit error/retry surface.
+    return { kind: "error", error: mutationError(error) };
   }
   // A non-JSON body on ANY typed status (e.g. a reverse proxy's HTML 413/200) degrades to the generic
   // error family the editor retries — never an uncaught SyntaxError that freezes "Saving…".
@@ -204,8 +209,8 @@ export async function createPage(request: CreatePageRequest): Promise<CreateResu
         body: JSON.stringify(request),
       }),
     );
-  } catch {
-    return { kind: "error", error: networkError() };
+  } catch (error) {
+    return { kind: "error", error: mutationError(error) };
   }
   if (response.ok) {
     // P5: a 202 `DegradedToProposalResponse` is `ok` too — an agent CREATE that fell outside
@@ -233,6 +238,10 @@ export async function createPage(request: CreatePageRequest): Promise<CreateResu
 /** A `fetch` that never reached the server (offline/timeout) — modeled as a transient 503 so the UX says "retry". */
 function networkError(): ApiError {
   return new ApiError(503, "network_error", "Couldn't reach the server — check your connection and retry.");
+}
+
+function mutationError(error: unknown): ApiError {
+  return error instanceof MutationSessionChangedError ? new ApiError(0, "session_changed", error.message) : networkError();
 }
 
 /**

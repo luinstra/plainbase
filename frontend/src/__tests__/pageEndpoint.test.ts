@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, type FetchQueryOptions, type QueryKey } from "@tanstack/react-query";
 import { pageEndpoint } from "../api/client";
 import { diffQuery, historyQuery, pageHtmlQuery, pageQuery } from "../api/queries";
 
@@ -18,8 +19,8 @@ const HOSTILE = "..\\..\\..\\api\\v1\\admin\\tokens";
 const SHA_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SHA_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-/** Runs a query's own `queryFn` (they take no arguments) and returns the url it fetched. */
-async function urlOf(options: { queryFn?: unknown }): Promise<string> {
+/** QueryClient supplies the real query context, including its cancellation signal. */
+async function urlOf<T, TKey extends QueryKey>(options: FetchQueryOptions<T, Error, T, TKey>): Promise<string> {
   const calls: string[] = [];
   vi.stubGlobal(
     "fetch",
@@ -28,8 +29,14 @@ async function urlOf(options: { queryFn?: unknown }): Promise<string> {
       return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
     }),
   );
-  await (options.queryFn as () => Promise<unknown>)();
-  return calls[0];
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    await client.fetchQuery(options);
+    expect(calls).toHaveLength(1);
+    return calls[0];
+  } finally {
+    client.clear();
+  }
 }
 
 afterEach(() => vi.unstubAllGlobals());

@@ -5,19 +5,20 @@ import { StrictMode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { createAppRouter } from "../router";
-import { clearCsrfToken } from "../api/csrf";
+import { beginAuthTransition, endAuthTransition, clearCsrfToken } from "../api/csrf";
 import { pageHtmlQuery, pageQuery, sessionQuery, treeQuery } from "../api/queries";
 import { pageDiscussionsQuery } from "../api/discussions";
+import type { SessionResponse } from "../api/types";
 
 const page = { id: "page", root: "extra", path: "note.md", url: "/extra/note", title: "Note", markdown: "Text", frontmatter: {}, content_hash: "sha256:old", commit: null };
 const html = { ...page, html: '<p data-pb-src="0-5">Text</p>', headings: [] };
 
-function mount(fetcher: typeof fetch, strict = false, initialEntry = "/extra/note") {
+function mount(fetcher: typeof fetch, strict = false, initialEntry = "/extra/note", session: SessionResponse = { authenticated: false, username: null, csrf_token: null, auth_mode: "off" }) {
   vi.stubGlobal("fetch", fetcher);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   client.setQueryData(treeQuery.queryKey, { roots: ["extra", "docs"].map((root) => ({ root, primary: root === "extra", available: true, editable: true,
     tree: { type: "folder" as const, name: "", title: null, description: null, path: "", url: `/${root}`, page_count: 0, children: [] } })) });
-  client.setQueryData(sessionQuery.queryKey, { authenticated: false, username: null, csrf_token: null, auth_mode: "off" });
+  client.setQueryData(sessionQuery.queryKey, session);
   const router = createAppRouter(client, createMemoryHistory({ initialEntries: [initialEntry] }));
   const app = <QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>;
   return { ...render(strict ? <StrictMode>{app}</StrictMode> : app), client, history: router.history };
@@ -485,12 +486,16 @@ it("keeps a page draft accessible and disables posting when its source refetch f
   const toc = view.container.querySelector("[data-pb-toc]");
   expect(info?.textContent).toContain("note.md");
   expect(toc?.textContent).toContain("First");
+  expect(screen.getByRole("link", { name: "+ Owner" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Edit this page" })).toBeTruthy();
   sourceFails = true;
   await view.client.invalidateQueries({ queryKey: ["page", "html", "page"] });
-  expect(await screen.findByText("HTML unavailable")).toBeTruthy();
+  expect(await screen.findByText(/Could not refresh this page content\./)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Retry page content" })).toBeTruthy();
   expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "Keep this draft");
   expect(view.container.querySelector("[data-pb-rail-meta] [data-pb-path]")?.textContent).toBe("note.md");
   expect(screen.queryByRole("link", { name: "+ Owner" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Edit this page" })).toBeNull();
   expect(view.container.querySelector("[data-pb-toc]")).toBe(toc);
   expect(screen.getByRole("button", { name: "Create discussion" })).toHaveProperty("disabled", true);
   await waitFor(() => expect(screen.getByRole("textbox", { name: "Comment" })).toBe(document.activeElement));
@@ -502,6 +507,10 @@ it("keeps a page draft accessible and disables posting when its source refetch f
   expect(show).toBe(document.activeElement);
   fireEvent.click(show);
   await waitFor(() => expect(screen.getByRole("textbox", { name: "Comment" })).toBe(document.activeElement));
+  sourceFails = false;
+  fireEvent.click(screen.getByRole("button", { name: "Retry page content" }));
+  expect(await screen.findByRole("link", { name: "+ Owner" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Edit this page" })).toBeTruthy();
 });
 
 it("reserves the margin without a panel or guessed root after initial HTML failure", async () => {
@@ -543,7 +552,8 @@ it("reloads an unreadable page from its visible draft and posts once after same-
   fireEvent.click(await screen.findByRole("button", { name: "Start a discussion" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), { target: { value: "  Draft after outage  " } });
   await view.client.invalidateQueries({ queryKey: ["page", "html", "page"] });
-  expect(await screen.findByText("HTML unavailable")).toBeTruthy();
+  expect(await screen.findByText(/Could not refresh this page content\./)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Retry page content" })).toBeTruthy();
   expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "  Draft after outage  ");
   expect(screen.getByRole("button", { name: "Create discussion" })).toHaveProperty("disabled", true);
   expect(screen.getByRole("button", { name: "Hide discussions" }).getAttribute("aria-expanded")).toBe("true");
@@ -590,7 +600,8 @@ it("keeps a rejected page draft gated through a failed reload, then accepts an e
   expect(await screen.findByText("The page changed. Reload it, review the text, and try again.")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Create discussion" })).toHaveProperty("disabled", true);
   fireEvent.click(screen.getByRole("button", { name: "Reload page" }));
-  expect(await screen.findByText("HTML unavailable")).toBeTruthy();
+  expect(await screen.findByText(/Could not refresh this page content\./)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Retry page content" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Create discussion" })).toHaveProperty("disabled", true);
   failReload = false;
   fireEvent.click(screen.getByRole("button", { name: "Reload page" }));
@@ -965,7 +976,8 @@ it("keeps a confirmed passage through an unreadable source and clears it only wh
   fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), { target: { value: "Keep this passage draft" } });
   unreadable = true;
   await view.client.invalidateQueries({ queryKey: ["page", "html", "page"] });
-  expect(await screen.findByText("HTML unavailable")).toBeTruthy();
+  expect(await screen.findByText(/Could not refresh this page content\./)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Retry page content" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Passage confirmed" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Reselect" })).toHaveProperty("disabled", true);
   expect(screen.getByText("The page could not be read. Reload it before posting.")).toBeTruthy();
@@ -977,7 +989,8 @@ it("keeps a confirmed passage through an unreadable source and clears it only wh
   expect(screen.getByRole("button", { name: "Passage confirmed" })).toBeTruthy();
   unreadable = true;
   await view.client.invalidateQueries({ queryKey: ["page", "html", "page"] });
-  expect(await screen.findByText("HTML unavailable")).toBeTruthy();
+  expect(await screen.findByText(/Could not refresh this page content\./)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Retry page content" })).toBeTruthy();
   changed = true;
   unreadable = false;
   fireEvent.click(screen.getByRole("button", { name: "Reload page" }));
@@ -1126,4 +1139,46 @@ it("fresh disabled metadata hides the page workspace without discarding its crea
   await setEnabled(true);
   fireEvent.click(await findDiscussionButton({ name: "Start a discussion" }));
   expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "Keep this draft through disable");
+});
+
+
+it.each(["response", "body"])("shows the specific session refusal before a reply send at held %s completion, retaining inspection", async (boundary) => {
+  const session: SessionResponse = { authenticated: true, username: "Admin", csrf_token: "owned-token", auth_mode: "builtin" };
+  let finish!: () => void; let started = false; let posts = 0; let reads = 0;
+  const held = new Promise<void>((resolve) => { finish = resolve; });
+  mount(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/session")) {
+      if (boundary === "response") { started = true; await held; return Response.json(session); }
+      const response = Response.json(session); vi.spyOn(response, "json").mockImplementation(async () => { started = true; await held; return session; }); return response;
+    }
+    if (init?.method === "POST") { posts++; return Response.json({ id: "unexpected", comment_id: "comment", commit: null }, { status: 201 }); }
+    if (url.includes("/discussions/held-thread?")) { reads++; return Response.json({
+      discussion: { id: "held-thread", page: { id: "page", path: "note.md", resolution: "by_id" }, state: "page_level", status: "open",
+        reason: null, range: null, candidates: null, placement: null, quote: null, comment_count: 0, starter: null, created: null, updated: null,
+        anchor: { kind: "page", content_hash: page.content_hash, commit: null }, reattachment: null },
+      comments: [], next: null, discussions_available: true, reason: null }); }
+    if (url.includes("/html")) return Response.json(html);
+    if (url.includes("/discussions?")) { reads++; return Response.json({ discussions: [], next: null, discussions_available: true, reason: null }); }
+    return Response.json(page);
+  }) as typeof fetch, false, "/discussions/extra/held-thread", session);
+  fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
+  const field = screen.getByRole("textbox", { name: "Comment" }); fireEvent.change(field, { target: { value: "Keep my refused reply" } });
+  fireEvent.click(screen.getByRole("button", { name: "Post reply" }));
+  let owned: ReturnType<typeof beginAuthTransition> | undefined;
+  try {
+    await waitFor(() => expect(started).toBe(true));
+    await act(async () => { owned = beginAuthTransition("logout"); finish(); });
+    const notice = await within(field.closest("form")!).findByRole("alert");
+    expect(notice.textContent).toContain("Sign-in state changed or is being updated. Check the action's outcome before trying again.");
+    expect(notice.textContent).not.toContain("outcome is unclear");
+    expect(screen.getByRole("textbox", { name: "Comment" })).toBe(field); expect(field).toHaveProperty("value", "Keep my refused reply");
+    expect(posts).toBe(0); expect(screen.getByRole("button", { name: "Post reply" })).toHaveProperty("disabled", true);
+    if (!owned) throw new Error("The test did not acquire its auth transition");
+    endAuthTransition(owned); owned = undefined;
+    const before = reads; fireEvent.click(within(notice).getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(reads).toBeGreaterThan(before));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Post reply" })).toHaveProperty("disabled", false));
+    expect(posts).toBe(0); expect(field).toHaveProperty("value", "Keep my refused reply");
+  } finally { finish(); if (owned) endAuthTransition(owned); }
 });

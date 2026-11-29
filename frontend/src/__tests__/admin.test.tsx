@@ -1,6 +1,11 @@
 import { fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Admin } from "../components/Admin";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+
+function mountAdmin() {
+  return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><Admin /></QueryClientProvider>);
+}
 
 /**
  * A4b WI-11 admin UI. Mocked fetch drives the panels: tokens list/mint/revoke (the one-time plaintext shown once),
@@ -49,7 +54,7 @@ describe("A4b admin UI", () => {
       audit: jsonResponse({ entries: [{ id: "a1", ts: "2026", principal_kind: "human", issuer: "builtin", external_id: "x", action: "MANAGE", resource: "admin", decision: "allowed" }] }),
       roles: jsonResponse({ roles: [{ issuer: "proxy", external_id: "bob", role: "admin", created_at: "2026" }] }),
     });
-    const view = render(<Admin />);
+    const view = mountAdmin();
     await waitFor(() => expect(view.container.querySelector("[data-pb-admin-tokens]")).not.toBeNull());
     expect(view.container.querySelector("[data-pb-admin-roles]")).not.toBeNull();
     expect(view.container.querySelector("[data-pb-admin-audit]")).not.toBeNull();
@@ -66,7 +71,7 @@ describe("A4b admin UI", () => {
         return jsonResponse({ id: "tNew", plaintext: "pb_new_secret" }, 201);
       },
     });
-    const view = render(<Admin />);
+    const view = mountAdmin();
     await waitFor(() => expect(view.container.querySelector("[data-pb-mint-token]")).not.toBeNull());
 
     fireEvent.change(view.container.querySelector<HTMLInputElement>("[data-pb-token-label]")!, { target: { value: "ci" } });
@@ -82,7 +87,7 @@ describe("A4b admin UI", () => {
       tokens: jsonResponse({ tokens: [{ id: "t1", label: "ci", mode: "read-only", created_at: "2026", last_used_at: null, expires_at: null, revoked_at: null }] }),
       onMutation: () => new Response("", { status: 204 }),
     });
-    const view = render(<Admin />);
+    const view = mountAdmin();
     await waitFor(() => expect(view.container.querySelector("[data-pb-revoke-token='t1']")).not.toBeNull());
     fireEvent.click(view.container.querySelector<HTMLButtonElement>("[data-pb-revoke-token='t1']")!);
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith("/api/v1/admin/tokens/t1/revoke", expect.objectContaining({ method: "POST" })));
@@ -90,20 +95,20 @@ describe("A4b admin UI", () => {
 
   it("a 403 on a panel load renders the no-access state", async () => {
     stubFetch({ tokens: jsonResponse({ error: { code: "forbidden", message: "no" } }, 403) });
-    const view = render(<Admin />);
+    const view = mountAdmin();
     await waitFor(() => expect(view.container.querySelector("[data-pb-admin-no-access]")).not.toBeNull());
   });
 
   it("the user-CRUD panel is ABSENT in proxy mode (auth_mode !== builtin)", async () => {
     stubFetch({ session: () => jsonResponse(session("proxy")) });
-    const view = render(<Admin />);
+    const view = mountAdmin();
     await waitFor(() => expect(view.container.querySelector("[data-pb-admin-tokens]")).not.toBeNull());
     expect(view.container.querySelector("[data-pb-admin-users]")).toBeNull();
   });
 
   it("the user panel IS present in builtin mode", async () => {
     stubFetch({ session: () => jsonResponse(session("builtin")), users: jsonResponse({ users: [{ id: "u1", username: "alice", display_name: null, disabled: false }] }) });
-    const view = render(<Admin />);
+    const view = mountAdmin();
     await waitFor(() => expect(view.container.querySelector("[data-pb-admin-users]")).not.toBeNull());
     await waitFor(() => expect(view.container.querySelector("[data-pb-user-row]")?.textContent).toContain("alice"));
   });

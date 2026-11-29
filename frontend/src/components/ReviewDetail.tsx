@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { ApiError } from "../api/client";
+import { ApiError, isRetriableReadFailure } from "../api/client";
+import { MutationSessionChangedError } from "../api/csrf";
 import { approveChange, rebaseChange, rejectChange } from "../api/proposals";
 import { changeQuery, invalidateAfterDecision, invalidateAfterWrite, treeQuery } from "../api/queries";
 import type { ChangeDetail } from "../api/types";
@@ -10,6 +11,7 @@ import { rootLabelFor } from "../lib/tree";
 import { DiffView } from "./DiffView";
 import { QueryErrorView } from "./ErrorView";
 import { NotFoundView } from "./NotFound";
+import { RetainedReadNotice } from "./RetainedReadNotice";
 
 /**
  * P4 review detail (WI-5): a single proposed change — header + rationale + the SERVER unified diff rendered
@@ -31,13 +33,18 @@ export function ReviewDetail({ id }: { id: string }) {
       </p>
     );
   }
-  if (detail.isError) {
+  if (!detail.data || (detail.isError && !isRetriableReadFailure(detail.error))) {
     if (detail.error instanceof ApiError && detail.error.isNotFound) return <NotFoundView />;
     return <QueryErrorView error={detail.error} />;
   }
 
   // Key by id so navigating between proposals remounts with fresh action state.
-  return <ReviewDetailView key={detail.data.id} change={detail.data} rootLabel={rootLabelFor(tree.data?.roots, detail.data.root)} />;
+  return (
+    <>
+      {<RetainedReadNotice key={`review:${id}`} error={detail.isRefetchError ? detail.error : null} subject="review" fetching={detail.isFetching} retry={() => void detail.refetch()} />}
+      <ReviewDetailView key={detail.data.id} change={detail.data} rootLabel={rootLabelFor(tree.data?.roots, detail.data.root)} />
+    </>
+  );
 }
 
 function ReviewDetailView({ change, rootLabel }: { change: ChangeDetail; rootLabel: string }) {
@@ -64,11 +71,12 @@ function ReviewDetailView({ change, rootLabel }: { change: ChangeDetail; rootLab
       setNoAccess(true);
       return;
     }
-    setActionError(error instanceof ApiError ? error.message : "Request failed.");
+    setActionError(error instanceof ApiError || error instanceof MutationSessionChangedError ? error.message : "Request failed.");
     refetchDetail();
   };
 
   const onDecided = () => {
+    setNoAccess(false);
     setActionError(null);
     invalidateAfterDecision(queryClient, change.id);
   };

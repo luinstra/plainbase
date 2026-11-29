@@ -290,93 +290,45 @@ mod tests {
 
     #[test]
     fn all_error_codes_match_the_kotlin_vocabulary() {
-        let constants = [
-            ("LOCAL_PROTOCOL_INVALID", ErrorCodes::LOCAL_PROTOCOL_INVALID),
-            (
-                "LOCAL_CAPABILITY_REFUSED",
-                ErrorCodes::LOCAL_CAPABILITY_REFUSED,
-            ),
-            (
-                "LOCAL_CONTENT_UNSUPPORTED",
-                ErrorCodes::LOCAL_CONTENT_UNSUPPORTED,
-            ),
-            ("SERVER_SHUTTING_DOWN", ErrorCodes::SERVER_SHUTTING_DOWN),
-            ("PAGE_NOT_FOUND", ErrorCodes::PAGE_NOT_FOUND),
-            ("PAGE_RETIRED", ErrorCodes::PAGE_RETIRED),
-            ("INVALID_PAGE_ID", ErrorCodes::INVALID_PAGE_ID),
-            ("NOT_FOUND", ErrorCodes::NOT_FOUND),
-            ("INVALID_PATH", ErrorCodes::INVALID_PATH),
-            ("INTERNAL_ERROR", ErrorCodes::INTERNAL_ERROR),
-            ("INVALID_QUERY", ErrorCodes::INVALID_QUERY),
-            ("SEARCH_UNAVAILABLE", ErrorCodes::SEARCH_UNAVAILABLE),
-            ("REINDEX_IN_FLIGHT", ErrorCodes::REINDEX_IN_FLIGHT),
-            ("CONFLICT", ErrorCodes::CONFLICT),
-            ("ID_CHANGE_UNSUPPORTED", ErrorCodes::ID_CHANGE_UNSUPPORTED),
-            (
-                "SLUG_CHANGE_UNSUPPORTED",
-                ErrorCodes::SLUG_CHANGE_UNSUPPORTED,
-            ),
-            (
-                "REDIRECT_FROM_CHANGE_UNSUPPORTED",
-                ErrorCodes::REDIRECT_FROM_CHANGE_UNSUPPORTED,
-            ),
-            ("CONTENT_UNREADABLE", ErrorCodes::CONTENT_UNREADABLE),
-            ("INVALID_BASE_HASH", ErrorCodes::INVALID_BASE_HASH),
-            ("BODY_TOO_LARGE", ErrorCodes::BODY_TOO_LARGE),
-            ("INVALID_REQUEST_BODY", ErrorCodes::INVALID_REQUEST_BODY),
-            ("UNSUPPORTED_MEDIA_TYPE", ErrorCodes::UNSUPPORTED_MEDIA_TYPE),
-            ("PAGE_EXISTS", ErrorCodes::PAGE_EXISTS),
-            ("INVALID_CREATE_REQUEST", ErrorCodes::INVALID_CREATE_REQUEST),
-            ("SLUG_CONFLICT", ErrorCodes::SLUG_CONFLICT),
-            ("INVALID_ASSET_REQUEST", ErrorCodes::INVALID_ASSET_REQUEST),
-            ("ROOT_UNAVAILABLE", ErrorCodes::ROOT_UNAVAILABLE),
-            ("ABSENCE_UNVERIFIED", ErrorCodes::ABSENCE_UNVERIFIED),
-            ("ROOT_NOT_EDITABLE", ErrorCodes::ROOT_NOT_EDITABLE),
-            ("DISCUSSIONS_DISABLED", ErrorCodes::DISCUSSIONS_DISABLED),
-            (
-                "DISCUSSIONS_UNSUPPORTED",
-                ErrorCodes::DISCUSSIONS_UNSUPPORTED,
-            ),
-            ("INVALID_UTF8", ErrorCodes::INVALID_UTF8),
-            ("ANCHOR_TOO_LARGE", ErrorCodes::ANCHOR_TOO_LARGE),
-            ("COMMENT_EMPTY", ErrorCodes::COMMENT_EMPTY),
-            ("COMMENT_TOO_LARGE", ErrorCodes::COMMENT_TOO_LARGE),
-            ("DISCUSSION_NOT_FOUND", ErrorCodes::DISCUSSION_NOT_FOUND),
-            ("COMMENT_NOT_FOUND", ErrorCodes::COMMENT_NOT_FOUND),
-            (
-                "AMBIGUOUS_DISCUSSION_ID",
-                ErrorCodes::AMBIGUOUS_DISCUSSION_ID,
-            ),
-            ("INVALID_ROOT", ErrorCodes::INVALID_ROOT),
-            ("AMBIGUOUS_PAGE_ID", ErrorCodes::AMBIGUOUS_PAGE_ID),
-            ("UNAUTHORIZED", ErrorCodes::UNAUTHORIZED),
-            ("FORBIDDEN", ErrorCodes::FORBIDDEN),
-            ("TRANSPORT_INSECURE", ErrorCodes::TRANSPORT_INSECURE),
-            ("INVALID_AUTH_REQUEST", ErrorCodes::INVALID_AUTH_REQUEST),
-            ("INVALID_CREDENTIALS", ErrorCodes::INVALID_CREDENTIALS),
-            ("CSRF_FAILED", ErrorCodes::CSRF_FAILED),
-            ("CROSS_ORIGIN", ErrorCodes::CROSS_ORIGIN),
-            ("SETUP_TOKEN_INVALID", ErrorCodes::SETUP_TOKEN_INVALID),
-            ("RATE_LIMITED", ErrorCodes::RATE_LIMITED),
-            ("USERNAME_EXISTS", ErrorCodes::USERNAME_EXISTS),
-            ("INVALID_PROXY_IDENTITY", ErrorCodes::INVALID_PROXY_IDENTITY),
-            ("STALE_BASE", ErrorCodes::STALE_BASE),
-            (
-                "INVALID_PROPOSE_REQUEST",
-                ErrorCodes::INVALID_PROPOSE_REQUEST,
-            ),
-            ("NOT_PENDING", ErrorCodes::NOT_PENDING),
-            ("CONFLICTED", ErrorCodes::CONFLICTED),
-            ("APPLY_FAILED", ErrorCodes::APPLY_FAILED),
-            ("INVALID_CREATE_CONTENT", ErrorCodes::INVALID_CREATE_CONTENT),
-            ("NOT_CONFLICTED", ErrorCodes::NOT_CONFLICTED),
-            ("MANAGED_HOST_REFUSED", ErrorCodes::MANAGED_HOST_REFUSED),
-            ("SERVER_STARTING", ErrorCodes::SERVER_STARTING),
+        let rust_only = [
+            ("LOCAL_PROTOCOL_INVALID", "local_protocol_invalid"),
+            ("LOCAL_CAPABILITY_REFUSED", "local_capability_refused"),
+            ("LOCAL_CONTENT_UNSUPPORTED", "local_content_unsupported"),
+            ("MANAGED_HOST_REFUSED", "managed_host_refused"),
+            ("SERVER_STARTING", "server_starting"),
         ];
-        let source = include_str!(
+
+        // Read the declarations so a new code cannot slip past a hand-maintained list.
+        // A second top-level block would escape the scan below.
+        assert_eq!(include_str!("error_dtos.rs").matches("\nimpl ErrorCodes").count(), 1);
+        let (_, impl_body) = include_str!("error_dtos.rs")
+            .split_once("impl ErrorCodes {")
+            .unwrap();
+        let (impl_body, _) = impl_body.split_once("\n}").unwrap();
+        let (actual_rust_only, actual_shared): (Vec<_>, Vec<_>) = impl_body
+            .split("pub const ")
+            .skip(1)
+            .map(|declaration| {
+                let (name, value) = declaration.split_once(": &str =").unwrap();
+                let (literal, _) = value.split_once(';').unwrap();
+                let value = literal
+                    .trim()
+                    .strip_prefix('"')
+                    .unwrap()
+                    .strip_suffix('"')
+                    .unwrap();
+                (name, value)
+            })
+            .partition(|(name, _)| {
+                rust_only
+                    .iter()
+                    .any(|(rust_only_name, _)| name == rust_only_name)
+            });
+
+        let kotlin_source = include_str!(
             "../../../../server/src/main/kotlin/com/plainbase/frameworks/protocol/ErrorDtos.kt"
         );
-        let expected: Vec<_> = source
+        let expected_shared: Vec<_> = kotlin_source
             .lines()
             .filter_map(|line| {
                 let declaration = line.trim().strip_prefix("const val ")?;
@@ -384,7 +336,8 @@ mod tests {
                 Some((name, value.strip_suffix('"').unwrap()))
             })
             .collect();
-        assert_eq!(constants.as_slice(), expected);
+        assert_eq!(actual_shared, expected_shared);
+        assert_eq!(actual_rust_only, rust_only);
     }
 
     #[test]

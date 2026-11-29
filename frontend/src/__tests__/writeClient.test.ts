@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPage, putPageRaw } from "../api/client";
-import { clearCsrfToken } from "../api/csrf";
+import { beginAuthTransition, endAuthTransition, clearCsrfToken } from "../api/csrf";
 
 /**
  * FIX 4 (dual-model review): a `fetch` that rejects (offline/timeout → TypeError) must surface as the
@@ -181,8 +181,8 @@ describe("write client error-envelope fallback (clone keeps the body readable)",
  * stale-token 403. The whole CLASS of mutations (page PUT, page POST, admin POSTs — admin covered separately) shares
  * the ONE csrf.ts helper. These pin the editor flows specifically (the gap B2 found).
  */
-function sessionResponse(token: string | null): Response {
-  return new Response(JSON.stringify({ authenticated: true, username: "u", csrf_token: token, auth_mode: "builtin" }), {
+function sessionResponse(token: string | null, authMode = "builtin"): Response {
+  return new Response(JSON.stringify({ authenticated: true, username: "u", csrf_token: token, auth_mode: authMode }), {
     status: 200,
     headers: { "content-type": "application/json" },
   });
@@ -210,11 +210,11 @@ function csrfFailed(): Response {
 }
 
 /** A fetch stub that answers `/session` from a queue of tokens (one per refresh) and routes mutations to [onMutation]. */
-function stubFetchWithSession(tokens: string[], onMutation: (csrf: string | null) => Response) {
+function stubFetchWithSession(tokens: string[], onMutation: (csrf: string | null) => Response, authMode = "builtin") {
   let sessionCall = 0;
   const spy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input.toString();
-    if (url === "/api/v1/session") return sessionResponse(tokens[sessionCall++] ?? tokens.at(-1) ?? null);
+    if (url === "/api/v1/session") return sessionResponse(tokens[sessionCall++] ?? tokens.at(-1) ?? null, authMode);
     const csrf = (init?.headers as Record<string, string> | undefined)?.["X-CSRF-Token"] ?? null;
     return onMutation(csrf);
   });
@@ -263,12 +263,12 @@ describe("write client CSRF wiring (editor + new-page flows)", () => {
     expect(sentCsrf).toBe("tok-1");
   });
 
-  it("a stale-token 403 csrf_failed refreshes /session and retries ONCE with the fresh token", async () => {
+  it("a stale proxy-token 403 csrf_failed refreshes /session and retries ONCE with the fresh token", async () => {
     const seen: (string | null)[] = [];
     const spy = stubFetchWithSession(["stale", "fresh"], (csrf) => {
       seen.push(csrf);
       return seen.length === 1 ? csrfFailed() : writtenResponse();
-    });
+    }, "proxy");
     const result = await putPageRaw("id", "docs", "buffer", HASH);
     expect(result.kind).toBe("saved");
     // First attempt with the stale token, then the refreshed one — exactly two mutation attempts.
@@ -291,5 +291,40 @@ describe("write client CSRF wiring (editor + new-page flows)", () => {
     expect(result.kind).toBe("error");
     if (result.kind === "error") expect(result.error.code).toBe("forbidden");
     expect(seen).toEqual(["tok-1"]); // exactly one attempt — a real authz denial is not a CSRF retry
+  });
+});
+
+
+describe("local refusal and actual HTTP conflict remain distinct", () => {
+  it("refuses both real write clients locally with status zero and no fetch", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const transition = beginAuthTransition("login");
+    try {
+      for (const result of [await putPageRaw(ID, "docs", "draft", HASH), await createPage({ root: "docs", title: "Draft" })]) {
+        expect(result.kind).toBe("error");
+        if (result.kind === "error") {
+          expect(result.error.status).toBe(0);
+          expect(result.error.code).toBe("session_changed");
+          expect(result.error.message).toBe("Sign-in state changed or is being updated. Check the action's outcome before trying again.");
+        }
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally { endAuthTransition(transition); }
+  });
+
+  it("keeps the real HTTP409 conflict and exists payloads", async () => {
+    const conflict = { code: "write_conflict", reason: "content_changed", message: "Changed", current_content: "new", current_hash: HASH, current_path: "guide.md" };
+    const exists = { code: "page_exists", message: "Exists", path: "taken.md" };
+    stubFetchWithSession(["token"], () => new Response(JSON.stringify({ error: conflict }), { status: 409 }));
+    expect(await putPageRaw(ID, "docs", "draft", HASH)).toEqual({ kind: "conflict", conflict });
+    clearCsrfToken();
+    stubFetchWithSession(["token"], () => new Response(JSON.stringify({ error: exists }), { status: 409 }));
+    expect(await createPage({ root: "docs", title: "Taken" })).toEqual({ kind: "exists", exists });
+    clearCsrfToken();
+    stubFetchWithSession(["token"], () => htmlResponse(409));
+    const malformed = await putPageRaw(ID, "docs", "draft", HASH);
+    expect(malformed.kind).toBe("error");
+    if (malformed.kind === "error") expect(malformed.error.status).toBe(409);
   });
 });

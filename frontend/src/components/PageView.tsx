@@ -2,7 +2,8 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { Link, useRouter, useRouterState } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { useEffect, useId, useRef, useState } from "react";
-import { ApiError } from "../api/client";
+import { ApiError, isRetriableReadFailure } from "../api/client";
+import { RetainedReadNotice } from "./RetainedReadNotice";
 import { useDiscussionHighlight } from "../lib/useDiscussionHighlight";
 import type { DiscussionDetail } from "../api/types";
 import { discussionDetailQuery, pageDiscussionsQuery } from "../api/discussions";
@@ -47,6 +48,7 @@ export function DocsPage({ path }: { path: string }) {
   const page = useQuery(pageByPathQuery(path));
   const tree = useQuery(treeQuery);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const [resolvedFolder, setResolvedFolder] = useState<string | null>(null);
 
   // The URL this component was resolved FOR. The replace must only fire while the address
   // bar still shows it — during a click-navigation the outgoing page briefly observes the
@@ -77,17 +79,34 @@ export function DocsPage({ path }: { path: string }) {
     }
   }, [resolved, landingEntry, pathname, resolvedFor, router, queryClient]);
 
+  const folderAtAddress = pathname === resolvedFor && !!tree.data && !!folderByUrl(tree.data.roots, pathname);
+  const confirmedFolder = page.error instanceof ApiError && page.error.isNotFound && folderAtAddress;
+  useEffect(() => {
+    // Remember only committed folder resolutions; a discarded render must not authorize retention.
+    setResolvedFolder((previous) => confirmedFolder ? resolvedFor :
+      previous !== resolvedFor || page.data || !folderAtAddress ? null : previous);
+  }, [confirmedFolder, resolvedFor, page.data, folderAtAddress]);
+  const retainedFolder = (confirmedFolder || resolvedFolder === resolvedFor) && !page.data && folderAtAddress;
+  if (retainedFolder && (page.isPending || (page.error instanceof ApiError && page.error.isNotFound) || isRetriableReadFailure(page.error))) {
+    return <>
+      {<RetainedReadNotice key={`lookup:${resolvedFor}`} error={page.isError && !(page.error instanceof ApiError && page.error.isNotFound) ? page.error : null} subject="page lookup" fetching={page.isFetching} retry={() => void page.refetch()} />}
+      <FolderLanding key={resolvedFor} />
+    </>;
+  }
   if (page.isPending) return <PagePending />;
-  if (page.isError) {
+  if (!page.data || (page.isError && !isRetriableReadFailure(page.error))) {
     // A by-path 404 may be a folder's URL prefix — folders aren't in by-path space (ADR-0003).
     if (page.error instanceof ApiError && page.error.isNotFound) return <FolderLanding />;
     return <PageError error={page.error} root={rootEntryOfUrl(tree.data?.roots ?? [], pathname)?.root} />;
   }
   // A landing page renders AS its folder (the index content replaces the generated listing); the effect canonicalizes the URL.
-  if (landingEntry?.folder.url) return <FolderLanding url={landingEntry.folder.url} />;
   // The by-path response IS the page's PageResponse (frontmatter included) — hand it to the Rail
   // directly so it reads already-loaded metadata with no redundant /api/v1/pages/:id fetch.
-  return <PageContent key={JSON.stringify([page.data.root, page.data.id])} id={page.data.id} root={page.data.root} page={page.data} />;
+  return <>
+    {<RetainedReadNotice key={`path:${resolvedFor}`} error={page.isRefetchError ? page.error : null} subject="page" fetching={page.isFetching} retry={() => void page.refetch()} />}
+    {landingEntry?.folder.url ? <FolderLanding url={landingEntry.folder.url} /> :
+      <PageContent key={JSON.stringify([page.data.root, page.data.id])} id={page.data.id} root={page.data.root} page={page.data} />}
+  </>;
 }
 
 /**
@@ -108,7 +127,7 @@ export function FolderLanding({ url }: { url?: string }) {
   const resolved = tree.data ? folderByUrl(tree.data.roots, target) : null;
 
   if (tree.isPending) return <PagePending />;
-  if (tree.isError) return <PageError error={tree.error} />;
+  if (tree.isError && (!tree.data || !isRetriableReadFailure(tree.error))) return <PageError error={tree.error} />;
   if (!resolved) {
     // No folder owns the location - a 404, UNLESS a root that is not serving owns the url SPACE: its subtree is empty
     // on the wire, so every folder under it is missing and a DEEP url resolves to nothing at all (only its bare root
@@ -130,8 +149,11 @@ export function FolderLanding({ url }: { url?: string }) {
   // through the sidebar tree. With no index, it's a purely-generated listing — no rail, but the rail
   // column stays reserved so the content width matches a page (see FolderListing).
   const landing = landingPage(resolved.folder);
-  return landing ? <PageContent key={JSON.stringify([resolved.root, landing.id])} id={landing.id} root={resolved.root} /> :
-    <FolderListing root={resolved.root} folder={resolved.folder} />;
+  return <>
+    {<RetainedReadNotice key={`tree:${target}`} error={tree.isRefetchError ? tree.error : null} subject="folder listing" fetching={tree.isFetching} retry={() => void tree.refetch()} />}
+    {landing ? <PageContent key={JSON.stringify([resolved.root, landing.id])} id={landing.id} root={resolved.root} /> :
+      <FolderListing root={resolved.root} folder={resolved.folder} />}
+  </>;
 }
 
 /**
@@ -330,13 +352,16 @@ export function PermalinkPage({ splat }: { splat: string }) {
   }, [canonicalUrl, stillHere, router]);
 
   if (page.isPending) return <PagePending />;
-  if (page.isError) return <PermalinkError error={page.error} id={id} root={root} />;
+  if (!page.data || (page.isError && !isRetriableReadFailure(page.error))) return <PermalinkError error={page.error} id={id} root={root} />;
   // The permalink response is the page's PageResponse — hand it to the Rail, no redundant fetch. Still the
   // PARSED root, never the response's: the client acts on the address the reader used. Re-pin the html leg
   // to the root the metadata read NAMED and this view silently resolves an ambiguity the server refuses to -
   // once the id is duplicated, a fresh load of the same bare `/p/{id}` answers 300 while the pinned render
   // shows a page, which is the click-vs-reload split the structural gate exists to close.
-  return <PageContent key={JSON.stringify([root, page.data.id])} id={page.data.id} root={root} page={page.data} />;
+  return <>
+    {<RetainedReadNotice key={JSON.stringify(["permalink",root,id])} error={page.isRefetchError ? page.error : null} subject="page" fetching={page.isFetching} retry={() => void page.refetch()} />}
+    <PageContent key={JSON.stringify([root, page.data.id])} id={page.data.id} root={root} page={page.data} />
+  </>;
 }
 
 /**
@@ -442,6 +467,7 @@ function PageContent({ id, root, page: seeded }: { id: string; root: string | nu
   // not-yet-known roots get no Edit affordance - the same call Shell makes for "New", and for the same
   // reason: the alternative is an editor session that can only end in a 403 (or a 503) at save.
   const editable = rootAcceptsWrites(tree.data?.roots, html.data?.root ?? null);
+  const sourceEditable = editable && html.isSuccess;
   const rootEntry = tree.data?.roots.find((entry) => entry.root === displayedRoot);
   const knownUnsupported = !!rootEntry && (!rootEntry.available || !rootEntry.editable);
   // Observe an existing page-list answer without fetching solely to decide whether to offer creation.
@@ -565,15 +591,17 @@ function PageContent({ id, root, page: seeded }: { id: string; root: string | nu
     <div className="pb-reading-layout">
       <div className="min-w-0">
         <div className="pb-reading-column">
-          {html.isPending ? <PagePending /> : html.isError ? <>
+          {html.isPending ? <PagePending /> : !html.data || (html.isError && !isRetriableReadFailure(html.error)) ? <>
             {railSource && <DocRail frontmatter={frontmatter} path={railSource.path} />}
             <PageError error={html.error} root={root} discussionWorkspace={discussionWorkspace} />
           </> : <>
-            <PageEditAction url={page?.url ?? null} editable={editable} />
+            {seeded === undefined && <RetainedReadNotice key={JSON.stringify(["metadata",root,id])} error={fetched.isRefetchError ? fetched.error : null} subject="page" fetching={fetched.isFetching} retry={() => void fetched.refetch()} />}
+            {<RetainedReadNotice key={JSON.stringify(["html",root,id])} error={html.isRefetchError ? html.error : null} subject="page content" fetching={html.isFetching} retry={() => void html.refetch()} />}
+            <PageEditAction url={page?.url ?? null} editable={sourceEditable} />
             <Breadcrumbs root={html.data.root} path={html.data.path} title={html.data.title} />
             <div ref={articleWrapper} data-pb-page-article><Prose html={html.data.html} title={html.data.title}
-              reading={{ root: html.data.root, path: html.data.path, url: page?.url ?? null, editable }}
-              metadata={<DocRail frontmatter={frontmatter} path={html.data.path} editUrl={editable ? page?.url : null} />} /></div>
+              reading={{ root: html.data.root, path: html.data.path, url: page?.url ?? null, editable: sourceEditable }}
+              metadata={<DocRail frontmatter={frontmatter} path={html.data.path} editUrl={sourceEditable ? page?.url : null} />} /></div>
             <DocFooter
               frontmatter={frontmatter}
               url={page?.url ?? null}
