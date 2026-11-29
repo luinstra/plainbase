@@ -153,6 +153,9 @@ jobs:
       - name: Build and verify the Rust release distribution
         run: ./gradlew :server-rs:productionDistCheck --console=plain
 
+      - name: Enforced auth smoke (Rust release)
+        run: bash scripts/ci/enforced-auth-smoke.sh ./server-rs/target/release/plainbase
+
       - name: Server home directory CLI smoke (Rust release)
         run: scripts/ci/server-home-smoke.sh "$GITHUB_WORKSPACE/server-rs/target/release/plainbase"
 
