@@ -1,8 +1,27 @@
-# Backend architecture and current behavior
+# Backend architecture
 
-Current-state review: 2026-09-18. This map includes the Plan06 transport ownership work; it does not claim those
-changes are merged. The reviewed source stamp records the pre-commit base plus the code/config content fingerprint:
-`HEAD 89a28b3e3fecff615560a8898b2c577114799461; non-Markdown content SHA-256 533330ed7b9f7390c893cbc699f09aca314bcaf3f0cd5d104f4564c07d95e809`.
+Plainbase 0.8 serves from the Rust workspace in [`server-rs/`](../server-rs/). Its
+[`Cargo.toml`](../server-rs/Cargo.toml) declares the crates under `crates/` as workspace members.
+
+- `plainbase-cli` runs the server and offline commands and assembles their dependencies.
+- `plainbase-config` loads environment and TOML settings and validates startup configuration.
+- `plainbase-domain` defines models, service logic and ports.
+- `plainbase-fs` handles local content, files, locks and watchers.
+- `plainbase-fsevents` wraps the macOS FSEvents stream.
+- `plainbase-git` runs system Git and manages history and disaster-recovery bundles.
+- `plainbase-guard` provides the authorization-checked application facades.
+- `plainbase-http` serves REST, Streamable HTTP MCP and the embedded web UI.
+- `plainbase-lifecycle` coordinates resource ownership, scheduling and shutdown.
+- `plainbase-markdown` reads frontmatter and renders Markdown.
+- `plainbase-objectstore` provides the S3-compatible client, hydration and local mirror.
+- `plainbase-protocol` defines request, result and error types and shared parsing.
+- `plainbase-security` handles password and token primitives and proxy CSRF.
+- `plainbase-store` implements SQLite persistence and the search and discussion indexes.
+- `plainbase-sys` wraps low-level platform calls for process setup and output.
+- `plainbase-testkit` provides shared fixtures and integration and conformance tests.
+
+The Kotlin description below records the pre-0.8 implementation reviewed on 2026-09-18. It
+remains here as a historical reference until the Kotlin source is removed.
 
 ## Authority and durable state
 
@@ -29,7 +48,7 @@ CLI/config + root boot gates
         -> owned runtime/resource assembly
         -> one GuardedRead/Mutating/Proposal facade graph
         -> REST routes and MCP mount
-        -> shared neutral protocol contracts where the B/C move placed them
+        -> shared neutral protocol contracts
 ```
 
 [`runOwnedServer`](../server/src/main/kotlin/com/plainbase/Application.kt) owns startup resources and lock lifetime.
@@ -41,10 +60,9 @@ MCP session/SSE behavior remains in `frameworks/mcp`. Build implementation is in
 The configuration seam is documented in [configuration boundaries](design/configuration-boundaries.md) and the
 [backend configuration compatibility report](reports/backend-config-compatibility.md).
 
-The current source includes the earlier runtime, configuration, identity and lifecycle outcomes plus the present Plan06
-neutral protocol extraction. Eligible single-local-root CREATE confirmation now uses one transaction. The measured
-3,000-page workload improved by 71–74%; full scanning, rendering, link repair and publication still remain. These are
-workload-specific results, not edit/search or large/multi-root guarantees; see the
+The Kotlin runtime used a neutral protocol package. Eligible single-local-root CREATE confirmation
+used one transaction. The measured 3,000-page workload improved by 71–74%. Full scans, rendering,
+link repair and publication remained part of rebuilds. See the
 [backend operating envelope](reports/backend-operating-envelope.md).
 
 ## Startup, recovery and shutdown
@@ -103,16 +121,9 @@ characterization lives in [`McpSurfaceTest`](../server/src/test/kotlin/com/plain
 
 ## Verification, artifacts and deferred policy
 
-The documented policy in the [verification guide](agents/verification.md) makes the universal JAR the release floor
-and says native failures block only native artifacts. Current automation is stricter. The CI workflow has
-separate JVM/native jobs, but its always-run `ci-gate` depends on six jobs and fails when a dependency is `failure`,
-`cancelled` or `skipped`; its completeness script checks that every job is represented. Release assembly starts only
-when the JAR job succeeds, then refuses publication unless linux-x64, linux-arm64, macos-arm64, JAR and image all succeed.
-See [`ci.yml`](../.github/workflows/ci.yml) and [`release.yml`](../.github/workflows/release.yml).
+Before 0.8, the tag workflow required the universal JAR, all three GraalVM binaries and the image.
+See [Verification](agents/verification.md) for the current gates and
+[Release preparation](DEVELOPMENT.md#release-preparation) for the current artifacts.
 
-Therefore the documented JVM-only native escape hatch in [DEVELOPMENT](DEVELOPMENT.md#the-native-dependency-spike)
-is not supported by current release automation. These files do not establish live branch-protection settings or owner
-intent to reconcile the artifact, aggregate and release contracts. That policy question remains deferred; this map changes
-no workflow, AGENTS/CLAUDE rule or gate.
-
-The current revision and claim-level traces are frozen in the [ownership report](reports/backend-contract-ownership.md).
+The reviewed Kotlin revision and claim-level traces are recorded in the
+[ownership report](reports/backend-contract-ownership.md).

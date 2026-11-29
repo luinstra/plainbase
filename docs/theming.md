@@ -2,7 +2,7 @@
 
 ## What a theme is
 
-Select a CSS definition or a Tinted Base16 or Base24 scheme (`.yaml` or `.yml`) with `theme.light` and `theme.dark` in `DATA_DIR/plainbase.conf`. Files may sit directly in `DATA_DIR` or directly in `DATA_DIR/themes`. Plainbase converts a selected scheme to CSS for that mode. An optional `DATA_DIR/custom.css` adds partial overrides.
+Select a CSS definition or a Tinted Base16 or Base24 scheme (`.yaml` or `.yml`) with `theme.light` and `theme.dark` in `DATA_DIR/plainbase.toml`. Files may sit directly in `DATA_DIR` or directly in `DATA_DIR/themes`. Plainbase converts a selected scheme to CSS for that mode. An optional `DATA_DIR/custom.css` adds partial overrides.
 
 The selected source file and the reader's light or dark display mode are separate concepts.
 
@@ -11,10 +11,13 @@ See [theme settings](configuration.md#themes) and the [theme decision](decisions
 ## Quick start
 
 1. Copy [the Gruvbox light example](../contrib/tinted/generated/base16-gruvbox-light-hard-adapted.css) to `DATA_DIR/gruvbox.css`.
-2. Set this in `DATA_DIR/plainbase.conf`:
+2. Set the selection in `DATA_DIR/plainbase.toml`. If `[theme]` already exists, add only the setting
+   to that table. If you use top-level dotted keys, put `theme.light` alongside them before the first table header. For a new theme section,
+   use the table below.
 
-   ```hocon
-   theme.light = "gruvbox.css"
+   ```toml
+   [theme]
+   light = "gruvbox.css"
    ```
 
 3. Restart Plainbase.
@@ -24,10 +27,13 @@ With only `theme.light` set, dark uses the bundled dark definition.
 ### Quick start with a Tinted scheme
 
 1. Advice: Create a real `DATA_DIR/themes` directory and copy [the pinned upstream Dracula scheme](https://github.com/tinted-theming/schemes/blob/3ac91137e879502c442ab89ba0f1a98077d0da9d/base16/dracula.yaml) to `DATA_DIR/themes/dracula.yaml`.
-2. Set this in `DATA_DIR/plainbase.conf`:
+2. Set the selection in `DATA_DIR/plainbase.toml`. If `[theme]` already exists, add only the setting
+   to that table. If you use top-level dotted keys, put `theme.dark` alongside them before the first table header. For a new theme section,
+   use the table below.
 
-   ```hocon
-   theme.dark = "themes/dracula.yaml"
+   ```toml
+   [theme]
+   dark = "themes/dracula.yaml"
    ```
 
 3. Restart Plainbase and choose dark display mode.
@@ -235,7 +241,7 @@ A selected CSS or scheme file that is a symbolic link or directory is rejected a
 
 Advice: For Kubernetes ConfigMap or Secret volumes mounted as directories, copy each CSS or scheme file into `DATA_DIR` or a real `DATA_DIR/themes` directory as a regular file, for example from an init container. Directory-mounted keys are symbolic links. A `subPath` mount presents a regular file but does not receive source updates, so plan how to refresh it.
 
-Advice: Back up selected theme files and `custom.css`, plus `plainbase.conf` whenever it holds a `theme` block.
+Advice: Back up selected theme files and `custom.css`, plus `plainbase.toml` whenever it holds a `[theme]` table.
 
 ## Tinted scheme files
 

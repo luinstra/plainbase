@@ -19,7 +19,7 @@ transport and release-gate behavior.
 
 ## Why Plainbase
 
-- **Agent-native, not agent-bolted-on.** In-binary MCP over SSE with scoped,
+- **Agent-native, not agent-bolted-on.** In-binary MCP over Streamable HTTP with scoped,
   revocable tokens - eleven tools over the same guarded services as REST, with
   shared successful response shapes and intentional transport-specific errors. Connect
   Claude Code (or any MCP client) to your team's docs in minutes.
@@ -30,7 +30,7 @@ transport and release-gate behavior.
   those discussion writes do not enter the proposal queue.
 - **No lock-in, structurally.** Your docs are a plain tree you can always walk
   away with. Local deploy: the
-  `CONTENT_DIR` directory IS the authority - or, with a `roots {}` block, *every*
+  `CONTENT_DIR` directory IS the authority - or, with a `[roots]` table, *every*
   configured root's directory is (each is a plain tree in its own right, and each
   one is content you back up) - manage them with `plainbase root add/remove/list`
   (see [Configuration](docs/configuration.md#the-cli-and-the-two-files)). Cloud
@@ -39,44 +39,41 @@ transport and release-gate behavior.
   history, and the search index is rebuildable. Leaving with your content means
   copying those directories or syncing the bucket; preserve `plainbase.db` to
   retain database-only identity bindings, retirement history, security and proposals.
-- **One binary, no fleet.** A single native executable (no JRE, no database
-  server, no Node) with embedded SQLite + FTS5 search and sub-second cold
-  start. For containers, build the JVM distribution first, then use the [Docker Compose quickstart](#quickstart-docker-compose).
+- **One binary, no fleet.** A single Rust executable serves the bundled UI and embeds SQLite +
+  FTS5 search. Use the [Docker Compose quickstart](#quickstart-docker-compose) to run the same
+  server in a container.
 
 ## Quickstart (single binary)
 
-Grab a binary from the [latest release](https://github.com/luinstra/plainbase/releases/latest)
-(`linux-x64`, `linux-arm64`, `macos-arm64`, or the universal JAR for supported
-Linux/macOS environments with Java 25+):
+For an existing 0.7.x installation, stop the old server and follow the
+[upgrade procedure](docs/operating-plainbase.md#upgrading-to-08-and-rolling-back) before launching 0.8.
+The steps below start a fresh installation.
 
-The universal JAR requires a Java 25+ runtime; users on Java 21–24 must upgrade.
+Grab a binary from the [latest release](https://github.com/luinstra/plainbase/releases/latest)
+(`linux-x64`, `linux-arm64`, or `macos-arm64`). The macOS binary requires macOS 14 or later.
+On Apple Silicon, run the following commands.
 
 ```sh
-curl -L -o plainbase https://github.com/luinstra/plainbase/releases/latest/download/plainbase-macos-arm64
+curl -fL -o plainbase https://github.com/luinstra/plainbase/releases/latest/download/plainbase-macos-arm64
 chmod +x plainbase
+mkdir -p content
 ./plainbase serve   # CONTENT_DIR=./content DATA_DIR=$HOME/.plainbase by default
 ```
 
-The server and offline CLIs share `$HOME/.plainbase` for state/config. Existing implicit `./data`
-installations refuse to switch silently; set an absolute `DATA_DIR` to keep using yours, or follow
-the [offline migration guide](docs/operating-plainbase.md#offline-migration-to-the-home-directory).
-Content still defaults to launch-CWD `./content`. Use absolute content/root paths before launching
-from multiple directories. `./gradlew :server:run` uses these same defaults and may touch your real
-home state; for development, first create disposable directories and use explicit paths:
-
-```sh
-dev_dir=$(mktemp -d)
-mkdir "$dev_dir/content" "$dev_dir/state"
-DATA_DIR="$dev_dir/state" CONTENT_DIR="$dev_dir/content" ./gradlew :server:run
-```
+The server and offline CLIs share `$HOME/.plainbase` for state and config. Existing implicit `./data`
+installations must select their old state with an absolute `DATA_DIR` or follow the
+[offline migration guide](docs/operating-plainbase.md#offline-migration-to-the-home-directory).
+Content defaults to launch-CWD `./content`. Use absolute content and root paths when launching
+from multiple directories. To see the selected state and config paths without starting the server,
+run `./plainbase paths --json`.
 
 Open http://localhost:8080. Point `CONTENT_DIR` at an existing Markdown tree
 to adopt it as-is.
 
 ### Windows via WSL2
 
-Native Windows and direct Windows JVM operation are intentionally deferred. On a Windows host, run
-the `linux-x64` binary under WSL2 and keep both `CONTENT_DIR` and `DATA_DIR` in the distribution's
+On a Windows host, run the `linux-x64` binary under WSL2 and keep both `CONTENT_DIR` and
+`DATA_DIR` in the distribution's
 Linux filesystem (for example, under `/home/<user>/plainbase`), not under `/mnt/c`, `/mnt/d`, or
 another Windows-mounted drive. Windows-backed mounts retain cross-filesystem differences in
 permissions, symlinks, file identity, watchers, and performance.
@@ -88,38 +85,59 @@ for the supported layout.
 
 ## Quickstart (Docker Compose)
 
+These steps start a fresh installation. To reuse a 0.7.x volume, follow the
+[upgrade procedure](docs/operating-plainbase.md#upgrading-to-08-and-rolling-back) first.
+
+Download `docker-compose.yml` from the [release assets](https://github.com/luinstra/plainbase/releases/latest).
+It pins the Linux amd64/arm64 image by digest. Create a `content` directory beside it or point the bind
+mount at your existing Markdown tree.
+
 ```sh
-git clone https://github.com/luinstra/plainbase
-cd plainbase
-./gradlew :server:installDist --console=plain
-docker compose up --build
+docker compose up -d
 ```
 
-The Gradle command requires Java 25 and builds both backend and frontend, using its managed
-Node/npm toolchain. Let it succeed before packaging; Docker copies the complete distribution
-from `server/build/install/plainbase` and does not compile source. Re-run `installDist` after
-source changes before rebuilding the image. Optional version stamping belongs on that command,
-for example `./gradlew :server:installDist -PreleaseVersion=0.1.0 --console=plain`, not on `docker build`.
-Compose v2/buildx with BuildKit is supported; legacy `DOCKER_BUILDKIT=0` is not supported by this
-minimal build-context contract.
+Open http://localhost:8080. This single-user setup publishes plaintext HTTP on host loopback with auth
+off. For a public or multi-user deployment, see [Reverse-proxy SSO](docs/deploy/reverse-proxy-sso.md).
 
-Serves the bundled demo docs (`fixtures/demo-docs`); point the bind mount in
-`docker-compose.yml` at your own tree. Search is embedded SQLite FTS5 - no
-extra containers needed.
+The repository's Compose file serves the demo docs from `fixtures/demo-docs` and builds its image
+from a staged binary. On amd64, run the staging command from the checkout. Build the image only
+after staging succeeds.
+
+```sh
+bash scripts/ci/stage-docker-binary.sh amd64
+DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose up --build
+```
+
+Use `arm64` and `linux/arm64` together on arm64. The staging script builds the embedded frontend with
+Gradle and Java 25, then builds the Linux executable in Docker. Restage after source changes. The
+image runs as root on Debian trixie-slim with tini, Git and OS CA certificates. It uses `/data` for
+state, `/content` for documents and port `8080`.
 
 ## Connect your agent
+
+Stop the server and mint the token against its configured `DATA_DIR`.
 
 ```console
 $ plainbase admin mint-token my-agent propose
 pb_a1b2c3d4e5f6a7b8_3hVZ…
 ```
 
-Point any MCP client at `https://<host>/api/v1/mcp` (SSE) with that bearer
-and it gets `search`, `read_page`, `get_page_metadata`, `validate_links`,
+Restart the same server after minting the token. For Compose, run the equivalent commands from
+its original project:
+
+```sh
+docker compose stop plainbase
+docker compose run --rm --no-deps plainbase admin mint-token my-agent propose
+docker compose up -d plainbase
+```
+
+Configure your MCP client to use Streamable HTTP at `https://<host>/api/v1/mcp` with that bearer token.
+For the Compose quickstart, use a TLS-terminating proxy for token-authenticated agent traffic.
+The client gets `search`, `read_page`, `get_page_metadata`, `validate_links`,
 `propose_change`, `list_changes`, `get_change`, `list_discussions`,
 `get_discussion`, `start_discussion`, and `add_comment`. Page reads include raw
 Markdown, proposals come back as unified diffs in the human review queue,
-and revocation takes effect mid-session. The full worked session, token
+and token revocation takes effect on the next call. The full worked session, token
 modes (`read-only` / `propose` / `commit`), and reverse-proxy notes:
 [Connect your agent (MCP)](docs/connect-your-agent.md).
 For a direct REST workflow that does not require an MCP client, see [Use
@@ -133,15 +151,16 @@ Plainbase from an HTTP agent](docs/http-agent-workflow.md).
 | `DATA_DIR` | `$HOME/.plainbase` | App-owned state: SQLite DB, config, caches, search index. |
 | `PLAINBASE_HOST` | `127.0.0.1` | Bind address. |
 | `PLAINBASE_PORT` | `8080` | HTTP port. |
-| `PLAINBASE_LOG_LEVEL` | `INFO` | Root log level (`ERROR`/`WARN`/`INFO`/`DEBUG`). |
+| `PLAINBASE_LOG_LEVEL` | `INFO` | Root log level (`ERROR`/`WARN`/`INFO`/`DEBUG`/`TRACE`/`OFF`). |
 
-Full reference: [Configuration](docs/configuration.md) (every key, the three
-`auth.mode`s, the proxy/MCP CIDR nuance).
+Put file settings in `DATA_DIR/plainbase.toml`. The root CLI maintains `DATA_DIR/roots.toml`.
+Environment variables take precedence over file settings. See the [configuration reference](docs/configuration.md)
+for all keys, auth modes and proxy settings.
 
-Native binaries and local JVM distributions emit readable operational logs on stderr. The container
-image emits one JSON object per operational log line for Docker/Kubernetes collection. Command results
-(including one-time tokens) remain exact stdout payloads; usage and refusal text remains stderr and is
-not routed through the logger.
+Operational logs go to stderr. `PLAINBASE_LOG_FORMAT` selects readable text or JSON lines,
+`PLAINBASE_LOG_LEVEL` filters logs, and `PLAINBASE_COMMAND_EVENTS` controls one-shot command events.
+The image defaults to JSON for logs and events. Command results, including one-time tokens, go to
+stdout. See [logging and command channels](docs/configuration.md#logging-and-command-channels).
 
 ## Your data (hard rule)
 

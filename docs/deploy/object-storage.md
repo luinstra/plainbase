@@ -10,18 +10,31 @@ S3-compatible stores) work as a compatibility variant. See also
 
 ## R2 walkthrough (the primary path)
 
+Use this walkthrough for a new object-backed service. When switching an existing local service,
+stop it and [copy its content to the bucket](#migrating-a-local-tree-into-a-bucket). Verify the
+intended bucket and prefix contain the tree before starting in object mode.
+
 1. Create an R2 bucket in the Cloudflare dashboard.
 2. Mint an **R2 API token** scoped to that one bucket, with **Object Read & Write** permission (why
    write, not just read, is [Least-privilege IAM](#least-privilege-iam-stated-honestly) below).
-3. Point Plainbase at it, keys via **env only** (never `plainbase.conf`, which is not a place for a
-   secret):
+3. For a new service, select a dedicated absolute `DATA_DIR` under a directory owned by the
+   service user. Replace the sample path and create the private state directory as that user:
+
+   ```sh
+   export DATA_DIR=/absolute/service-state/plainbase-r2
+   mkdir -m 700 "$DATA_DIR"
+   ```
+
+   Continue after the directory has been created.
+4. Point Plainbase at the bucket. Supply the access credentials via **env only**. Other storage
+   settings can also go in `DATA_DIR/plainbase.toml`.
 
    ```sh
    export PLAINBASE_STORAGE_BACKEND=object
-   export PLAINBASE_S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
-   export PLAINBASE_S3_BUCKET=<your-bucket>
-   export PLAINBASE_S3_ACCESS_KEY_ID=<r2-access-key-id>
-   export PLAINBASE_S3_SECRET_ACCESS_KEY=<r2-secret-access-key>
+   export PLAINBASE_S3_ENDPOINT='https://<account-id>.r2.cloudflarestorage.com'
+   export PLAINBASE_S3_BUCKET='<your-bucket>'
+   export PLAINBASE_S3_ACCESS_KEY_ID='<r2-access-key-id>'
+   export PLAINBASE_S3_SECRET_ACCESS_KEY='<r2-secret-access-key>'
    # Defaults already orient to R2: PLAINBASE_S3_REGION=auto, PLAINBASE_S3_PATH_STYLE=true.
    # Optional: PLAINBASE_S3_PREFIX=docs   (serve a subtree; empty = bucket root)
    ./plainbase serve
@@ -36,15 +49,15 @@ mode (an explicitly set `CONTENT_DIR` warns). The full key reference is in
 AWS S3 (or MinIO, Wasabi, etc.) differs only in the endpoint/region/path-style knobs, same keys:
 
 ```sh
-export PLAINBASE_S3_ENDPOINT=https://s3.<region>.amazonaws.com
-export PLAINBASE_S3_REGION=<region>          # a real AWS region, not `auto`
+export PLAINBASE_S3_ENDPOINT='https://s3.<region>.amazonaws.com'
+export PLAINBASE_S3_REGION='<region>'          # a real AWS region, not `auto`
 export PLAINBASE_S3_PATH_STYLE=false         # AWS uses virtual-hosted-style addressing
 ```
 
 The small wire divergences between providers (conditional-write status codes, LIST key encoding, ETag
 forms) are absorbed by the adapter, not something the operator configures - see the provider-semantics
-table in [ADR-0010](../decisions/0010-object-storage-backend.md). One provider column (AWS S3) is still
-recorded PENDING there until a credentialed AWS run is done; R2 is fully characterized.
+table in [ADR-0010](../decisions/0010-object-storage-backend.md). The recorded credentialed AWS S3
+checks are pending.
 
 ## One instance per bucket (the v1 rule)
 
@@ -58,8 +71,7 @@ instance writes to the same bucket:
   race the single `.plainbase/history.bundle` key, so out-of-order bundle PUTs can regress the DR
   artifact. The blast radius is instance-local staleness, never content loss.
 
-This doc rule plus `DataDirLock` **is** the v1 exclusion posture (owner-locked). A bucket-lease
-heartbeat that would make multi-instance safe is explicitly deferred to a future v0.x, not scoped here.
+Use the local state lock and the one-instance deployment rule together. Plainbase has no bucket lease.
 
 **Scale-to-zero / serverless is a configuration trap.** A native binary makes it easy to fan out N
 serverless instances against one bucket; serverless concurrency greater than 1 against a single bucket
@@ -100,57 +112,42 @@ the first boot's `hydrate()` still re-fetches EVERY bucket key once (correctness
 authoritative and the overwrite is byte-identical). A large corpus therefore sees a full first-boot
 re-download; every subsequent boot is etag-diff cheap.
 
-## Native binary base-image requirements
+<a id="native-binary-base-image-requirements"></a>
 
-The object-store client validates TLS against the **platform trust material**, so an edge / distroless /
-alpine base image **must carry a CA bundle** (e.g. `ca-certificates`). Without it the boot self-check
-fail-closes with an actionable TLS refusal - that refusal is correct behavior, not a bug (see the
-operator-signals section of [operating-plainbase.md](../operating-plainbase.md#operator-signals-object-mode)).
-Never disable certificate validation to work around it; install the CA bundle or fix the endpoint.
+## Container trust and memory
 
-**Memory floor:** size the container for the native binary's serving RSS plus headroom for the hydrated
-mirror. Measured 2026-07-29 during the pre-release drill session: **~120 MiB serving RSS** (native
-binary, macOS Apple Silicon, 1000-page corpus hydrated from Cloudflare R2, steady state after reads).
-The BOOT peak sits above that: cold hydrate buffers each fetch chunk in memory, packed to a 64 MiB
-DECLARED-size budget per chunk (a chunk holds multiple bodies up to that budget, plus one body that
-may individually exceed it). With a provider that declares sizes honestly, budget roughly serving RSS
-plus 64 MiB plus your largest object for the boot window. Declared sizes only shape the packing: the fetch
-loop also counts the bytes it ACTUALLY receives and closes a chunk early once they reach the same 64 MiB
-budget, so a provider that omits or misdeclares its sizes is bounded the same way and simply costs extra
-fetch passes. The residual worst case is that budget plus up to 64 bodies already in flight when it trips,
-each capped by the response-size cap (64 MiB by default, or your `PLAINBASE_MAX_ASSET_BYTES` plus 1 MiB if
-that is larger; there is no fixed ceiling), and a body whose declared length is wrong or missing can
-transiently cost about twice its size while it is re-buffered. In practice the shipped native binary
-compiles in a 256 MiB max heap, so a provider hostile enough to approach that residual fail-closes with an
-out-of-memory boot crash rather than growing to a large RSS; the bound is what keeps deployments that raise
-the heap safe. Numbers vary by platform and corpus;
-re-measure on your own hardware when sizing tightly (see the
-[pre-release checklist](../DEVELOPMENT.md#pre-release-checklist)).
+Plainbase uses the OS certificate store to validate the bucket endpoint. The shipped Debian
+trixie-slim image includes `ca-certificates`. For a private CA, mount a complete trusted PEM bundle
+into the container and set `SSL_CERT_FILE` to its path, or extend the image's system store by adding
+the CA under `/usr/local/share/ca-certificates/` and running `update-ca-certificates`. Include the
+public roots required by your deployment. An untrusted certificate makes the startup LIST fail
+and prevents the service from starting. Repair the CA chain or trust store before retrying.
 
-## Platform support, honestly
+Measure memory with a representative bucket and deployment limit. Cold hydration holds multiple
+response bodies in memory, so size for startup as well as serving. The fetch loop uses a 64 MiB
+chunk budget, and large or concurrently fetched objects can exceed that budget. Measure the startup
+peak with the largest objects you expect to serve.
 
-There is **no in-binary platform gate**: every native binary attempts object mode and fail-closes at
-boot on a TLS/signature rejection (the R16 guard). "Supported" here means a platform with a RECORDED
-green credentialed `plainbase s3-smoke` from the native binary, cert validation on. Current record:
+<a id="platform-support-honestly"></a>
 
-| Platform | Status |
-|---|---|
-| macos-arm64 | **PROVEN**, most recently 2026-09-19 for v0.3.0 - real R2, full native `s3-smoke`, certificate validation on, conditional writes, hostile-key LIST/GET round-trips, pagination, and verified cleanup. Earlier runs: 2026-07-06 and 2026-07-29; the latter caught and fixed a header-emission regression introduced in `063018c`. |
-| linux-x64 | TLS + SigV4 **proven credential-free in CI** (the `plainbase spike` 9/9 self-signed-loopback check runs on every PR). The real system-CA-trust-against-R2-under-Linux leg is a documented nice-to-have (owner-deferred 2026-07-07), NOT release-gating. |
-| linux-arm64 | Docs-only until a green native s3-smoke is recorded. |
+## Platform support
 
-Update this table only from a recorded green `s3-smoke` run (per the
-[pre-release checklist](../DEVELOPMENT.md#pre-release-checklist)); it is a docs record, not a code gate.
+The release executables include object mode. On each platform the first startup checks the bucket
+using the OS trust store. The table records credentialed smoke results separately.
 
-A WSL2 deployment follows the `linux-x64` row when it runs the Linux binary and keeps `DATA_DIR`
-inside the distribution's Linux filesystem (for example, under `/home`), not under `/mnt/c` or
-another Windows-mounted drive. See the
-[operating guidance](../operating-plainbase.md#platform-note---the-5-second-promise-binds-linux).
+| Platform | 0.8 release artifact | Recorded credentialed 0.8 `s3-smoke` |
+|---|---|---|
+| Linux x86-64 | `plainbase-linux-x64`, amd64 image | Pending |
+| Linux arm64 | `plainbase-linux-arm64`, arm64 image | Pending |
+| macOS arm64 | `plainbase-macos-arm64` | Pending |
 
-**The container tier (universal JAR / `docker compose`) is the documented fallback** and the home of the
-escape hatch: if a platform's native TLS ever regresses, run the JAR under a JVM (whose TLS/crypto is
-mature) rather than branching the artifact, and an SDK-backed `ObjectStoreClient` swap remains available
-behind the SPI. There is never a second, object-mode-only build.
+The previous recorded R2 smoke ran on macOS arm64 with Plainbase 0.3.0 on 2026-09-19.
+
+The first LIST checks network access, TLS and signed read permission. See
+[Least-privilege IAM](#least-privilege-iam-stated-honestly) for the write grant.
+
+A WSL2 deployment uses the Linux executable and keeps `DATA_DIR` inside the distribution's Linux
+filesystem. See the [operating guidance](../operating-plainbase.md#platform-note---the-5-second-promise-binds-linux).
 
 ## TLS posture
 

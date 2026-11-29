@@ -1,6 +1,6 @@
 # 9. The config file is HOCON (`plainbase.conf`), not YAML, layered under env
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0017](0017-toml-config-at-cutover.md) in Plainbase 0.8
 - **Date:** 2026-06-20
 - **Deciders:** luinstra
 - **Context:** Phase 4 (Principals, auth, roles, audit). Auth introduces many config knobs (`auth.mode`,

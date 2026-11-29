@@ -6,6 +6,27 @@ Tokens work in every Plainbase auth mode, but a `pb_` credential over insecure n
 HTTP is refused with `421`. See the [deployment setup](deploy/reverse-proxy-sso.md) for TLS
 termination and proxy mode.
 
+## Builtin login, setup and reset requests
+
+These three public routes are available in `builtin` auth mode. Scripts must send exactly one
+`Content-Type: application/json` header and a UTF-8 JSON body. Type and subtype are case-insensitive
+and ordinary parameters such as `charset=utf-8` are accepted. Command-line clients may omit
+`Origin`.
+
+| Route | Required JSON fields | Success |
+|---|---|---|
+| `POST /api/v1/login` | `username`, `password` | `200`, session cookie and CSRF token |
+| `POST /api/v1/setup/consume` | `token`, `username`, `password` | `201`, first administrator created and signed in |
+| `POST /api/v1/password/reset/consume` | `token`, `new_password` | `204`, password reset without a new session |
+
+Missing, repeated, ambiguous or non-JSON media types return `415 unsupported_media_type` before
+body parsing, login checks or token consumption. Insecure credential transport can still return
+`421` first. With accepted media, malformed JSON, missing required fields and unknown fields return
+`400 invalid_auth_request`. Invalid login credentials return `401 invalid_credentials`. A throttled
+login returns `429 rate_limited`. Invalid, expired or used setup and reset tokens return
+`400 setup_token_invalid`. Setup returns `409 username_exists` if the username is taken. Tokens
+are single-use.
+
 ## Choose a token and prepare the shell
 
 An administrator mints and revokes tokens with the [MCP token instructions](connect-your-agent.md#1-mint-an-agent-token).
