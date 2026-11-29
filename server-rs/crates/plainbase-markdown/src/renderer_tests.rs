@@ -743,6 +743,31 @@ fn broken_link_occurrence_uses_strict_utf8_byte_boundaries() {
 }
 
 #[test]
+fn task_item_selection_text_starts_after_checkbox_without_whitespace() {
+    let pages = [
+        range_page(b"- [ ] Task selection source.\n"),
+        range_page(b"- [x] Task selection source.\n"),
+    ];
+    let text = pages.each_ref().map(|page| {
+        let item = page
+            .blocks
+            .iter()
+            .find(|block| block.kind == SourceBlockKind::ListItem)
+            .expect("task list-item source block");
+        assert_eq!((item.start, item.end), (0, 29));
+
+        let (_, item_html) = page.html.split_once("<li").unwrap();
+        let (tag, body) = item_html.split_once('>').unwrap();
+        assert_eq!(attr(tag, "data-pb-src"), Some("0-29"));
+
+        let checkbox = body.strip_prefix("<input ").unwrap();
+        let (_, after_checkbox) = checkbox.split_once("/>").unwrap();
+        after_checkbox.split_once("</li>").unwrap().0
+    });
+    assert_eq!(text, ["Task selection source."; 2]);
+}
+
+#[test]
 fn source_ranges_map_rendered_blocks_and_headings_to_raw_utf_8_bytes() {
     let source = range_input("source-ranges");
     let body_start = FrontmatterBlock::detect(source.as_bytes()).body_start();

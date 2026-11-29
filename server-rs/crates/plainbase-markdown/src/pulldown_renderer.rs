@@ -36,8 +36,8 @@ pub const PAGE_OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_FOOTNOTES)
     .union(Options::ENABLE_DEFINITION_LIST);
 
-const CHECKED_TASK_MARKER: &str = "<input class=\"task-list-item-checkbox\" type=\"checkbox\" disabled=\"disabled\" checked=\"checked\" aria-label=\"Completed task\" /> ";
-const UNCHECKED_TASK_MARKER: &str = "<input class=\"task-list-item-checkbox\" type=\"checkbox\" disabled=\"disabled\" aria-label=\"Incomplete task\" /> ";
+const CHECKED_TASK_MARKER: &str = "<input class=\"task-list-item-checkbox\" type=\"checkbox\" disabled=\"disabled\" checked=\"checked\" aria-label=\"Completed task\" />";
+const UNCHECKED_TASK_MARKER: &str = "<input class=\"task-list-item-checkbox\" type=\"checkbox\" disabled=\"disabled\" aria-label=\"Incomplete task\" />";
 const FOOTNOTE_REFERENCE_START: &str = "<sup class=\"footnote-reference\"><a href=\"#fn:";
 const FOOTNOTE_DEFINITION_START: &str = "<div class=\"footnote-definition\" id=\"fn:";
 const CALLOUT_START: &str = "<div class=\"pb-callout\" data-pb-callout=\"";
