@@ -1,15 +1,8 @@
 #!/usr/bin/env bash
 # Multi-root topology smoke - the real-boot half of the multi-root feature.
 #
-# Boots the given plainbase launcher ($1: JVM dist or native binary - binary-agnostic) against a
-# THREE-root topology whose roots come from BOTH provenances (the operator's `plainbase.conf` and
-# the CLI-managed `roots.conf`), and asserts the whole topology contract end to end: serving,
-# per-root health, the `plainbase root` refusals, an unavailable root's 503 (never a 404), and the
-# DETACHED-root WARN boot - the case this script exists for, because it is the one that proves a
-# dropped root DEGRADES the server instead of exploding it.
-#
-# Why a shell script and not Playwright: this is a boot-log plus boot-SURVIVAL assertion across
-# FOUR boots with config edits between them, and none of that is a browser concern.
+# Boots the given launcher against roots from both the operator and CLI-managed config files,
+# then checks per-root health, CLI refusals and missing and detached root behavior across boots.
 #
 # Usage: multi-root-smoke.sh <plainbase-launcher> [port (default 8080)]
 # Run from the repo root (needs fixtures/demo-docs). Exits non-zero on the first failed assertion.
@@ -73,40 +66,72 @@ stop() {
   SERVER_PID=""
 }
 
-# --- 1. Three content trees + a DATA_DIR, and the OPERATOR's two-root plainbase.conf. -----------
+# --- 1. Three content trees + a DATA_DIR, and the operator's two-root config. ------------------
 # Isolation: adopt --write-ids MUTATES the trees, so docs is always a throwaway copy of the
 # fixtures, never the checkout (the enforced-auth-smoke rationale). No .git in the copy.
 cp -r fixtures/demo-docs "$tmp/docs"
 mkdir -p "$tmp/hand/notes" "$tmp/extra/notes" "$tmp/refused" "$tmp/data"
-printf '# Hand Note\n\nDeclared in plainbase.conf.\n' >"$tmp/hand/notes/hand-note.md"
+printf '# Hand Note\n\nDeclared in the operator config.\n' >"$tmp/hand/notes/hand-note.md"
 printf '# Extra Note\n\nAdded by `plainbase root add`.\n' >"$tmp/extra/notes/extra-note.md"
 printf '# Refused\n\nA real tree for the refused-add rows, so the refusal is the only reason they fail.\n' >"$tmp/refused/note.md"
-
-# `docs` MUST be declared here: a PRESENT roots {} block that omits it is a boot refusal.
-cat >"$tmp/data/plainbase.conf" <<CONF
-roots {
-  docs { path = "$tmp/docs" }
-  hand { path = "$tmp/hand" }
-}
-CONF
-cp "$tmp/data/plainbase.conf" "$tmp/plainbase.conf.orig"
 
 export DATA_DIR="$tmp/data"
 export PLAINBASE_HOST=127.0.0.1
 export PLAINBASE_PORT="$PORT"
 
+paths_status=0
+"$BIN" paths --json >"$tmp/paths.out" 2>"$tmp/paths.err" || paths_status=$?
+if [ "$paths_status" = 0 ]; then
+  operator_file=$(jq -er '.configFiles.operator | split("/") | last' "$tmp/paths.out") \
+    || fail 'paths did not report the operator config file'
+elif [ "$paths_status" = 2 ] && grep -q '^Unknown command: paths (expected: ' "$tmp/paths.err"; then
+  operator_file=plainbase.conf
+else
+  cat "$tmp/paths.out" "$tmp/paths.err" >&2
+  fail "could not identify launcher config format (paths exit $paths_status)"
+fi
+case "$operator_file" in
+  plainbase.toml)
+    managed_file=roots.toml
+    roots_section='[roots]'
+    docs_path=$(jq -cn --arg path "$tmp/docs" '$path')
+    hand_path=$(jq -cn --arg path "$tmp/hand" '$path')
+    cat >"$DATA_DIR/$operator_file" <<CONF
+[roots.docs]
+path = $docs_path
+[roots.hand]
+path = $hand_path
+CONF
+    ;;
+  plainbase.conf)
+    managed_file=roots.conf
+    roots_section='roots{}'
+    cat >"$DATA_DIR/$operator_file" <<CONF
+roots {
+  docs { path = "$tmp/docs" }
+  hand { path = "$tmp/hand" }
+}
+CONF
+    ;;
+  *) fail "unexpected operator config: $operator_file" ;;
+esac
+cp "$DATA_DIR/$operator_file" "$tmp/operator.orig"
+
 # --- 2. The CLI-managed extra: the OTHER provenance, and the one the later steps remove. --------
 expect_exit 0 "root add extra" "$BIN" root add extra "$tmp/extra"
-[ -f "$tmp/data/roots.conf" ] || fail "root add extra: DATA_DIR/roots.conf was not written"
-pass "root add extra -> exit 0 + roots.conf written"
+[ -f "$DATA_DIR/$managed_file" ] || fail "root add extra: DATA_DIR/$managed_file was not written"
+pass "root add extra -> exit 0 + $managed_file written"
 
 # --- 3. Both provenances, reported. -------------------------------------------------------------
 "$BIN" root list >"$tmp/list.out" 2>&1 || fail "root list: expected exit 0"
-for row in "docs .* plainbase.conf" "hand .* plainbase.conf" "extra .* roots.conf"; do
-  grep -Eq "^$row" "$tmp/list.out" || fail "root list: no '$row' row in:
+for row in \
+  "docs .* plainbase[.]${operator_file#*.}" \
+  "hand .* plainbase[.]${operator_file#*.}" \
+  "extra .* roots[.]${managed_file#*.}"; do
+  grep -Eq "^$row([[:space:]]|$)" "$tmp/list.out" || fail "root list: no '$row' row in:
 $(cat "$tmp/list.out")"
 done
-pass "root list -> 3 roots, provenance plainbase.conf / plainbase.conf / roots.conf"
+pass "root list -> 3 roots, provenance $operator_file / $operator_file / $managed_file"
 
 # --- 4. All three roots serve. ------------------------------------------------------------------
 boot "$tmp/serve-1.log"
@@ -129,14 +154,14 @@ stop
 pass "3 roots available; by-path reads resolve in each; cross-root url is root-qualified"
 
 # --- 5. The refusals are part of the contract, so smoke them. -----------------------------------
-expect_exit 1 "root remove hand (declared in plainbase.conf)" "$BIN" root remove hand
-grep -q "declared in plainbase.conf" "$tmp/cli.err" || fail "root remove hand: refusal did not name plainbase.conf"
+expect_exit 1 "root remove hand (declared in $operator_file)" "$BIN" root remove hand
+grep -Fq "declared in $operator_file" "$tmp/cli.err" || fail "root remove hand: refusal did not name $operator_file"
 expect_exit 2 "root remove docs (never CLI-managed)" "$BIN" root remove docs
 # `api` is a reserved top-level segment: Plainbase owns that URL space, so no root may take the name.
 # A bad ARGUMENT, so exit 2 - refused before the lock and before anything reads the path.
 expect_exit 2 "root add api (reserved segment)" "$BIN" root add api "$tmp/refused"
 grep -q "reserved segment" "$tmp/cli.err" || fail "root add api: refusal did not name the reserved segment"
-[ -f "$tmp/data/roots.conf" ] || fail "root add api: a REFUSED add must not delete roots.conf"
+[ -f "$DATA_DIR/$managed_file" ] || fail "root add api: a REFUSED add must not delete $managed_file"
 pass "refusals: remove hand -> 1, remove docs -> 2, reserved-segment add -> 2"
 
 # --- 6. An unavailable root answers 503, NOT 404 - the distinction is the whole point. -----------
@@ -163,7 +188,7 @@ mv "$tmp/extra-away" "$tmp/extra"
 expect_exit 0 "adopt --write-ids" "$BIN" adopt --write-ids
 expect_exit 0 "root remove extra (the CLI-managed one)" "$BIN" root remove extra
 boot "$tmp/serve-3.log"
-grep -q "id_map holds page bindings under root(s) absent from roots{}" "$tmp/serve-3.log" \
+grep -Fq "id_map holds page bindings under root(s) absent from $roots_section: extra." "$tmp/serve-3.log" \
   || fail "detached boot: no detached-root WARN in the server log:
 $(cat "$tmp/serve-3.log")"
 jq -e '(.roots | length) == 2 and all(.roots[]; .available)' <(curl -fsS "$BASE/healthz") >/dev/null \
@@ -174,9 +199,9 @@ stop
 pass "detached root: the server BOOTS, WARNs by name, and keeps serving the survivors"
 
 # --- 8. The two files, after all of it. ---------------------------------------------------------
-[ ! -e "$tmp/data/roots.conf" ] || fail "roots.conf held only 'extra' - removing it must DELETE the file"
-cmp -s "$tmp/data/plainbase.conf" "$tmp/plainbase.conf.orig" \
-  || fail "plainbase.conf changed - \`plainbase root\` never writes the operator's file"
-pass "roots.conf deleted with its last root; plainbase.conf byte-identical"
+[ ! -e "$DATA_DIR/$managed_file" ] || fail "$managed_file held only 'extra' - removing it must DELETE the file"
+cmp -s "$DATA_DIR/$operator_file" "$tmp/operator.orig" \
+  || fail "$operator_file changed - \`plainbase root\` never writes the operator's file"
+pass "$managed_file deleted with its last root; $operator_file byte-identical"
 
 echo "multi-root-smoke: all $step assertions passed"

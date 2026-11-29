@@ -213,13 +213,20 @@ tasks.register("build") {
     dependsOn(npmBuild, npmTest, tintedTemplateCheck)
 }
 
-// Playwright smoke flow against the REAL server (installed dist + embedded SPA + fixture
-// tree). See playwright.config.ts and the test-scoped server fixture. A separate invocation, NOT part of `build`: it
-// downloads an unpinned Chromium on first run, unlike the SHA-pinned, Gradle-cached Tinted builder the floor uses.
+// Separate from `build` because Playwright downloads Chromium on first run.
 tasks.register<NpmTask>("smokeTest") {
     group = "verification"
-    description = "Runs the Playwright smoke flow against the installed server serving fixtures/demo-docs"
-    dependsOn(tasks.npmInstall, ":server:installDist")
+    description = "Runs Playwright against the Rust release or an absolute -PsmokeBinary override."
+    dependsOn(tasks.npmInstall)
+    val smokeBinary = providers.gradleProperty("smokeBinary").orNull
+    if (smokeBinary != null) {
+        require(File(smokeBinary).isAbsolute) { "-PsmokeBinary must be an absolute executable path" }
+        environment.put("PLAINBASE_SMOKE_BINARY", smokeBinary)
+    } else {
+        val releaseBinary = evaluationDependsOn(":server-rs").tasks.named("releaseBinary")
+        dependsOn(releaseBinary)
+        environment.put("PLAINBASE_SMOKE_BINARY", releaseBinary.map { it.outputs.files.singleFile.absolutePath })
+    }
     // smokeArgs is whitespace-tokenized; callers cannot pass one argument containing spaces.
     val smokeArgs = providers.gradleProperty("smokeArgs")
         .map { value -> value.trim().split(Regex("\\s+")).filter(String::isNotBlank) }

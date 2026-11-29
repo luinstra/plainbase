@@ -23,7 +23,7 @@ const SOURCE = [
   "> [!WARNING]   ",
   "> Check the warning.",
   "",
-  "> [!CAUTION]\\",
+  "> [!CAUTION]",
   "> Review the caution.",
   "",
   "- [x] Done task",

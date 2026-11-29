@@ -125,8 +125,8 @@ test.describe("a selected light definition", () => {
   test.use({ smokeData: { files: lightFile, theme: { light: "opaque-light.css" } } });
 
   test("theme-only configuration keeps the content root available", async ({ page, request, smokeServer }, testInfo) => {
-    const configuration = readFileSync(path.join(smokeServer.dataDir, "plainbase.conf"), "utf8");
-    expect.soft(configuration).toBe('theme {\n  light = "opaque-light.css"\n}\n');
+    const configuration = readFileSync(path.join(smokeServer.dataDir, "plainbase.toml"), "utf8");
+    expect.soft(configuration).toBe('[theme]\nlight = "opaque-light.css"\n');
     const health = await request.get("/healthz");
     expect.soft(health.status()).toBe(200);
     await openDocument(page, request, smokeServer, "light");
@@ -176,9 +176,9 @@ test.describe("selected file contents and startup selection", () => {
     readings.push({ observable: "selected file edit after reload", actual: edited, expected, difference: editedDifference });
     expect.soft(editedDifference, "selected file edit after reload").toBeLessThanOrEqual(0.002);
 
-    const configurationPath = path.join(smokeServer.dataDir, "plainbase.conf");
+    const configurationPath = path.join(smokeServer.dataDir, "plainbase.toml");
     const before = readFileSync(configurationPath, "utf8");
-    const blocks = before.match(/^theme \{\n  light = "opaque-light\.css"\n\}\n$/gm) ?? [];
+    const blocks = before.match(/^\[theme\]\nlight = "opaque-light\.css"\n$/gm) ?? [];
     expect(blocks, "exact appended theme block").toHaveLength(1);
     const after = before.replace(blocks[0]!, "");
     writeFileSync(configurationPath, after);

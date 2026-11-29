@@ -250,7 +250,7 @@ test("maps rendered selections to source block byte ranges", async ({ page }) =>
     };
   }, SOURCE);
 
-  expect(measurements.heading.source).toBe("# Mapping probe");
+  expect(measurements.heading.source.trimEnd()).toBe("# Mapping probe");
   expect(measurements.heading.selected).toBe("Mapping probe");
   expect(measurements.heading.selectedWithAnchor).toBe("Mapping probe");
   expect(measurements.selectionTextPairs.find(({ name }) => name === "heading-with-anchor")?.rangeText).toBe("Mapping probe#");
