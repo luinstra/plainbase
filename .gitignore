@@ -49,3 +49,6 @@ frontend/playwright-report/
 
 # Env
 .env
+
+# Python
+__pycache__/
