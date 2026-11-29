@@ -52,9 +52,10 @@ before running a command that needs the state lock.
 ## What CI checks
 
 The [PR and main workflow](../.github/workflows/ci.yml) runs `./gradlew build`, including the Cargo
-checks. Its enforced-auth, multi-root, native and Playwright jobs still exercise the Kotlin server.
-The PR Docker job still stages the JVM distribution, while the current Dockerfile requires the Rust
-executable at `dist/docker/plainbase`. Use the checkout's staging script for a local image.
+checks, and `:server-rs:productionDistCheck`. The enforced-auth, server-home, multi-root, startup,
+Playwright and Docker smokes run against the Rust release executable; the Kotlin native job keeps
+covering the frozen `server/` tree until it is removed. The Dockerfile copies the Rust executable from
+`dist/docker/plainbase`. For a local image, stage it with the checkout's script.
 
 ```sh
 bash scripts/ci/stage-docker-binary.sh amd64
