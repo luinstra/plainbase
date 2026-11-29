@@ -300,7 +300,12 @@ mod tests {
 
         // Read the declarations so a new code cannot slip past a hand-maintained list.
         // A second top-level block would escape the scan below.
-        assert_eq!(include_str!("error_dtos.rs").matches("\nimpl ErrorCodes").count(), 1);
+        assert_eq!(
+            include_str!("error_dtos.rs")
+                .matches("\nimpl ErrorCodes")
+                .count(),
+            1
+        );
         let (_, impl_body) = include_str!("error_dtos.rs")
             .split_once("impl ErrorCodes {")
             .unwrap();
