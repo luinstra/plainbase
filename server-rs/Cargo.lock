@@ -1161,7 +1161,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plainbase-cli"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "bytes",
  "clap",
@@ -1198,7 +1198,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-config"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "indexmap",
  "ipnet",
@@ -1215,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-domain"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -1244,7 +1244,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-fs"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "base16ct",
  "getrandom 0.4.3",
@@ -1267,7 +1267,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-fsevents"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "dispatch2",
  "objc2-core-foundation",
@@ -1276,7 +1276,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-git"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "indexmap",
  "nix",
@@ -1297,7 +1297,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-guard"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "arc-swap",
  "indexmap",
@@ -1315,7 +1315,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-http"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1350,7 +1350,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-lifecycle"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "plainbase-domain",
  "signal-hook",
@@ -1359,7 +1359,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-markdown"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "indexmap",
  "plainbase-domain",
@@ -1371,7 +1371,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-objectstore"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-protocol"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "indexmap",
  "plainbase-domain",
@@ -1418,7 +1418,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-security"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -1434,7 +1434,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-store"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
@@ -1456,14 +1456,14 @@ dependencies = [
 
 [[package]]
 name = "plainbase-sys"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "plainbase-testkit"
-version = "0.0.0"
+version = "0.8.0"
 dependencies = [
  "axum",
  "base64 0.22.1",

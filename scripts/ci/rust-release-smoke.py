@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Exercise the Rust release executable with private state and the production SPA."""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import logging
+import os
+import re
+import signal
+import subprocess
+import tempfile
+import time
+from contextlib import closing
+from pathlib import Path
+from types import FrameType
+
+logger = logging.getLogger(__name__)
+
+
+def wait_for_port(server: subprocess.Popen[bytes], log_path: Path) -> int:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if (exit_code := server.poll()) is not None:
+            raise RuntimeError(f"server exited with status {exit_code}")
+        if match := re.search(rb"Responding at http://127\.0\.0\.1:([1-9][0-9]*)\b", log_path.read_bytes()):
+            return int(match[1])
+        time.sleep(0.1)
+    raise RuntimeError("server did not report its listen address within 30 seconds")
+
+
+def request(port: int, path: str, body: bytes | None = None) -> tuple[int, str | None, bytes]:
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as connection:
+        if body is None:
+            connection.request("GET", path)
+        else:
+            connection.request(
+                "POST",
+                path,
+                body=body,
+                headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
+            )
+        with connection.getresponse() as response:
+            return response.status, response.getheader("Content-Type"), response.read()
+
+
+def smoke(binary: Path, frontend_dist: Path, directory: Path) -> None:
+    log_path = directory / "serve.log"
+    content = directory / "content"
+    home = directory / "home"
+    step = "prepare disposable state"
+    try:
+        content.mkdir()
+        home.mkdir()
+        (content / "index.md").write_text("# Production dist smoke\n", encoding="utf-8")
+        env = {
+            "PATH": os.environ.get("PATH", os.defpath),
+            "HOME": str(home),
+            "CONTENT_DIR": str(content),
+            "DATA_DIR": str(directory / "state"),
+            "PLAINBASE_HOST": "127.0.0.1",
+            "PLAINBASE_PORT": "0",
+            "PLAINBASE_LOG_LEVEL": "INFO",
+        }
+
+        step = "start plainbase serve"
+        with log_path.open("wb") as log, subprocess.Popen(
+            [binary, "serve"], cwd=directory, env=env, stdout=log, stderr=subprocess.STDOUT,
+        ) as server:
+            try:
+                port = wait_for_port(server, log_path)
+
+                step = "GET /healthz"
+                status, _, payload = request(port, "/healthz")
+                if status != 200:
+                    raise RuntimeError(f"expected HTTP 200, got {status}")
+                health = json.loads(payload)
+                if not isinstance(health, dict) or health.get("status") != "ok" or health.get("version") != "0.8.0":
+                    raise RuntimeError(f"expected status ok and version 0.8.0, got {health!r}")
+
+                step = "GET /docs/index (production SPA)"
+                status, content_type, html = request(port, "/docs/index")
+                if status != 200 or (content_type or "").split(";")[0].strip() != "text/html":
+                    raise RuntimeError(f"expected HTTP 200 and text/html, got {status} and {content_type!r}")
+                module = re.search(rb'<script\b[^>]*\ssrc="(/assets/[A-Za-z0-9_.-]+\.js)"', (frontend_dist / "index.html").read_bytes())
+                if module is None or b'<div id="root"></div>' not in html or module[0] not in html:
+                    raise RuntimeError("SPA shell is missing the mount element or production script reference")
+
+                script_path = module[1].decode("ascii")
+                step = f"GET {script_path} (production SPA module)"
+                status, content_type, script = request(port, script_path)
+                media_type = (content_type or "").partition(";")[0].strip().lower()
+                if status != 200 or media_type not in {
+                    "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript",
+                }:
+                    raise RuntimeError(f"expected HTTP 200 and JavaScript, got {status} and {content_type!r}")
+                if not script or script != (frontend_dist / script_path.lstrip("/")).read_bytes():
+                    raise RuntimeError("expected nonempty bytes matching the production script")
+
+                step = "POST /api/v1/mcp tools/list without a token"
+                status, _, _ = request(port, "/api/v1/mcp", b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+                if status != 401:
+                    raise RuntimeError(f"expected HTTP 401, got {status}")
+
+                step = "check the data directory lock with admin list-tokens"
+                locked = subprocess.run(
+                    [binary, "admin", "list-tokens"],
+                    cwd=directory,
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    timeout=15,
+                )
+                if locked.returncode != 1 or b"admin list-tokens: a Plainbase server is holding " not in locked.stderr:
+                    diagnostic = locked.stderr.decode(errors="replace").strip()
+                    raise RuntimeError(f"expected a lock-held refusal, got exit {locked.returncode} and stderr {diagnostic!r}")
+
+                step = "SIGTERM and wait for exit 143"
+                server.terminate()
+                exit_code = server.wait(timeout=15)
+                if exit_code != 143:
+                    raise RuntimeError(f"expected exit 143, got {exit_code}")
+            finally:
+                if server.poll() is None:
+                    server.kill()
+
+        step = "reacquire the data directory lock with admin mint-token"
+        subprocess.run(
+            [binary, "admin", "mint-token", "production-dist-smoke"],
+            cwd=directory,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            timeout=15,
+            check=True,
+        )
+    except (OSError, RuntimeError, ValueError, http.client.HTTPException, subprocess.SubprocessError) as failure:
+        logger.error("%s failed: %s", step, failure)
+        if log_path.is_file():
+            logger.error("Server log:\n%s", log_path.read_text(encoding="utf-8", errors="replace").rstrip())
+        raise SystemExit(1) from None
+
+
+def terminate(signum: int, _frame: FrameType | None) -> None:
+    raise SystemExit(128 + signum)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("frontend_dist", type=Path)
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    signal.signal(signal.SIGTERM, terminate)
+    with tempfile.TemporaryDirectory(prefix="plainbase-rust-release-smoke-") as temporary:
+        smoke(args.binary.resolve(), args.frontend_dist.resolve(), Path(temporary))
+    logger.info("Release smoke passed.")
+
+
+if __name__ == "__main__":
+    main()

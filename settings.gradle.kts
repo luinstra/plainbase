@@ -7,6 +7,7 @@ rootProject.name = "plainbase"
 
 include(":server")
 include(":frontend")
+include(":server-rs")
 
 dependencyResolutionManagement {
     repositories {

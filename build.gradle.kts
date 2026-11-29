@@ -1,10 +1,6 @@
 import org.jmailen.gradle.kotlinter.tasks.FormatTask
 import org.jmailen.gradle.kotlinter.tasks.LintTask
 
-// Root build — module configuration lives in :server and :frontend and the
-// version catalog (gradle/libs.versions.toml). The root only carries
-// project-wide formatting for the root-level Gradle scripts.
-
 plugins {
     alias(libs.plugins.kotlinter)
     alias(libs.plugins.kover)
@@ -29,6 +25,7 @@ val kotlinFormattingSources =
         include("*.gradle.kts")
         include("buildSrc/*.gradle.kts")
         include("server/*.gradle.kts")
+        include("server-rs/*.gradle.kts")
         include("buildSrc/src/**/*.kt")
         include("server/src/**/*.kt")
         exclude("**/build/**")
@@ -45,4 +42,9 @@ tasks.register<FormatTask>("formatKotlin") {
     group = "verification"
     source(kotlinFormattingSources)
     report.set(layout.buildDirectory.file("reports/kotlinter/format.txt"))
+}
+
+tasks.register("build") {
+    group = "build"
+    dependsOn(":server:build", ":frontend:build", ":server-rs:cargoCheck")
 }
