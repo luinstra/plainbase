@@ -986,10 +986,10 @@ event or pass. The probes show that partial loss: m-0018 and m-0026 arrived insi
 therefore does not by itself make FSEvents continuity sound evidence for absence, and the owner ruled macOS roots
 ineligible for epoch authority: the macOS `epoch_eligible` now returns false for every root, as the Linux variant does
 for Docker Desktop shares. `watch_backend::tests::a_local_apfs_directory_watched_through_fsevents_is_never_eligible_for_observation_authority`
-pins it on local APFS, the most favourable macOS root; it failed on the previous APFS rule before the change. No
-production caller consults `epoch_eligible` yet; the composition root that declares roots observed is a later job.
-Deleted pages still leave the published index at once; only the retirement of their identity waits for another
-proof source.
+pins it on local APFS, the most favourable macOS root; it failed on the previous APFS rule before the change.
+[`start_content_watcher`](../../crates/plainbase-cli/src/application.rs) consults `epoch_eligible` before declaring a
+local root observed. Deleted pages still leave the published index on rebuild, and their bindings stay in limbo
+until another source proves the deletion. Rooted discussion reads report `unavailable` while the binding is in limbo.
 
 Not tested: content on an external volume with the data directory, and so the heartbeat, on the boot volume. One
 FSEvents stream carries both paths, so a gap on the content volume is likely detected, but that is unverified: every

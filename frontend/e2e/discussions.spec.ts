@@ -4,6 +4,9 @@ import path from "node:path";
 import { expect, test } from "./smoke-fixtures";
 import { gotoExpectStatus } from "./helpers";
 
+// macOS FSEvents roots cannot supply epoch authority for automatic retirement.
+const isMacOS = process.platform === "darwin";
+
 const PAGE_ID = "01970000-0000-7000-8000-00000000f005";
 const QUOTE = "Temporary quoted passage.";
 const SOURCE = `---\ntitle: C5 temporary page\nid: ${PAGE_ID}\n---\n\n# C5 temporary page\n\n${QUOTE}\n`;
@@ -318,9 +321,9 @@ test("rooted discussion reads survive a page deletion and a duplicate id in anot
     const response = await request.get("/api/v1/discussions?root=docs");
     const body = (await response.json()) as { discussions: { id: string; state: string }[] };
     return body.discussions.find((item) => item.id === discussionId)?.state;
-  }).toBe("orphaned");
+  }).toBe(isMacOS ? "unavailable" : "orphaned");
   await gotoExpectStatus(page, `/discussions/docs/${discussionId}`);
-  await expect(page.getByText("Page no longer found")).toBeVisible();
+  await expect(page.getByText(isMacOS ? "Temporarily unavailable" : "Page no longer found")).toBeVisible();
   await expect(page.getByText(QUOTE).first()).toBeVisible();
   await page.getByText("Discussion details", { exact: true }).click();
   await expect(page.getByText(PAGE_ID)).toBeVisible();
@@ -585,13 +588,21 @@ test("extra-root lifecycle reattaches twice, recovers a stale preview and retain
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 
   rmSync(file);
-  await expect.poll(async () => (await (await request.get(detailUrl)).json()).discussion.state).toBe("orphaned");
+  await expect.poll(async () => (await (await request.get(detailUrl)).json()).discussion.state).toBe(isMacOS ? "unavailable" : "orphaned");
+  if (isMacOS) {
+    const sourceResponse = await request.get(`/api/v1/pages/${pageId}/html?root=extra`);
+    expect(sourceResponse.status()).toBe(503);
+    expect((await sourceResponse.json()).error.code).toBe("absence_unverified");
+  }
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(page.getByText("Page no longer found", { exact: true })).toBeVisible();
+  await expect(page.getByText(isMacOS ? "Temporarily unavailable" : "Page no longer found", { exact: true })).toBeVisible();
   await openDiscussionActions(page, "Reattach");
   await page.getByRole("button", { name: "Reattach", exact: true }).click();
   await page.getByRole("button", { name: "Reload page" }).click();
-  await expect(page.getByText(/stored source page could not be found/)).toBeVisible();
+  if (isMacOS) {
+    await expect(page.getByText("The source page could not be refreshed. Retry its source lookup.")).toBeVisible();
+  }
+  await expect(page.getByText(isMacOS ? /stored source page could not be read/ : /stored source page could not be found/)).toBeVisible();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await openDiscussionActions(page, "Edit comment");
   await page.getByRole("button", { name: "Edit comment" }).click();
