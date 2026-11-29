@@ -13,6 +13,7 @@ import signal
 import subprocess
 import tempfile
 import time
+import tomllib
 from contextlib import closing
 from pathlib import Path
 from types import FrameType
@@ -46,7 +47,7 @@ def request(port: int, path: str, body: bytes | None = None) -> tuple[int, str |
             return response.status, response.getheader("Content-Type"), response.read()
 
 
-def smoke(binary: Path, frontend_dist: Path, directory: Path) -> None:
+def smoke(binary: Path, frontend_dist: Path, directory: Path, expected_version: str) -> None:
     log_path = directory / "serve.log"
     content = directory / "content"
     home = directory / "home"
@@ -77,8 +78,8 @@ def smoke(binary: Path, frontend_dist: Path, directory: Path) -> None:
                 if status != 200:
                     raise RuntimeError(f"expected HTTP 200, got {status}")
                 health = json.loads(payload)
-                if not isinstance(health, dict) or health.get("status") != "ok" or health.get("version") != "0.8.0":
-                    raise RuntimeError(f"expected status ok and version 0.8.0, got {health!r}")
+                if not isinstance(health, dict) or health.get("status") != "ok" or health.get("version") != expected_version:
+                    raise RuntimeError(f"expected status ok and version {expected_version}, got {health!r}")
 
                 step = "GET /docs/index (production SPA)"
                 status, content_type, html = request(port, "/docs/index")
@@ -150,11 +151,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("frontend_dist", type=Path)
+    parser.add_argument("--expected-version", help="version expected from /healthz (default: Rust workspace version)")
     args = parser.parse_args()
+    expected_version = args.expected_version
+    if expected_version is None:
+        manifest = Path(__file__).resolve().parents[2] / "server-rs" / "Cargo.toml"
+        with manifest.open("rb") as cargo_toml:
+            expected_version = tomllib.load(cargo_toml)["workspace"]["package"]["version"]
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     signal.signal(signal.SIGTERM, terminate)
     with tempfile.TemporaryDirectory(prefix="plainbase-rust-release-smoke-") as temporary:
-        smoke(args.binary.resolve(), args.frontend_dist.resolve(), Path(temporary))
+        smoke(args.binary.resolve(), args.frontend_dist.resolve(), Path(temporary), expected_version)
     logger.info("Release smoke passed.")
 
 

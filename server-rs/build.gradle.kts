@@ -70,6 +70,10 @@ abstract class RustCargoTask : DefaultTask() {
     @get:Input
     abstract val rustcExecutable: Property<String>
 
+    @get:Input
+    @get:Optional
+    abstract val releaseVersion: Property<String>
+
     @get:Inject
     protected abstract val execOperations: ExecOperations
 
@@ -86,6 +90,7 @@ abstract class RustCargoTask : DefaultTask() {
             environment("CFLAGS", "-ffp-contract=off")
             environment("PLAINBASE_FRONTEND_DIST", frontendDist.get().asFile.absolutePath)
             environment("RUSTC", rustcExecutable.get())
+            releaseVersion.orNull?.let { environment("PLAINBASE_RELEASE_VERSION", it) }
             commandLine(command)
             if (output != null) {
                 standardOutput = output
@@ -195,6 +200,7 @@ abstract class VerifyProductionDist : RustCargoTask() {
         val result = execOperations.exec {
             workingDir(workspaceDirectory.get().asFile)
             commandLine("python3", smokeScript.get().asFile, binary, frontendDist.get().asFile)
+            releaseVersion.orNull?.let { args("--expected-version", it) }
             isIgnoreExitValue = true
         }
         if (result.exitValue != 0) {
@@ -240,6 +246,7 @@ val releaseBinary = tasks.register<BuildRustRelease>("releaseBinary") {
     frontendDist.set(productionDist)
     targetDirectory.set(cargoTargetDirectory)
     targetTriple.set(cargoTarget)
+    releaseVersion.set(providers.gradleProperty("releaseVersion").orElse(providers.environmentVariable("PLAINBASE_RELEASE_VERSION")))
     val triple = cargoTarget.orNull
     val outputDirectory = if (triple == null) cargoTargetDirectory else cargoTargetDirectory.dir(triple)
     val windowsTarget = triple?.contains("-windows-") ?: hostIsWindows
@@ -254,5 +261,6 @@ tasks.register<VerifyProductionDist>("productionDistCheck") {
     dependsOn(releaseBinary)
     frontendDist.set(productionDist)
     executable.set(releaseBinary.flatMap { it.executable })
+    releaseVersion.set(releaseBinary.flatMap { it.releaseVersion })
     smokeScript.set(productionSmoke)
 }

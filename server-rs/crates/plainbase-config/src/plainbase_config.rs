@@ -36,8 +36,10 @@ pub struct PlainbaseConfig {
 }
 
 impl PlainbaseConfig {
-    // Self-report tracks the release version rather than a separately hardcoded literal.
-    pub const VERSION: &'static str = env!("CARGO_PKG_VERSION");
+    pub const VERSION: &'static str = match option_env!("PLAINBASE_RELEASE_VERSION") {
+        Some(version) => version,
+        None => env!("CARGO_PKG_VERSION"),
+    };
     pub const DEFAULT_PORT: i32 = 8080;
     /// CLI writes extras only, so an environment-selected primary stays unfrozen.
     pub const MANAGED_ROOTS_FILE: &'static str = "roots.toml";
@@ -114,6 +116,15 @@ impl PlainbaseConfig {
 mod tests {
     use super::*;
     use crate::{RootsOrigin, StorageBackend};
+
+    #[test]
+    fn version_uses_release_stamp_or_cargo_package_version() {
+        if let Some(release_version) = option_env!("PLAINBASE_RELEASE_VERSION") {
+            assert_eq!(PlainbaseConfig::VERSION, release_version);
+        } else {
+            assert_eq!(PlainbaseConfig::VERSION, env!("CARGO_PKG_VERSION"));
+        }
+    }
 
     #[test]
     fn debug_redacts_storage_and_auth_secrets() {
@@ -200,7 +211,6 @@ mod tests {
                 rejections: vec![]
             }
         );
-        assert_eq!(PlainbaseConfig::VERSION, env!("CARGO_PKG_VERSION"));
         assert_eq!(
             config.app_database_path().as_os_str(),
             "/state/../data/plainbase.db"
