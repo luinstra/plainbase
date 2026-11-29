@@ -134,12 +134,26 @@ emits recognized settings. It does not reproduce source comments or the structur
    pages with that file present, but its Git bundle creation and uploads are blocked.
 3. Start the previous 0.7.x release on the same state and [verify the switch](#verify-each-switch).
    If agents also need to connect to that release, switch their MCP transport back to legacy SSE.
-4. To return to 0.8, stop 0.7.x. If its `.conf` files changed, keep a backup of the old TOML,
-   remove it from the active filenames, and rerun the converter on any remaining `.conf` files.
-   Compare the new files with the backup and carry forward any still-needed TOML-only settings.
-   If a legacy file was removed on purpose, check which settings and roots its absence selects and
-   resolve any remaining `roots.conf.bak` before starting 0.8. Verify the switch and restore the
-   0.8 client settings.
+4. To return to 0.8, stop 0.7.x. Reconcile the Rust configuration whenever Kotlin's effective
+   settings may have changed. Check the service environment, HOCON includes and environment
+   substitutions even if both `.conf` files are byte-identical.
+
+   1. In the active `DATA_DIR`, back up both `plainbase.toml` and `roots.toml` if present, then
+      move them out of their active filenames. Keep the backups private.
+   2. Resolve any `roots.conf.bak` before converting. If a legacy file was removed on purpose,
+      check which settings and roots its absence selects. Run the [converter](#what-the-converter-refuses)
+      on the remaining `.conf` files. If it refuses a HOCON shape such as an include or
+      environment substitution, flatten the effective Kotlin settings in a private copy and
+      convert that copy, or write the equivalent TOML directly. Put the reviewed TOML in the
+      active `DATA_DIR` and retain the original `.conf` files. With no legacy inputs left,
+      reconcile directly in TOML.
+   3. Compare the result with the TOML backups and carry forward any still-needed TOML-only
+      settings. Review the auth mode, storage settings and environment overrides against the
+      intended configuration.
+5. Before starting 0.8, run its `plainbase paths --json` and `plainbase root list` with the
+   active `DATA_DIR`, service environment and launch directory. Confirm the selected state path,
+   config paths and effective root list. Start 0.8, [verify the switch](#verify-each-switch), and
+   restore the 0.8 client settings before reopening traffic.
 
 ### Verify each switch
 
@@ -235,9 +249,10 @@ until you restore it and restart - see
 
 ### Platform note - the 5-second promise binds Linux
 
-On a Windows host, the
-supported path is the `linux-x64` binary under WSL2, with both `CONTENT_DIR` and `DATA_DIR` inside the
-distribution's Linux filesystem (for example, `/home/<user>/plainbase/content` and
+On a Windows host, use the Linux binary under WSL2. Run `uname -m` inside the distribution
+and choose `plainbase-linux-x64` for `x86_64` or `plainbase-linux-arm64` for `aarch64`.
+Keep both `CONTENT_DIR` and `DATA_DIR` inside the distribution's Linux filesystem (for example,
+`/home/<user>/plainbase/content` and
 `/home/<user>/plainbase/data`). Do not place either directory under `/mnt/c`, `/mnt/d`, or another
 Windows-mounted drive: the paths look Linux-like, but the underlying Windows filesystem retains
 different permission, symlink, file-identity, watcher, and performance semantics. For `DATA_DIR` the
@@ -507,10 +522,10 @@ never terminally failed, and an approve or rebase against it answers 503 rather 
 ```json
 {
   "status": "ok",
-  "version": "0.1.0",
+  "version": "0.8.0",
   "roots": [
-    { "root": "docs",    "available": true,  "reason": null },
-    { "root": "archive", "available": false, "reason": "vanished" }
+    { "root": "docs",    "available": true,  "limbo": 0 },
+    { "root": "archive", "available": false, "reason": "vanished", "limbo": 0 }
   ]
 }
 ```
@@ -519,8 +534,9 @@ The top-level `status` stays `"ok"`: this is a LIVENESS probe, and a vanished ex
 a k8s probe into a restart loop - a restart cannot remount a disk, and killing a server that is still
 serving every other root only makes the outage worse. Alert on the `roots` array instead.
 
-`reason` is one of `missing_at_boot`, `vanished`, or `watcher_failed`. `GET /api/v1/tree` carries the
-same bit as `"available": false` on the root's entry (with an empty subtree - never a stale listing).
+`reason` is omitted for available roots. For an unavailable root it is one of `missing_at_boot`,
+`vanished`, or `watcher_failed`. Each root reports the number of page bindings in limbo as `limbo`.
+`GET /api/v1/tree` carries the same bit as `"available": false` on the root's entry, with an empty subtree.
 
 **Recovery is: restore the directory, then RESTART the server.** Unavailability is sticky on purpose -
 a vanished root's scan and identity state cannot be trusted afterwards, so the server will not silently
@@ -676,15 +692,17 @@ selected CSS or scheme files. See [theme deployment and editing](theming.md#depl
 both are fully [derived state](#searchdb-and-discussionsdb-are-derived-state). Search rebuilds from the content tree;
 discussions rebuild at boot from `.plainbase/discussions/` in each enabled editable local root. Back up all authoritative
 collections with their content roots, including configured-disabled roots. Object-mode, read-only and non-local roots do not support
-discussions. In object mode `DATA_DIR/mirror` and `DATA_DIR/mirror-state`
-are likewise derived and need none.
+discussions. In object mode the mirrored content and `DATA_DIR/mirror-state` are likewise derived.
+With Git enabled, preserve the local history as described below.
 
 ### Object-storage backend (`storage.backend=object`)
 
 In object mode the S3-compatible **bucket** is the canonical content store - back IT up, the same way
-you'd back up the content root locally. `DATA_DIR/mirror` and `DATA_DIR/mirror-state` are derived, deletable
-cache (delete them and they self-heal from the bucket on the next boot), so they need no backup; `plainbase.db`
-still holds durable identity, retirement, security and workflow state and still wants one.
+you'd back up the content root locally. The mirrored content and `DATA_DIR/mirror-state` rebuild from
+the bucket at boot. Before discarding the mirror, stop Plainbase and, if Git is enabled, preserve
+`DATA_DIR/mirror/.git` or verify that the remote bundle contains its current tip. The final
+shutdown upload can fail, leaving commits in the local repository alone. Back up `plainbase.db`
+for durable identity, retirement, security and workflow state.
 
 **Consistency requirement.** Object mode needs a bucket with **strong read-after-write AND strong LIST
 consistency** - R2 and AWS S3 both provide this. On an eventually-consistent-LIST S3-compatible backend a
@@ -758,14 +776,10 @@ self-heals never accumulate unbounded debris.
 
 **Strict-hydrate boot-loop escape hatch.** On the restore path specifically (a bundle-restore/reconcile is
 owed), hydrate runs *strict*: any bucket-fetch or mirror-write failure for a SINGLE key aborts the boot
-outright rather than silently leaving the mirror incomplete (FORK-1 design - a silently-incomplete mirror
-would let the boot reconcile mis-delete that key from history). If that failure is persistent (a
-permanently corrupted or inaccessible bucket object), this is a fail-loud boot loop by design: every
-restart hits the same strict-hydrate failure and aborts again. The operator escape is
-`rm DATA_DIR/restore-pending` - that clears the FORK-2 sentinel, so the next boot sees a complete `.git`
-with no sentinel and takes the ordinary warm, non-strict path instead (skipping that boot's reconcile
-commit; the reconcile obligation is simply dropped, not deferred). Content itself is never at risk during
-any of this - only the commit-grained history reconcile is gated.
+outright. Reconciling an incomplete mirror could remove that key from history. A persistent failure,
+such as an inaccessible bucket object, aborts every restart. With Plainbase stopped and a complete local
+`.git`, remove `DATA_DIR/restore-pending` to take the ordinary warm startup path. This drops the
+pending reconcile commit. The bucket remains authoritative for current content.
 
 That `restore-pending` hatch only helps once `.git` is already complete. A CORRUPT bucket bundle is a
 different failure: the GET succeeds, but the restore fetch itself fails (`fetch.fsckObjects` rejects the
@@ -883,10 +897,11 @@ There is no on-demand forced-hydrate admin action today. Restore recipes reflect
   `rescan` answered 200 while the page stayed 404 (proving rescan never reads the bucket), and a
   restart served it with byte-identical content._
 - **Bundle history restore (required drill, `git.enabled=true` only).** With disposable state and an
-  isolated bucket or prefix, restore the object and Git settings and service environment to a fresh
+  isolated bucket or prefix, ship a valid bundle, stop the instance and make a known out-of-band edit
+  to a page in the bucket. Restore the object and Git settings and service environment to a fresh
   `DATA_DIR`. Boot and verify `git -C <DATA_DIR>/mirror log` shows history up to the last shipped bundle plus exactly one
-  `reconcile: bucket state at boot` commit for the divergence (the mechanism documented under
-  [Object-storage backend](#object-storage-backend-storagebackendobject) above). _Rehearsed for real:
+  `reconcile: bucket state at boot` commit containing the edit. If you skip the edit and the hydrated
+  tree matches the bundle tip, expect zero new commits. _Rehearsed for real:
   2026-09-19 against Cloudflare R2 in an isolated test prefix. An API edit shipped a valid bundle;
   after an out-of-band bucket edit, a fresh `DATA_DIR` recovered the prior history plus exactly one
   reconcile commit. The bucket content survived byte-for-byte, and the re-shipped bundle contained
@@ -987,8 +1002,10 @@ shutdown log rather than treating forced termination as a clean completion.
 What the object-mode diagnostics mean and what you do about each:
 
 - **`durable_but_unmirrored`.** The write IS durable at the bucket; only the local mirror apply failed.
-  The mark is retained and self-heals on the next poll or boot. This is **not** data loss - no action
-  needed beyond noting it if it recurs (a persistently failing mirror apply points at local disk).
+  Plainbase attempts immediate repair. Read the page back through Plainbase and compare it with
+  the bucket object. Fix the local storage failure, such as a full disk or wrong permissions.
+  If the mirror is still stale, restart to run boot hydration and dirty-page reconciliation,
+  then check readback again. Polling skips updates for paths that still carry a dirty mark.
 - **`outcome_unknown`.** An ambiguous network outcome (the PUT may or may not have landed). The mark is
   retained; a boot hydrate-then-reconcile heals it, and a retry is safe (the conditional write makes a
   double-apply a no-op).
@@ -997,7 +1014,7 @@ What the object-mode diagnostics mean and what you do about each:
   provider-level precondition code, R2's 412 for both create-conflict and stale-CAS, is absorbed by the
   adapter; operators only ever see the app-level 409.)
 - **IAM signature: a green boot, then a persistent write 503 (403-mapped) on EVERY save.** The boot LIST
-  proved READ, not WRITE - your credentials are missing PUT. Fix the IAM grant, not the app (see
+  verified list access. Check the PUT grant for the affected keys (see
   [Least-privilege IAM](deploy/object-storage.md#least-privilege-iam-stated-honestly)).
 - **Outage signature: writes 503 while reads keep serving 200.** The bucket is unavailable.
   Reads continue from the local mirror. A boot attempted DURING an outage fails fast by
@@ -1043,8 +1060,8 @@ root both claim (a copy-paste within a tree, say): the same id cannot live twice
 keeps it and the other is given a fresh one, reported as a `duplicate_id`. The SAME id in two DIFFERENT
 roots is not a contest at all under per-root identity - a file copied between trees keeps its id in
 BOTH, each root answering its own rooted `/p/{root}/{id}` - so adopt reassigns nothing there and reports
-nothing. `adopt --write-ids --dry-run` previews exactly these decisions - the same bytes - without
-touching a file.
+nothing. `adopt --write-ids --dry-run` previews those decisions without touching a file.
+Materialization plans again, and newly generated IDs can differ from the preview.
 
 Start read-only, always:
 
@@ -1056,7 +1073,12 @@ This is **PREVIEW mode** - it opens a read-only database driver and writes nothi
 database included; it prints what *would* be materialized and what *would* be refused (and why),
 so you can review before committing to anything.
 
-When the preview looks right, materialize it:
+In object mode the preview inventories the current local mirror. An empty or stale mirror can
+show zero pages or omit pages that materialization will hydrate and update in the bucket. Let the
+server hydrate or poll the mirror, verify the mirror against the configured bucket and prefix, and
+rerun the preview. Keep the bucket stable between that check and materialization.
+
+When the preview covers the intended tree, stop the server and materialize:
 
 ```
 plainbase adopt --write-ids
@@ -1064,9 +1086,8 @@ plainbase adopt --write-ids
 
 This writes an `id:` line into every page's frontmatter (MATERIALIZE). The CLI logs each intended
 write (`intent: write id <id> -> <path>`) *before* performing it, so an interrupted run is
-reconcilable - re-running `adopt` is idempotent. On network filesystems (NFS/SMB) the CLI also
-emits a durability caveat: atomic rename isn't available there, so writes fall back to
-copy+delete, which is not crash-atomic.
+reconcilable - re-running `adopt` is idempotent. Local writes attempt an atomic rename first.
+Only a cross-device rename error triggers the copy-and-delete fallback, which loses crash atomicity.
 
 Bare `plainbase adopt` (no flags) is **RECORD mode** - it writes `id_map` rows to `plainbase.db`
 instead of touching your files (and does create/migrate that database). It's the lower-commitment
@@ -1130,23 +1151,29 @@ to JSON Lines. View either through your normal log collector:
 
 ```sh
 ./plainbase serve 2>plainbase.log
-docker logs -f plainbase
+docker compose logs -f plainbase
 kubectl logs -f deployment/plainbase
 ```
+
+Run the Compose command from the original project with your usual project, Compose file and
+environment file arguments.
 
 Set `PLAINBASE_LOG_FORMAT=plain` and `PLAINBASE_COMMAND_EVENTS=plain` to use readable output
 in the image. `PLAINBASE_LOG_LEVEL` filters operational logs in either format.
 
 One-shot commands write results and reports to stdout, and usage errors and expected refusals to
-stderr. Exit codes remain 0 for success, 1 for runtime failure and 2 for usage errors. Token commands
-print plaintext only on stdout. `adopt --write-ids` flushes its pre-write event before mutating.
+stderr. Exit codes are 0 for success, 1 for runtime failures, and 2 for usage errors or certain
+state-based refusals. For example, `admin setup-token` returns 2 if an enabled administrator
+already exists and `--force` was omitted. Token commands print plaintext only on stdout.
+`adopt --write-ids` flushes its pre-write event before mutating.
 In `plain` event mode it goes to stdout. In `json` event mode it goes to stderr as a typed event.
 See [logging and command channels](configuration.md#logging-and-command-channels).
 
 ## Known limitations
 
 - **Audit log.** The audit log records write authorization decisions, including denied writes.
-  Denied reads do not create audit entries.
+  Ordinary content read denials are unaudited. Administrative reads such as listing tokens go
+  through the audited management permission check.
 
 **Maintainer watch-items** (correct today, worth re-checking if the surrounding code moves):
 

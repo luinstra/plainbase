@@ -11,7 +11,9 @@ authorized agents can write discussions directly.
 
 Tokens are minted with the admin CLI against the target service's configured `DATA_DIR`. Stop the server first because
 the command needs that `DATA_DIR` lock, then restart the same service afterward; do not use a separate `DATA_DIR`, which
-would mint tokens for a different service database. Choose a mode:
+would mint tokens for a different service database. Use `auth.mode=builtin` or `auth.mode=proxy` when
+token modes must serve as an access boundary. With the default `auth.mode=off`, REST role enforcement
+is disabled. Choose a mode:
 
 - `read-only` - search and read pages, proposals, and discussions, plus REST anchor preview; no writes.
 - `propose` - read, open page change proposals for human review, and directly start discussions or add comments;
@@ -113,8 +115,10 @@ A typical search → read → propose flow:
 ← { "id": "0198…", "status": "PENDING", "unified_diff": "--- …\n+++ …\n@@ …" }
 ```
 
-The response is a **proposal id** in `PENDING` - a human reviews and approves it in the web UI. Agents cannot
-approve their own (or any) proposals. To create a NEW page instead of editing, use
+The response is a **proposal id** in `PENDING`. A human can review it in the web UI. MCP exposes no
+approval tool. In `builtin` and `proxy` modes, REST approval requires an administrator and denies
+agent tokens. With `auth.mode=off`, the REST approval endpoint does not enforce that role check.
+To create a NEW page instead of editing, use
 `{ "operation": "create", "root": "docs", "target_path": "notes/new.md", "proposed_content": "…", "rationale": "…" }`
 (no `page_id`/`base_hash`). A create must name its `root` - there is no default, and an omitted one is
 `invalid_root`: which root a page lands in decides whose tree it joins and whose policy accepts it. An edit does

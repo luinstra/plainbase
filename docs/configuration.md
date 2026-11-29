@@ -12,7 +12,7 @@ Operational logs go to stderr. These settings are environment-only and take effe
 |---|---|---|
 | `PLAINBASE_LOG_FORMAT` | `plain` | Set to `json` for JSON Lines. Other values use readable text. |
 | `PLAINBASE_LOG_LEVEL` | `INFO` | Filters operational logs. Levels are `OFF`, `ERROR`, `WARN`, `INFO`, `DEBUG`, and `TRACE` (`ALL` is an alias for `TRACE`). Names are case-insensitive. Unrecognized values use `DEBUG`. |
-| `PLAINBASE_COMMAND_EVENTS` | `plain` | Set to `json` for typed events on stderr. Values other than `plain` or `json` are refused. |
+| `PLAINBASE_COMMAND_EVENTS` | `plain` | Set to `json` for typed events on stderr. The public CLI refuses values other than `plain` or `json`. The `paths` command uses its own output and ignores this variable. |
 
 The container image sets both format variables to `json`. The MCP library keeps its own threshold
 of `WARN`. Command results and reports use stdout,
@@ -132,9 +132,10 @@ that names the keys (a shared `plainbase.toml` across a local and an object depl
 `object` mode `CONTENT_DIR` is ignored (the bucket is the authority); an explicitly-set `CONTENT_DIR`
 warns.
 
-**`object` mode** makes an S3-compatible bucket the authoritative content store; `DATA_DIR/mirror` is a
-local, derived, deletable cache of the bucket (rebuildable at any time - delete it and it self-heals on
-the next boot). The bucket MUST offer **strong read-after-write and strong LIST consistency** (R2 and AWS
+**`object` mode** makes an S3-compatible bucket the authoritative content store. Plainbase rebuilds
+the mirrored content in `DATA_DIR/mirror` from the bucket at boot. With Git enabled, stop Plainbase
+and preserve `DATA_DIR/mirror/.git` or verify that the remote bundle contains its current tip before
+discarding the mirror. The bucket MUST offer **strong read-after-write and strong LIST consistency** (R2 and AWS
 S3 do); an eventually-consistent-LIST backend can transiently reap a just-saved page from the mirror. See
 [operating-plainbase.md](operating-plainbase.md#object-storage-backend-storagebackendobject). At startup `serve` (and offline `adopt --write-ids` / `reindex`) HYDRATE the mirror from
 the bucket before serving, so a fresh install pulls the whole corpus down first. The first bucket LIST

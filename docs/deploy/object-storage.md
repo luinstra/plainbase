@@ -1,10 +1,11 @@
 # Object-storage backend (`storage.backend=object`)
 
 Plainbase can serve an S3-compatible **bucket** as its authoritative content store instead of a local
-directory. The bucket is the canonical tree (a plain set of objects any S3 tool can read); a local
-`DATA_DIR/mirror` is a derived, deletable cache the server hydrates from the bucket at boot and keeps
-current with a background poll. **Cloudflare R2 is the primary, first-class target**; AWS S3 (and other
-S3-compatible stores) work as a compatibility variant. See also
+directory. The bucket is the canonical tree (a plain set of objects any S3 tool can read). The server
+hydrates the mirrored content in `DATA_DIR/mirror` at boot and keeps it current with a background poll.
+With Git enabled, stop Plainbase and preserve `DATA_DIR/mirror/.git` or verify that the remote bundle
+contains its current tip before discarding the mirror. **Cloudflare R2 is the primary target.** AWS S3
+and other S3-compatible stores are intended compatibility targets. See also
 [ADR-0010](../decisions/0010-object-storage-backend.md) for the design record and
 [operating-plainbase.md](../operating-plainbase.md#backups) for backups and disaster-recovery drills.
 
@@ -46,7 +47,8 @@ mode (an explicitly set `CONTENT_DIR` warns). The full key reference is in
 
 ## S3 compatibility variant
 
-AWS S3 (or MinIO, Wasabi, etc.) differs only in the endpoint/region/path-style knobs, same keys:
+Use the same configuration keys for compatible providers. For AWS S3, set the endpoint, region and
+addressing style as follows.
 
 ```sh
 export PLAINBASE_S3_ENDPOINT='https://s3.<region>.amazonaws.com'
@@ -54,10 +56,11 @@ export PLAINBASE_S3_REGION='<region>'          # a real AWS region, not `auto`
 export PLAINBASE_S3_PATH_STYLE=false         # AWS uses virtual-hosted-style addressing
 ```
 
-The small wire divergences between providers (conditional-write status codes, LIST key encoding, ETag
-forms) are absorbed by the adapter, not something the operator configures - see the provider-semantics
-table in [ADR-0010](../decisions/0010-object-storage-backend.md). The recorded credentialed AWS S3
-checks are pending.
+The adapter handles provider differences in conditional-write status codes, LIST key encoding and ETag
+forms. Credentialed 0.8 results are pending. For AWS S3 and any other provider you plan to deploy,
+verify conditional creates and replacements, LIST key encoding and GET of a decoded key with
+`plainbase s3-smoke` on a scratch bucket. See the provider-semantics table in
+[ADR-0010](../decisions/0010-object-storage-backend.md).
 
 ## One instance per bucket (the v1 rule)
 
@@ -80,13 +83,11 @@ and serverless-fanout.
 
 ## Least-privilege IAM, stated honestly
 
-The object-mode boot's first bucket LIST doubles as a fail-closed self-check: it proves **TLS + SigV4 +
-credentials + READ**. It does **not** prove write permission. So:
-
-- **Read-only credentials pass boot**, then every save's PUT gets a 403 that maps to the frozen
-  retryable 503 - forever. This never fail-closes at boot; "boot succeeded" is not "writes proven."
-- Grant PUT alongside GET/LIST. This is deliberately NOT fixed by a per-boot PUT probe, which would
-  write to the bucket on every boot.
+The object-mode boot's first bucket LIST checks TLS, SigV4 credentials and list permission.
+Verify object-read permission by fetching a known in-prefix object directly from the bucket with
+the service credentials. A warm mirror can serve page reads without sending a GET to the bucket.
+Grant PUT alongside GET and LIST. Boot has no PUT probe, and a save whose PUT is denied with 403
+returns a retryable 503 until the grant is corrected.
 
 Concrete grants:
 
@@ -103,9 +104,10 @@ bucket, never on the content bucket.
 1. Copy the existing tree into the bucket with any S3 tool:
    `rclone copy ./content <remote>:<bucket>/<prefix>` or
    `aws s3 sync ./content s3://<bucket>/<prefix>/ --endpoint-url <endpoint>`.
-2. To **carry git history**, seed `DATA_DIR/mirror/.git` from the old repo before the first object-mode
-   boot: the restore gate detects a complete pre-seeded repo (`GitState.COMPLETE`, no restore sentinel)
-   and takes the ordinary warm path, no bundle restore. Or start clean and let history begin fresh.
+2. To **carry Git history**, set `PLAINBASE_GIT_ENABLED=true` and seed `DATA_DIR/mirror/.git`
+   from the old repo before the first object-mode boot. A complete pre-seeded repo without a
+   `restore-pending` file takes the warm startup path and skips bundle restore. To begin fresh
+   history, enable Git and start with an empty mirror and a bucket prefix without a history bundle.
 
 **Efficiency caveat:** seeding `.git` gets you the warm git path, but a fresh/empty `mirror-state` means
 the first boot's `hydrate()` still re-fetches EVERY bucket key once (correctness is fine - the bucket is
@@ -143,8 +145,8 @@ using the OS trust store. The table records credentialed smoke results separatel
 
 The previous recorded R2 smoke ran on macOS arm64 with Plainbase 0.3.0 on 2026-09-19.
 
-The first LIST checks network access, TLS and signed read permission. See
-[Least-privilege IAM](#least-privilege-iam-stated-honestly) for the write grant.
+The first LIST checks network access, TLS and signed list permission. See
+[Least-privilege IAM](#least-privilege-iam-stated-honestly) for the object-read check and write grant.
 
 A WSL2 deployment uses the Linux executable and keeps `DATA_DIR` inside the distribution's Linux
 filesystem. See the [operating guidance](../operating-plainbase.md#platform-note---the-5-second-promise-binds-linux).

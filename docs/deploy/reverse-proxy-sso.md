@@ -20,10 +20,11 @@ ONLY 2xx and copies any other status straight to the client - so if you adapt th
 value, and an unescaped `&` in the original address would hand the trailing parameters to
 `/oauth2/start`, which reads them as provider login overrides.
 
-Validate the configuration on its **own** (a single `-f`, never layered on the base - layering would inherit the dev
-tier's host-loopback publish), from the **repo root** (the project dir compose resolves the
-`build:`/bind-mount paths against), loading the env file beside it (`deploy/proxy/.env`, seeded from
-`deploy/proxy/.env.example`):
+Run the command from the **repository root** with a single `-f` so only the standalone stack is
+loaded. Compose resolves the file's `build:` and bind-mount paths from `deploy/proxy/`, the directory
+containing the Compose file. For example, `build: ../..` points back to the repository root and
+`./Caddyfile` points to `deploy/proxy/Caddyfile`. Seed `deploy/proxy/.env` from
+`deploy/proxy/.env.example` before validating.
 
 ```sh
 docker compose -f deploy/proxy/docker-compose.proxy.yml --env-file deploy/proxy/.env config --quiet

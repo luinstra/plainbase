@@ -53,8 +53,8 @@ before running a command that needs the state lock.
 
 The [PR and main workflow](../.github/workflows/ci.yml) runs `./gradlew build`, including the Cargo
 checks, and `:server-rs:productionDistCheck`. The enforced-auth, server-home, multi-root, startup,
-Playwright and Docker smokes run against the Rust release executable; the Kotlin native job keeps
-covering the frozen `server/` tree until it is removed. The Dockerfile copies the Rust executable from
+Playwright and Docker smokes run against the Rust release executable. Kotlin native checks cover
+the frozen `server/` tree until it is removed. The Dockerfile copies the Rust executable from
 `dist/docker/plainbase`. For a local image, stage it with the checkout's script.
 
 ```sh
@@ -84,10 +84,13 @@ a release, retain only its new unreleased bullets. The versioned notes must be p
 commit.
 
 Set `[workspace.package].version` in [`server-rs/Cargo.toml`](../server-rs/Cargo.toml) to `X.Y.Z`.
+From `server-rs/`, run `cargo update --workspace` to refresh the workspace package versions in
+[`Cargo.lock`](../server-rs/Cargo.lock). Include both files in the release-preparation PR before
+running the gates, which use Cargo's `--locked` flag.
 The [release workflow](../.github/workflows/release.yml) accepts `vX.Y.Z` and `vX.Y.Z-rc.N` and
 requires the tag's base version to equal the workspace version. Both tags use `X.Y.Z.md`. A candidate
-stamps `X.Y.Z-rc.N` into the binary, uses `vX.Y.Z-rc.N` as its image tag, and leaves the GitHub
-release as a draft.
+stamps `X.Y.Z-rc.N` into the binary, uses the image `ghcr.io/luinstra/plainbase:X.Y.Z-rc.N`, and
+leaves the GitHub release as a draft.
 
 The release attaches three executables (`plainbase-linux-x64`, `plainbase-linux-arm64` and
 `plainbase-macos-arm64`), the `plainbase-convert-config.py` converter, a `docker-compose.yml` pinned
@@ -110,12 +113,18 @@ release version, packaged executables and image separately. The object-storage c
 real credentials and a real bucket.
 
 1. **Credentialed `plainbase s3-smoke` with the release executable on each release platform**,
-   using R2 as the primary provider and AWS S3 when credentials are available. Keep certificate
-   validation on. Record green runs in the [platform table](deploy/object-storage.md#platform-support-honestly). The Linux x64
-   R2 smoke remains owner-deferred and advisory. The AWS check still needs to confirm that
-   `encoding-type=url` encodes spaces as `%20`. The `list-decode-get` probe checks the decoded key
-   with a GET, and cleanup independently re-lists the prefix to check for survivors. See
-   [ADR-0010](decisions/0010-object-storage-backend.md).
+   using R2 as the primary provider and AWS S3 when credentials are available. Use a scratch bucket
+   with list, read, write and delete access, and keep certificate validation on. Set
+   `PLAINBASE_SMOKE_ENDPOINT`, `PLAINBASE_SMOKE_REGION`, `PLAINBASE_SMOKE_BUCKET`,
+   `PLAINBASE_SMOKE_ACCESS_KEY_ID` and `PLAINBASE_SMOKE_SECRET_ACCESS_KEY` for the smoke command.
+   The service's `PLAINBASE_S3_*` settings are separate. For AWS S3, also set
+   `PLAINBASE_SMOKE_ADDRESSING=virtual-host`.
+
+   Record green runs in the [platform table](deploy/object-storage.md#platform-support-honestly).
+   The Linux x64 R2 smoke remains owner-deferred and advisory. The AWS check still needs to confirm
+   conditional writes and that `encoding-type=url` encodes spaces as `%20`. The `list-decode-get`
+   probe checks the decoded key with a GET, and cleanup independently re-lists the prefix to check
+   for survivors. See [ADR-0010](decisions/0010-object-storage-backend.md).
 2. **Run `scripts/ops/cloud-startup-budget.sh` against a real, prefix-scoped R2 corpus of about 1,000
    pages.** The strict bounds are warm under 3 s and cold under 10 s. Follow the seeding recipe in
    the script header and verify the corpus-size preflight. The script accepts

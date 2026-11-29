@@ -72,11 +72,11 @@ to adopt it as-is.
 
 ### Windows via WSL2
 
-On a Windows host, run the `linux-x64` binary under WSL2 and keep both `CONTENT_DIR` and
-`DATA_DIR` in the distribution's
-Linux filesystem (for example, under `/home/<user>/plainbase`), not under `/mnt/c`, `/mnt/d`, or
-another Windows-mounted drive. Windows-backed mounts retain cross-filesystem differences in
-permissions, symlinks, file identity, watchers, and performance.
+On a Windows host, run `uname -m` inside WSL2 and choose `plainbase-linux-x64` for `x86_64` or
+`plainbase-linux-arm64` for `aarch64`. Keep both `CONTENT_DIR` and `DATA_DIR` in the distribution's
+Linux filesystem (for example, under `/home/<user>/plainbase`). Windows-backed mounts such as
+`/mnt/c` and `/mnt/d` retain cross-filesystem differences in permissions, symlinks, file identity,
+watchers, and performance.
 
 The same boundary applies to Docker Desktop: run Compose from a checkout in the WSL distribution and
 bind-mount content from that Linux filesystem rather than from a Windows drive. See
@@ -118,7 +118,7 @@ state, `/content` for documents and port `8080`.
 Stop the server and mint the token against its configured `DATA_DIR`.
 
 ```console
-$ plainbase admin mint-token my-agent propose
+$ ./plainbase admin mint-token my-agent propose
 pb_a1b2c3d4e5f6a7b8_3hVZ…
 ```
 
@@ -166,11 +166,13 @@ stdout. See [logging and command channels](docs/configuration.md#logging-and-com
 
 - `CONTENT_DIR` - canonical, portable, user-owned content (local mode).
   Database-only identities and application state also require `plainbase.db`.
-- Object mode (`storage.backend=object`) - the S3-compatible **bucket** is
-  canonical instead; `CONTENT_DIR` is ignored and `DATA_DIR/mirror` is a
-  derived, deletable cache. One authority per deployment, never two.
+- Object mode (`storage.backend=object`) - the S3-compatible **bucket** is canonical, `CONTENT_DIR`
+  is ignored, and the mirrored content is derived. With Git enabled, stop Plainbase and preserve
+  `DATA_DIR/mirror/.git` or verify that the remote bundle contains its current tip before discarding
+  the mirror.
 - `DATA_DIR` - app-owned identity, workflow and security state, plus any theme files you place there. Never canonical content.
-- Search indexes - fully derived; delete them any time and rebuild.
+- Search indexes - fully derived. Stop Plainbase before deleting `search.db` and its SQLite
+  `-wal` and `-shm` sidecars. On a running instance, rebuild with `POST /api/v1/admin/reindex`.
 
 ## Docs
 

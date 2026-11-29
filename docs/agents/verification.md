@@ -73,7 +73,9 @@ Without `-PtestFile`, `vitestFile` runs the same full suite as `npmTest`, includ
 test. With a file filter, only matching tests run. `npmTest` always runs; it is never up-to-date cached.
 `npmTest` alone does not run the type check that `:frontend:build` provides. The smoke suite is
 separate from `build`, downloads Chromium on first use and includes headed caret tests. On headless
-Linux use `xvfb-run -a ./gradlew :frontend:smokeTest`. The task still launches the Kotlin distribution.
+Linux use `xvfb-run -a ./gradlew :frontend:smokeTest`. By default the task launches the Rust
+executable produced by `:server-rs:releaseBinary`. Pass `-PsmokeBinary=/absolute/path/to/plainbase`
+to use a different executable.
 
 For discussion auth caret checks (display required):
 
