@@ -24,7 +24,7 @@ Rust-only tests:
 
 - `api_token_minter::tests::fixed_random_bytes_match_jvm_token_text_hash_and_csrf`: nine vectors produced by
   `crates/plainbase-security/tests/fixtures/TokenOracle.java` against the existing compiled Kotlin distribution at
-  `/Volumes/Dock/Dev/GitHub/luinstra/plainbase/server/build/install/plainbase/lib/*`, JDK 25.0.2 and kotlin-stdlib
+  `server/build/install/plainbase/lib/*`, JDK 25.0.2 and kotlin-stdlib
   2.4.20. Inspected `javap -c -p` for all four concrete classes against the assigned source. Starts 0, 128 and 248
   cover low bytes, high-bit bytes, wraparound, lowercase hex, URL-safe alphabet, absent padding, API raw-secret
   hashing, session/setup encoded-string hashing, and independent raw CSRF bytes. The TSV is read by the Rust test.
