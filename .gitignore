@@ -8,6 +8,9 @@ gradlew.bat
 *.class
 *.hprof
 
+# Staged Linux executable for the OCI image
+/dist/docker/
+
 # Node / frontend
 node_modules/
 frontend/dist/

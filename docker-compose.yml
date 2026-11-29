@@ -1,10 +1,10 @@
-# Plainbase — Docker Compose: the LOCAL DEV / single-user tier.
+# Plainbase local development and single-user Compose stack.
 #
-# First run `./gradlew :server:installDist --console=plain` successfully from the repo root
-# (Java 25; frontend tooling is Gradle-managed). Repeat after source changes; Docker only packages it.
-# Then `docker compose up --build` serves the SPA shell at http://localhost:8080 — published to the
-# HOST LOOPBACK only (127.0.0.1), so it is reachable for local dev but NOT exposed to the LAN.
-# This tier runs plaintext with auth.mode=off (no login) — a knowing dev posture, not production.
+# Run these commands from the repo root. Staging builds the embedded frontend and requires Java 25.
+#   bash scripts/ci/stage-docker-binary.sh amd64
+#   DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose up --build
+# For arm64, use `arm64` and `linux/arm64` together. Restage after source changes.
+# The app serves plaintext with auth.mode=off on http://localhost:8080 (host loopback only).
 #
 # On Windows, run Compose from a WSL2 checkout and keep bind-mounted content in the distribution's
 # Linux filesystem (for example, under /home), not under /mnt/c or another Windows-mounted drive.
@@ -12,30 +12,23 @@
 #
 # For a real MULTI-USER deployment, do NOT publish this app directly: front it with a
 # TLS-terminating reverse proxy that authenticates users. The reference SSO topology
-# (Caddy + oauth2-proxy) is the STANDALONE stack under `deploy/proxy/` — see
+# (Caddy + oauth2-proxy) is the standalone stack under `deploy/proxy/`. See
 # `docs/deploy/reverse-proxy-sso.md`.
 #
-# NOTE: Meilisearch is a DELIBERATE FUTURE upgrade tier (§2.4/§5.6), not a running service here.
-# Plainbase defaults to embedded SQLite FTS5 and needs no containers at all (single native
-# binary). The commented SEARCH_ENGINE/MEILI_URL lines below are a reserved stub for a future
-# phase — no `meilisearch` service is wired into this compose file today.
+# Plainbase uses embedded SQLite FTS5. The commented SEARCH_ENGINE and MEILI_URL are reserved
+# for a future Meilisearch integration.
 
 services:
   plainbase:
     build: .
-    # Published to the HOST LOOPBACK only — reachable at http://localhost:8080, not on the LAN.
-    # (The 127.0.0.1 prefix is load-bearing: a bare "8080:8080" would publish on 0.0.0.0 — every
-    # interface — which, with the insecure-http + auth.mode=off dev posture below, would expose an
-    # unauthenticated plaintext server to the whole LAN.)
+    # Keep the loopback prefix to avoid exposing the unauthenticated server to the LAN.
     ports:
       - "127.0.0.1:8080:8080"
     environment:
       CONTENT_DIR: /content
       DATA_DIR: /data
-      # 0.0.0.0 binds every interface INSIDE the container so the published loopback port reaches
-      # the app. A non-loopback bind without TLS/proxy/override is REFUSED by the A1 fail-closed
-      # bind guard — PLAINBASE_INSECURE_HTTP below is the explicit, knowing dev override (it logs
-      # loudly). auth.mode stays off (the default — no login in this single-user dev tier).
+      # The published port reaches the app over the container network. This non-loopback bind
+      # needs the explicit PLAINBASE_INSECURE_HTTP override for local development.
       PLAINBASE_HOST: 0.0.0.0
       PLAINBASE_INSECURE_HTTP: "true"
       # Search engine selection lands in Phase 2:
