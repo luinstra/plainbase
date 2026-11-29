@@ -23,7 +23,7 @@ VOLUME ["/content", "/data"]
 EXPOSE 8080
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=5 \
-    CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
+    CMD curl --noproxy '*' -fsS "http://127.0.0.1:${PLAINBASE_PORT:-8080}/healthz" || exit 1
 
 # Tini forwards signals and reaps orphaned Git children.
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/plainbase/bin/plainbase"]
