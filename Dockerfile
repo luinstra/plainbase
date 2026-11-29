@@ -7,11 +7,16 @@ LABEL org.opencontainers.image.source="https://github.com/luinstra/plainbase" \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl git tini \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && command -v setpriv \
+    && groupadd --gid 10001 plainbase \
+    && useradd --uid 10001 --gid plainbase --home-dir /data --no-create-home \
+        --shell /usr/sbin/nologin plainbase
 
 COPY --chmod=0755 dist/docker/plainbase /opt/plainbase/bin/plainbase
+COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/plainbase-entrypoint
 
-# Preserve ownership compatibility with existing state volumes.
+# The entrypoint repairs state volume ownership before dropping privileges.
 USER 0:0
 ENV CONTENT_DIR=/content \
     DATA_DIR=/data \
@@ -26,5 +31,5 @@ HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=5 \
     CMD curl --noproxy '*' -fsS "http://127.0.0.1:${PLAINBASE_PORT:-8080}/healthz" || exit 1
 
 # Tini forwards signals and reaps orphaned Git children.
-ENTRYPOINT ["/usr/bin/tini", "--", "/opt/plainbase/bin/plainbase"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/plainbase-entrypoint"]
 CMD ["serve"]

@@ -125,7 +125,8 @@ bucket CA previously configured in a Java truststore, configure the
      it to the staged binary as well. Keep the selected platform for the commands below and restage
      if the source changes before building again.
 
-2. With the server still stopped, run the 0.8 executable's `plainbase paths --json` and
+2. With the server still stopped, check [Docker run identity and permissions](#docker-run-identity)
+   for a container deployment. Run the 0.8 executable's `plainbase paths --json` and
    `plainbase root list` as the service user with its launch directory, environment and active
    `DATA_DIR`. For Compose, run these against the prepared service definition.
 
@@ -137,6 +138,42 @@ bucket CA previously configured in a Java truststore, configure the
    Confirm the selected state and config paths and the effective root list before continuing.
 3. Start the native service with the prepared launcher (`plainbase serve` for a direct launch), or
    start the prepared Compose service with `docker compose up --detach --no-build plainbase`.
+
+### Docker run identity
+
+The 0.8 image starts its entrypoint as root and runs the server as a non-root user. When `/content`
+has a non-root owner, the entrypoint uses the directory's UID and GID. Otherwise it uses the
+image's `plainbase` account (`10001:10001`). Set `PLAINBASE_UID` or `PLAINBASE_GID` to override
+either part with a nonzero numeric ID. The server's `HOME` is `/data`.
+
+On the first launch against a root-owned 0.7 `/data` volume, the entrypoint changes the state
+files and the volume directory to the chosen UID and GID. Later launches skip this work when
+the volume directory already has those IDs. Ownership changes happen before the application lock.
+Stop the server and offline writers before any launch that can change ownership, including
+one-shot Compose commands and launches with different IDs. Use the service mounts and identity
+settings for one-shot commands. If the directory already matches but contains files still owned
+by root, correct those files while the service is stopped. This can happen with an existing state
+bind mount or after a rollback to 0.7.
+
+The entrypoint leaves `/content` ownership and permissions alone. When starting as root, it
+warns and continues if the selected UID and GID cannot write there. For edits, grant the
+selected identity write access, or match `PLAINBASE_UID` and `PLAINBASE_GID` to a non-root
+content owner that already has access. For a read-only
+deployment, mount the content read-only. The old root server could leave files readable only
+by root, including after an API edit. Grant the new identity read access to all pages and
+traverse access to the directories before upgrading. For writes, check the ownership and
+permissions of nested page directories and `.plainbase/discussions/` on the host. An unreadable
+page can prevent a root's initial scan. For Git-backed content, the service user must also own
+the repository for Git to accept it. If you serve a root without Git history, set `history = "off"`
+in its root config.
+Keep state and content on separate mounts with no shared files via hard links or nested mounts.
+Provision permissions separately for nondefault state and content paths and keep `/data`
+writable for `HOME`.
+
+To choose the process identity directly, set Compose `user:` or Docker `--user` to a non-root
+user. The entrypoint runs the server as that identity and requires `/data` to be writable
+by it. Chown the volume before starting, or set `PLAINBASE_UID` and `PLAINBASE_GID` to those IDs
+and start once without `user:` or `--user` so the image can fix ownership.
 
 ### What the converter refuses
 
@@ -179,6 +216,13 @@ emits recognized settings. It does not reproduce source comments or the structur
    truststore settings and mounts. For Compose, restore the saved project settings and check the
    [mounts](#identify-the-compose-mounts) before starting.
 
+   The 0.7 Docker image runs as root by default and can read the state and content owned by
+   the 0.8 service user. Keep the same `/data` volume. If you changed the ownership of a local
+   Git root for 0.8, restore its previous ownership before starting 0.7. For object storage
+   with Git history enabled, restore ownership of the offline `/data` volume and its files to
+   `0:0`. Git requires the 0.7 root process to own the repository under `/data/mirror`. A default
+   0.8 start will migrate the volume to the selected non-root identity again.
+
    - **Native binary or JAR:** Start the saved 0.7 launcher on the same state and content.
    - **Compose with the published image:** Restore the pinned 0.7 image. If needed, pull it with
      `docker compose pull plainbase`. Start it with `docker compose up --detach --no-build plainbase`.
@@ -205,7 +249,8 @@ emits recognized settings. It does not reproduce source comments or the structur
       settings. Review the auth mode, storage settings and environment overrides against the
       intended configuration.
 5. Reapply the 0.8 launcher, service environment and OS trust settings, including any changes
-   from reconciliation. [Prepare and start 0.8](#prepare-and-start-08), then
+   from reconciliation. For Docker, check for root-owned files created during the rollback
+   under [Docker run identity](#docker-run-identity). [Prepare and start 0.8](#prepare-and-start-08), then
    [select the 0.8 client settings, verify and reopen traffic](#verify-each-switch).
 
 ### Verify each switch

@@ -212,6 +212,9 @@ jobs:
           tags: plainbase:ci
           load: true
 
+      - name: Smoke test non-root upgrade and rollback
+        run: bash scripts/ci/docker-upgrade-smoke.sh plainbase:ci
+
       - name: Smoke test image (health endpoint + SPA shell)
         run: |
           # The image binds DEFAULT_HOST=127.0.0.1 (secure-by-default, ADR-0008), which a published

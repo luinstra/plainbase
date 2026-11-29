@@ -41,9 +41,13 @@ DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose -f deploy/proxy/docker-compos
   --env-file deploy/proxy/.env up --build
 ```
 
-Use `arm64` and `linux/arm64` together on arm64. The Debian trixie-slim image runs as root with tini,
-Git and the OS CA bundle. Plainbase listens on port `8080` inside the network and uses `/data` for
-state and `/content` for documents.
+Use `arm64` and `linux/arm64` together on arm64. The Debian trixie-slim image includes tini, Git
+and the OS CA bundle. Plainbase listens on port `8080` inside the network and uses `/data` for
+state and `/content` for documents. The server uses the UID and GID of `/content` when it has a
+non-root owner and defaults to `10001:10001` otherwise. Set `PLAINBASE_UID` and `PLAINBASE_GID`
+to override that choice, or use Compose `user:` with state already writable by that user. The entrypoint
+can migrate `/data` ownership on first use and leaves content permissions alone. Follow the
+[Docker run identity guidance](../operating-plainbase.md#docker-run-identity) when upgrading.
 
 ## The seven load-bearing points
 

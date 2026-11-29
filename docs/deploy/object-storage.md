@@ -120,6 +120,11 @@ re-download; every subsequent boot is etag-diff cheap.
 
 ## Container trust and memory
 
+The Docker server runs as a non-root user and keeps its object mirror in `/data`. Ensure the
+selected UID and GID can write that volume. If you set Compose `user:` or Docker `--user`, prepare
+the volume ownership first. See [Docker run identity](../operating-plainbase.md#docker-run-identity)
+for the default IDs, environment overrides, and migration of a 0.7 volume.
+
 Plainbase uses the OS certificate store to validate the bucket endpoint. The shipped Debian
 trixie-slim image includes `ca-certificates`. For a private CA, mount a complete trusted PEM bundle
 into the container and set `SSL_CERT_FILE` to its path, or extend the image's system store by adding
