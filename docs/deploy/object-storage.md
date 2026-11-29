@@ -59,8 +59,10 @@ export PLAINBASE_S3_PATH_STYLE=false         # AWS uses virtual-hosted-style add
 The adapter handles provider differences in conditional-write status codes, LIST key encoding and ETag
 forms. Credentialed 0.8 results are pending. For AWS S3 and any other provider you plan to deploy,
 verify conditional creates and replacements, LIST key encoding and GET of a decoded key with
-`plainbase s3-smoke` on a scratch bucket. See the provider-semantics table in
-[ADR-0010](../decisions/0010-object-storage-backend.md).
+`plainbase s3-smoke` on a scratch bucket. Set the five required `PLAINBASE_SMOKE_*` variables
+separately from the service's `PLAINBASE_S3_*` settings. The
+[pre-release checklist](../DEVELOPMENT.md#pre-release-checklist) lists them and the AWS addressing
+option. See the provider-semantics table in [ADR-0010](../decisions/0010-object-storage-backend.md).
 
 ## One instance per bucket (the v1 rule)
 

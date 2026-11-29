@@ -30,9 +30,10 @@ tokens minted under 0.8. Both releases rebuild the derived `search.db` and `disc
 startup. Keep `plainbase.db` and the authoritative content. This rollback procedure assumes that
 the previous release already uses schema 18.
 
-**Stop the server before every switch.** Pause automatic restarts and offline writers too. Both
-releases coordinate on the same `plainbase.lock` and `roots.lock` files within one state directory.
-Leave these markers in place and keep other instances off the same content and bucket during the switch.
+If the server is running, record its version from `/healthz`. For every switch, close normal
+traffic, pause automatic restarts and offline writers, then stop the server. Both releases
+coordinate on the same `plainbase.lock` and `roots.lock` files within one state directory. Leave
+these markers in place and keep other instances off the same content and bucket during the switch.
 
 Before starting either version, compare its effective state, auth, root and storage settings with
 what you intend to use. Check the service environment and launch directory as well as the files.
@@ -42,14 +43,15 @@ An environment-only change can redirect content or override the auth mode.
 
 1. Make a private backup of the complete stopped `DATA_DIR`, including the legacy `.conf` files
    and any `roots.conf.bak`. Back up external files they depend on, including symlink and HOCON
-   include targets. Preserve the service configuration and the environment or secret sources it uses.
+   include targets. Save the 0.7 launcher or pinned image, Compose files if used, JVM options and
+   any private Java truststore settings and files. Preserve the service configuration, the
+   environment or secret sources it uses, and any MCP client settings and builtin auth scripts.
    Back up every authoritative [content location](#backups) and record the effective state path,
    launch directory, auth mode, roots and storage settings. For Compose, use the existing project
    and the same state volume at `/data`. See [identify the Compose mounts](#identify-the-compose-mounts).
 2. Convert any `plainbase.conf` or `roots.conf` **before the first 0.8 start**. Run the converter on
-   the selected offline state directory. Run it as the service user or check that the service can
-   read the generated files before restarting. From a checkout, replace the example path with the
-   state directory.
+   the selected offline state directory. From a checkout, replace the example path with the state
+   directory.
 
    ```sh
    uv run scripts/convert-config.py /absolute/path/to/state --dry-run
@@ -61,19 +63,18 @@ An environment-only change can redirect content or override the auth mode.
    `tomli-w` dependency. Prepare the dependency cache or maintenance environment ahead of time
    if it has no network access.
    For a bind mount, run it against the host state path. For a named volume, use a maintenance
-   container with uv. Mount the same volume at `/data` and the downloaded script at
+   container with uv. Mount the same volume at `/data` and the release or checkout converter at
    `/converter/plainbase-convert-config.py`. Run `uv run /converter/plainbase-convert-config.py /data --dry-run`
    there, then rerun without `--dry-run` to write. See [converter refusals](#what-the-converter-refuses).
    If the installation uses only environment variables and has no legacy config or roots backup to
    recover, skip conversion.
-3. Review the generated `plainbase.toml` and `roots.toml` and keep the old `.conf` files for rollback.
-   Remove JVM launcher options such as `-Xmx`, `-XX:` and `PLAINBASE_OPTS` from the 0.8 launch.
-   Use the [logging environment variables](#operational-logs-and-one-shot-command-output).
-   For a private bucket CA previously configured in a Java truststore, add it to the
-   [system trust store](deploy/object-storage.md#container-trust-and-memory) used by 0.8.
-   Start 0.8 with the recorded state, content and environment and [verify the switch](#verify-each-switch).
-   Switch MCP clients to [Streamable HTTP](connect-your-agent.md#2-point-your-mcp-client-at-the-streamable-http-endpoint)
-   and update any login, setup or reset scripts to send [JSON](http-agent-workflow.md#builtin-login-setup-and-reset-requests).
+3. Review the generated `plainbase.toml` and `roots.toml` against the effective 0.7 settings.
+   If you converted in a private copy or wrote TOML separately, copy each reviewed file into the
+   active `DATA_DIR`. For a named volume, put the files in `/data` in the maintenance container
+   that mounts that volume. Confirm the 0.8 service user can read each installed TOML file. Keep
+   the original `.conf` files for rollback.
+4. [Prepare and start 0.8](#prepare-and-start-08) with the recorded state and content. Then
+   [select the 0.8 client settings, verify and reopen traffic](#verify-each-switch).
 
 ### Identify the Compose mounts
 
@@ -95,6 +96,47 @@ container and the restarted service. Compose can create a different volume when 
 changes. For `/data` on a bind mount, use the reported source directory as the converter's state path.
 Before starting the replacement, compare `/data`, `/content` and any extra-root mounts against
 its rendered `docker compose config`. Review the output privately because it can contain secrets.
+If Compose normally restarts the service, use a temporary override with `restart: "no"` on the
+`plainbase` service while verifying the replacement.
+
+### Prepare and start 0.8
+
+Remove JVM launcher options such as `-Xmx`, `-XX:` and `PLAINBASE_OPTS` from the 0.8 launch and use
+the [logging environment variables](#operational-logs-and-one-shot-command-output). For a private
+bucket CA previously configured in a Java truststore, configure the
+[system trust store](deploy/object-storage.md#container-trust-and-memory) used by 0.8.
+
+1. Prepare the target executable or image with the intended service settings.
+
+   - **Native binary:** Select the 0.8 executable for your platform and set its executable bit if
+     needed. Use it in your service launcher.
+   - **Compose with the published image:** Use the digest from the 0.8 release Compose asset in your
+     service definition. Pull it with `docker compose pull plainbase`.
+   - **Compose from a checkout:** From the 0.8 checkout, stage the binary and build the image.
+     Staging requires Java 25 and Docker. Use BuildKit and Compose v2.
+
+     ```sh
+     bash scripts/ci/stage-docker-binary.sh amd64
+     export DOCKER_DEFAULT_PLATFORM=linux/amd64
+     docker compose build plainbase
+     ```
+
+     For arm64, use `arm64` and `linux/arm64` together. If the service declares `platform:`, match
+     it to the staged binary as well. Keep the selected platform for the commands below and restage
+     if the source changes before building again.
+
+2. With the server still stopped, run the 0.8 executable's `plainbase paths --json` and
+   `plainbase root list` as the service user with its launch directory, environment and active
+   `DATA_DIR`. For Compose, run these against the prepared service definition.
+
+   ```sh
+   docker compose run --rm --no-deps plainbase paths --json
+   docker compose run --rm --no-deps plainbase root list
+   ```
+
+   Confirm the selected state and config paths and the effective root list before continuing.
+3. Start the native service with the prepared launcher (`plainbase serve` for a direct launch), or
+   start the prepared Compose service with `docker compose up --detach --no-build plainbase`.
 
 ### What the converter refuses
 
@@ -124,19 +166,31 @@ emits recognized settings. It does not reproduce source comments or the structur
 
 ### Roll back to 0.7.x, then return to 0.8
 
-1. Stop 0.8 and confirm the installation is offline. Rust uses TOML and never rewrites the
-   `.conf` files. Kotlin reads the `.conf` files and never reads the TOML. Before starting 0.7.x,
+1. Close traffic, pause automatic restarts and offline writers, and stop 0.8. Save its launcher,
+   environment, OS trust and client settings for the return. Rust uses TOML and leaves the `.conf`
+   files intact. Kotlin reads the `.conf` files. Before starting 0.7.x,
    translate any TOML-only changes you want to keep back into HOCON in `plainbase.conf` and `roots.conf`.
    Reconcile the auth mode, roots (including any removals), backend, plus the bucket and prefix or the
    local paths. Check the service environment for overrides and use the intended content locations.
 2. While no server is running, remove a stale `tmp/history.bundle.lock` from the state directory
    if interrupted Rust history-bundle work left it behind. The previous release can still serve
    pages with that file present, but its Git bundle creation and uploads are blocked.
-3. Start the previous 0.7.x release on the same state and [verify the switch](#verify-each-switch).
-   If agents also need to connect to that release, switch their MCP transport back to legacy SSE.
-4. To return to 0.8, stop 0.7.x. Reconcile the Rust configuration whenever Kotlin's effective
-   settings may have changed. Check the service environment, HOCON includes and environment
-   substitutions even if both `.conf` files are byte-identical.
+3. Restore the saved 0.7 launcher and, for a JVM deployment, its JVM options and private Java
+   truststore settings and mounts. For Compose, restore the saved project settings and check the
+   [mounts](#identify-the-compose-mounts) before starting.
+
+   - **Native binary or JAR:** Start the saved 0.7 launcher on the same state and content.
+   - **Compose with the published image:** Restore the pinned 0.7 image. If needed, pull it with
+     `docker compose pull plainbase`. Start it with `docker compose up --detach --no-build plainbase`.
+   - **Compose from a checkout:** Use the saved 0.7 checkout. Build with
+     `docker compose build --build-arg RELEASE_VERSION=0.7.0 plainbase`, using your rollback version
+     in place of `0.7.0`. Start it with `docker compose up --detach --no-build plainbase`.
+
+   Then [select the 0.7 client settings, verify and reopen traffic](#verify-each-switch).
+4. To return to 0.8, close traffic, pause automatic restarts and offline writers, and stop 0.7.x.
+   Reconcile the Rust configuration whenever Kotlin's effective settings may have changed. Check
+   the service environment, HOCON includes and environment substitutions even if both `.conf`
+   files are byte-identical.
 
    1. In the active `DATA_DIR`, back up both `plainbase.toml` and `roots.toml` if present, then
       move them out of their active filenames. Keep the backups private.
@@ -145,22 +199,32 @@ emits recognized settings. It does not reproduce source comments or the structur
       on the remaining `.conf` files. If it refuses a HOCON shape such as an include or
       environment substitution, flatten the effective Kotlin settings in a private copy and
       convert that copy, or write the equivalent TOML directly. Put the reviewed TOML in the
-      active `DATA_DIR` and retain the original `.conf` files. With no legacy inputs left,
-      reconcile directly in TOML.
+      active `DATA_DIR`, check that the service user can read it, and retain the original `.conf`
+      files. With no legacy inputs left, reconcile directly in TOML.
    3. Compare the result with the TOML backups and carry forward any still-needed TOML-only
       settings. Review the auth mode, storage settings and environment overrides against the
       intended configuration.
-5. Before starting 0.8, run its `plainbase paths --json` and `plainbase root list` with the
-   active `DATA_DIR`, service environment and launch directory. Confirm the selected state path,
-   config paths and effective root list. Start 0.8, [verify the switch](#verify-each-switch), and
-   restore the 0.8 client settings before reopening traffic.
+5. Reapply the 0.8 launcher, service environment and OS trust settings, including any changes
+   from reconciliation. [Prepare and start 0.8](#prepare-and-start-08), then
+   [select the 0.8 client settings, verify and reopen traffic](#verify-each-switch).
 
 ### Verify each switch
 
-Before restoring traffic, check `/healthz` and its `version` and `roots` fields. Verify the state
-path or Compose mount and content locations. Test the expected authentication behavior, then read
-and search for a known page using the same credentials your clients use. If discussions are enabled,
-open a known thread too.
+1. Check `/healthz` for the expected `version` and `roots`. Verify the state path or Compose mount
+   and content locations.
+2. Select the target version's client settings before testing authentication, reads and search.
+   For 0.8, switch MCP clients to
+   [Streamable HTTP](connect-your-agent.md#2-point-your-mcp-client-at-the-streamable-http-endpoint)
+   and make builtin login, setup and password-reset scripts send
+   [JSON with `Content-Type: application/json`](http-agent-workflow.md#builtin-login-setup-and-reset-requests).
+   For 0.7, switch MCP clients back to legacy SSE and restore the saved 0.7 builtin auth scripts
+   if needed.
+3. Test the expected authentication behavior, including the login script if you use one. Then read
+   and search for a known page with the clients and credentials you plan to use. If discussions are
+   enabled, open a known thread too.
+4. Once the checks pass, reopen traffic and resume automatic restarts and offline writers. If you
+   used a temporary Compose override, restore the saved restart policy on the verified container
+   (for example, `docker update --restart=unless-stopped CONTAINER_ID`) and stop using the override.
 
 ## The content tree is plain Markdown on disk
 
