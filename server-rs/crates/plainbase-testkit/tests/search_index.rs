@@ -18,9 +18,9 @@ use plainbase_domain::content::{
 };
 use plainbase_domain::kt;
 use plainbase_domain::model::WriteOutcome;
-use plainbase_domain::page::{IndexedPage, PageId, PageIndex, PageIndexView};
+use plainbase_domain::page::{IndexedPage, IndexedRender, PageId, PageIndex, PageIndexView};
 use plainbase_domain::principal::EditGrant;
-use plainbase_domain::render::MarkdownRenderer;
+use plainbase_domain::render::{MarkdownRenderer, RenderedSection};
 use plainbase_domain::repository::{IdMapRepository, StoreError};
 use plainbase_domain::root::{RootName, RootRegistry, RootedPageId, RootedPath, UnavailableCause};
 use plainbase_domain::search::{
@@ -29,8 +29,8 @@ use plainbase_domain::search::{
 };
 use plainbase_domain::service::{
     CreateIntent, IdProvider, IndexBuilderSource, Outcome, PublicationListener, RebuildScheduler,
-    RootStoreError, SearchIndexer, SearchPayload, SearchService, SectionSplitter, UuidV7IdProvider,
-    WriteIntent, WritePipeline,
+    RootStoreError, SearchIndexError, SearchIndexer, SearchPayload, SearchService, SectionSplitter,
+    UuidV7IdProvider, WriteIntent, WritePipeline,
 };
 use plainbase_fs::LocalContentStore;
 use plainbase_git::NoOpHistoryProvider;
@@ -42,6 +42,8 @@ use plainbase_testkit::{
     with_temp_tree, write_page,
 };
 use rusqlite::Connection;
+use rusqlite::types::Value;
+use support::{LogCapture, captured};
 
 pub mod support;
 
@@ -674,6 +676,492 @@ fn sync_indexer(provider: &Arc<Fts5SearchProvider>) -> SearchIndexer {
     )
 }
 
+const SMALL_SYNC_PATHS: [&str; 5] = ["a.md", "b.md", "c.md", "d.md", "e.md"];
+
+fn with_batch_snapshot(
+    pages: &[&str],
+    body: &str,
+    block: impl FnOnce(&Path, &IndexHarness, &PageIndex) -> TestResult,
+) -> TestResult {
+    with_temp_tree(
+        |root| {
+            for path in pages {
+                write_page(root, path, body)?;
+            }
+            Ok(())
+        },
+        |root| {
+            let harness = IndexHarness::new(root)?;
+            let result = (|| -> TestResult {
+                let snapshot = harness.builder.rebuild()?;
+                assert_eq!(
+                    snapshot
+                        .pages()
+                        .iter()
+                        .map(|page| page.path.value())
+                        .collect::<Vec<_>>(),
+                    pages,
+                );
+                block(root, &harness, &snapshot)
+            })();
+            result.and(harness.close())
+        },
+    )
+}
+
+fn reject_middle_page(db: &SearchDb) -> TestResult {
+    db.write::<_, StoreError>(|connection| {
+        connection
+            .execute_batch(
+                "CREATE TEMP TRIGGER reject_middle_page BEFORE INSERT ON search_page
+             WHEN NEW.path = 'c.md'
+             BEGIN SELECT RAISE(ABORT, 'rejected middle page'); END;",
+            )
+            .map_err(|error| StoreError::caused_by(error.to_string(), error))
+    })?;
+    Ok(())
+}
+
+fn assert_rejected_middle(result: Result<(), SearchIndexError>) {
+    let error = result.unwrap_err();
+    assert!(matches!(&error, SearchIndexError::Store(_)));
+    assert!(
+        error.to_string().contains("rejected middle page"),
+        "{error}"
+    );
+}
+
+fn logical_section_rows(path: &Path) -> TestResult<Vec<Vec<Value>>> {
+    let connection = Connection::open(path)?;
+    for table in ["section_fts", "section_trigram"] {
+        let orphan_count: i64 = connection.query_row(
+            &format!(
+                "SELECT count(*) FROM {table} f
+                 WHERE NOT EXISTS (SELECT 1 FROM section_doc d WHERE d.doc_id = f.rowid)"
+            ),
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(orphan_count, 0, "orphan rows in {table} at {path:?}");
+    }
+    let mut statement = connection.prepare(
+        "SELECT d.root, d.page_id, d.heading_id, d.status,
+                f.title, f.heading, f.body, f.tags, f.aliases, f.owner, t.title, t.body
+         FROM section_doc d
+         LEFT JOIN section_fts f ON f.rowid = d.doc_id
+         LEFT JOIN section_trigram t ON t.rowid = d.doc_id
+         ORDER BY d.root, d.page_id, d.heading_id",
+    )?;
+    let rows = statement.query_map([], |row| {
+        (0..row.as_ref().column_count())
+            .map(|column| row.get(column))
+            .collect::<rusqlite::Result<Vec<Value>>>()
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+#[test]
+fn batch_sync_isolates_a_failed_middle_insert_and_indexes_all_other_pages() -> TestResult {
+    with_batch_snapshot(
+        &SMALL_SYNC_PATHS,
+        "# Notes\n\noldcontent\n",
+        |_, _, snapshot| {
+            let dir = tempfile::tempdir()?;
+            let db = Arc::new(SearchDb::new(&dir.path().join("search.db"))?);
+            let provider = Arc::new(Fts5SearchProvider::new(db.clone()));
+            reject_middle_page(&db)?;
+
+            let logs = LogCapture::new(tracing::Level::WARN, Some("search_indexer"));
+            assert_rejected_middle(tracing::subscriber::with_default(logs.clone(), || {
+                sync_indexer(&provider).sync(snapshot)
+            }));
+            let events = logs.events();
+            assert_eq!(
+                events
+                    .iter()
+                    .map(|event| (event.message.as_str(), event.path.as_str()))
+                    .collect::<Vec<_>>(),
+                [
+                    ("search sync: retrying failed batch page by page", ""),
+                    ("search sync: skipped page", "c.md"),
+                ]
+            );
+
+            let expected: HashSet<_> = snapshot
+                .pages()
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != 2)
+                .map(|(_, page)| page.rooted())
+                .collect();
+            let state = provider.indexed_state()?;
+            let actual: HashSet<_> = state.keys().cloned().collect();
+            assert_eq!(
+                actual,
+                expected,
+                "indexed paths: {:?}",
+                state
+                    .values()
+                    .map(|row| row.path.value())
+                    .collect::<Vec<_>>()
+            );
+            db.close()?;
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn batch_sync_failed_warm_replace_preserves_the_old_page_and_repairs_it_on_retry() -> TestResult {
+    with_batch_snapshot(
+        &SMALL_SYNC_PATHS,
+        "# Notes\n\noldcontent\n",
+        |root, harness, before| {
+            let dir = tempfile::tempdir()?;
+            let db_path = dir.path().join("search.db");
+            let db = Arc::new(SearchDb::new(&db_path)?);
+            let provider = Arc::new(Fts5SearchProvider::new(db.clone()));
+            let indexer = sync_indexer(&provider);
+            indexer.sync(before)?;
+            let middle = before.pages()[2].rooted();
+            let old = provider.indexed_state()?;
+            for path in SMALL_SYNC_PATHS {
+                write_page(root, path, "# Notes\n\nnewcontent\n")?;
+            }
+            let after = harness.builder.rebuild()?;
+            reject_middle_page(&db)?;
+
+            assert_rejected_middle(indexer.sync(&after));
+
+            let state = provider.indexed_state()?;
+            assert_eq!(state[&middle], old[&middle]);
+            let old_hits = provider.search(&query("oldcontent"))?;
+            let old_pages: Vec<_> = old_hits
+                .hits
+                .iter()
+                .map(|hit| {
+                    state[&RootedPageId {
+                        id: hit.page_id,
+                        root: hit.root.clone(),
+                    }]
+                        .path
+                        .value()
+                })
+                .collect();
+            assert_eq!(old_pages, ["c.md"]);
+            assert_eq!(provider.search(&query("newcontent"))?.total, 4);
+            for page in after.pages().iter().filter(|page| page.rooted() != middle) {
+                assert_eq!(state[&page.rooted()].content_hash, page.content_hash);
+            }
+
+            db.write::<_, StoreError>(|connection| {
+                connection
+                    .execute_batch("DROP TRIGGER reject_middle_page")
+                    .map_err(|error| StoreError::caused_by(error.to_string(), error))
+            })?;
+            indexer.sync(&after)?;
+            assert_eq!(
+                provider.indexed_state()?[&middle].content_hash,
+                after.pages()[2].content_hash
+            );
+            assert_eq!(provider.search(&query("oldcontent"))?.total, 0);
+            assert_eq!(provider.search(&query("newcontent"))?.total, 5);
+            with_provider(|reference, reference_path| {
+                let reference_indexer = sync_indexer(reference);
+                reference_indexer.sync(before)?;
+                reference_indexer.sync(&after)?;
+
+                assert_eq!(provider.indexed_state()?, reference.indexed_state()?);
+                assert_eq!(
+                    logical_section_rows(&db_path)?,
+                    logical_section_rows(reference_path)?
+                );
+                for text in ["oldcontent", "newcontent", "notes", "ewconten"] {
+                    let query = query(text);
+                    assert_eq!(
+                        provider.search(&query)?,
+                        reference.search(&query)?,
+                        "query {text}"
+                    );
+                }
+                Ok(())
+            })?;
+            db.close()?;
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn batch_sync_skips_a_split_failure_and_indexes_both_neighbours() -> TestResult {
+    with_batch_snapshot(
+        &["a.md", "b.md", "c.md"],
+        "# Notes\n\ncontent\n",
+        |_, _, snapshot| {
+            let mut section = snapshot.section(&RootName::PRIMARY).into_owned();
+            for (i, page) in section.pages.iter_mut().enumerate() {
+                let sections = if i == 1 {
+                    vec![RenderedSection {
+                        heading_id: Some("missing-heading".to_owned()),
+                        text: "unindexable".to_owned(),
+                    }]
+                } else {
+                    snapshot.render_sections(page).into_owned()
+                };
+                Arc::make_mut(page).render = IndexedRender::Prepared {
+                    html: String::new(),
+                    sections,
+                };
+            }
+            let broken = PageIndex::new(vec![section])?;
+            with_provider(|provider, _| {
+                let error = sync_indexer(provider).sync(&broken).unwrap_err();
+                assert!(matches!(&error, SearchIndexError::Split(_)));
+                assert_eq!(
+                    error.to_string(),
+                    "Key missing-heading is missing in the map."
+                );
+                let state = provider.indexed_state()?;
+                let mut paths: Vec<_> = state.values().map(|row| row.path.value()).collect();
+                paths.sort();
+                assert_eq!(paths, ["a.md", "c.md"]);
+                Ok(())
+            })
+        },
+    )
+}
+
+struct FaultingIndexProvider {
+    delegate: Arc<Fts5SearchProvider>,
+    should_fail: fn(call: usize, pages: usize) -> bool,
+    calls: Mutex<Vec<Vec<RootedPageId>>>,
+}
+
+impl SearchProvider for FaultingIndexProvider {
+    fn index(&self, pages: &[PageDocuments]) -> Result<(), StoreError> {
+        let call = {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(
+                pages
+                    .iter()
+                    .map(|page| RootedPageId {
+                        root: page.root.clone(),
+                        id: page.page_id,
+                    })
+                    .collect(),
+            );
+            calls.len()
+        };
+        if (self.should_fail)(call, pages.len()) {
+            return Err(StoreError::new(format!("index failure on call {call}")));
+        }
+        self.delegate.index(pages)
+    }
+
+    fn delete(&self, ids: &[RootedPageId]) -> Result<(), StoreError> {
+        self.delegate.delete(ids)
+    }
+
+    fn search(&self, query: &SearchQuery) -> Result<SearchResults, StoreError> {
+        self.delegate.search(query)
+    }
+
+    fn rebuild(
+        &self,
+        pages: &mut dyn Iterator<Item = Result<PageDocuments, PageStreamError>>,
+        retired: Option<IndexSet<RootedPageId>>,
+    ) -> Result<(), RebuildError> {
+        self.delegate.rebuild(pages, retired)
+    }
+
+    fn indexed_state(&self) -> Result<IndexMap<RootedPageId, PageSearchState>, StoreError> {
+        self.delegate.indexed_state()
+    }
+}
+
+fn faulting_indexer(
+    provider: &Arc<Fts5SearchProvider>,
+    should_fail: fn(usize, usize) -> bool,
+) -> (Arc<FaultingIndexProvider>, SearchIndexer) {
+    let faulting = Arc::new(FaultingIndexProvider {
+        delegate: provider.clone(),
+        should_fail,
+        calls: Mutex::default(),
+    });
+    let indexer = SearchIndexer::new(
+        faulting.clone(),
+        SectionSplitter,
+        || Ok(IndexSet::new()),
+        |_| Ok(false),
+        allow_all_policies([RootName::PRIMARY]),
+    );
+    (faulting, indexer)
+}
+
+#[test]
+fn batch_sync_succeeds_when_every_single_page_retry_succeeds() -> TestResult {
+    with_batch_snapshot(&SMALL_SYNC_PATHS, "content\n", |_, _, snapshot| {
+        with_provider(|provider, _| {
+            let (faulting, indexer) = faulting_indexer(provider, |_, pages| pages > 1);
+            let expected: Vec<_> = snapshot.pages().iter().map(|page| page.rooted()).collect();
+
+            let result = indexer.sync(snapshot);
+            let calls = faulting.calls.lock().unwrap();
+            assert_eq!(calls[0], expected);
+            assert_eq!(
+                &calls[1..],
+                expected
+                    .iter()
+                    .cloned()
+                    .map(|page| vec![page])
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                provider
+                    .indexed_state()?
+                    .into_keys()
+                    .collect::<HashSet<_>>(),
+                expected.into_iter().collect()
+            );
+            result.expect("all singleton retries succeeded");
+            Ok(())
+        })
+    })
+}
+
+fn batch_fixture_body() -> String {
+    format!(
+        "deploy rollback {}\n\n## Notes\n\ntreasury twin {}\n",
+        "x".repeat(115 * 1024),
+        "y".repeat(52 * 1024)
+    )
+}
+
+#[test]
+fn batch_sync_stops_after_retrying_the_first_batch_when_the_engine_is_unavailable() -> TestResult {
+    with_batch_snapshot(
+        &SMALL_SYNC_PATHS,
+        &batch_fixture_body(),
+        |_, _, snapshot| {
+            with_provider(|provider, _| {
+                let (faulting, indexer) = faulting_indexer(provider, |_, _| true);
+                let logs = LogCapture::new(tracing::Level::INFO, Some("search_indexer"));
+                let error =
+                    tracing::subscriber::with_default(logs.clone(), || indexer.sync(snapshot))
+                        .unwrap_err();
+                assert_eq!(error.to_string(), "index failure on call 1");
+
+                let calls = faulting.calls.lock().unwrap();
+                let batch_size = calls[0].len();
+                assert!((2..snapshot.pages().len()).contains(&batch_size));
+                let first: Vec<_> = snapshot.pages()[..batch_size]
+                    .iter()
+                    .map(|page| page.rooted())
+                    .collect();
+                assert_eq!(calls.len(), batch_size + 1);
+                assert_eq!(calls[0], first);
+                assert_eq!(
+                    &calls[1..],
+                    first.into_iter().map(|page| vec![page]).collect::<Vec<_>>()
+                );
+                let remaining = snapshot.pages().len() - batch_size;
+                assert_eq!(
+                    captured(&logs),
+                    [(
+                        format!(
+                            "search sync: 0 page(s) upserted, 0 deleted, {batch_size} failed, {remaining} not attempted"
+                        ),
+                        String::new()
+                    )]
+                );
+                assert!(provider.indexed_state()?.is_empty());
+                Ok(())
+            })
+        },
+    )
+}
+
+#[test]
+fn batch_sync_resumes_across_reopen_after_two_successful_batches() -> TestResult {
+    let paths = [
+        "a.md", "b.md", "c.md", "d.md", "e.md", "f.md", "g.md", "h.md", "i.md", "j.md", "k.md",
+        "l.md", "m.md",
+    ];
+    with_batch_snapshot(&paths, &batch_fixture_body(), |_, _, snapshot| {
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("search.db");
+        let expected: Vec<_> = snapshot.pages().iter().map(|page| page.rooted()).collect();
+        let successful = with_search_db(&db_path, |provider| {
+            let (faulting, indexer) = faulting_indexer(provider, |call, _| call >= 3);
+            let error = indexer
+                .sync(snapshot)
+                .expect_err("the third batch must reach the fault");
+            assert_eq!(error.to_string(), "index failure on call 3");
+            let calls = faulting.calls.lock().unwrap();
+            let batch_size = calls[0].len();
+            assert!(batch_size >= 2);
+            assert!(
+                3 * batch_size < expected.len(),
+                "fixture must span more than three batches"
+            );
+            assert_eq!(calls.len(), 3 + batch_size);
+            for (call, pages) in calls[..3].iter().zip(expected.chunks_exact(batch_size)) {
+                assert_eq!(call, pages);
+            }
+            assert_eq!(
+                &calls[3..],
+                calls[2]
+                    .iter()
+                    .cloned()
+                    .map(|page| vec![page])
+                    .collect::<Vec<_>>()
+            );
+            let successful = calls[..2].iter().flatten().cloned().collect::<Vec<_>>();
+            assert_eq!(successful, expected[..2 * batch_size]);
+            Ok(successful)
+        })?;
+
+        with_search_db(&db_path, |provider| {
+            let state = provider.indexed_state()?;
+            assert_eq!(
+                state.keys().cloned().collect::<HashSet<_>>(),
+                successful.iter().cloned().collect()
+            );
+            let connection = Connection::open(&db_path)?;
+            let total: i64 =
+                connection.query_row("SELECT count(*) FROM section_doc", [], |row| row.get(0))?;
+            assert_eq!(total, i64::try_from(successful.len() * 2)?);
+            for page in &successful {
+                let count: i64 = connection.query_row(
+                    "SELECT count(*) FROM section_doc WHERE root = ? AND page_id = ?",
+                    rusqlite::params![page.root.value(), page.id.to_byte_array()],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(count, 2, "incomplete sections for {:?}", page.id);
+            }
+            drop(connection);
+
+            sync_indexer(provider).sync(snapshot)?;
+            let state = provider.indexed_state()?;
+            let indexed = state.keys().cloned().collect::<HashSet<_>>();
+            assert_eq!(
+                indexed,
+                expected.into_iter().collect(),
+                "resume must index the entire snapshot; got {} pages",
+                indexed.len()
+            );
+
+            with_provider(|reference, _| {
+                sync_indexer(reference).sync(snapshot)?;
+                let reference = capture(reference.as_ref())?;
+                assert!(reference.iter().any(|answer| !answer.hits.is_empty()));
+                assert_equivalent(&reference, &capture(provider.as_ref())?);
+                Ok(())
+            })
+        })
+    })
+}
+
 /// search.db is derived state: deleting it loses no data, because the engine-truth diff makes the next sync a full
 /// repopulation from the published snapshot.
 #[test]
@@ -1258,7 +1746,7 @@ fn _1000_page_corpus_build_time_trigram_delta_recorded_warm_query_p95_200_ms_r14
                         "search-perf: cold harness rebuild including search sync {page_pass} ms"
                     );
                     println!(
-                        "search-perf: fresh engine rebuild including rendering and splitting {build} ms"
+                        "search-perf: fresh engine rebuild including section extraction and splitting without HTML {build} ms"
                     );
                     println!("search-perf: trigram repopulate (INSERT..SELECT) {repopulate} ms");
                     println!(

@@ -10,7 +10,9 @@ use crate::page::{IndexedPage, PageIndex};
 use crate::render::RenderedSection;
 use crate::repository::StoreError;
 use crate::root::{RootName, RootedPageId};
-use crate::search::{PageStreamError, RebuildError, SearchProvider};
+use crate::search::{
+    PageDocuments, PageStreamError, RebuildError, SearchProvider, SectionDocument,
+};
 
 /// Kotlin `retiredUnboundIds`: the durable whole-set retirement authority, read once per operation.
 type RetiredUnboundIds = Box<dyn Fn() -> Result<IndexSet<RootedPageId>, StoreError> + Send + Sync>;
@@ -30,6 +32,75 @@ pub enum SearchIndexError {
     // Return an error so those callers can contain it.
     #[error("cannot sync retired/unbound page root={root} id={id}")]
     RetiredOrUnbound { root: String, id: String },
+}
+
+// FTS5 flushes pending terms at 1 MiB, so larger batches gain little. Each batch holds less than the budget plus one page.
+const INDEX_BATCH_BYTES: usize = 512 * 1024;
+
+fn held_bytes(page: &PageDocuments) -> usize {
+    fn strings_bytes(values: &[String], slots: usize) -> usize {
+        slots * size_of::<String>() + values.iter().map(String::capacity).sum::<usize>()
+    }
+
+    fn path_bytes(path: &TreePath) -> usize {
+        let segments = path.segments();
+        strings_bytes(segments, segments.len())
+    }
+
+    // Owned root names allocate their exact text. Charge the static primary name at the same rate.
+    let page_bytes =
+        page.content_hash.capacity() + page.root.value().len() + path_bytes(&page.path);
+    let section_bytes: usize = page
+        .sections
+        .iter()
+        .map(|section| {
+            let SectionDocument {
+                page_id: _,
+                heading_id,
+                title,
+                heading,
+                heading_path,
+                body,
+                tags,
+                owner,
+                aliases,
+                path,
+                status,
+            } = section;
+            [
+                Some(title),
+                heading_id.as_ref(),
+                heading.as_ref(),
+                Some(body),
+                owner.as_ref(),
+                Some(status),
+            ]
+            .into_iter()
+            .flatten()
+            .map(String::capacity)
+            .sum::<usize>()
+                + strings_bytes(heading_path, heading_path.capacity())
+                + strings_bytes(tags, tags.capacity())
+                + strings_bytes(aliases, aliases.capacity())
+                + path_bytes(path)
+        })
+        .sum();
+    page_bytes + page.sections.capacity() * size_of::<SectionDocument>() + section_bytes
+}
+
+#[derive(Default)]
+struct SyncProgress {
+    upserted: usize,
+    failed: usize,
+    first_error: Option<SearchIndexError>,
+}
+
+impl SyncProgress {
+    fn skip(&mut self, root: &RootName, path: &TreePath, error: SearchIndexError) {
+        tracing::warn!(%root, %path, %error, "search sync: skipped page");
+        self.failed += 1;
+        self.first_error.get_or_insert(error);
+    }
 }
 
 /// Reconciles a published [`PageIndex`] against the engine's own state.
@@ -56,9 +127,6 @@ impl std::fmt::Debug for SearchIndexer {
 }
 
 impl SearchIndexer {
-    /// Caps the split-document working set of a full-corpus [`SearchIndexer::sync`]; a cold start upserts every page.
-    pub const INDEX_BATCH: usize = 256;
-
     pub fn new(
         provider: Arc<dyn SearchProvider>,
         splitter: SectionSplitter,
@@ -79,8 +147,9 @@ impl SearchIndexer {
     }
 
     /// Reconciles changed accepted pages and deletes only current retired engine rows.
-    // Authority reads, engine operations and splitting can fail. The index builder logs its publication
-    // listener failure while retaining the published snapshot.
+    /// Once page processing starts, sync finishes the corpus and returns the first skipped page's error, if any.
+    /// If every singleton retry of a failed batch fails, sync stops, counts the remaining pages as not attempted,
+    /// and returns the batch error if no earlier page was skipped.
     pub fn sync(&self, snapshot: &PageIndex) -> Result<(), SearchIndexError> {
         // Preserve insertion order wherever engine calls or their inputs can observe it.
         let retired = (self.retired_unbound_ids)()?;
@@ -118,23 +187,48 @@ impl SearchIndexer {
         if !stale.is_empty() {
             self.provider.delete(&stale)?;
         }
-        // Cold start (empty engine) makes `changed` the WHOLE corpus, so split and index it in bounded batches rather
-        // than materialize every page's documents at once: the same working-set guard `rebuild` gets from its lazy
-        // page stream. Each page stays its own transaction inside the provider. A page that fails to split stops the
-        // run with its batch unwritten, and so does a batch the provider fails to index, while earlier batches stay
-        // committed: partial, not zero, progress. The next sync's engine-truth diff re-detects and repairs the rest.
-        if !changed.is_empty() {
-            let mut batch = Vec::with_capacity(Self::INDEX_BATCH);
-            for page in &changed {
-                batch.push(self.splitter.split(page, &snapshot.render_sections(page))?);
-                if batch.len() == Self::INDEX_BATCH {
-                    self.provider.index(&batch)?;
+        // Write the batch when held bytes reach the budget or slot growth would reach it before a page is added.
+        // Committed pages stay in engine state so the next sync can pick up missing or stale pages.
+        let changed_count = changed.len();
+        let mut progress = SyncProgress::default();
+        let mut batch = Vec::new();
+        let mut page_bytes = 0;
+        let slot_bytes = size_of::<PageDocuments>();
+        for page in changed {
+            let documents = match self.splitter.split(page, &snapshot.render_sections(page)) {
+                Ok(documents) => documents,
+                Err(error) => {
+                    progress.skip(&page.root, &page.path, error.into());
+                    continue;
+                }
+            };
+            if batch.len() == batch.capacity() {
+                let next_capacity = (batch.capacity() * 2).max(4);
+                if page_bytes + next_capacity * slot_bytes < INDEX_BATCH_BYTES {
+                    batch.reserve_exact(next_capacity - batch.len());
+                } else {
+                    let keep_going = self.index_batch(&batch, &mut progress);
                     batch.clear();
+                    page_bytes = 0;
+                    if !keep_going {
+                        break;
+                    }
                 }
             }
-            if !batch.is_empty() {
-                self.provider.index(&batch)?;
+            page_bytes += held_bytes(&documents);
+            batch.push(documents);
+            let batch_bytes = page_bytes + batch.capacity() * slot_bytes;
+            if batch_bytes >= INDEX_BATCH_BYTES {
+                let keep_going = self.index_batch(&batch, &mut progress);
+                batch.clear();
+                page_bytes = 0;
+                if !keep_going {
+                    break;
+                }
             }
+        }
+        if !batch.is_empty() {
+            self.index_batch(&batch, &mut progress);
         }
         tracing::debug!(
             "search sync: scanned {} retired-unbound identity(s), accepted {}, excluded {}",
@@ -142,18 +236,58 @@ impl SearchIndexer {
             accepted.len(),
             snapshot.pages().len() - accepted.len(),
         );
+        let failed = (progress.failed != 0).then(|| format!(", {} failed", progress.failed));
+        let not_attempted = changed_count - progress.upserted - progress.failed;
+        let not_attempted =
+            (not_attempted != 0).then(|| format!(", {not_attempted} not attempted"));
         tracing::info!(
-            "search sync: {} page(s) upserted, {} deleted",
-            changed.len(),
-            stale.len()
+            "search sync: {} page(s) upserted, {} deleted{}{}",
+            progress.upserted,
+            stale.len(),
+            failed.as_deref().unwrap_or_default(),
+            not_attempted.as_deref().unwrap_or_default(),
         );
-        Ok(())
+        progress.first_error.map_or(Ok(()), Err)
+    }
+
+    fn index_batch(&self, batch: &[PageDocuments], progress: &mut SyncProgress) -> bool {
+        let Err(error) = self.provider.index(batch) else {
+            progress.upserted += batch.len();
+            return true;
+        };
+        // A singleton already had its own transaction.
+        if let [page] = batch {
+            progress.skip(&page.root, &page.path, error.into());
+            return true;
+        }
+
+        tracing::warn!(pages = batch.len(), %error, "search sync: retrying failed batch page by page");
+        let mut retries = SyncProgress::default();
+        for page in batch {
+            match self.provider.index(std::slice::from_ref(page)) {
+                Ok(()) => retries.upserted += 1,
+                Err(error) => retries.skip(&page.root, &page.path, error.into()),
+            }
+        }
+        progress.upserted += retries.upserted;
+        progress.failed += retries.failed;
+        // If every retry fails, stop on the original batch error unless a page already failed earlier.
+        let keep_going = retries.upserted != 0;
+        let first_error = if keep_going {
+            retries.first_error
+        } else {
+            Some(error.into())
+        };
+        if let Some(first_error) = first_error {
+            progress.first_error.get_or_insert(first_error);
+        }
+        keep_going
     }
 
     /// Rebuilds one generation from accepted pages and returns the accepted input count.
     ///
-    /// The page stream renders and splits each accepted page when the provider pulls it. A split failure reaches
-    /// the provider as an `Err` item and the provider keeps the old generation.
+    /// The page stream extracts and splits sections without generating HTML when the provider pulls a page.
+    /// A split failure reaches the provider as an `Err` item and the provider keeps the old generation.
     // Authority, engine and page-stream failures propagate through the index builder. The guarded mutating
     // facade releases the reindex flag before HTTP answers 500; the reindex command exits with status 1.
     pub fn rebuild(&self, snapshot: &PageIndex) -> Result<usize, RebuildError> {
@@ -193,10 +327,8 @@ impl SearchIndexer {
         Ok(accepted.len())
     }
 
-    /// Single-page upsert for the targeted reindex path: one [`PageDocuments`](crate::search::PageDocuments) through
-    /// the provider's already per-page-transactional [`SearchProvider::index`]. It runs a point authority check
-    /// followed by one-page split and index work, not the corpus-wide [`SearchProvider::indexed_state`] diff that
-    /// [`SearchIndexer::sync`] makes. The provider controls its own transaction and index costs.
+    /// Runs a point authority check, splits one page, then upserts its documents in one [`SearchProvider::index`]
+    /// call. Only full [`SearchIndexer::sync`] reads [`SearchProvider::indexed_state`] to identify changed pages.
     pub fn sync_page(
         &self,
         page: &IndexedPage,
@@ -238,9 +370,10 @@ mod tests {
     use std::sync::{Mutex, MutexGuard};
 
     use super::*;
-    use crate::page::{Frontmatter, PageId, RootSection};
+    use crate::log_capture::{LogCapture, captured};
+    use crate::page::{Frontmatter, FrontmatterValue, Heading, PageId, RootSection, StringList};
     use crate::render::RenderedSection;
-    use crate::search::{PageDocuments, PageSearchState, SearchQuery, SearchResults};
+    use crate::search::{PageSearchState, SearchQuery, SearchResults};
     use crate::service::section_splitter::call_log;
 
     fn id_a() -> PageId {
@@ -337,6 +470,7 @@ mod tests {
         engine_state: IndexMap<RootedPageId, PageSearchState>,
         trace: Trace,
         calls: Mutex<Calls>,
+        fail_index: bool,
     }
 
     #[derive(Default)]
@@ -344,6 +478,7 @@ mod tests {
         /// Mutations only, as Kotlin's `operations` list records them.
         operations: Vec<&'static str>,
         index_batches: Vec<Vec<PageDocuments>>,
+        index_batch_page_bytes: Vec<Vec<usize>>,
         deleted: Vec<RootedPageId>,
         rebuilt: Vec<PageDocuments>,
         rebuild_retired: Option<IndexSet<RootedPageId>>,
@@ -357,6 +492,7 @@ mod tests {
                 engine_state,
                 trace,
                 calls: Mutex::new(Calls::default()),
+                fail_index: false,
             }
         }
 
@@ -394,7 +530,18 @@ mod tests {
             }
             let mut calls = self.calls();
             calls.operations.push("index");
+            if self.trace.index {
+                calls
+                    .index_batch_page_bytes
+                    .push(pages.iter().map(held_bytes).collect());
+            }
             calls.index_batches.push(pages.to_vec());
+            if self.fail_index {
+                return Err(StoreError::new(format!(
+                    "index failed for {} page(s)",
+                    pages.len()
+                )));
+            }
             Ok(())
         }
 
@@ -685,36 +832,268 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cold_start_full_upsert_streams_in_bounded_batches_not_one_corpus_sized_index_call() {
-        // The other tests drive corpora of three pages or fewer, a single index call, so none exercises the
-        // more-than-INDEX_BATCH chunking path. A cold sync of a large corpus must upsert in bounded slices, each page
-        // once and in full.
-        let many: Vec<IndexedPage> = (0..600)
-            .map(|i| {
-                page(
-                    PageId::require(&format!("0197a3f2-8c4d-7e91-b3a2-{i:012x}"))
-                        .expect("valid page id"),
-                    &format!("s/p-{i}.md"),
-                    &hash('a'),
-                )
-            })
-            .collect();
-        let expected: IndexSet<PageId> = many.iter().map(|p| p.id).collect();
-        let (provider, indexer) = harness(IndexMap::new(), IndexSet::new());
-
-        indexer.sync(&snapshot(many)).expect("sync");
-
-        let batches = provider.calls().index_batches.clone();
-        assert!(batches.len() > 1, "bounded: never one corpus-sized call");
-        assert!(
-            batches
-                .iter()
-                .all(|batch| batch.len() <= SearchIndexer::INDEX_BATCH)
+    fn partition_page(i: usize, heading_count: usize, tags: &[String], body: &str) -> IndexedPage {
+        let mut page = page(
+            PageId::require(&format!("0197a3f2-8c4d-7e91-b3a2-{i:012x}")).expect("valid page id"),
+            &format!("s/p-{i:02}.md"),
+            &hash('a'),
         );
-        let flattened: Vec<PageId> = batches.iter().flatten().map(|d| d.page_id).collect();
-        assert_eq!(flattened.len(), expected.len());
-        assert_eq!(flattened.iter().copied().collect::<IndexSet<_>>(), expected);
+        page.frontmatter.values.insert(
+            "tags".to_owned(),
+            FrontmatterValue::StringList(StringList {
+                values: tags.to_vec(),
+            }),
+        );
+        page.markdown = format!("---\ntags: [{}]\n---\n{body}\n", tags.join(", "));
+        let mut sections = vec![RenderedSection {
+            heading_id: None,
+            text: body.to_owned(),
+        }];
+        for n in 0..heading_count {
+            let id = format!("heading-{n:03}");
+            page.markdown.push_str(&format!("\n## {id}\n\ntext\n"));
+            page.headings.push(Heading {
+                id: id.clone(),
+                level: 2,
+                text: id.clone(),
+                byte_start: None,
+                byte_end: None,
+            });
+            sections.push(RenderedSection {
+                heading_id: Some(id),
+                text: "text".to_owned(),
+            });
+        }
+        page.render = crate::page::IndexedRender::Prepared {
+            html: String::new(),
+            sections,
+        };
+        page
+    }
+
+    fn partition_sync(pages: Vec<IndexedPage>) -> Arc<RecordingProvider> {
+        let provider = Arc::new(RecordingProvider::new(
+            IndexMap::new(),
+            Trace {
+                index: true,
+                ..Trace::default()
+            },
+        ));
+        let indexer = SearchIndexer::new(
+            provider.clone(),
+            SectionSplitter,
+            || Ok(IndexSet::new()),
+            |_| Ok(false),
+            allow_all(),
+        );
+        indexer.sync(&snapshot(pages)).expect("sync");
+        provider
+    }
+
+    #[test]
+    fn partition_uses_split_document_bytes_for_metadata_heavy_pages() {
+        let tags = ["t".repeat(2048)];
+        let pages: Vec<_> = (0..9).map(|i| partition_page(i, 100, &tags, "")).collect();
+        assert!(pages.iter().map(|page| page.markdown.len()).sum::<usize>() < INDEX_BATCH_BYTES);
+
+        let provider = partition_sync(pages);
+
+        assert_eq!(
+            provider
+                .calls()
+                .index_batches
+                .iter()
+                .map(Vec::len)
+                .collect::<Vec<_>>(),
+            [3, 3, 3],
+        );
+    }
+
+    #[test]
+    fn partition_writes_an_oversized_page_before_splitting_the_next_page() {
+        let pages: Vec<_> = [1024, 2 * 1024 * 1024, 1024]
+            .into_iter()
+            .enumerate()
+            .map(|(i, bytes)| partition_page(i, 0, &[], &"x".repeat(bytes)))
+            .collect();
+        let expected = [
+            format!("split:{}", pages[0].id),
+            format!("split:{}", pages[1].id),
+            "index".to_owned(),
+            format!("split:{}", pages[2].id),
+            "index".to_owned(),
+        ];
+        call_log::spy();
+
+        let provider = partition_sync(pages);
+        let calls = call_log::take();
+
+        assert_eq!(
+            provider
+                .calls()
+                .index_batches
+                .iter()
+                .map(Vec::len)
+                .collect::<Vec<_>>(),
+            [2, 1],
+        );
+        assert_eq!(calls, expected);
+    }
+
+    #[test]
+    fn partition_counts_string_slots_for_short_tags_repeated_on_each_section() {
+        let snapshot = snapshot(vec![partition_page(0, 50, &vec!["t".to_owned(); 2000], "")]);
+        let page = &snapshot.pages()[0];
+        let documents = SectionSplitter
+            .split(page, &snapshot.render_sections(page))
+            .expect("split");
+        let minimum = 51 * 2000 * size_of::<String>();
+        let held = held_bytes(&documents);
+        assert!(
+            held >= minimum,
+            "held {held} bytes, tag slots alone need {minimum}"
+        );
+    }
+
+    #[test]
+    fn partition_fills_each_batch_except_the_remainder_and_preserves_page_order() {
+        let tags = vec!["t".to_owned(); 200];
+        let pages: Vec<_> = (0..10).map(|i| partition_page(i, 45, &tags, "")).collect();
+        let expected: Vec<_> = pages.iter().map(|page| page.id).collect();
+
+        let provider = partition_sync(pages);
+        let calls = provider.calls();
+        let batches = &calls.index_batch_page_bytes;
+
+        assert!(
+            batches.len() >= 3,
+            "expected at least three batches, got {}",
+            batches.len()
+        );
+        for (i, batch) in batches.iter().enumerate() {
+            let page_bytes: usize = batch.iter().sum();
+            // All fixture batches fit in the initial four slots; bracket the total even if slots are vacant.
+            assert!(batch.len() <= 4);
+            assert!(
+                page_bytes + 4 * size_of::<PageDocuments>()
+                    < INDEX_BATCH_BYTES + batch.last().unwrap(),
+                "batch {i} held {page_bytes} page bytes before charging its slots",
+            );
+            if i + 1 < batches.len() {
+                assert!(
+                    page_bytes >= INDEX_BATCH_BYTES,
+                    "non-final batch {i} held only {page_bytes} page bytes",
+                );
+            }
+        }
+        let actual: Vec<_> = calls
+            .index_batches
+            .iter()
+            .flatten()
+            .map(|doc| doc.page_id)
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    const SLOT_GROWTH_BATCH_SLOTS: usize = 256;
+
+    fn slot_growth_pages() -> Vec<IndexedPage> {
+        let slot_bytes = size_of::<PageDocuments>();
+        let sample = snapshot(vec![partition_page(1000, 0, &[], "")]);
+        let page = &sample.pages()[0];
+        let empty = SectionSplitter
+            .split(page, &sample.render_sections(page))
+            .expect("split");
+        let title_bytes =
+            (INDEX_BATCH_BYTES - 4096) / SLOT_GROWTH_BATCH_SLOTS - slot_bytes - held_bytes(&empty)
+                + page.title.len();
+        let title = "x".repeat(title_bytes);
+        (1000..1260)
+            .map(|i| {
+                let mut page = partition_page(i, 0, &[], "body");
+                page.title.clone_from(&title);
+                page
+            })
+            .collect()
+    }
+
+    #[test]
+    fn partition_stays_under_the_bound_when_small_pages_fill_the_batch_slots() {
+        let filled_slots = SLOT_GROWTH_BATCH_SLOTS;
+        let slot_bytes = size_of::<PageDocuments>();
+        let pages = slot_growth_pages();
+        let expected: Vec<_> = pages.iter().map(|page| page.id).collect();
+
+        let provider = partition_sync(pages);
+        let calls = provider.calls();
+        let first = &calls.index_batch_page_bytes[0];
+        assert_eq!(first.len(), filled_slots);
+        let first_bytes = first.iter().sum::<usize>() + filled_slots * slot_bytes;
+        assert!(first_bytes < INDEX_BATCH_BYTES);
+        assert!(first_bytes + filled_slots * slot_bytes >= INDEX_BATCH_BYTES);
+        let actual: Vec<_> = calls
+            .index_batches
+            .iter()
+            .flatten()
+            .map(|doc| doc.page_id)
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn sync_stops_when_every_retry_of_a_slot_growth_batch_fails() {
+        let snapshot = snapshot(slot_growth_pages());
+        let filled_slots = SLOT_GROWTH_BATCH_SLOTS;
+        let provider = Arc::new(RecordingProvider {
+            fail_index: true,
+            ..RecordingProvider::new(
+                IndexMap::new(),
+                Trace {
+                    index: true,
+                    ..Trace::default()
+                },
+            )
+        });
+        let indexer = SearchIndexer::new(
+            provider.clone(),
+            SectionSplitter,
+            || Ok(IndexSet::new()),
+            |_| Ok(false),
+            allow_all(),
+        );
+        let logs = LogCapture::new(tracing::Level::INFO, Some("search_indexer"));
+        call_log::spy();
+
+        let error = tracing::subscriber::with_default(logs.clone(), || indexer.sync(&snapshot))
+            .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!("index failed for {filled_slots} page(s)")
+        );
+        let not_attempted = snapshot.pages().len() - filled_slots;
+        assert_eq!(
+            captured(&logs),
+            [(
+                format!(
+                    "search sync: 0 page(s) upserted, 0 deleted, {filled_slots} failed, {not_attempted} not attempted"
+                ),
+                String::new(),
+            )]
+        );
+        let mut expected: Vec<_> = snapshot.pages()[..=filled_slots]
+            .iter()
+            .map(|page| format!("split:{}", page.id))
+            .collect();
+        expected.extend(std::iter::repeat_n("index".to_owned(), filled_slots + 1));
+        assert_eq!(call_log::take(), expected);
+        let calls = provider.calls();
+        assert_eq!(calls.index_batches[0].len(), filled_slots);
+        assert!(
+            calls.index_batches[1..]
+                .iter()
+                .all(|batch| batch.len() == 1)
+        );
     }
 
     #[test]

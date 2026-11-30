@@ -489,10 +489,6 @@ impl BreakCause {
 }
 
 #[cfg(test)]
-#[path = "../../../plainbase-testkit/tests/support/log_capture.rs"]
-mod log_capture;
-
-#[cfg(test)]
 mod tests {
     use std::sync::{Barrier, Mutex};
 
@@ -636,7 +632,7 @@ mod tests {
         let in_flight = epochs.establish(&root)?.unwrap();
         let stale_snapshot = HashMap::clone(&epochs.load());
 
-        let capture = super::log_capture::LogCapture::new(tracing::Level::WARN, None);
+        let capture = crate::log_capture::LogCapture::new(tracing::Level::WARN, None);
         tracing::subscriber::with_default(capture.clone(), || epochs.stop_observing(&root))?;
 
         assert_ne!(epochs.retirements.observation(&root)?, in_flight);
@@ -649,7 +645,7 @@ mod tests {
         assert!(epochs.establish(&root)?.is_none());
         assert!(!epochs.is_open(&root)?);
         assert!(
-            super::log_capture::captured(&capture)
+            crate::log_capture::captured(&capture)
                 .iter()
                 .all(|(message, _)| !message.contains("BROKE"))
         );

@@ -8,6 +8,9 @@ pub mod content;
 pub mod discussion;
 pub mod history;
 pub mod kt;
+#[cfg(test)]
+#[path = "../../plainbase-testkit/tests/support/log_capture.rs"]
+mod log_capture;
 pub mod model;
 pub mod page;
 pub mod principal;

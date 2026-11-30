@@ -24,7 +24,10 @@ The Rust page index retains Markdown, headings and link outcomes. HTML renders o
 the source and root view in the authorized snapshot. Search extracts sections from parse events
 for changed pages during a full sync and for each page pulled during a search rebuild. On cold
 startup, that means one full render per page for snapshot metadata and a second parse for search
-that skips HTML generation and link resolution. A targeted page update reuses
+that skips HTML generation and link resolution. Full sync writes changed pages in batches and
+retries a failed multi-page batch one page at a time. A batch flushes when held bytes reach 512 KiB
+or, even below that threshold, before adding a page if growing the batch's slot array would reach it.
+A targeted page update reuses
 the sections from its indexing render. The index also retains the original bytes of malformed
 UTF-8 pages so rendering preserves byte ranges and replacement characters.
 

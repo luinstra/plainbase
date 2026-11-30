@@ -20,8 +20,8 @@ use crate::sqldelight::{self, store_error};
 
 /// The embedded engine: SQLite FTS5 over [`SearchDb`]. What each port operation maps to:
 ///
-/// - `index`/`delete`: one transaction PER PAGE against the active generation, so a concurrent query sees a page's
-///   document set entirely old or entirely new, never half (per-page atomicity).
+/// - `index`: one transaction per nonempty call against the active generation. An error rolls back the whole call.
+/// - `delete`: one transaction per page against the active generation.
 /// - `rebuild`: generation swap as ONE write transaction: insert every generation-N+1 row, carry the rows no caller
 ///   has authority to delete (`carry_unretired`), flip `active_generation`, GC, commit. Under WAL, readers never
 ///   observe uncommitted writer rows, which buys three guarantees at once: an in-progress rebuild is invisible even
@@ -124,14 +124,17 @@ const TRIGRAM_INDEX: FtsIndex = FtsIndex {
 impl SearchProvider for Fts5SearchProvider {
     fn index(&self, pages: &[PageDocuments]) -> Result<(), StoreError> {
         self.db.write(|connection| {
-            for page in pages {
-                transaction(connection, || {
-                    let generation = active_generation(connection)?;
-                    delete_page(connection, generation, &page.root, page.page_id)?;
-                    insert_page(connection, generation, page)
-                })?;
+            if pages.is_empty() {
+                return Ok(());
             }
-            Ok(())
+            transaction(connection, || {
+                let generation = active_generation(connection)?;
+                for page in pages {
+                    delete_page(connection, generation, &page.root, page.page_id)?;
+                    insert_page(connection, generation, page)?;
+                }
+                Ok(())
+            })
         })
     }
 
@@ -831,6 +834,45 @@ mod tests {
         let db = Arc::new(SearchDb::new(&fixture.0.join("search.db")).unwrap());
         block(&Fts5SearchProvider::new(Arc::clone(&db)), &db);
         db.close().unwrap();
+    }
+
+    #[test]
+    fn index_rolls_back_every_page_in_the_call_when_the_third_insert_fails() {
+        with_provider(|provider, db| {
+            let pages = [page(1).build(), page(2).build(), page(3).build()];
+            db.write::<_, StoreError>(|connection| {
+                connection
+                    .execute_batch(
+                        "CREATE TEMP TRIGGER reject_third_page BEFORE INSERT ON search_page
+                     WHEN NEW.path = 'docs/page-3.md'
+                     BEGIN SELECT RAISE(ABORT, 'rejected third page'); END;",
+                    )
+                    .map_err(store_error)
+            })
+            .unwrap();
+
+            let error = provider.index(&pages).unwrap_err();
+            assert!(error.to_string().contains("rejected third page"), "{error}");
+            let state = provider.indexed_state().unwrap();
+            assert!(state.is_empty(), "failed call left {} pages", state.len());
+            db.write::<_, StoreError>(|connection| {
+                for table in ["section_doc", "section_fts", "section_trigram"] {
+                    let count: i64 = connection
+                        .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                            row.get(0)
+                        })
+                        .unwrap();
+                    assert_eq!(count, 0, "{table} retained rows from the failed call");
+                }
+                connection
+                    .execute_batch("DROP TRIGGER reject_third_page")
+                    .map_err(store_error)
+            })
+            .unwrap();
+
+            provider.index(&pages).unwrap();
+            assert_eq!(provider.indexed_state().unwrap().len(), pages.len());
+        });
     }
 
     #[test]

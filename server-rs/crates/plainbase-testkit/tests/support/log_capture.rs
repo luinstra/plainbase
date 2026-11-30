@@ -74,6 +74,7 @@ impl Subscriber for LogCapture {
 pub struct LogEvent {
     pub message: String,
     pub error: String,
+    pub path: String,
 }
 
 impl Visit for LogEvent {
@@ -81,6 +82,7 @@ impl Visit for LogEvent {
         match field.name() {
             "message" => self.message = format!("{value:?}"),
             "error" => self.error = format!("{value:?}"),
+            "path" => self.path = format!("{value:?}"),
             _ => {}
         }
     }

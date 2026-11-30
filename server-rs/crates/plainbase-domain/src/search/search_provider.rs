@@ -39,7 +39,8 @@ pub trait SearchProvider: Send + Sync {
         TypeId::of::<Self>()
     }
 
-    /// Replaces each page's document set (atomic per page: old or new, never half).
+    /// Replaces each page's document set atomically. A provider may commit the whole call in one
+    /// transaction, so a failing page can roll back every replacement in that call.
     // Publication-listener sync failures are logged by IndexBuilder and leave the published snapshot intact.
     // For targeted page sync, the write pipeline answers WrittenButUnindexed for creates and saves and keeps
     // the dirty mark. Startup reconciliation logs the failure and leaves the page dirty, as in the JVM server.
