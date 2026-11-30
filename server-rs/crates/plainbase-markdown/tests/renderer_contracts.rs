@@ -878,6 +878,11 @@ impl Floor {
 fn check_render(renderer: &dyn MarkdownRenderer, source: &[u8], context: &str, floor: &mut Floor) {
     let path = source_path();
     let page = renderer.render(&path, source);
+    assert_eq!(
+        renderer.sections(&path, source),
+        page.sections,
+        "{context}: search sections; source={source:?}"
+    );
     let html = check_page(source, &page).unwrap_or_else(|error| {
         panic!(
             "{context}: {}: {}; source={source:?}; HTML={:?}",
@@ -1583,7 +1588,15 @@ mod section_boundaries {
     fn assert_sections(row: &[String]) {
         let index = Index::new();
         let renderer = PulldownRenderer::new(&index);
-        let page = renderer.render(&source_path(), row[1].as_bytes());
+        let path = source_path();
+        let source = row[1].as_bytes();
+        let page = renderer.render(&path, source);
+        assert_eq!(
+            renderer.sections(&path, source),
+            page.sections,
+            "{}: search sections",
+            row[0]
+        );
         let headings: Vec<_> = page
             .headings
             .iter()

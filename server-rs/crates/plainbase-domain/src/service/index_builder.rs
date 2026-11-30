@@ -154,7 +154,8 @@ impl std::fmt::Debug for IndexBuilderPorts {
 /// `Supersession` prevents changes under roots this pass did not scan.
 ///
 /// Assembly reads bytes and frontmatter once and renders metadata against a URL-complete skeleton. The published
-/// snapshot supplies the source and root view for later HTML and search renders.
+/// snapshot supplies the source and root view for later HTML rendering. Search section extraction
+/// reads snapshot bytes without producing HTML or resolving links.
 /// [`current`](Self::current) is published atomically; serialized rebuilds prevent stale publication. The persisted
 /// checkpoint seeds the first rebuild for aliases after downtime. Listeners run after publication: a failure or a panic
 /// is contained and logged, and no rollback is promised for earlier durable effects.

@@ -21,9 +21,10 @@ Plainbase 0.8 serves from the Rust workspace in [`server-rs/`](../server-rs/). I
 - `plainbase-testkit` provides shared fixtures and integration and conformance tests.
 
 The Rust page index retains Markdown, headings and link outcomes. HTML renders on request from
-the source and root view in the authorized snapshot. Search renders sections for changed pages
-during a full sync and for each page pulled during a search rebuild. On cold startup, that means
-one parse per page for snapshot metadata and another for search. A targeted page update reuses
+the source and root view in the authorized snapshot. Search extracts sections from parse events
+for changed pages during a full sync and for each page pulled during a search rebuild. On cold
+startup, that means one full render per page for snapshot metadata and a second parse for search
+that skips HTML generation and link resolution. A targeted page update reuses
 the sections from its indexing render. The index also retains the original bytes of malformed
 UTF-8 pages so rendering preserves byte ranges and replacement characters.
 

@@ -233,8 +233,7 @@ fn ids(page: &RenderedPage) -> String {
         .join("|")
 }
 
-#[test]
-fn heading_id_bridge_group_rendered_html_ids_reproduce_the_frozen_goldens() {
+fn heading_id_groups() -> IndexMap<String, Vec<Vec<String>>> {
     let mut groups: IndexMap<String, Vec<Vec<String>>> = IndexMap::new();
     for row in rows(HEADING_IDS) {
         groups
@@ -242,6 +241,12 @@ fn heading_id_bridge_group_rendered_html_ids_reproduce_the_frozen_goldens() {
             .or_default()
             .push(row.into_iter().map(unescape).collect());
     }
+    groups
+}
+
+#[test]
+fn heading_id_bridge_group_rendered_html_ids_reproduce_the_frozen_goldens() {
+    let groups = heading_id_groups();
     assert_eq!(groups.len(), 23);
     assert_eq!(groups.values().map(Vec::len).sum::<usize>(), 27);
     let renderer = renderer();
@@ -1616,6 +1621,7 @@ fn rendered_sections_pass_through_the_domain_splitter() {
     let expected = rows(golden).collect::<Vec<_>>();
     assert_eq!(expected.len(), 7);
     let mut count = 0;
+    let mut extracted_count = 0;
     for rel in ["guides/deploy-guide.md", "index.md"] {
         let raw = std::fs::read(
             Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1625,6 +1631,7 @@ fn rendered_sections_pass_through_the_domain_splitter() {
         .unwrap();
         let path = TreePath::require(rel).unwrap();
         let rendered = renderer().render(&path, &raw);
+        let extracted = renderer().sections(&path, &raw);
         let frontmatter = FrontmatterReader.parse(&raw);
         let page = IndexedPage {
             id: PageId::require(include_str!("../tests/fixtures/renderer/page-id.txt").trim_end())
@@ -1643,20 +1650,128 @@ fn rendered_sections_pass_through_the_domain_splitter() {
             links: rendered.links,
             render: Default::default(),
         };
-        let documents = SectionSplitter.split(&page, &rendered.sections).unwrap();
         let expected = expected
             .iter()
             .filter(|row| row[0] == rel)
             .collect::<Vec<_>>();
-        assert_eq!(documents.sections.len(), expected.len());
-        for (document, row) in documents.sections.iter().zip(expected) {
-            assert_eq!(document.heading_id.as_deref().unwrap_or("-"), row[1]);
-            assert_eq!(document.heading_path.join("|"), row[2]);
-            assert_eq!(document.body, unescape(row[3]), "{rel} {}", row[1]);
-            count += 1;
+        for (sections, count) in [
+            (&rendered.sections, &mut count),
+            (&extracted, &mut extracted_count),
+        ] {
+            let documents = SectionSplitter.split(&page, sections).unwrap();
+            assert_eq!(documents.sections.len(), expected.len());
+            for (document, row) in documents.sections.iter().zip(&expected) {
+                assert_eq!(document.heading_id.as_deref().unwrap_or("-"), row[1]);
+                assert_eq!(document.heading_path.join("|"), row[2]);
+                assert_eq!(document.body, unescape(row[3]), "{rel} {}", row[1]);
+                *count += 1;
+            }
         }
     }
     assert_eq!(count, 7);
+    assert_eq!(extracted_count, 7);
+}
+
+#[test]
+fn section_extraction_matches_fixture_renders_across_line_endings() {
+    let index = FixtureIndex::new();
+    let renderer = PulldownRenderer::new(&index);
+    let check = |name: &str, path: &TreePath, source: &[u8]| {
+        let compare = |variant: &str, source: &[u8]| {
+            assert_eq!(
+                renderer.sections(path, source),
+                renderer.render(path, source).sections,
+                "{name} ({variant})"
+            );
+        };
+        compare("original", source);
+        for (variant, ending) in [("CRLF", b"\r\n".as_slice()), ("CR", b"\r".as_slice())] {
+            let mut rewritten = Vec::new();
+            for line in source.split_inclusive(|&byte| byte == b'\n') {
+                if let Some(line) = line.strip_suffix(b"\n") {
+                    rewritten.extend_from_slice(line.strip_suffix(b"\r").unwrap_or(line));
+                    rewritten.extend_from_slice(ending);
+                } else {
+                    rewritten.extend_from_slice(line);
+                }
+            }
+            compare(variant, &rewritten);
+        }
+    };
+
+    let demo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/demo-docs");
+    let mut demo_pages: Vec<_> = index.urls.keys().collect();
+    demo_pages.sort_unstable();
+    for rel in demo_pages {
+        let source = std::fs::read(demo_root.join(rel)).unwrap();
+        check(rel, &TreePath::require(rel).unwrap(), &source);
+    }
+
+    let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/renderer");
+    let fixture_path = path();
+    for (file, data, source_column) in [
+        ("inputs.tsv", INPUTS, 1),
+        ("invalid.tsv", INVALID, 1),
+        (
+            "hooks.tsv",
+            include_str!("../tests/fixtures/renderer/hooks.tsv"),
+            1,
+        ),
+        (
+            "headings.tsv",
+            include_str!("../tests/fixtures/renderer/headings.tsv"),
+            0,
+        ),
+        (
+            "autolinks.tsv",
+            include_str!("../tests/fixtures/renderer/autolinks.tsv"),
+            0,
+        ),
+        (
+            "html-blocks.tsv",
+            include_str!("../tests/fixtures/renderer/html-blocks.tsv"),
+            0,
+        ),
+        (
+            "html-comments.tsv",
+            include_str!("../tests/fixtures/renderer/html-comments.tsv"),
+            0,
+        ),
+        ("ranges-inputs.tsv", RANGES_INPUTS, 2),
+    ] {
+        for (row_index, row) in rows(data).enumerate() {
+            let path = if file == "ranges-inputs.tsv" {
+                &TreePath::require(row[1]).unwrap()
+            } else {
+                &fixture_path
+            };
+            check(
+                &format!("{file} row {}", row_index + 1),
+                path,
+                &bytes(row[source_column]),
+            );
+        }
+    }
+    for entry in std::fs::read_dir(fixture_root).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let name = name.to_str().unwrap();
+        if name.ends_with(".md") {
+            check(
+                name,
+                &TreePath::require(name).unwrap(),
+                &std::fs::read(entry.path()).unwrap(),
+            );
+        }
+    }
+    for (group, rows) in heading_id_groups() {
+        let markdown = rows
+            .iter()
+            .map(|row| row[1].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        check(&group, &fixture_path, markdown.as_bytes());
+    }
 }
 
 #[test]

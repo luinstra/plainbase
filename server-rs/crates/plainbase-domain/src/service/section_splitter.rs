@@ -119,8 +119,8 @@ impl SectionSplitter {
 // A missing heading uses the JVM map lookup's error text (standard library 2.4.20). Full search sync
 // logs it as a publication-listener failure. Streamed rebuilds release the reindex flag before HTTP
 // answers 500 or offline reindex exits 1. Single-page sync yields `WrittenButUnindexed`; startup
-// reconciliation leaves the page dirty. Rendered pages cannot reach this error: the renderer records
-// every heading it gives an id, and the section walk takes its ids from that same map.
+// reconciliation leaves the page dirty. The section walk derives matching heading ids with its own
+// allocator under the same heading rules as the renderer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SplitError {
     #[error("Key {key} is missing in the map.")]

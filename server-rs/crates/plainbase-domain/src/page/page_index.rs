@@ -284,7 +284,13 @@ impl PageIndex {
         match &page.render {
             IndexedRender::Prepared { sections, .. } => Cow::Borrowed(sections),
             IndexedRender::Deferred { raw } => {
-                Cow::Owned(self.replay(page, raw.as_deref()).sections)
+                let factory = self
+                    .renderer_factory
+                    .as_ref()
+                    .expect("snapshots with deferred pages have a renderer factory");
+                let view = self.view(&page.root);
+                let source = raw.as_deref().unwrap_or(page.markdown.as_bytes());
+                Cow::Owned(factory(&*view).sections(&page.path, source))
             }
         }
     }

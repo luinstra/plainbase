@@ -30,6 +30,11 @@ pub trait MarkdownRenderer: Send + Sync {
     // Rendering is total, so the port declares no recoverable failure.
     fn render(&self, source_path: &TreePath, source: &[u8]) -> RenderedPage;
 
+    /// Extracts the same search sections as `render(source_path, source).sections`.
+    fn sections(&self, source_path: &TreePath, source: &[u8]) -> Vec<RenderedSection> {
+        self.render(source_path, source).sections
+    }
+
     /// Renders a Markdown fragment without page frontmatter handling, page anchors, or source ranges.
     fn render_fragment(&self, source_path: &TreePath, markdown: &str) -> String;
 }

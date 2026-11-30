@@ -1,4 +1,4 @@
-//! A single event pass renders HTML, headings, resolved links, search text and source ranges.
+//! Renders page HTML and metadata or extracts search sections directly from parse events.
 #![cfg_attr(
     not(test),
     deny(
@@ -59,18 +59,47 @@ impl MarkdownRenderer for PulldownRenderer<'_> {
     }
 
     fn render(&self, source_path: &TreePath, source: &[u8]) -> RenderedPage {
-        let start = FrontmatterBlock::detect(source).body_start();
-        let body = source.get(start..).unwrap_or_default();
-        let valid = std::str::from_utf8(body);
-        let ranges = valid.is_ok() && i32::try_from(source.len()).is_ok();
-        let text = valid.map_or_else(|_| Cow::Owned(kt::decode_to_string(body)), Cow::Borrowed);
-        render(
-            self.index,
-            source_path,
-            &text,
-            ranges.then_some(start),
-            true,
-        )
+        let (text, offset) = page_body(source);
+        render(self.index, source_path, &text, offset, true)
+    }
+
+    fn sections(&self, _source_path: &TreePath, source: &[u8]) -> Vec<RenderedSection> {
+        let (body, _) = page_body(source);
+        let text = normalize_line_endings(&body);
+        let events =
+            TextMergeWithOffset::new(Parser::new_ext(&text, PAGE_OPTIONS).into_offset_iter());
+        let mut sections = SectionText::default();
+        let mut image_depth = 0;
+        for (event, range) in events {
+            match event {
+                Event::Start(_) if image_depth > 0 => image_depth += 1,
+                Event::End(_) if image_depth > 0 => image_depth -= 1,
+                Event::Start(tag) => {
+                    sections.boundary(tag.to_end());
+                    match tag {
+                        Tag::Heading { .. } => sections.open_heading(),
+                        Tag::Image { .. } => image_depth = 1,
+                        _ => {}
+                    }
+                }
+                Event::End(TagEnd::Heading(_)) => {
+                    sections.close_heading();
+                }
+                Event::End(tag) => sections.boundary(tag),
+                Event::Text(text) | Event::Code(text) => sections.collect(&text),
+                Event::SoftBreak => sections.collect(text.get(range).unwrap_or("\n")),
+                Event::HardBreak => sections.collect("\n"),
+                Event::Rule if image_depth == 0 => sections.separate(),
+                Event::Rule
+                | Event::Html(_)
+                | Event::InlineHtml(_)
+                | Event::InlineMath(_)
+                | Event::DisplayMath(_)
+                | Event::TaskListMarker(_)
+                | Event::FootnoteReference(_) => {}
+            }
+        }
+        sections.finish()
     }
 
     fn render_fragment(&self, source_path: &TreePath, markdown: &str) -> String {
@@ -78,15 +107,18 @@ impl MarkdownRenderer for PulldownRenderer<'_> {
     }
 }
 
-fn render(
-    index: &dyn PageIndexView,
-    path: &TreePath,
-    body: &str,
-    offset: Option<usize>,
-    page: bool,
-) -> RenderedPage {
+fn page_body(source: &[u8]) -> (Cow<'_, str>, Option<usize>) {
+    let start = FrontmatterBlock::detect(source).body_start();
+    let body = source.get(start..).unwrap_or_default();
+    let valid = std::str::from_utf8(body);
+    let ranges = valid.is_ok() && i32::try_from(source.len()).is_ok();
+    let text = valid.map_or_else(|_| Cow::Owned(kt::decode_to_string(body)), Cow::Borrowed);
+    (text, ranges.then_some(start))
+}
+
+fn normalize_line_endings(body: &str) -> Cow<'_, str> {
     // Replacing lone carriage returns preserves byte offsets while giving the parser real line endings.
-    let text = if body
+    if body
         .as_bytes()
         .iter()
         .enumerate()
@@ -105,7 +137,17 @@ fn render(
         )
     } else {
         Cow::Borrowed(body)
-    };
+    }
+}
+
+fn render(
+    index: &dyn PageIndexView,
+    path: &TreePath,
+    body: &str,
+    offset: Option<usize>,
+    page: bool,
+) -> RenderedPage {
+    let text = normalize_line_endings(body);
     let options = if page {
         PAGE_OPTIONS
     } else {
@@ -126,14 +168,11 @@ fn render(
         body: &text,
         offset,
         page,
-        allocator: HeadingIdAllocator::new(),
         stack: Vec::new(),
         heading: None,
         image: None,
-        collected: String::new(),
         links: Vec::new(),
-        section: String::new(),
-        section_id: None,
+        sections: SectionText::default(),
         code: false,
         footnotes: HashMap::new(),
         alignments: Vec::new(),
@@ -171,7 +210,7 @@ fn render(
             )
         {
             let literal = writer.body.get(range.clone()).unwrap_or_default();
-            writer.collect(literal);
+            writer.sections.collect(literal);
             escape(&mut writer.result.html, literal);
             literal_depth = 1;
             continue;
@@ -191,9 +230,11 @@ fn render(
                         writer.end_image();
                     }
                 }
-                Event::Text(text) | Event::Code(text) => writer.collect(text),
-                Event::SoftBreak => writer.collect(writer.body.get(range.clone()).unwrap_or("\n")),
-                Event::HardBreak => writer.collect("\n"),
+                Event::Text(text) | Event::Code(text) => writer.sections.collect(text),
+                Event::SoftBreak => writer
+                    .sections
+                    .collect(writer.body.get(range.clone()).unwrap_or("\n")),
+                Event::HardBreak => writer.sections.collect("\n"),
                 Event::Html(_)
                 | Event::InlineHtml(_)
                 | Event::FootnoteReference(_)
@@ -219,7 +260,7 @@ fn render(
             }
             Event::End(tag) => writer.end(*tag),
             Event::Text(text) => {
-                writer.collect(text);
+                writer.sections.collect(text);
                 if writer.links.is_empty() && !writer.code {
                     writer.linkify(text);
                 } else {
@@ -227,7 +268,7 @@ fn render(
                 }
             }
             Event::Code(text) => {
-                writer.collect(text);
+                writer.sections.collect(text);
                 writer.result.html.push_str("<code>");
                 escape(&mut writer.result.html, text);
                 writer.result.html.push_str("</code>");
@@ -237,15 +278,17 @@ fn render(
             | Event::InlineMath(text)
             | Event::DisplayMath(text) => escape(&mut writer.result.html, text),
             Event::SoftBreak => {
-                writer.collect(writer.body.get(range.clone()).unwrap_or("\n"));
+                writer
+                    .sections
+                    .collect(writer.body.get(range.clone()).unwrap_or("\n"));
                 writer.result.html.push('\n');
             }
             Event::HardBreak => {
-                writer.collect("\n");
+                writer.sections.collect("\n");
                 writer.result.html.push_str("<br />\n");
             }
             Event::Rule => {
-                writer.separate_section();
+                writer.sections.separate();
                 let attr = writer.block(SourceBlockKind::ThematicBreak, range);
                 writer.result.html.push_str(&format!("<hr{attr} />\n"));
             }
@@ -264,13 +307,12 @@ fn render(
             }
         }
     }
-    writer.close_section();
+    writer.result.sections = writer.sections.finish();
     writer.result
 }
 
 struct HeadingCapture {
     level: i32,
-    text: usize,
     html: usize,
     attr: String,
     range: Option<Range<usize>>,
@@ -289,19 +331,103 @@ struct Writer<'a> {
     body: &'a str,
     offset: Option<usize>,
     page: bool,
-    allocator: HeadingIdAllocator,
     stack: Vec<TagEnd>,
     heading: Option<HeadingCapture>,
     image: Option<ImageCapture>,
-    collected: String,
     links: Vec<(usize, usize)>,
-    section: String,
-    section_id: Option<String>,
+    sections: SectionText,
     code: bool,
     footnotes: HashMap<UniCase<String>, usize>,
     alignments: Vec<Alignment>,
     cell: usize,
     table_head: bool,
+}
+
+#[derive(Default)]
+struct SectionText {
+    collected: String,
+    heading_start: Option<usize>,
+    section: String,
+    section_id: Option<String>,
+    allocator: HeadingIdAllocator,
+    sections: Vec<RenderedSection>,
+}
+
+impl SectionText {
+    fn collect(&mut self, text: &str) {
+        self.collected.push_str(text);
+        if self.heading_start.is_none() {
+            self.section.push_str(text);
+        }
+    }
+
+    fn separate(&mut self) {
+        if !self.section.is_empty() && !self.section.ends_with('\n') {
+            self.section.push('\n');
+        }
+    }
+
+    fn boundary(&mut self, tag: TagEnd) {
+        match tag {
+            TagEnd::Paragraph
+            | TagEnd::CodeBlock
+            | TagEnd::HtmlBlock
+            | TagEnd::BlockQuote(_)
+            | TagEnd::List(_)
+            | TagEnd::Item
+            | TagEnd::FootnoteDefinition
+            | TagEnd::DefinitionList
+            | TagEnd::DefinitionListTitle
+            | TagEnd::DefinitionListDefinition
+            | TagEnd::Table
+            | TagEnd::TableHead
+            | TagEnd::TableRow
+            | TagEnd::TableCell => self.separate(),
+            TagEnd::Heading(_)
+            | TagEnd::Emphasis
+            | TagEnd::Strong
+            | TagEnd::Strikethrough
+            | TagEnd::Superscript
+            | TagEnd::Subscript
+            | TagEnd::Link
+            | TagEnd::Image
+            | TagEnd::MetadataBlock(_) => {}
+        }
+    }
+
+    fn open_heading(&mut self) {
+        self.close_section();
+        self.heading_start = Some(self.collected.len());
+    }
+
+    fn close_heading(&mut self) -> (String, String) {
+        let text = self
+            .heading_start
+            .take()
+            .and_then(|start| self.collected.get(start..))
+            .unwrap_or_default()
+            .trim_end_matches([' ', '\t'])
+            .to_owned();
+        let id = self.allocator.allocate(&text);
+        self.section_id = Some(id.clone());
+        (id, text)
+    }
+
+    fn close_section(&mut self) {
+        let text = self.section.trim_end().to_owned();
+        self.section.clear();
+        if self.section_id.is_some() || !text.is_empty() {
+            self.sections.push(RenderedSection {
+                heading_id: self.section_id.take(),
+                text,
+            });
+        }
+    }
+
+    fn finish(mut self) -> Vec<RenderedSection> {
+        self.close_section();
+        self.sections
+    }
 }
 
 impl Writer<'_> {
@@ -326,58 +452,6 @@ impl Writer<'_> {
             return format!(" data-pb-src=\"{start}-{end}\"");
         }
         String::new()
-    }
-
-    fn collect(&mut self, text: &str) {
-        self.collected.push_str(text);
-        if self.heading.is_none() {
-            self.section.push_str(text);
-        }
-    }
-
-    fn separate_section(&mut self) {
-        if !self.section.is_empty() && !self.section.ends_with('\n') {
-            self.section.push('\n');
-        }
-    }
-
-    fn collect_boundary(&mut self, tag: TagEnd) {
-        match tag {
-            TagEnd::Paragraph
-            | TagEnd::CodeBlock
-            | TagEnd::HtmlBlock
-            | TagEnd::BlockQuote(_)
-            | TagEnd::List(_)
-            | TagEnd::Item
-            | TagEnd::FootnoteDefinition
-            | TagEnd::DefinitionList
-            | TagEnd::DefinitionListTitle
-            | TagEnd::DefinitionListDefinition
-            | TagEnd::Table
-            | TagEnd::TableHead
-            | TagEnd::TableRow
-            | TagEnd::TableCell => self.separate_section(),
-            TagEnd::Heading(_)
-            | TagEnd::Emphasis
-            | TagEnd::Strong
-            | TagEnd::Strikethrough
-            | TagEnd::Superscript
-            | TagEnd::Subscript
-            | TagEnd::Link
-            | TagEnd::Image
-            | TagEnd::MetadataBlock(_) => {}
-        }
-    }
-
-    fn close_section(&mut self) {
-        let text = self.section.trim_end().to_owned();
-        self.section.clear();
-        if self.section_id.is_some() || !text.is_empty() {
-            self.result.sections.push(RenderedSection {
-                heading_id: self.section_id.take(),
-                text,
-            });
-        }
     }
 
     fn footnote(&mut self, label: &str) -> usize {
@@ -452,18 +526,17 @@ impl Writer<'_> {
     }
 
     fn start(&mut self, tag: &Tag<'_>, range: &Range<usize>, task: bool) {
-        self.collect_boundary(tag.to_end());
+        self.sections.boundary(tag.to_end());
         let (name, kind) = match tag {
             Tag::Paragraph => (
                 "p",
                 (self.stack.last() != Some(&TagEnd::Item)).then_some(SourceBlockKind::Paragraph),
             ),
             Tag::Heading { level, .. } => {
-                self.close_section();
+                self.sections.open_heading();
                 let attr = self.block(SourceBlockKind::Heading, range);
                 self.heading = Some(HeadingCapture {
                     level: *level as i32,
-                    text: self.collected.len(),
                     html: self.result.html.len(),
                     attr,
                     range: self.range(range),
@@ -603,7 +676,7 @@ impl Writer<'_> {
                 let slot = self.link(target, false);
                 let attrs = self.link_attrs(slot, false, range, title);
                 self.result.html.push_str(&format!("<a{attrs}>"));
-                self.links.push((slot, self.collected.len()));
+                self.links.push((slot, self.sections.collected.len()));
                 self.stack.push(tag.to_end());
                 return;
             }
@@ -614,7 +687,7 @@ impl Writer<'_> {
                 self.image = Some(ImageCapture {
                     depth: 1,
                     slot,
-                    text: self.collected.len(),
+                    text: self.sections.collected.len(),
                     title: title.to_string(),
                     range: range.clone(),
                 });
@@ -632,7 +705,11 @@ impl Writer<'_> {
 
     fn end_image(&mut self) {
         if let Some(image) = self.image.take() {
-            let alt = self.collected.get(image.text..).unwrap_or_default();
+            let alt = self
+                .sections
+                .collected
+                .get(image.text..)
+                .unwrap_or_default();
             if let Some(link) = self.result.links.get_mut(image.slot) {
                 link.text = alt.to_owned();
             }
@@ -648,13 +725,7 @@ impl Writer<'_> {
         let close = match tag {
             TagEnd::Heading(_) => {
                 if let Some(heading) = self.heading.take() {
-                    let text = self
-                        .collected
-                        .get(heading.text..)
-                        .unwrap_or_default()
-                        .trim_end_matches([' ', '\t'])
-                        .to_owned();
-                    let id = self.allocator.allocate(&text);
+                    let (id, text) = self.sections.close_heading();
                     let inner = self.result.html.split_off(heading.html);
                     self.result.html.push_str(&format!("<h{}", heading.level));
                     if self.page {
@@ -667,13 +738,12 @@ impl Writer<'_> {
                         heading.level
                     ));
                     self.result.headings.push(Heading {
-                        id: id.clone(),
+                        id,
                         level: heading.level,
                         text,
                         byte_start: heading.range.as_ref().map(|r| r.start),
                         byte_end: heading.range.map(|r| r.end),
                     });
-                    self.section_id = Some(id);
                 }
                 return;
             }
@@ -724,14 +794,19 @@ impl Writer<'_> {
                 if let Some((slot, start)) = self.links.pop()
                     && let Some(link) = self.result.links.get_mut(slot)
                 {
-                    link.text = self.collected.get(start..).unwrap_or_default().to_owned();
+                    link.text = self
+                        .sections
+                        .collected
+                        .get(start..)
+                        .unwrap_or_default()
+                        .to_owned();
                 }
                 "</a>"
             }
             TagEnd::Image | TagEnd::MetadataBlock(_) => "",
         };
         self.result.html.push_str(close);
-        self.collect_boundary(tag);
+        self.sections.boundary(tag);
     }
 }
 

@@ -21,9 +21,11 @@ use plainbase_domain::kt;
 use plainbase_domain::model::{
     DuplicateId, IdentityIssue, LinkOutcome, PathSlugCollision, RedirectConflict,
 };
-use plainbase_domain::page::{Frontmatter, IndexedPage, PageId, PageIndex, PageIndexView};
+use plainbase_domain::page::{
+    EntryKind, Frontmatter, IndexedPage, PageId, PageIndex, PageIndexView,
+};
 use plainbase_domain::principal::EditGrant;
-use plainbase_domain::render::{MarkdownRenderer, RenderedPage};
+use plainbase_domain::render::{MarkdownRenderer, RenderedPage, RenderedSection};
 use plainbase_domain::repository::{
     BindOutcome, ClaimantState, IdBinding, IdMapRepository, PageCheckpointRepository,
     RetirementRepository, StoreError, Supersession,
@@ -36,7 +38,8 @@ use plainbase_domain::service::{
     BindingWitness, CanonicalUrlResult, CitationFactory, Diagram, Draft, Folder,
     FrontmatterPatcher, IdentityAssignmentError, IndexBuilder, IndexBuilderPorts,
     IndexBuilderSource, IndexIdentityAssignments, Page, PageService, PublicationListener,
-    RendererFactory, RootStoreError, ServiceError, SourceScan, TreeBuilder, TreeNode,
+    RendererFactory, RootStoreError, SectionSplitter, ServiceError, SourceScan, TreeBuilder,
+    TreeNode,
 };
 use plainbase_fs::LocalContentStore;
 use plainbase_git::NoOpHistoryProvider;
@@ -932,6 +935,74 @@ fn recording_renderer<'v>(
     })
 }
 
+#[derive(Default)]
+struct ReplayLog {
+    renders: usize,
+    sections: usize,
+}
+
+struct ReplayRecordingRenderer<'v> {
+    view: RecordingView<'v>,
+    log: Arc<Mutex<ReplayLog>>,
+}
+
+impl MarkdownRenderer for ReplayRecordingRenderer<'_> {
+    fn supports_replay(&self) -> bool {
+        true
+    }
+
+    fn render(&self, path: &TreePath, source: &[u8]) -> RenderedPage {
+        self.log.lock().unwrap().renders += 1;
+        PulldownRenderer::new(&self.view).render(path, source)
+    }
+
+    fn sections(&self, path: &TreePath, source: &[u8]) -> Vec<RenderedSection> {
+        self.log.lock().unwrap().sections += 1;
+        PulldownRenderer::new(&self.view).sections(path, source)
+    }
+
+    fn render_fragment(&self, path: &TreePath, markdown: &str) -> String {
+        PulldownRenderer::new(&self.view).render_fragment(path, markdown)
+    }
+}
+
+struct RecordingView<'v> {
+    delegate: &'v dyn PageIndexView,
+    lookups: Arc<AtomicUsize>,
+}
+
+impl PageIndexView for RecordingView<'_> {
+    fn kind_of(&self, path: &TreePath) -> Option<EntryKind> {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
+        self.delegate.kind_of(path)
+    }
+
+    fn page_url(&self, path: &TreePath) -> Option<String> {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
+        self.delegate.page_url(path)
+    }
+
+    fn asset_url(&self, path: &TreePath) -> String {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
+        self.delegate.asset_url(path)
+    }
+
+    fn asset_display_url(&self, path: &TreePath) -> String {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
+        self.delegate.asset_display_url(path)
+    }
+
+    fn case_insensitive_matches(&self, path: &TreePath) -> Vec<TreePath> {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
+        self.delegate.case_insensitive_matches(path)
+    }
+
+    fn case_insensitive_match_count(&self, path: &TreePath) -> usize {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
+        self.delegate.case_insensitive_match_count(path)
+    }
+}
+
 fn two_roots(
     primary: &Path,
     extra: &Path,
@@ -1115,42 +1186,107 @@ fn should_carry_every_skipped_root_page_instance_while_publishing_the_readable_r
     harness.close()
 }
 
-#[test]
-fn should_render_each_root_from_its_url_complete_view_and_copy_the_single_render_result()
--> TestResult {
-    let primary = tempfile::tempdir()?;
-    let extra = tempfile::tempdir()?;
+fn write_two_root_render_fixture(
+    primary: &Path,
+    extra: &Path,
+) -> Result<[PageId; 4], Box<dyn Error + Send + Sync>> {
     let primary_a_id = PageId::require("0197e888-1111-7222-8333-444455556666")?;
     let primary_z_id = PageId::require("0197f999-1111-7222-8333-444455556666")?;
     let extra_a_id = PageId::require("0197aaaa-1111-7222-8333-444455556666")?;
     let extra_z_id = PageId::require("0197bbbb-1111-7222-8333-444455556666")?;
     write_page(
-        primary.path(),
+        primary,
         "a.md",
         &format!(
             "---\nid: {primary_a_id}\ntitle: Scalar Docs\n---\n\n# A docs\n\n[target](z.md)\n"
         ),
     )?;
     write_page(
-        primary.path(),
+        primary,
         "z.md",
         &format!(
             "---\nid: {primary_z_id}\nslug: docs-target\n---\n\n# H1-only target\n\nTarget body.\n"
         ),
     )?;
     write_page(
-        extra.path(),
+        extra,
         "a.md",
         &format!("---\nid: {extra_a_id}\n---\n\n[target](z.md)\n\nplain body\n"),
     )?;
     write_page(
-        extra.path(),
+        extra,
         "z.md",
         &format!(
             "---\nid: {extra_z_id}\nslug: extra-target\n---\n\n# Extra target\n\nExtra body.\n"
         ),
     )?;
+    Ok([primary_a_id, primary_z_id, extra_a_id, extra_z_id])
+}
 
+#[test]
+fn deferred_search_sections_bypass_render_and_link_resolution() -> TestResult {
+    let primary = tempfile::tempdir()?;
+    let extra = tempfile::tempdir()?;
+    write_two_root_render_fixture(primary.path(), extra.path())?;
+    let extra_store = Arc::new(
+        LocalContentStore::new(extra.path().to_owned())?
+            .with_root_name(RootName::require("extra")?),
+    );
+    let log = Arc::new(Mutex::new(ReplayLog::default()));
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let factory: RendererFactory = Arc::new({
+        let log = Arc::clone(&log);
+        let lookups = Arc::clone(&lookups);
+        move |view| {
+            Box::new(ReplayRecordingRenderer {
+                view: RecordingView {
+                    delegate: view,
+                    lookups: Arc::clone(&lookups),
+                },
+                log: Arc::clone(&log),
+            })
+        }
+    });
+    let harness = two_roots(primary.path(), extra.path(), extra_store, factory, vec![])?;
+    let snapshot = harness.builder.rebuild()?;
+    assert_eq!(snapshot.pages().len(), 4);
+    *log.lock().unwrap() = ReplayLog::default();
+    lookups.store(0, Ordering::Relaxed);
+
+    let mut calls = Vec::new();
+    for page in snapshot.pages() {
+        let sections = snapshot.render_sections(page);
+        let ReplayLog {
+            renders,
+            sections: extracts,
+        } = std::mem::take(&mut *log.lock().unwrap());
+        calls.push((renders, extracts, lookups.swap(0, Ordering::Relaxed)));
+
+        let view = snapshot.view(&page.root);
+        let direct = PulldownRenderer::new(&*view).render(&page.path, page.markdown.as_bytes());
+        assert_eq!(
+            SectionSplitter.split(page, &sections)?,
+            SectionSplitter.split(page, &direct.sections)?,
+            "{} / {}",
+            page.root,
+            page.path
+        );
+    }
+    assert_eq!(
+        calls,
+        vec![(0, 1, 0); snapshot.pages().len()],
+        "each page must make zero render calls, one sections call, and zero view lookups"
+    );
+    harness.close()
+}
+
+#[test]
+fn should_render_each_root_from_its_url_complete_view_and_copy_the_single_render_result()
+-> TestResult {
+    let primary = tempfile::tempdir()?;
+    let extra = tempfile::tempdir()?;
+    let [primary_a_id, primary_z_id, extra_a_id, extra_z_id] =
+        write_two_root_render_fixture(primary.path(), extra.path())?;
     let a_path = TreePath::require("a.md")?;
     let z_path = TreePath::require("z.md")?;
     let docs = RootName::PRIMARY;
