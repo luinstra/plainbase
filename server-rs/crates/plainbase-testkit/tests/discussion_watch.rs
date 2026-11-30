@@ -725,9 +725,8 @@ fn indexed_page(world: &DiscussionWorld) -> IndexedPage {
         markdown: kt::decode_to_string(&world.page_bytes),
         content_hash: CitationFactory.content_hash(&world.page_bytes),
         commit: None,
-        html: String::new(),
         headings: Vec::new(),
         links: Vec::new(),
-        sections: Vec::new(),
+        render: Default::default(),
     }
 }

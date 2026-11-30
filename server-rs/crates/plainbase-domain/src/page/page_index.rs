@@ -10,22 +10,21 @@ use crate::content::{ContentFolder, DiagramAsset, PercentCoding, TreePath};
 use crate::kt;
 use crate::model::PageLink;
 use crate::page::{EntryKind, Frontmatter, Heading, PageId, PageIndexView};
-use crate::render::RenderedSection;
+use crate::render::{RenderedPage, RenderedSection, RendererFactory};
 use crate::root::{RootName, RootedPageId, RootedPath};
 
 /// One root's slice of a snapshot, in the builder's per-root scan order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootSection {
     pub root: RootName,
-    /// Shared, not copied: the snapshot's flat page list and its lookup maps point at these same pages, and each
-    /// page carries its markdown, html and sections.
+    /// The snapshot's flat page list and lookup maps share these same pages.
     pub pages: Vec<Arc<IndexedPage>>,
     pub folders: Vec<ContentFolder>,
     // Insertion order reaches case-insensitive asset rescue lists and diagram leaves built by TreeBuilder.
     pub assets: IndexSet<TreePath>,
 }
 
-/// Why [`PageIndex::new`] refused its sections. The messages are the Kotlin `require` and `check` messages.
+/// Why snapshot construction was refused. Topology errors keep Kotlin's `require` and `check` messages.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PageIndexError {
     #[error("duplicate root section in snapshot")]
@@ -38,6 +37,8 @@ pub enum PageIndexError {
     /// Two pages of one root share a page id: the builder's identity assignment is broken.
     #[error("duplicate (root, page id) in snapshot")]
     DuplicateRootedId,
+    #[error("deferred pages require a renderer factory")]
+    MissingRendererFactory,
 }
 
 /// The immutable page-index snapshot (keyed (root, path) since multi-root, ADR-0011): every page with its stable
@@ -68,7 +69,6 @@ pub enum PageIndexError {
 /// segment paths for `by_url_path`), root-qualified via [`RootedPath`].
 // Preserve insertion order in all exposed lookup maps, as the JVM server does. IndexBuilder persists
 // shadowed-alias issues in by_url_path key order; by_path and by_rooted_id currently serve only lookups.
-#[derive(Debug)]
 pub struct PageIndex {
     sections: Vec<RootSection>,
     pages: Vec<Arc<IndexedPage>>,
@@ -78,21 +78,44 @@ pub struct PageIndex {
     // These private maps are only looked up, so order is irrelevant. sections_by_root stores positions in sections.
     sections_by_root: HashMap<RootName, usize>,
     views_by_root: HashMap<RootName, Arc<SectionView>>,
+    renderer_factory: Option<RendererFactory>,
+}
+
+impl std::fmt::Debug for PageIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageIndex")
+            .field("sections", &self.sections)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PageIndex {
-    /// Builds the snapshot over `sections`, in the builder's registry order.
+    /// Builds a snapshot of prepared pages over `sections` in registry order.
     ///
     /// The checks run in Kotlin's order, so when several fail the first one's failure is reported: a duplicate
     /// root section, then a page under a foreign root (the first such section in order), then a duplicate URL
-    /// path, then a duplicate (root, page id).
-    // All four validation failures return Err, including broken-builder states: panicking during a rebuild
+    /// path, then a duplicate (root, page id). Deferred pages are refused after those checks.
+    pub fn new(sections: Vec<RootSection>) -> Result<PageIndex, PageIndexError> {
+        Self::build(sections, None)
+    }
+
+    pub(crate) fn new_with_renderer(
+        sections: Vec<RootSection>,
+        renderer_factory: RendererFactory,
+    ) -> Result<PageIndex, PageIndexError> {
+        Self::build(sections, Some(renderer_factory))
+    }
+
+    // Validation failures return Err, including broken-builder states: panicking during a rebuild
     // could wedge a background worker or poison a lock. Full and targeted rebuilds propagate these failures.
     // RebuildScheduler logs watcher rebuild failures; page create/save and asset writes report
     // WrittenButUnindexed. Asset operations with best-effort rebuilds discard the failure.
     // Admin rescan, startup rebuild and CLI reindex also call this constructor; their error handling is not
     // established here.
-    pub fn new(sections: Vec<RootSection>) -> Result<PageIndex, PageIndexError> {
+    fn build(
+        sections: Vec<RootSection>,
+        renderer_factory: Option<RendererFactory>,
+    ) -> Result<PageIndex, PageIndexError> {
         let pages: Vec<Arc<IndexedPage>> = sections
             .iter()
             .flat_map(|section| section.pages.iter().cloned())
@@ -155,6 +178,13 @@ impl PageIndex {
         if by_rooted_id.len() != pages.len() {
             return Err(PageIndexError::DuplicateRootedId);
         }
+        if renderer_factory.is_none()
+            && pages
+                .iter()
+                .any(|page| matches!(page.render, IndexedRender::Deferred { .. }))
+        {
+            return Err(PageIndexError::MissingRendererFactory);
+        }
 
         // Built after the checks, unlike Kotlin's field order: building a view cannot fail and has no side effect.
         let views_by_root = sections
@@ -169,6 +199,7 @@ impl PageIndex {
             by_url_path,
             sections_by_root,
             views_by_root,
+            renderer_factory,
         })
     }
 
@@ -185,6 +216,7 @@ impl PageIndex {
                 by_url_path: IndexMap::new(),
                 sections_by_root: HashMap::new(),
                 views_by_root: HashMap::new(),
+                renderer_factory: None,
             })
         });
         Arc::clone(&EMPTY)
@@ -237,6 +269,33 @@ impl PageIndex {
             Some(view) => Arc::clone(view) as Arc<dyn PageIndexView>,
             None => empty_view(),
         }
+    }
+
+    /// Renders the HTML of a page belonging to this snapshot.
+    pub fn render_html(&self, page: &IndexedPage) -> String {
+        match &page.render {
+            IndexedRender::Prepared { html, .. } => html.clone(),
+            IndexedRender::Deferred { raw } => self.replay(page, raw.as_deref()).html,
+        }
+    }
+
+    /// Returns search sections for a page belonging to this snapshot.
+    pub fn render_sections<'a>(&self, page: &'a IndexedPage) -> Cow<'a, [RenderedSection]> {
+        match &page.render {
+            IndexedRender::Prepared { sections, .. } => Cow::Borrowed(sections),
+            IndexedRender::Deferred { raw } => {
+                Cow::Owned(self.replay(page, raw.as_deref()).sections)
+            }
+        }
+    }
+
+    fn replay(&self, page: &IndexedPage, raw: Option<&[u8]>) -> RenderedPage {
+        let factory = self
+            .renderer_factory
+            .as_ref()
+            .expect("snapshots with deferred pages have a renderer factory");
+        let view = self.view(&page.root);
+        factory(&*view).render(&page.path, raw.unwrap_or(page.markdown.as_bytes()))
     }
 }
 
@@ -396,13 +455,52 @@ pub struct IndexedPage {
     /// the save's own reindex republishes a coherent snapshot: bounded, self-healing, sub-second, never a durable
     /// mismatch.
     pub commit: Option<String>,
-    pub html: String,
     pub headings: Vec<Heading>,
     pub links: Vec<PageLink>,
-    /// The plain-text sections, captured from the same single render as `html`/`headings`. One more text copy per
-    /// page is an accepted cost (a page already carries `markdown` AND `html`); what it buys is a search sync that
-    /// never re-reads or re-parses anything: the section splitter works entirely off the published snapshot.
-    pub sections: Vec<RenderedSection>,
+    pub render: IndexedRender,
+}
+
+/// How the owning snapshot supplies HTML and search sections for this page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IndexedRender {
+    /// Output from a renderer that cannot promise replay, including synthetic fixtures.
+    Prepared {
+        html: String,
+        sections: Vec<RenderedSection>,
+    },
+    /// Render from the stored source against the owning snapshot's root view. Use `raw` when decoding
+    /// would change offsets or body validity. Otherwise `IndexedPage::markdown` contains the exact source.
+    Deferred { raw: Option<Box<[u8]>> },
+}
+
+impl Default for IndexedRender {
+    fn default() -> Self {
+        Self::Prepared {
+            html: String::new(),
+            sections: Vec::new(),
+        }
+    }
+}
+
+impl IndexedRender {
+    /// Returns call-local sections when the snapshot stores source for replay.
+    pub(crate) fn capture(
+        supports_replay: bool,
+        source: &[u8],
+        html: String,
+        sections: Vec<RenderedSection>,
+    ) -> (Self, Vec<RenderedSection>) {
+        if supports_replay {
+            (
+                Self::Deferred {
+                    raw: str::from_utf8(source).is_err().then(|| source.into()),
+                },
+                sections,
+            )
+        } else {
+            (Self::Prepared { html, sections }, Vec::new())
+        }
+    }
 }
 
 impl IndexedPage {
@@ -482,13 +580,15 @@ mod tests {
             markdown: String::new(),
             content_hash: "h".to_owned(),
             commit: None,
-            html: String::new(),
             headings: Vec::new(),
             links: Vec::new(),
-            sections: vec![RenderedSection {
-                heading_id: None,
-                text: "body".to_owned(),
-            }],
+            render: IndexedRender::Prepared {
+                html: String::new(),
+                sections: vec![RenderedSection {
+                    heading_id: None,
+                    text: "body".to_owned(),
+                }],
+            },
         })
     }
 
@@ -1048,6 +1148,25 @@ mod tests {
         )])
         .unwrap_err();
         assert_eq!(id_only.to_string(), "duplicate (root, page id) in snapshot");
+    }
+
+    #[test]
+    fn construction_refuses_deferred_pages_without_a_renderer_factory() {
+        let docs = RootName::PRIMARY;
+        let mut deferred = page(id(X), &docs, "a.md");
+        Arc::make_mut(&mut deferred).render = IndexedRender::Deferred { raw: None };
+        assert_eq!(
+            PageIndex::new(vec![section(
+                &docs,
+                vec![Arc::clone(&deferred), page(id(X), &docs, "b.md")],
+            )])
+            .unwrap_err(),
+            PageIndexError::DuplicateRootedId
+        );
+        assert_eq!(
+            PageIndex::new(vec![section(&docs, vec![deferred])]).unwrap_err(),
+            PageIndexError::MissingRendererFactory
+        );
     }
 
     #[test]

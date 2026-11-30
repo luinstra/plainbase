@@ -192,8 +192,8 @@ in a 404 envelope without `Allow`.
 | --- | --- | --- | --- |
 | AdminRouteTest.kt | reindex succeeds: 200 {status:ok, pages:N}, and a known term is still searchable afterward | `admin_route::reindex_succeeds_200_status_ok_pages_n_and_a_known_term_is_still_searchable_afterward` | Reindex returns 200 with `status` equal to `ok` and the current page count. `blameless` still has hits in the demo search index. |
 | AdminRouteTest.kt | reindex reports accepted pages and removes a proven victim without changing the holder | `admin_route::reindex_reports_accepted_pages_and_removes_a_proven_victim_without_changing_the_holder` | The operator proof leaves the victim searchable until reindex, then only the anchor remains. The accepted page count is one, the original two-page holder has the same identity, and the checkpoint and victim bytes are unchanged. |
-| AdminRouteTest.kt | the single-flight returns InFlight to a concurrent reindex; the flag releases for the next call | `admin_route::the_single_flight_returns_in_flight_to_a_concurrent_reindex_the_flag_releases_for_the_next_call` | A blocked search generation swap returns `InFlight` to the overlapping facade call. Releasing and joining it admits the next reindex, which returns `Done`. |
-| AdminRouteTest.kt | a thrown rebuild yields a 500 envelope but releases the flag; a follow-up POST succeeds | `admin_route::a_thrown_rebuild_yields_a_500_envelope_but_releases_the_flag_a_follow_up_post_succeeds` | The scripted engine error reaches the HTTP catch-all as 500 `internal_error`. With the engine restored, the next POST returns 200. |
+| AdminRouteTest.kt | the single-flight returns InFlight to a concurrent reindex; the flag releases for the next call | `admin_route::the_single_flight_returns_in_flight_to_a_concurrent_reindex_the_flag_releases_for_the_next_call` | The overlapping reindex POST returns 409 and leaves the completion count at zero. Releasing the first swap and sending another POST produces two 200 responses and one callback per successful reindex. |
+| AdminRouteTest.kt | a thrown rebuild yields a 500 envelope but releases the flag; a follow-up POST succeeds | `admin_route::a_thrown_rebuild_yields_a_500_envelope_but_releases_the_flag_a_follow_up_post_succeeds` | The scripted engine error returns 500 `internal_error` and leaves the completion count at zero. The recovered reindex and subsequent rescan each return 200 and invoke the callback once. |
 
 ## Bearer CSRF and admin credentials
 
@@ -241,7 +241,7 @@ in a 404 envelope without `Allow`.
 
 | Kotlin file | Kotlin test name | Rust test | Reason |
 | --- | --- | --- | --- |
-| Rust only | enforced anonymous reindex returns 401 | `admin_route::rust_only::enforced_anonymous_reindex_returns_401` | The composed builtin module refuses an anonymous reindex POST with 401 under enforced policy. |
+| Rust only | enforced anonymous reindex returns 401 | `admin_route::rust_only::enforced_anonymous_reindex_returns_401` | The composed builtin module returns 401 for anonymous reindex and rescan POSTs under enforced policy. The test fails if either request reaches the completion callback. |
 
 ## Additional page create route cases
 

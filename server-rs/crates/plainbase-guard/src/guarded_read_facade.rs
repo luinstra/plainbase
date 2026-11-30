@@ -1111,10 +1111,12 @@ mod tests {
             content_hash: CitationFactory.content_hash(markdown.as_bytes()),
             markdown,
             commit: None,
-            html: format!("<h1>{root}</h1>"),
             headings: vec![],
             links: vec![],
-            sections: vec![],
+            render: plainbase_domain::page::IndexedRender::Prepared {
+                html: format!("<h1>{root}</h1>"),
+                sections: vec![],
+            },
         }
     }
 
@@ -1919,7 +1921,9 @@ mod tests {
     fn browse_and_pinned_permalink_use_the_permalink_for_a_collision_loser() {
         let f = Fixture::new(false);
         let loser = page(&f.docs, f.id, "guide.md", None);
-        f.pages.store(snapshot(vec![loser.clone()]));
+        let snapshot = snapshot(vec![loser.clone()]);
+        let expected_html = snapshot.render_html(&loser);
+        f.pages.store(snapshot);
         assert_eq!(
             f.facade.browse_target(&ANON, &f.docs, &loser.path).unwrap(),
             Some(loser.permalink())
@@ -1933,9 +1937,8 @@ mod tests {
                 .page_html(&ANON, f.id, Some(&f.docs))
                 .unwrap()
                 .unwrap()
-                .page
                 .html,
-            loser.html
+            expected_html
         );
         assert_eq!(
             f.facade.page_metadata(&ANON, f.id, Some(&f.docs)).unwrap(),

@@ -9,7 +9,7 @@ use crate::page::{Frontmatter, PageId};
 use crate::root::RootName;
 use crate::service::CanonicalUrlResult;
 
-/// One page's in-flight state: read once, frontmatter parsed once, bytes kept for the single render.
+/// One page's in-flight state, with the original bytes and parsed frontmatter for snapshot assembly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
     pub file: ContentFile,

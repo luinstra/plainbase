@@ -150,6 +150,7 @@ async fn rescan(
         let principal = origin.resolve_mutation(services)?.principal;
         let result = services.mutate().rescan(&principal);
         let snapshot = guarded_admin(&Method::POST, &uri, result)?;
+        services.admin_rebuild_completed();
         Ok(respond_rest(
             &Method::POST,
             StatusCode::OK,
@@ -172,14 +173,17 @@ async fn reindex(
         // The manage check and single-flight generation swap belong to the facade's blocking work.
         let result = services.mutate().reindex(&principal);
         Ok(match guarded_admin(&Method::POST, &uri, result)? {
-            ReindexResult::Done(pages) => respond_rest(
-                &Method::POST,
-                StatusCode::OK,
-                &ReindexResponse {
-                    status: "ok".into(),
-                    pages: page_count(pages, &uri)?,
-                },
-            )?,
+            ReindexResult::Done(pages) => {
+                services.admin_rebuild_completed();
+                respond_rest(
+                    &Method::POST,
+                    StatusCode::OK,
+                    &ReindexResponse {
+                        status: "ok".into(),
+                        pages: page_count(pages, &uri)?,
+                    },
+                )?
+            }
             ReindexResult::InFlight => respond_error(
                 &Method::POST,
                 StatusCode::CONFLICT,

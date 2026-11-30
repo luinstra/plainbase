@@ -1,4 +1,4 @@
-//! Platform calls for process setup and output.
+//! Platform calls for process setup, output and allocator maintenance.
 
 use std::io;
 use std::mem::MaybeUninit;
@@ -55,4 +55,36 @@ pub fn signal_is_ignored(signal: i32) -> io::Result<bool> {
     }
     // A successful query initialized the action, and its handler field is safe to compare as a value.
     Ok(unsafe { action.assume_init() }.sa_sigaction == libc::SIG_IGN)
+}
+
+/// Asks the platform allocator to return free memory to the OS after a large workload.
+#[cfg_attr(
+    any(target_os = "macos", all(target_os = "linux", target_env = "gnu")),
+    expect(unsafe_code, reason = "allocator maintenance uses platform C APIs")
+)]
+pub fn release_free_memory() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(
+                zone: *mut libc::malloc_zone_t,
+                goal: libc::size_t,
+            ) -> libc::size_t;
+        }
+        // SAFETY: A null zone selects all zones, and a zero goal requests maximal relief.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: The glibc allocator accepts a zero pad and trims only free memory.
+        unsafe { libc::malloc_trim(0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn release_free_memory_returns() {
+        super::release_free_memory();
+    }
 }

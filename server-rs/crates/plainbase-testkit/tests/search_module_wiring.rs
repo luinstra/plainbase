@@ -170,7 +170,7 @@ fn production_search_only_rebuild_uses_shared_durable_retirement_authority_and_l
             );
             assert_eq!(repositories.checkpoints.load(), checkpoints_before);
             assert!(matches!(
-                search.indexer.sync_page(victim),
+                search.indexer.sync_page(victim, &[]),
                 Err(SearchIndexError::RetiredOrUnbound { .. })
             ));
             Ok(())

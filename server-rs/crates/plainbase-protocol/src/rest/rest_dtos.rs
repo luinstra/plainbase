@@ -134,8 +134,8 @@ pub struct ReindexResponse {
     pub pages: i32,
 }
 
-impl From<&PageHtmlPayload> for PageHtmlResponse {
-    fn from(payload: &PageHtmlPayload) -> Self {
+impl From<PageHtmlPayload> for PageHtmlResponse {
+    fn from(payload: PageHtmlPayload) -> Self {
         let page = &payload.page;
         Self {
             id: page.id.value(),
@@ -144,7 +144,7 @@ impl From<&PageHtmlPayload> for PageHtmlResponse {
             slug: page.slug.clone(),
             url: page.url(),
             title: page.title.clone(),
-            html: page.html.clone(),
+            html: payload.html,
             content_hash: page.content_hash.clone(),
             commit: page.commit.clone(),
             headings: page.headings.iter().map(HeadingDto::from).collect(),
@@ -299,7 +299,6 @@ mod tests {
             markdown: String::new(),
             content_hash: value.content_hash.clone(),
             commit: value.commit.clone(),
-            html: value.html.clone(),
             headings: value
                 .headings
                 .iter()
@@ -312,7 +311,7 @@ mod tests {
                 })
                 .collect(),
             links: Vec::new(),
-            sections: Vec::new(),
+            render: Default::default(),
         };
         let citation = Citation {
             root: page.root.clone(),
@@ -324,14 +323,15 @@ mod tests {
         };
         let mut payload = PageHtmlPayload {
             page: Arc::new(page),
+            html: value.html.clone(),
             citation,
         };
         // A domain citation includes its heading, unlike the independently supplied DTO URI.
         value.citation.uri = value.citation.uri.replace('@', "#shadowed@");
-        assert_eq!(PageHtmlResponse::from(&payload), value);
+        assert_eq!(PageHtmlResponse::from(payload.clone()), value);
         Arc::make_mut(&mut payload.page).url_path = Some(TreePath::require("guides/ä b").unwrap());
         assert_eq!(
-            PageHtmlResponse::from(&payload).url.as_deref(),
+            PageHtmlResponse::from(payload).url.as_deref(),
             Some("/docs/guides/%C3%A4%20b")
         );
     }

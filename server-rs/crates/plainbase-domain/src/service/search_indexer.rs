@@ -7,6 +7,7 @@ use indexmap::{IndexMap, IndexSet};
 use super::section_splitter::{SectionSplitter, SplitError};
 use crate::content::{ContentPathPolicy, TreePath, allows_root_file};
 use crate::page::{IndexedPage, PageIndex};
+use crate::render::RenderedSection;
 use crate::repository::StoreError;
 use crate::root::{RootName, RootedPageId};
 use crate::search::{PageStreamError, RebuildError, SearchProvider};
@@ -125,7 +126,7 @@ impl SearchIndexer {
         if !changed.is_empty() {
             let mut batch = Vec::with_capacity(Self::INDEX_BATCH);
             for page in &changed {
-                batch.push(self.splitter.split(page)?);
+                batch.push(self.splitter.split(page, &snapshot.render_sections(page))?);
                 if batch.len() == Self::INDEX_BATCH {
                     self.provider.index(&batch)?;
                     batch.clear();
@@ -151,8 +152,8 @@ impl SearchIndexer {
 
     /// Rebuilds one generation from accepted pages and returns the accepted input count.
     ///
-    /// The page stream is lazy: each page is split when the provider pulls it, so a split failure reaches the provider
-    /// as an `Err` item and the provider keeps the old generation.
+    /// The page stream renders and splits each accepted page when the provider pulls it. A split failure reaches
+    /// the provider as an `Err` item and the provider keeps the old generation.
     // Authority, engine and page-stream failures propagate through the index builder. The guarded mutating
     // facade releases the reindex flag before HTTP answers 500; the reindex command exits with status 1.
     pub fn rebuild(&self, snapshot: &PageIndex) -> Result<usize, RebuildError> {
@@ -175,7 +176,7 @@ impl SearchIndexer {
         swap.extend(hidden);
         let mut pages = accepted.iter().map(|page| {
             self.splitter
-                .split(page)
+                .split(page, &snapshot.render_sections(page))
                 .map_err(|source| Box::new(source) as PageStreamError)
         });
         self.provider.rebuild(&mut pages, Some(swap))?;
@@ -196,14 +197,19 @@ impl SearchIndexer {
     /// the provider's already per-page-transactional [`SearchProvider::index`]. It runs a point authority check
     /// followed by one-page split and index work, not the corpus-wide [`SearchProvider::indexed_state`] diff that
     /// [`SearchIndexer::sync`] makes. The provider controls its own transaction and index costs.
-    pub fn sync_page(&self, page: &IndexedPage) -> Result<(), SearchIndexError> {
+    pub fn sync_page(
+        &self,
+        page: &IndexedPage,
+        sections: &[RenderedSection],
+    ) -> Result<(), SearchIndexError> {
         if (self.is_retired_unbound)(&page.rooted())? || !self.allows_file(page) {
             return Err(SearchIndexError::RetiredOrUnbound {
                 root: page.root.value().to_owned(),
                 id: page.id.value(),
             });
         }
-        self.provider.index(&[self.splitter.split(page)?])?;
+        self.provider
+            .index(&[self.splitter.split(page, sections)?])?;
         tracing::debug!("search syncPage: upserted {} (root {})", page.id, page.root);
         Ok(())
     }
@@ -281,13 +287,15 @@ mod tests {
             markdown: String::new(),
             content_hash: content_hash.to_owned(),
             commit: None,
-            html: String::new(),
             headings: Vec::new(),
             links: Vec::new(),
-            sections: vec![RenderedSection {
-                heading_id: None,
-                text: "body".to_owned(),
-            }],
+            render: crate::page::IndexedRender::Prepared {
+                html: String::new(),
+                sections: vec![RenderedSection {
+                    heading_id: None,
+                    text: "body".to_owned(),
+                }],
+            },
         }
     }
 
@@ -1007,7 +1015,7 @@ mod tests {
         );
 
         let error = indexer
-            .sync_page(&target)
+            .sync_page(&target, &[])
             .expect_err("the page is retired and unbound");
 
         assert_eq!(point_reads.load(Ordering::SeqCst), 1);
@@ -1043,7 +1051,7 @@ mod tests {
         );
 
         let error = indexer
-            .sync_page(&page(id_a(), "a.md", &hash('a')))
+            .sync_page(&page(id_a(), "a.md", &hash('a')), &[])
             .expect_err("the point authority read failed");
 
         assert!(matches!(
@@ -1080,9 +1088,11 @@ mod tests {
             allow_all(),
         );
 
-        indexer
-            .sync_page(&page(id_a(), "a.md", &hash('a')))
-            .expect("sync_page");
+        let target = page(id_a(), "a.md", &hash('a'));
+        let crate::page::IndexedRender::Prepared { sections, .. } = &target.render else {
+            panic!("expected prepared sections");
+        };
+        indexer.sync_page(&target, sections).expect("sync_page");
 
         assert_eq!(point_reads.load(Ordering::SeqCst), 1);
         assert_eq!(provider.calls().indexed_state_calls, 0);
@@ -1102,10 +1112,13 @@ mod tests {
     fn rebuild_streams_a_split_failure_to_the_provider_after_the_pages_before_it() {
         let good = page(id_a(), "a.md", &hash('a'));
         let mut broken = page(id_b(), "b.md", &hash('b'));
-        broken.sections = vec![RenderedSection {
-            heading_id: Some("gone".to_owned()),
-            text: "orphan".to_owned(),
-        }];
+        broken.render = crate::page::IndexedRender::Prepared {
+            html: String::new(),
+            sections: vec![RenderedSection {
+                heading_id: Some("gone".to_owned()),
+                text: "orphan".to_owned(),
+            }],
+        };
         call_log::spy();
         let provider = Arc::new(RecordingProvider::new(
             IndexMap::new(),

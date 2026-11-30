@@ -1006,10 +1006,9 @@ mod tests {
             markdown: String::new(),
             content_hash: CitationFactory.content_hash(SOURCE.as_bytes()),
             commit: None,
-            html: String::new(),
             headings: Vec::new(),
             links: Vec::new(),
-            sections: Vec::new(),
+            render: Default::default(),
         })
     }
 

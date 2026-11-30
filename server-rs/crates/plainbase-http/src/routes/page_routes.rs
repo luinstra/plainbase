@@ -374,7 +374,7 @@ fn serve_page(
         PageProjection::Html => {
             let payload = require_page(method, uri, read.page_html(&principal, id, root), missing)?;
             // The content hash describes the source, which need not determine the rendered HTML.
-            page_json(method, uri, &PageHtmlResponse::from(&payload))
+            page_json(method, uri, &PageHtmlResponse::from(payload))
         }
         PageProjection::ValidateLinks => {
             let report = require_page(

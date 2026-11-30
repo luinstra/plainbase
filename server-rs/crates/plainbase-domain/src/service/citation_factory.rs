@@ -56,10 +56,9 @@ mod tests {
             markdown: String::new(),
             content_hash: format!("sha256:{}", "a".repeat(64)),
             commit: Some("abc1234".to_owned()),
-            html: String::new(),
             headings: Vec::new(),
             links: Vec::new(),
-            sections: Vec::new(),
+            render: Default::default(),
         };
         let hash = format!("sha256:{}", "b".repeat(64));
         let citation = CitationFactory.page_level(&page, &hash);

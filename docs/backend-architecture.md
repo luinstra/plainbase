@@ -17,8 +17,15 @@ Plainbase 0.8 serves from the Rust workspace in [`server-rs/`](../server-rs/). I
 - `plainbase-protocol` defines request, result and error types and shared parsing.
 - `plainbase-security` handles password and token primitives and proxy CSRF.
 - `plainbase-store` implements SQLite persistence and the search and discussion indexes.
-- `plainbase-sys` wraps low-level platform calls for process setup and output.
+- `plainbase-sys` wraps low-level platform calls for process setup, output and allocator maintenance.
 - `plainbase-testkit` provides shared fixtures and integration and conformance tests.
+
+The Rust page index retains Markdown, headings and link outcomes. HTML renders on request from
+the source and root view in the authorized snapshot. Search renders sections for changed pages
+during a full sync and for each page pulled during a search rebuild. On cold startup, that means
+one parse per page for snapshot metadata and another for search. A targeted page update reuses
+the sections from its indexing render. The index also retains the original bytes of malformed
+UTF-8 pages so rendering preserves byte ranges and replacement characters.
 
 The Kotlin description below records the pre-0.8 implementation reviewed on 2026-09-18. It
 remains here as a historical reference until the Kotlin source is removed.

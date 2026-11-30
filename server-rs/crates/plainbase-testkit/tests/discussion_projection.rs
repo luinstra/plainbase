@@ -696,10 +696,9 @@ fn snapshot<'a>(
                 markdown: std::str::from_utf8(&world.page_bytes).unwrap().to_owned(),
                 content_hash: CitationFactory.content_hash(&world.page_bytes),
                 commit: None,
-                html: String::new(),
                 headings: Vec::new(),
                 links: Vec::new(),
-                sections: Vec::new(),
+                render: Default::default(),
             })
         })
         .collect();

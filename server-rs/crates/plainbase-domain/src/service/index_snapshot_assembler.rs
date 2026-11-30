@@ -1,4 +1,4 @@
-//! Rendered index snapshot assembly from resolved source scans.
+//! Index snapshot assembly from resolved source scans.
 
 use std::sync::Arc;
 
@@ -6,17 +6,12 @@ use indexmap::IndexMap;
 
 use crate::content::TreePath;
 use crate::kt;
-use crate::page::{IndexedPage, PageIndex, PageIndexError, PageIndexView, RootSection};
-use crate::render::MarkdownRenderer;
+use crate::page::{
+    Frontmatter, IndexedPage, IndexedRender, PageIndex, PageIndexError, RootSection,
+};
+pub use crate::render::RendererFactory;
 use crate::root::{RootName, RootedPath};
 use crate::service::{CitationFactory, Draft, Identity, SourceScan};
-
-/// Builds a page renderer over one root's view of a snapshot: Kotlin's `(PageIndexView) -> MarkdownRenderer`.
-///
-/// The renderer may borrow the view it is given (the link resolver borrows its index), so it lives no longer than
-/// that borrow; callers build one per render pass or per page.
-pub type RendererFactory =
-    Arc<dyn for<'v> Fn(&'v dyn PageIndexView) -> Box<dyn MarkdownRenderer + 'v> + Send + Sync>;
 
 /// Why [`IndexSnapshotAssembler::assemble`] could not build a snapshot. Every variant marks a broken builder.
 // Invalid PageIndex construction and missing resolved identity or URL assignment are rebuild errors. The
@@ -31,7 +26,7 @@ pub enum SnapshotAssemblyError {
     MissingKey(String),
 }
 
-/// Builds a render-complete snapshot from materialized scans and resolved identities.
+/// Builds a snapshot of source and render metadata from scans and resolved identities.
 pub struct IndexSnapshotAssembler {
     renderer_factory: RendererFactory,
     citations: CitationFactory,
@@ -90,13 +85,14 @@ impl IndexSnapshotAssembler {
                 })
             })
             .collect::<Result<Vec<_>, SnapshotAssemblyError>>()?;
-        let provisional = PageIndex::new(provisional_sections.clone())?;
+        let provisional = PageIndex::new(provisional_sections)?;
         let scanned: Vec<RootSection> = scans
             .iter()
-            .zip(provisional_sections)
+            .zip(provisional.sections())
             .map(|(scan, section)| {
                 let view = provisional.view(&scan.root);
                 let renderer = (self.renderer_factory)(&*view);
+                let supports_replay = renderer.supports_replay();
                 let pages = section
                     .pages
                     .iter()
@@ -115,17 +111,34 @@ impl IndexSnapshotAssembler {
                                     .map(|heading| heading.text.clone())
                             })
                             .unwrap_or_else(|| stem(&page.path).to_owned());
+                        let (render, _) = IndexedRender::capture(
+                            supports_replay,
+                            &draft.bytes,
+                            rendered.html,
+                            rendered.sections,
+                        );
                         Arc::new(IndexedPage {
                             title,
-                            html: rendered.html,
+                            frontmatter: draft.frontmatter.clone(),
+                            markdown: kt::decode_to_string(&draft.bytes),
+                            content_hash: self.citations.content_hash(&draft.bytes),
+                            commit: scan
+                                .commits
+                                .get(&page.path)
+                                .map(|commit| commit.sha.clone()),
                             headings: rendered.headings,
                             links: rendered.links,
-                            sections: rendered.sections,
+                            render,
                             ..(**page).clone()
                         })
                     })
                     .collect();
-                RootSection { pages, ..section }
+                RootSection {
+                    root: section.root.clone(),
+                    pages,
+                    folders: section.folders.clone(),
+                    assets: section.assets.clone(),
+                }
             })
             .collect();
 
@@ -147,10 +160,13 @@ impl IndexSnapshotAssembler {
             })
             .collect();
 
-        Ok(PageIndex::new(sections)?)
+        Ok(PageIndex::new_with_renderer(
+            sections,
+            Arc::clone(&self.renderer_factory),
+        )?)
     }
 
-    /// The URL-complete, render-empty skeleton page for one draft.
+    /// The draft's identity and URL facts for resolving links during assembly.
     fn provisional_page(
         &self,
         scan: &SourceScan,
@@ -168,21 +184,15 @@ impl IndexSnapshotAssembler {
             path: draft.file.path.clone(),
             slug: assignment.slug.clone(),
             url_path: assignment.url_path.clone(),
-            title: stem(&draft.file.path).to_owned(),
-            frontmatter: draft.frontmatter.clone(),
+            title: String::new(),
+            frontmatter: Frontmatter::empty(),
             materialized: identity.materialized,
-            // Keep the served payload derived from the same read as frontmatter and the hash.
-            // Kotlin `String(bytes, Charsets.UTF_8)`: the JDK's replacing decoder, as `decodeToString`.
-            markdown: kt::decode_to_string(&draft.bytes),
-            content_hash: self.citations.content_hash(&draft.bytes),
-            commit: scan
-                .commits
-                .get(&draft.file.path)
-                .map(|commit| commit.sha.clone()),
-            html: String::new(),
+            markdown: String::new(),
+            content_hash: String::new(),
+            commit: None,
             headings: Vec::new(),
             links: Vec::new(),
-            sections: Vec::new(),
+            render: IndexedRender::default(),
         })
     }
 }
@@ -203,8 +213,8 @@ mod tests {
     use crate::content::{ContentFile, ContentFolder};
     use crate::history::{Commit, CommitIdentity};
     use crate::model::{LinkOutcome, PageLink};
-    use crate::page::{Frontmatter, FrontmatterValue, Heading, PageId, Scalar};
-    use crate::render::{RenderedPage, RenderedSection};
+    use crate::page::{FrontmatterValue, Heading, PageId, PageIndexView, Scalar};
+    use crate::render::{MarkdownRenderer, RenderedPage, RenderedSection};
     use crate::service::{CanonicalUrlBuilder, LinkContext, LinkResolver, PageInput};
 
     /// Every render, as (root of the view, page path, the outcome of the page's `z.md` link).
@@ -444,10 +454,10 @@ mod tests {
         };
         let a = page(RootName::PRIMARY, "a.md");
         assert_eq!(a.title, "Scalar");
-        assert_eq!(a.html, "<p>a.md</p>");
+        assert_eq!(snapshot.render_html(&a), "<p>a.md</p>");
         assert_eq!(a.headings[0].text, "Alpha");
         assert_eq!(a.links[0].outcome, resolved("z.md", "/docs/z"));
-        assert_eq!(a.sections[0].text, "# Alpha\n");
+        assert_eq!(snapshot.render_sections(&a)[0].text, "# Alpha\n");
         assert_eq!(a.id, id(1));
         assert!(!a.materialized);
         assert_eq!(a.slug, "a");

@@ -16,7 +16,7 @@ use crate::content::{ContentPathPolicy, ContentRead, ContentStore, TreePath, all
 use crate::history::{HistoryError, HistoryProvider};
 use crate::kt::{self, error_chain};
 use crate::model::{IdentityIssue, RedirectConflict};
-use crate::page::{FrontmatterParser, IndexedPage, PageIndex, RootSection};
+use crate::page::{FrontmatterParser, IndexedPage, IndexedRender, PageIndex, RootSection};
 use crate::principal::ManageGrant;
 use crate::render::RenderedPage;
 use crate::repository::{IdMapRepository, PageCheckpointRepository, RetirementRepository};
@@ -153,7 +153,8 @@ impl std::fmt::Debug for IndexBuilderPorts {
 /// duplicates resolved within a root by frontmatter and path order. Identity is root-scoped (ADR-0012), and
 /// `Supersession` prevents changes under roots this pass did not scan.
 ///
-/// Bytes and frontmatter are read once, and each page is rendered once from a URL-complete skeleton.
+/// Assembly reads bytes and frontmatter once and renders metadata against a URL-complete skeleton. The published
+/// snapshot supplies the source and root view for later HTML and search renders.
 /// [`current`](Self::current) is published atomically; serialized rebuilds prevent stale publication. The persisted
 /// checkpoint seeds the first rebuild for aliases after downtime. Listeners run after publication: a failure or a panic
 /// is contained and logged, and no rollback is promised for earlier durable effects.
@@ -446,7 +447,13 @@ impl IndexBuilder {
         };
         let parsed = self.frontmatter_parser.parse(&bytes);
         let view = previous.view(&target.root);
-        let rendered = (self.renderer_factory)(&*view).render(&target.path, &bytes);
+        let (supports_replay, rendered) = {
+            let renderer = (self.renderer_factory)(&*view);
+            (
+                renderer.supports_replay(),
+                renderer.render(&target.path, &bytes),
+            )
+        };
         // Use the bounded one-page history lookup and the same root-loss boundary as full rebuild.
         let commit: Option<String> = self.root_loss.guarding::<_, HistoryError, ServiceError>(
             &target.root,
@@ -467,6 +474,8 @@ impl IndexBuilder {
                     .map(|heading| heading.text.clone())
             })
             .unwrap_or_else(|| stem(&target.path).to_owned());
+        let (render, search_sections) =
+            IndexedRender::capture(supports_replay, &bytes, rendered.html, rendered.sections);
         let reindexed = Arc::new(IndexedPage {
             frontmatter: parsed,
             // Kotlin `String(bytes, Charsets.UTF_8)`: the JDK's replacing decoder, as `decodeToString`.
@@ -474,11 +483,15 @@ impl IndexBuilder {
             content_hash: self.citations.content_hash(&bytes),
             commit,
             title,
-            html: rendered.html,
             headings: rendered.headings,
             links: rendered.links,
-            sections: rendered.sections,
-            ..(**page).clone()
+            render,
+            id: page.id,
+            root: page.root.clone(),
+            path: page.path.clone(),
+            slug: page.slug.clone(),
+            url_path: page.url_path.clone(),
+            materialized: page.materialized,
         });
         // Replace by path, preserving the write target's root and location.
         let sections = previous
@@ -506,7 +519,10 @@ impl IndexBuilder {
             })
             .collect();
         // A broken snapshot returns an `Err` so the write pipeline can recover it as WrittenButUnindexed.
-        let snapshot = Arc::new(PageIndex::new(sections).map_err(internal)?);
+        let snapshot = Arc::new(
+            PageIndex::new_with_renderer(sections, Arc::clone(&self.renderer_factory))
+                .map_err(internal)?,
+        );
         // Store before targeted search; search checks current durable retirement authority independently.
         self.publish(Arc::clone(&snapshot));
         self.notify_reindexed(&target.root, &reindexed);
@@ -519,7 +535,11 @@ impl IndexBuilder {
         );
         // One-page upsert; no full search diff or publication listeners.
         if let Some(indexer) = &self.search_indexer {
-            indexer.sync_page(&reindexed).map_err(internal)?;
+            let sections = match &reindexed.render {
+                IndexedRender::Prepared { sections, .. } => sections,
+                IndexedRender::Deferred { .. } => &search_sections,
+            };
+            indexer.sync_page(&reindexed, sections).map_err(internal)?;
         }
         Ok(snapshot)
     }

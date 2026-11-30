@@ -1,7 +1,7 @@
 //! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/SnapshotCoherenceTest.kt`.
 //!
 //! Page payloads and their citations come from one published snapshot. Mixing a fresh disk
-//! hash with cached HTML would identify content the reader never received. Assets stay live.
+//! hash with HTML from an older snapshot would identify content the reader never received. Assets stay live.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;

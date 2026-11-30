@@ -392,10 +392,9 @@ mod tests {
             markdown: String::new(),
             content_hash: String::new(),
             commit: None,
-            html: String::new(),
             headings: Vec::new(),
             links: Vec::new(),
-            sections: Vec::new(),
+            render: Default::default(),
         })
     }
 
@@ -457,10 +456,9 @@ mod tests {
                     markdown: String::new(),
                     content_hash: String::new(),
                     commit: None,
-                    html: String::new(),
                     headings: Vec::new(),
                     links: Vec::new(),
-                    sections: Vec::new(),
+                    render: Default::default(),
                 })
             })
             .collect();

@@ -101,7 +101,7 @@ fn rebuild_and_write_share_persistent_bindings() -> TestResult {
                 harness.checkpoints.load().get(&original.rooted()),
                 Some(&original.url_path)
             );
-            assert!(original.html.contains("<h2"));
+            assert!(first.render_html(original).contains("<h2"));
             let Outcome::Results(hits) =
                 harness.search.search(Some("sibling"), None, None, None)?
             else {
@@ -398,7 +398,7 @@ fn injected_ports_use_the_real_tree_and_follow_checkpoint_publication() -> TestR
             assert_eq!(snapshot.pages().len(), 1);
             assert_eq!(snapshot.pages()[0].path, TreePath::require("page.md")?);
             assert_eq!(snapshot.pages()[0].title, "Page 018");
-            assert!(snapshot.pages()[0].html.contains("<h2"));
+            assert!(snapshot.render_html(&snapshot.pages()[0]).contains("<h2"));
             assert_eq!(parser.0.load(Ordering::Relaxed), 1);
             assert!(renderer_calls.load(Ordering::Relaxed) > 0);
             assert_eq!(checkpoint_probe.calls.load(Ordering::Relaxed), 1);

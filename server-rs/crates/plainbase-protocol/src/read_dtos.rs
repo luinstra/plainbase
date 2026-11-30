@@ -160,7 +160,6 @@ mod tests {
             markdown: "# A\n".to_owned(),
             content_hash: ZERO_HASH.to_owned(),
             commit: Some("abc123".to_owned()),
-            html: String::new(),
             headings: vec![Heading {
                 id: "a".to_owned(),
                 level: 1,
@@ -169,7 +168,7 @@ mod tests {
                 byte_end: Some(3),
             }],
             links: Vec::new(),
-            sections: Vec::new(),
+            render: Default::default(),
         };
         assert_eq!(
             PageMetadataResponse::from(&page),

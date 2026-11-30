@@ -530,7 +530,9 @@ pub fn serve_route_parts(
     let application_start = Instant::now();
     let server = (control.create_http_server)(
         config,
-        parts.seal(),
+        parts
+            .with_admin_rebuild_completed(plainbase_sys::release_free_memory)
+            .seal(),
         frontend,
         sink.clone(),
         Arc::clone(&latch),
@@ -588,6 +590,7 @@ pub fn serve_route_parts(
     (control.initial_rebuild)(&builder)?;
     writes.reconcile_dirty_pages()?;
     proposals.reconcile_applying()?;
+    plainbase_sys::release_free_memory();
     // Boot signals still take the crash-safe boot path through the rebuild and both reconciles.
     if let Some(arm) = &control.arm {
         arm(Arc::clone(&latch));

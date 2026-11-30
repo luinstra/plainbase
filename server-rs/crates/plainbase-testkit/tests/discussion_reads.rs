@@ -804,10 +804,9 @@ fn local_profile_heap_probe() {
         markdown: String::from_utf8(world.page_bytes.to_vec()).unwrap(),
         content_hash: CitationFactory.content_hash(&world.page_bytes),
         commit: None,
-        html: String::new(),
         headings,
         links: Vec::new(),
-        sections: Vec::new(),
+        render: Default::default(),
     });
     let snapshot = Arc::new(
         PageIndex::new(vec![RootSection {

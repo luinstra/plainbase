@@ -35,17 +35,105 @@ use plainbase_domain::root::{
 use plainbase_domain::service::{
     BindingWitness, CanonicalUrlResult, CitationFactory, Diagram, Draft, Folder,
     FrontmatterPatcher, IdentityAssignmentError, IndexBuilder, IndexBuilderPorts,
-    IndexBuilderSource, IndexIdentityAssignments, Page, PublicationListener, RendererFactory,
-    RootStoreError, ServiceError, SourceScan, TreeBuilder, TreeNode,
+    IndexBuilderSource, IndexIdentityAssignments, Page, PageService, PublicationListener,
+    RendererFactory, RootStoreError, ServiceError, SourceScan, TreeBuilder, TreeNode,
 };
 use plainbase_fs::LocalContentStore;
 use plainbase_git::NoOpHistoryProvider;
 use plainbase_markdown::{FrontmatterReader, PulldownRenderer};
+use plainbase_protocol::rest::PageHtmlResponse;
 use plainbase_testkit::{
     IdMapDecorator, IndexHarness, IndexHarnessOptions, local_root, write_page,
 };
 
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
+
+#[test]
+fn html_uses_the_requested_snapshot_for_links_and_original_source_ranges() -> TestResult {
+    let docs = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let extra = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let extra_name = RootName::require("extra")?;
+    let prefix = b"---\nsummary: \xff\n---\n\n";
+    let referring = [prefix.as_slice(), b"[Target](target.md)\n"].concat();
+    fs::write(docs.path().join("referring.md"), &referring)?;
+    fs::write(extra.path().join("referring.md"), &referring)?;
+    fs::write(docs.path().join("lossy.md"), b"Broken \xff text.\n")?;
+    write_page(
+        docs.path(),
+        "target.md",
+        "---\nslug: before\n---\n# Target\n",
+    )?;
+    write_page(
+        extra.path(),
+        "target.md",
+        "---\nslug: carry\n---\n# Target\n",
+    )?;
+
+    let extra_store = Arc::new(FaultingStore::new(
+        LocalContentStore::new(extra.path().to_owned())?.with_root_name(extra_name.clone()),
+        StoreFault::Unavailable,
+    ));
+    let harness = two_roots(
+        docs.path(),
+        extra.path(),
+        extra_store.clone(),
+        Arc::new(|view| Box::new(PulldownRenderer::new(view))),
+        Vec::new(),
+    )?;
+    let service = PageService::new(
+        Arc::clone(&harness.builder),
+        Arc::clone(&harness.registry),
+        CitationFactory,
+    );
+    let first = harness.builder.rebuild()?;
+    write_page(
+        docs.path(),
+        "target.md",
+        "---\nslug: after\n---\n# Target\n",
+    )?;
+    write_page(extra.path(), "referring.md", "Changed while unavailable.")?;
+    extra_store.inject_fault();
+    let second = harness.builder.rebuild()?;
+    assert!(!harness.availability.current().is_available(&extra_name));
+
+    let render_html = |snapshot: &PageIndex,
+                       root: &RootName,
+                       path: &str|
+     -> Result<_, Box<dyn Error + Send + Sync>> {
+        let path = RootedPath {
+            root: root.clone(),
+            path: TreePath::require(path)?,
+        };
+        let page = snapshot
+            .by_path()
+            .get(&path)
+            .ok_or("missing indexed page")?;
+        let payload = service
+            .html_at(snapshot, &page.rooted())
+            .ok_or("missing HTML payload")?;
+        Ok(PageHtmlResponse::from(payload))
+    };
+    let raw_range = format!("data-pb-src=\"{}-{}\"", prefix.len(), referring.len());
+    for (snapshot, root, slug) in [
+        (&first, &RootName::PRIMARY, "before"),
+        (&second, &RootName::PRIMARY, "after"),
+        (&first, &extra_name, "carry"),
+        (&second, &extra_name, "carry"),
+    ] {
+        let page = render_html(snapshot, root, "referring.md")?;
+        assert!(
+            page.html.contains(&format!("href=\"/{root}/{slug}\"")),
+            "{}",
+            page.html
+        );
+        assert!(page.html.contains(&raw_range), "{}", page.html);
+        assert_eq!(page.content_hash, CitationFactory.content_hash(&referring));
+    }
+    let lossy = render_html(&second, &RootName::PRIMARY, "lossy.md")?;
+    assert_eq!(lossy.html, "<p>Broken \u{fffd} text.</p>\n");
+    harness.close()?;
+    Ok(())
+}
 
 fn demo_docs() -> &'static Path {
     Path::new(concat!(
@@ -579,15 +667,19 @@ fn assert_still_bound(harness: &IndexHarness, binding: &IdBinding) -> TestResult
     Ok(())
 }
 
-fn assert_fresh_peer(peer: &IndexedPage, marker: &str, source: &str) {
+fn assert_fresh_peer(snapshot: &PageIndex, peer: &IndexedPage, marker: &str, source: &str) {
     assert_eq!(peer.title, "Peer");
     assert!(peer.markdown.contains(marker));
     assert_eq!(
         peer.content_hash,
         CitationFactory.content_hash(source.as_bytes())
     );
-    assert!(peer.html.contains(marker));
-    assert!(only(&peer.sections).text.contains(marker));
+    assert!(snapshot.render_html(peer).contains(marker));
+    assert!(
+        only(snapshot.render_sections(peer).iter())
+            .text
+            .contains(marker)
+    );
 }
 
 #[test]
@@ -681,7 +773,7 @@ fn should_preserve_an_unread_incumbent_and_publish_a_fresh_peer_on_a_complete_wa
     assert!(harness.limbo.holds(&primary, unread_id));
     let peer = &second.by_path()[&peer_path];
     assert_eq!(peer.id, peer_id);
-    assert_fresh_peer(peer, "new peer marker", &new_peer);
+    assert_fresh_peer(&second, peer, "new peer marker", &new_peer);
     assert_ne!(peer.content_hash, first_peer.content_hash);
     assert_ne!(peer, first_peer);
     assert_eq!(only(&second.section(&primary).pages).path, peer_path.path);
@@ -773,6 +865,7 @@ fn should_publish_fresh_peer_content_while_omitting_an_incumbent_from_an_incompl
     assert!(harness.limbo.holds(&primary, omitted_id));
     assert_eq!(only(&second.section(&primary).pages).path, peer_path.path);
     assert_fresh_peer(
+        &second,
         &second.by_path()[&peer_path],
         "short walk fresh marker",
         &new_peer,
@@ -1124,7 +1217,7 @@ fn should_render_each_root_from_its_url_complete_view_and_copy_the_single_render
         let a_page = &snapshot.by_path()[&a];
         assert_eq!(a_page.id, a_id);
         assert_eq!(snapshot.by_path()[&z].id, z_id);
-        assert!(a_page.html.contains(target_url));
+        assert!(snapshot.render_html(a_page).contains(target_url));
         assert_eq!(
             only(&a_page.links).outcome,
             LinkOutcome::Page {
@@ -1145,10 +1238,10 @@ fn should_render_each_root_from_its_url_complete_view_and_copy_the_single_render
             path: page.path.clone(),
         };
         let render = only(&renders.pages[&key]);
-        assert_eq!(page.html, render.html);
+        assert_eq!(snapshot.render_html(page), render.html);
         assert_eq!(page.headings, render.headings);
         assert_eq!(page.links, render.links);
-        assert_eq!(page.sections, render.sections);
+        assert_eq!(&*snapshot.render_sections(page), render.sections.as_slice());
     }
     assert_eq!(
         snapshot.by_path()[&RootedPath {
@@ -2225,7 +2318,7 @@ fn should_publish_updated_content_without_an_obsolete_plural_observation_read() 
         updated.content_hash,
         CitationFactory.content_hash(bytes.as_bytes())
     );
-    assert!(updated.html.contains("new body"));
+    assert!(published.render_html(updated).contains("new body"));
     assert_eq!(updated.url().as_deref(), Some("/docs/new-slug"));
     assert_eq!(
         fixture.harness.registry.find(&docs_path("old-slug")),

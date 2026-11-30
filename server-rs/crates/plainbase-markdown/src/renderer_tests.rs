@@ -1639,12 +1639,11 @@ fn rendered_sections_pass_through_the_domain_splitter() {
             markdown: String::new(),
             content_hash: String::new(),
             commit: None,
-            html: rendered.html,
             headings: rendered.headings,
             links: rendered.links,
-            sections: rendered.sections,
+            render: Default::default(),
         };
-        let documents = SectionSplitter.split(&page).unwrap();
+        let documents = SectionSplitter.split(&page, &rendered.sections).unwrap();
         let expected = expected
             .iter()
             .filter(|row| row[0] == rel)

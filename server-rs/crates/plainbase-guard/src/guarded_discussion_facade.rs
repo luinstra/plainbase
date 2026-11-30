@@ -1738,10 +1738,9 @@ mod tests {
             markdown: source.to_owned(),
             content_hash: CitationFactory.content_hash(source.as_bytes()),
             commit: None,
-            html: String::new(),
             headings: Vec::new(),
             links: Vec::new(),
-            sections: Vec::new(),
+            render: Default::default(),
         };
         Arc::new(
             PageIndex::new(vec![RootSection {

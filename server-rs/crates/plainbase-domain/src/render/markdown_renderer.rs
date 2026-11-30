@@ -1,8 +1,14 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/render/MarkdownRenderer.kt`.
 
+use std::sync::Arc;
+
 use crate::content::TreePath;
 use crate::model::PageLink;
-use crate::page::Heading;
+use crate::page::{Heading, PageIndexView};
+
+/// Builds a renderer borrowing one root's view for the duration of a render pass.
+pub type RendererFactory =
+    Arc<dyn for<'v> Fn(&'v dyn PageIndexView) -> Box<dyn MarkdownRenderer + 'v> + Send + Sync>;
 
 /// The render port: raw Markdown bytes for a page at a known `TreePath` become a `RenderedPage` (HTML with PB-SLUG-1
 /// anchor ids and PB-LINK-1-rewritten links, the document-order heading list, the resolved link outcomes, and the
@@ -12,6 +18,11 @@ use crate::page::Heading;
 /// Pure domain code: the port speaks only domain types. The Markdown adapter is the single implementation; nothing
 /// else in the tree imports a Markdown library (single-renderer rule).
 pub trait MarkdownRenderer: Send + Sync {
+    /// Whether a new renderer over the same root lookups can reproduce this renderer's output from the same bytes.
+    fn supports_replay(&self) -> bool {
+        false
+    }
+
     /// Renders the page whose raw file bytes are `source` and whose content-relative path is `source_path` (the link
     /// resolver needs it to resolve relative hrefs). The shared frontmatter detector finds the frontmatter BOUNDARY so
     /// only the body region renders to HTML. Frontmatter VALUE extraction is the `FrontmatterParser`'s job: exactly one
@@ -30,8 +41,7 @@ pub trait MarkdownRenderer: Send + Sync {
 /// - `headings`: document order, each carrying its allocated id, level, and text.
 /// - `links`: every link and image occurrence as a `PageLink` (CommonMark-decoded destination, text, resolved outcome).
 ///   This is the link checker's input.
-/// - `sections`: the plain-text section stream for search, produced by the same render pass's event walk. No second
-///   Markdown parser ever runs (single-renderer rule).
+/// - `sections`: the plain-text section stream for search, produced by the render pass's event walk.
 /// - `blocks`: one half-open UTF-8 byte range for each attributed rendered block in the raw page file.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RenderedPage {

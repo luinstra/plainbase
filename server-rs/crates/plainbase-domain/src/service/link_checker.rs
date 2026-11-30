@@ -252,13 +252,15 @@ mod tests {
             markdown: String::new(),
             content_hash: "h".to_owned(),
             commit: None,
-            html: String::new(),
             headings: headings.iter().map(|id| heading(id)).collect(),
             links,
-            sections: vec![RenderedSection {
-                heading_id: None,
-                text: "body".to_owned(),
-            }],
+            render: crate::page::IndexedRender::Prepared {
+                html: String::new(),
+                sections: vec![RenderedSection {
+                    heading_id: None,
+                    text: "body".to_owned(),
+                }],
+            },
         })
     }
 

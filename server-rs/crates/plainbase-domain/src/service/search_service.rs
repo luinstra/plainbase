@@ -423,10 +423,9 @@ mod tests {
             markdown: String::new(),
             content_hash: "sha256-alpha".to_owned(),
             commit: None,
-            html: String::new(),
             headings,
             links: Vec::new(),
-            sections: Vec::new(),
+            render: Default::default(),
         }
     }
 

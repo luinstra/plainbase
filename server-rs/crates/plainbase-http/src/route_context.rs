@@ -96,6 +96,7 @@ pub struct Services {
     security: SecurityAssembly,
     extract_override: Option<Box<PrincipalExtractor>>,
     extract_observer: Option<Box<ExtractionObserver>>,
+    admin_rebuild_completed: fn(),
 }
 
 impl fmt::Debug for Services {
@@ -124,6 +125,7 @@ impl Services {
             security,
             extract_override: None,
             extract_observer: None,
+            admin_rebuild_completed: || {},
         }
     }
 
@@ -170,6 +172,10 @@ impl Services {
 
     pub fn admin(&self) -> &dyn AdminFacade {
         self.security.auth.admin.as_ref()
+    }
+
+    pub(crate) fn admin_rebuild_completed(&self) {
+        (self.admin_rebuild_completed)();
     }
 
     pub fn rate_limiter(&self) -> &LoginRateLimiter {
@@ -268,6 +274,12 @@ impl RouteParts {
 
     pub fn with_write_body_cap(mut self, write_body_cap: i64) -> Self {
         self.inputs.transport.max_write_body_bytes = write_body_cap;
+        self
+    }
+
+    /// Runs the callback after a successful explicit admin rescan or reindex.
+    pub fn with_admin_rebuild_completed(mut self, completed: fn()) -> Self {
+        self.services.admin_rebuild_completed = completed;
         self
     }
 

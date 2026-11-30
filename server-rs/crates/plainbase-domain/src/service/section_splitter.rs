@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 
 use crate::page::{Heading, IndexedPage};
+use crate::render::RenderedSection;
 use crate::search::{PageDocuments, SectionDocument};
 
-/// Shapes one published [`IndexedPage`] into its search-document set. Pure domain code over snapshot data: the
-/// renderer already did the only parse, and nothing here reads a file or touches Markdown.
+/// Shapes an [`IndexedPage`] and its rendered sections into search documents. The caller supplies the sections.
 ///
 /// - The FIRST document is always the page-level title/metadata document (`heading_id` `None`). Its body is the
 ///   text before the first heading, which is empty when the page opens with a heading.
@@ -25,7 +25,11 @@ impl SectionSplitter {
     /// A page without a `status` key is an active page.
     pub const DEFAULT_STATUS: &'static str = "active";
 
-    pub fn split(&self, page: &IndexedPage) -> Result<PageDocuments, SplitError> {
+    pub fn split(
+        &self,
+        page: &IndexedPage,
+        rendered_sections: &[RenderedSection],
+    ) -> Result<PageDocuments, SplitError> {
         #[cfg(test)]
         call_log::record_split(page.id);
         // Only looked up, never iterated. A repeated id keeps the last heading, matching the JVM server.
@@ -91,13 +95,12 @@ impl SectionSplitter {
                 })
             };
 
-        let preamble = page
-            .sections
+        let preamble = rendered_sections
             .iter()
             .find(|section| section.heading_id.is_none())
             .map_or("", |section| section.text.as_str());
         let mut sections = vec![document(None, preamble)?];
-        for section in &page.sections {
+        for section in rendered_sections {
             if let Some(heading_id) = section.heading_id.as_deref() {
                 sections.push(document(Some(heading_id), &section.text)?);
             }
@@ -211,18 +214,17 @@ mod tests {
     use super::*;
     use crate::content::TreePath;
     use crate::page::{Frontmatter, FrontmatterValue, PageId, Scalar, StringList};
-    use crate::render::RenderedSection;
     use crate::root::RootName;
 
     const ID: &str = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
 
-    fn page(
+    fn split_page(
         headings: Vec<Heading>,
         sections: Vec<RenderedSection>,
         frontmatter: Frontmatter,
         title: &str,
-    ) -> IndexedPage {
-        IndexedPage {
+    ) -> Result<PageDocuments, SplitError> {
+        let page = IndexedPage {
             id: PageId::require(ID).expect("valid page id"),
             root: RootName::PRIMARY,
             path: TreePath::require("notes/page.md").expect("valid path"),
@@ -234,11 +236,11 @@ mod tests {
             markdown: String::new(),
             content_hash: format!("sha256:{}", "0".repeat(64)),
             commit: None,
-            html: String::new(),
             headings,
             links: Vec::new(),
-            sections,
-        }
+            render: Default::default(),
+        };
+        SectionSplitter.split(&page, &sections)
     }
 
     fn heading(id: &str, level: i32, text: &str) -> Heading {
@@ -325,8 +327,7 @@ mod tests {
                 ("tags", string_list(tags.clone())),
                 ("aliases", string_list(tags)),
             ]);
-            let documents = SectionSplitter
-                .split(&page(headings, sections, fm, &title))
+            let documents = split_page(headings, sections, fm, &title)
                 .expect("every section names a heading the page has");
             for doc in &documents.sections {
                 let fields = [
@@ -387,13 +388,7 @@ mod tests {
             .iter()
             .map(|h| section(Some(&h.id), &format!("body of {}", h.id)))
             .collect();
-        let documents = SectionSplitter
-            .split(&page(
-                headings.clone(),
-                sections,
-                Frontmatter::empty(),
-                "Title",
-            ))
+        let documents = split_page(headings.clone(), sections, Frontmatter::empty(), "Title")
             .expect("every section names a heading the page has")
             .sections;
 
@@ -432,14 +427,13 @@ mod tests {
     #[test]
     fn c0_stripping_pin_bans_removed_r_included_t_and_n_kept_everything_else_untouched() {
         let sections = vec![section(Some("h1"), "\u{0}a\tb\nc\rd\u{1F}e")];
-        let documents = SectionSplitter
-            .split(&page(
-                vec![heading("h1", 1, "t")],
-                sections,
-                Frontmatter::empty(),
-                "Title",
-            ))
-            .expect("split");
+        let documents = split_page(
+            vec![heading("h1", 1, "t")],
+            sections,
+            Frontmatter::empty(),
+            "Title",
+        )
+        .expect("split");
         assert_eq!(
             documents.sections.last().expect("one section").body,
             "a\tb\ncde"
@@ -449,26 +443,24 @@ mod tests {
     #[test]
     fn preamble_text_becomes_the_page_level_body_no_preamble_section_means_an_empty_one() {
         let headings = vec![heading("h0", 1, "t")];
-        let with_preamble = SectionSplitter
-            .split(&page(
-                headings.clone(),
-                vec![section(None, "intro"), section(Some("h0"), "")],
-                Frontmatter::empty(),
-                "Title",
-            ))
-            .expect("split");
+        let with_preamble = split_page(
+            headings.clone(),
+            vec![section(None, "intro"), section(Some("h0"), "")],
+            Frontmatter::empty(),
+            "Title",
+        )
+        .expect("split");
         assert_eq!(
             with_preamble.sections.first().expect("page doc").body,
             "intro"
         );
-        let without = SectionSplitter
-            .split(&page(
-                headings,
-                vec![section(Some("h0"), "")],
-                Frontmatter::empty(),
-                "Title",
-            ))
-            .expect("split");
+        let without = split_page(
+            headings,
+            vec![section(Some("h0"), "")],
+            Frontmatter::empty(),
+            "Title",
+        )
+        .expect("split");
         assert_eq!(without.sections.first().expect("page doc").body, "");
     }
 
@@ -478,9 +470,7 @@ mod tests {
             ("tags", scalar("solo")),
             ("aliases", string_list(vec!["a".to_owned(), "b".to_owned()])),
         ]);
-        let documents = SectionSplitter
-            .split(&page(Vec::new(), Vec::new(), fm, "Title"))
-            .expect("split");
+        let documents = split_page(Vec::new(), Vec::new(), fm, "Title").expect("split");
         let doc = match documents.sections.as_slice() {
             [only] => only,
             other => panic!("expected one document, got {}", other.len()),
@@ -491,19 +481,17 @@ mod tests {
 
     #[test]
     fn status_defaults_to_active_an_explicit_scalar_wins() {
-        let plain = SectionSplitter
-            .split(&page(Vec::new(), Vec::new(), Frontmatter::empty(), "Title"))
-            .expect("split");
+        let plain =
+            split_page(Vec::new(), Vec::new(), Frontmatter::empty(), "Title").expect("split");
         assert_eq!(plain.sections.len(), 1);
         assert_eq!(plain.sections[0].status, "active");
-        let archived = SectionSplitter
-            .split(&page(
-                Vec::new(),
-                Vec::new(),
-                frontmatter_of(vec![("status", scalar("archived"))]),
-                "Title",
-            ))
-            .expect("split");
+        let archived = split_page(
+            Vec::new(),
+            Vec::new(),
+            frontmatter_of(vec![("status", scalar("archived"))]),
+            "Title",
+        )
+        .expect("split");
         let [only] = archived.sections.as_slice() else {
             panic!("expected one document, got {}", archived.sections.len());
         };
@@ -513,8 +501,7 @@ mod tests {
     #[test]
     fn a_section_naming_a_missing_heading_is_a_split_error_not_a_panic() {
         let sections = vec![section(Some("nope"), "orphan")];
-        let error = SectionSplitter
-            .split(&page(Vec::new(), sections, Frontmatter::empty(), "Title"))
+        let error = split_page(Vec::new(), sections, Frontmatter::empty(), "Title")
             .expect_err("the heading is missing");
         assert_eq!(error.to_string(), "Key nope is missing in the map.");
     }

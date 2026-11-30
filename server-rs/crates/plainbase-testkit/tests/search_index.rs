@@ -181,7 +181,7 @@ fn with_provider<T>(
 fn rebuild_from(provider: &Fts5SearchProvider, snapshot: &PageIndex) -> Result<(), RebuildError> {
     let mut pages = snapshot.pages().iter().map(|page| {
         SectionSplitter
-            .split(page)
+            .split(page, &snapshot.render_sections(page))
             .map_err(|failure| Box::new(failure) as PageStreamError)
     });
     provider.rebuild(&mut pages, None)
@@ -441,8 +441,7 @@ fn display_fields_come_from_the_snapshot_title_url_and_the_recomputed_breadcrumb
 }
 
 // The exact search-section set (heading id, breadcrumb, body) of the two frozen demo-docs pages, through the real
-// pipeline: index rebuild, published snapshot, section splitter. It also proves the index builder captured the
-// rendered sections into the snapshot at all.
+// pipeline: index rebuild, replay from the published snapshot, and section splitting.
 
 fn assert_exact_section_set(path: &str, golden_row_count: usize) -> TestResult {
     let golden = golden_rows(SECTIONS_GOLDEN);
@@ -454,7 +453,8 @@ fn assert_exact_section_set(path: &str, golden_row_count: usize) -> TestResult {
         .collect();
     assert_eq!(expected.len(), golden_row_count);
     with_demo_snapshot(|snapshot| {
-        let documents = SectionSplitter.split(page_at_path(snapshot, path)?)?;
+        let page = page_at_path(snapshot, path)?;
+        let documents = SectionSplitter.split(page, &snapshot.render_sections(page))?;
         let actual: Vec<Vec<String>> = documents
             .sections
             .iter()
@@ -474,7 +474,7 @@ fn assert_exact_section_set(path: &str, golden_row_count: usize) -> TestResult {
 fn assert_identity_and_metadata_repeat(path: &str) -> TestResult {
     with_demo_snapshot(|snapshot| {
         let page = page_at_path(snapshot, path)?;
-        let documents = SectionSplitter.split(page)?;
+        let documents = SectionSplitter.split(page, &snapshot.render_sections(page))?;
         assert_eq!(documents.page_id, page.id);
         assert_eq!(documents.content_hash, page.content_hash);
         assert_eq!(documents.path, page.path);
@@ -510,7 +510,8 @@ fn index_md_every_document_repeats_the_page_identity_and_metadata() -> TestResul
 #[test]
 fn deploy_guide_metadata_c2_flow_list_tags_owner_no_status_key_active_default() -> TestResult {
     with_demo_snapshot(|snapshot| {
-        let documents = SectionSplitter.split(page_at_path(snapshot, "guides/deploy-guide.md")?)?;
+        let page = page_at_path(snapshot, "guides/deploy-guide.md")?;
+        let documents = SectionSplitter.split(page, &snapshot.render_sections(page))?;
         let page_doc = documents.sections.first().ok_or("no page-level document")?;
         assert_eq!(page_doc.heading_id, None);
         assert_eq!(page_doc.heading, None);
@@ -529,8 +530,9 @@ fn deploy_guide_metadata_c2_flow_list_tags_owner_no_status_key_active_default() 
 fn index_md_metadata_explicit_status_passes_through_heading_field_is_the_own_text_only()
 -> TestResult {
     with_demo_snapshot(|snapshot| {
+        let page = page_at_path(snapshot, "index.md")?;
         let sections = SectionSplitter
-            .split(page_at_path(snapshot, "index.md")?)?
+            .split(page, &snapshot.render_sections(page))?
             .sections;
         // index.md declares `status: active` explicitly.
         assert_eq!(
@@ -1187,8 +1189,9 @@ fn trigram_share(db_path: &Path) -> TestResult<(i64, i64, i64)> {
     Ok((full, full - stripped, repopulate))
 }
 
-/// Search over the 1,000-page generated corpus: the page pass, the engine rebuild and the trigram side-index's share
-/// of it, then warm query latency after a 50-query warmup, over 200 samples, with one retry before a slow run counts.
+/// Search over the 1,000-page generated corpus: the page pass, the engine rebuild including section rendering and
+/// splitting, the trigram side-index's share, and warm query latency over 200 samples after a 50-query warmup,
+/// with one retry before a slow run counts.
 /// The numbers are printed for review; the latency budgets are measured outside the test, so it asserts that the
 /// timed work was complete and that every query answered.
 #[test]
@@ -1204,19 +1207,15 @@ fn _1000_page_corpus_build_time_trigram_delta_recorded_warm_query_p95_200_ms_r14
                 let snapshot = harness.builder.rebuild()?;
                 let page_pass = elapsed_millis(started);
                 assert_eq!(snapshot.pages().len(), 1000);
-                let documents = snapshot
-                    .pages()
-                    .iter()
-                    .map(|page| SectionSplitter.split(page))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let section_docs: usize = documents.iter().map(|page| page.sections.len()).sum();
-
                 with_provider(|provider, db_path| {
+                    let mut section_docs = 0;
                     let started = Instant::now();
-                    provider.rebuild(
-                        &mut documents.into_iter().map(Ok::<_, PageStreamError>),
-                        None,
-                    )?;
+                    let mut documents = snapshot.pages().iter().map(|page| {
+                        let docs = SectionSplitter.split(page, &snapshot.render_sections(page))?;
+                        section_docs += docs.sections.len();
+                        Ok(docs)
+                    });
+                    provider.rebuild(&mut documents, None)?;
                     let build = elapsed_millis(started);
                     // A partial rebuild would time faster, so the engine must hold every page.
                     assert_eq!(provider.indexed_state()?.len(), 1000);
@@ -1256,12 +1255,12 @@ fn _1000_page_corpus_build_time_trigram_delta_recorded_warm_query_p95_200_ms_r14
 
                     println!("search-perf: 1000-page corpus, {section_docs} section docs");
                     println!(
-                        "search-perf: index build {build} ms; trigram repopulate (INSERT..SELECT) {repopulate} ms"
+                        "search-perf: cold harness rebuild including search sync {page_pass} ms"
                     );
                     println!(
-                        "search-perf: full reindex composite {} ms (page pass {page_pass} ms + engine rebuild {build} ms; budget 60000 ms)",
-                        page_pass + build
+                        "search-perf: fresh engine rebuild including rendering and splitting {build} ms"
                     );
+                    println!("search-perf: trigram repopulate (INSERT..SELECT) {repopulate} ms");
                     println!(
                         "search-perf: search.db {} KiB, trigram share {} KiB",
                         full_size / 1024,

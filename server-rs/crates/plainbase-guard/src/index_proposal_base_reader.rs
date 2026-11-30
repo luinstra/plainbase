@@ -234,10 +234,9 @@ mod tests {
             content_hash: String::new(),
             markdown: String::new(),
             commit: None,
-            html: String::new(),
             headings: Vec::new(),
             links: Vec::new(),
-            sections: Vec::new(),
+            render: Default::default(),
         });
         RootSection {
             root: target.root.clone(),

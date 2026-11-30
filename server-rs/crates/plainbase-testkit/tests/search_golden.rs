@@ -115,7 +115,10 @@ fn get_api_v1_search_matches_the_frozen_sentinel_single_hit_golden_score_normali
         let snapshot = harness.index.builder.current();
         let mut matching = 0;
         for page in snapshot.pages() {
-            for doc in SectionSplitter.split(page)?.sections {
+            for doc in SectionSplitter
+                .split(page, &snapshot.render_sections(page))?
+                .sections
+            {
                 let haystack = [Some(doc.title), doc.heading, Some(doc.body), doc.owner]
                     .into_iter()
                     .flatten()

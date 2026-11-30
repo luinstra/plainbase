@@ -54,6 +54,10 @@ impl<'v> PulldownRenderer<'v> {
 }
 
 impl MarkdownRenderer for PulldownRenderer<'_> {
+    fn supports_replay(&self) -> bool {
+        true
+    }
+
     fn render(&self, source_path: &TreePath, source: &[u8]) -> RenderedPage {
         let start = FrontmatterBlock::detect(source).body_start();
         let body = source.get(start..).unwrap_or_default();

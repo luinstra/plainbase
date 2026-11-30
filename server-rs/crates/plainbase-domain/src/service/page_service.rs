@@ -84,6 +84,7 @@ impl PageService {
     pub fn html_at(&self, snapshot: &PageIndex, rooted: &RootedPageId) -> Option<PageHtmlPayload> {
         snapshot.page_at(rooted).map(|page| PageHtmlPayload {
             page: Arc::clone(page),
+            html: snapshot.render_html(page),
             citation: self.citations.page_level(page, &page.content_hash),
         })
     }
@@ -107,6 +108,7 @@ pub struct PagePayload {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageHtmlPayload {
     pub page: Arc<IndexedPage>,
+    pub html: String,
     pub citation: Citation,
 }
 
@@ -296,10 +298,12 @@ mod tests {
             markdown: format!("# {name}\n"),
             content_hash: CitationFactory.content_hash(format!("# {name}\n").as_bytes()),
             commit: None,
-            html: format!("<h1>{name}</h1>"),
             headings: Vec::new(),
             links: Vec::new(),
-            sections: Vec::new(),
+            render: crate::page::IndexedRender::Prepared {
+                html: format!("<h1>{name}</h1>"),
+                sections: Vec::new(),
+            },
         })
     }
 
@@ -361,6 +365,7 @@ mod tests {
             service.html_at(&snapshot, &canonical.rooted()),
             Some(PageHtmlPayload {
                 page: canonical,
+                html: "<h1>live</h1>".to_owned(),
                 citation: expected.citation,
             })
         );
@@ -401,6 +406,7 @@ mod tests {
             service.html_at(&snapshot, &target.rooted()),
             Some(PageHtmlPayload {
                 page: target,
+                html: "<h1>current</h1>".to_owned(),
                 citation: expected.citation,
             })
         );

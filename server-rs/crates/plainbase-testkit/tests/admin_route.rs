@@ -5,10 +5,9 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
@@ -18,17 +17,17 @@ use http::{Request, StatusCode};
 use indexmap::{IndexMap, IndexSet};
 use plainbase_domain::kt;
 use plainbase_domain::page::PageId;
-use plainbase_domain::principal::Principal;
 use plainbase_domain::repository::{IdMapRepository, RetirementRepository, StoreError};
 use plainbase_domain::root::{AbsenceProof, AcceptedSource, BindingRef, RootName, RootedPageId};
 use plainbase_domain::search::{
     PageDocuments, PageSearchState, PageStreamError, RebuildError, SearchProvider, SearchQuery,
     SearchResults,
 };
-use plainbase_domain::service::{ReindexResult, SearchIndexer, SectionSplitter};
-use plainbase_http::{HttpAdmission, RouteParts};
+use plainbase_domain::service::{SearchIndexer, SectionSplitter};
+use plainbase_http::RouteParts;
 use plainbase_testkit::{IndexHarness, IndexHarnessOptions, allow_all_policies, write_page};
 use tokio::sync::oneshot;
+use tokio::time::timeout;
 use tower::ServiceExt;
 use tracing::instrument::WithSubscriber;
 
@@ -46,6 +45,10 @@ const RETIREMENT_PAGES: &str = include_str!(concat!(
 
 fn reindex_request() -> Result<Request<Body>, http::Error> {
     Request::post("/api/v1/admin/reindex").body(Body::empty())
+}
+
+fn rescan_request() -> Result<Request<Body>, http::Error> {
+    Request::post("/api/v1/admin/rescan").body(Body::empty())
 }
 
 async fn body_text(response: Response) -> Result<String, BoxError> {
@@ -166,6 +169,7 @@ fn reindex_reports_accepted_pages_and_removes_a_proven_victim_without_changing_t
 #[test]
 fn the_single_flight_returns_in_flight_to_a_concurrent_reindex_the_flag_releases_for_the_next_call()
 -> Result<(), BoxError> {
+    static COMPLETIONS: AtomicUsize = AtomicUsize::new(0);
     let (started, first_started) = oneshot::channel();
     let (release, released) = mpsc::channel();
     let exchange = Mutex::new(Some((started, released)));
@@ -183,49 +187,30 @@ fn the_single_flight_returns_in_flight_to_a_concurrent_reindex_the_flag_releases
     }));
 
     with_reindex_facade(engine, async move |parts| {
-        let state = parts.seal();
-        let admission = Arc::new(HttpAdmission::new());
-        admission.arm()?;
-        let admit = || {
-            admission
-                .try_admit()
-                .map_err(|refusal| io::Error::other(refusal.message()))
-        };
-        let first_ticket = admit()?;
-        let first_state = state.clone();
+        let client = rest_module_client(parts.with_admin_rebuild_completed(|| {
+            COMPLETIONS.fetch_add(1, Ordering::SeqCst);
+        }))?;
         let first = tokio::spawn(
-            async move {
-                first_state
-                    .blocking()
-                    .run(&first_ticket, |services| {
-                        services.mutate().reindex(&Principal::Anonymous)
-                    })
-                    .await
-            }
-            .with_current_subscriber(),
+            client
+                .clone()
+                .oneshot(reindex_request()?)
+                .with_current_subscriber(),
         );
 
-        assert!(matches!(
-            tokio::time::timeout(Duration::from_secs(5), first_started).await,
-            Ok(Ok(()))
-        ));
-        let overlap = state
-            .blocking()
-            .run(&admit()?, |services| {
-                services.mutate().reindex(&Principal::Anonymous)
-            })
-            .await??;
-        assert!(matches!(overlap, ReindexResult::InFlight));
+        let wait = Duration::from_secs(5);
+        timeout(wait, first_started).await??;
+        let overlap = timeout(wait, client.clone().oneshot(reindex_request()?)).await??;
+        assert_eq!(overlap.status(), StatusCode::CONFLICT);
+        assert_eq!(COMPLETIONS.load(Ordering::SeqCst), 0);
 
         release.send(())?;
-        first.await???;
-        let next = state
-            .blocking()
-            .run(&admit()?, |services| {
-                services.mutate().reindex(&Principal::Anonymous)
-            })
-            .await??;
-        assert!(matches!(next, ReindexResult::Done(_)));
+        let first = timeout(wait, first).await???;
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(COMPLETIONS.load(Ordering::SeqCst), 1);
+
+        let next = timeout(wait, client.oneshot(reindex_request()?)).await??;
+        assert_eq!(next.status(), StatusCode::OK);
+        assert_eq!(COMPLETIONS.load(Ordering::SeqCst), 2);
         Ok(())
     })
 }
@@ -233,6 +218,7 @@ fn the_single_flight_returns_in_flight_to_a_concurrent_reindex_the_flag_releases
 #[test]
 fn a_thrown_rebuild_yields_a_500_envelope_but_releases_the_flag_a_follow_up_post_succeeds()
 -> Result<(), BoxError> {
+    static COMPLETIONS: AtomicUsize = AtomicUsize::new(0);
     let fail = Arc::new(AtomicBool::new(false));
     let failing = fail.clone();
     let engine = Arc::new(RebuildProvider(move || {
@@ -242,7 +228,9 @@ fn a_thrown_rebuild_yields_a_500_envelope_but_releases_the_flag_a_follow_up_post
         Ok(())
     }));
     with_reindex_facade(engine, async |parts| {
-        let client = rest_module_client(parts)?;
+        let client = rest_module_client(parts.with_admin_rebuild_completed(|| {
+            COMPLETIONS.fetch_add(1, Ordering::SeqCst);
+        }))?;
         fail.store(true, Ordering::SeqCst);
         let response = client.clone().oneshot(reindex_request()?).await?;
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -251,13 +239,17 @@ fn a_thrown_rebuild_yields_a_500_envelope_but_releases_the_flag_a_follow_up_post
             primitive_content(body.as_bytes(), &["error"], "code")?,
             "internal_error"
         );
+        assert_eq!(COMPLETIONS.load(Ordering::SeqCst), 0);
 
         // An engine failure releases the single-flight flag before the next request.
         fail.store(false, Ordering::SeqCst);
-        assert_eq!(
-            client.oneshot(reindex_request()?).await?.status(),
-            StatusCode::OK
-        );
+        let reindex = client.clone().oneshot(reindex_request()?).await?;
+        assert_eq!(reindex.status(), StatusCode::OK);
+        assert_eq!(COMPLETIONS.load(Ordering::SeqCst), 1);
+
+        let rescan = client.oneshot(rescan_request()?).await?;
+        assert_eq!(rescan.status(), StatusCode::OK);
+        assert_eq!(COMPLETIONS.load(Ordering::SeqCst), 2);
         Ok(())
     })
 }
@@ -355,10 +347,16 @@ mod rust_only {
                 enforced: true,
                 ..TestRouteOptions::default()
             },
-            rest_module_client,
+            |parts| {
+                rest_module_client(parts.with_admin_rebuild_completed(|| {
+                    panic!("an unauthorized admin rebuild reached the completion callback");
+                }))
+            },
             async |client, _| {
-                let response = client.oneshot(reindex_request()?).await?;
-                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+                for request in [reindex_request()?, rescan_request()?] {
+                    let response = client.clone().oneshot(request).await?;
+                    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+                }
                 Ok(())
             },
         )

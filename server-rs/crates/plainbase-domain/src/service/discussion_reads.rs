@@ -1808,10 +1808,12 @@ mod tests {
             markdown: "body".to_owned(),
             content_hash: format!("sha256:{}", "b".repeat(64)),
             commit: None,
-            html: "<p>body</p>".to_owned(),
             headings: Vec::new(),
             links: Vec::new(),
-            sections: Vec::new(),
+            render: crate::page::IndexedRender::Prepared {
+                html: "<p>body</p>".to_owned(),
+                sections: Vec::new(),
+            },
         }
     }
 
