@@ -480,7 +480,7 @@ fn adopt_argument_acceptance() -> Result<(), CommandFixtureError> {
             let exit = AdoptCommand::run(&args, config, &fixture.output)?;
             assert_eq!(i64::from(exit), expected_exit, "{args:?}");
             if exit == 0 {
-                let report = case["report"].as_str().expect("fixture mode report");
+                let report = case["report"].as_str().unwrap_or("Usage: plainbase adopt");
                 let stdout = fixture.stdout();
                 assert!(stdout.contains(report), "{args:?}: {stdout}");
                 assert!(fixture.stderr().is_empty(), "{args:?}");

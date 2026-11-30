@@ -60,9 +60,8 @@ fn unexpected_ordinary_failure_emits_only_a_fixed_diagnostic() {
     // Arguments are dispatched before the inputs are captured, so help does not depend on them.
     let (out, err, output) = capture();
     assert_eq!(PathsCommand::run_as_main(&["--help".into()], &output), 0);
-    assert_eq!(
-        out.get(),
-        PathWire::encode("Usage: plainbase paths <--json|--help>").unwrap()
-    );
+    let help = PathWire::decode(&out.get()).unwrap();
+    assert!(help.contains("Print the selected state and configuration paths."));
+    assert!(help.contains("Usage: plainbase paths <--json|--help>"));
     assert!(err.get().is_empty());
 }

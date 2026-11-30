@@ -1,8 +1,8 @@
 [
-  {"argv": ["-h"], "exit": 2},
-  {"argv": ["help"], "exit": 2},
-  {"argv": ["help", "add"], "exit": 2},
-  {"argv": ["--help"], "exit": 2},
+  {"argv": ["-h"], "exit": 0},
+  {"argv": ["help"], "exit": 0},
+  {"argv": ["help", "add"], "exit": 0},
+  {"argv": ["--help"], "exit": 0},
   {"argv": ["--version"], "exit": 2},
   {"argv": ["-V"], "exit": 2},
   {"argv": ["--"], "exit": 2},

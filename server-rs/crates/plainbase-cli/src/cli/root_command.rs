@@ -24,6 +24,7 @@ use plainbase_domain::root::{HistoryMode, ReservedSegments, Root, RootBackend, R
 use plainbase_fs::{DataDirLock, Marker, RealFileAtomics, root_is_traversable};
 
 use crate::boot_gate_for;
+use crate::cli::argv::render_command_help;
 use crate::cli::{CommandOutput, TailKind, parse_tail};
 
 type CommandFailure = Box<dyn Error + Send + Sync>;
@@ -34,6 +35,10 @@ pub struct RootCommand;
 
 impl RootCommand {
     const BLANK_PATH: &str = "root add: the path is empty - an unset shell variable expands to nothing, and the CWD is not a root";
+
+    pub(super) fn help_command() -> clap::Command {
+        RootTail::command()
+    }
 
     pub fn run_as_main(args: &[OsString], output: &dyn CommandOutput) -> i32 {
         Self::run_with(args, output, InvocationInputs::capture)
@@ -54,6 +59,10 @@ impl RootCommand {
         capture: impl FnOnce() -> io::Result<InvocationInputs>,
     ) -> i32 {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
+            if let Some(help) = render_command_help(Self::help_command, args) {
+                output.result(help.trim_end_matches('\n'), true)?;
+                return Ok(0);
+            }
             // Argument refusal has no state authority and precedes even invocation path selection.
             let request = match Self::parse(args) {
                 Ok(request) => request,
@@ -636,7 +645,10 @@ impl From<String> for RootParseRefusal {
 }
 
 #[derive(Debug, Parser)]
-#[command(bin_name = "plainbase root")]
+#[command(
+    bin_name = "plainbase root",
+    about = "Manage and inspect content roots."
+)]
 struct RootTail {
     #[command(subcommand)]
     leaf: RootLeaf,
@@ -644,19 +656,22 @@ struct RootTail {
 
 #[derive(Debug, Subcommand)]
 enum RootLeaf {
+    #[command(about = "Register a local content directory as an extra root.")]
     Add {
         #[arg(allow_hyphen_values = true)]
         name: String,
         #[arg(allow_hyphen_values = true)]
         path: OsString,
+        /// Allow editing in this root.
         #[arg(long, overrides_with = "editable")]
         editable: bool,
+        /// Set history mode to OFF or NATIVE.
         #[arg(long, value_parser = parse_history)]
         history: Vec<HistoryMode>,
     },
-    Remove {
-        name: String,
-    },
+    #[command(about = "Remove a managed extra root from the registry.")]
+    Remove { name: String },
+    #[command(about = "List configured roots and their status.")]
     List,
 }
 
@@ -736,6 +751,7 @@ mod tests {
         .unwrap();
         assert_eq!(cases.len(), 17);
         let output = output();
+        let mut mismatches = Vec::new();
         for AcceptanceCase { argv, expected } in cases {
             let argv: Vec<_> = argv.into_iter().map(OsString::from).collect();
             match expected {
@@ -743,7 +759,9 @@ mod tests {
                     let status = RootCommand::run_with(&argv, &output, || {
                         panic!("malformed argv reached invocation capture: {argv:?}");
                     });
-                    assert_eq!(status, exit, "{argv:?}");
+                    if status != exit {
+                        mismatches.push((argv, status, exit));
+                    }
                 }
                 Acceptance::Parsed { add } => {
                     let parsed = RootCommand::parse(&argv)
@@ -758,5 +776,6 @@ mod tests {
                 }
             }
         }
+        assert!(mismatches.is_empty(), "{mismatches:?}");
     }
 }

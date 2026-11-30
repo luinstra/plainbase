@@ -67,16 +67,24 @@ impl Error for ExtraRootNotLocal {}
 pub struct AdoptCommand;
 
 #[derive(Debug, Parser)]
-#[command(name = "plainbase adopt")]
+#[command(
+    name = "plainbase adopt",
+    about = "Record stable identities for existing pages."
+)]
 struct AdoptArgs {
+    /// Write missing page IDs into the Markdown files.
     #[arg(long)]
     write_ids: bool,
-    // Dry run previews materialization. Recording alone has nothing to preview.
+    /// Preview the page ID writes without changing files or state.
     #[arg(long, requires = "write_ids")]
     dry_run: bool,
 }
 
 impl AdoptCommand {
+    pub(super) fn help_command() -> clap::Command {
+        <AdoptArgs as clap::CommandFactory>::command()
+    }
+
     /// Loads the same operator configuration as serve before interpreting arguments. The configured
     /// object backend must take precedence over any local content directory.
     pub fn run_as_main(args: &[OsString], output: &dyn CommandOutput) -> Result<i32, BoxError> {
@@ -118,6 +126,10 @@ impl AdoptCommand {
     ) -> Result<i32, BoxError> {
         let mode = match Self::parse_mode(args) {
             Ok(mode) => mode,
+            Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => {
+                output.result(error.to_string().trim_end_matches('\n'), true)?;
+                return Ok(0);
+            }
             Err(error) => {
                 output.error(error.to_string().trim_end_matches('\n'))?;
                 return Ok(2);

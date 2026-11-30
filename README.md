@@ -45,8 +45,8 @@ transport and release-gate behavior.
 
 ## Quickstart (single binary)
 
-For an existing 0.7.x installation, stop the old server and follow the
-[upgrade procedure](docs/operating-plainbase.md#upgrading-to-08-and-rolling-back) before launching 0.8.
+For an existing 0.7.x installation, follow the
+[upgrade procedure](docs/operating-plainbase.md#upgrading-to-08-and-rolling-back) before stopping the old server.
 The steps below start a fresh installation.
 
 Grab a binary from the [latest release](https://github.com/luinstra/plainbase/releases/latest)
@@ -64,8 +64,8 @@ The server and offline CLIs share `$HOME/.plainbase` for state and config. Exist
 installations must select their old state with an absolute `DATA_DIR` or follow the
 [offline migration guide](docs/operating-plainbase.md#offline-migration-to-the-home-directory).
 Content defaults to launch-CWD `./content`. Use absolute content and root paths when launching
-from multiple directories. To see the selected state and config paths without starting the server,
-run `./plainbase paths --json`.
+from multiple directories. Run `./plainbase --help` for available commands or `./plainbase paths --json`
+to see the selected state and config paths without starting the server.
 
 Open http://localhost:8080. Point `CONTENT_DIR` at an existing Markdown tree
 to adopt it as-is.

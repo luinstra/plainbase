@@ -2,13 +2,12 @@
   "non_utf8": [255],
   "flagless_values": ["--", "--help"],
   "flagged": ["--editable"],
-  "disabled_options": [
+  "help_options": [
     ["--help"],
     ["-h"],
     ["help"],
     ["help", "add"],
-    ["--version"],
-    ["-V"],
     ["remove", "--help"]
-  ]
+  ],
+  "disabled_options": [["--version"], ["-V"]]
 }

@@ -9,7 +9,7 @@ use std::panic::{UnwindSafe, catch_unwind};
 
 use plainbase_cli::cli::{
     AdminCommand, AdoptCommand, CommandOutput, DesktopServeCommand, PathsCommand, ReindexCommand,
-    RootCommand, S3SmokeCommand, StreamCommandOutput, system_command_output,
+    RootCommand, S3SmokeCommand, StreamCommandOutput, operator_help, system_command_output,
     system_paths_byte_output,
 };
 use plainbase_cli::{bootstrap, report_and_exit, run_server_process};
@@ -28,6 +28,26 @@ fn exit_at_process_boundary(run: impl FnOnce() -> i32 + UnwindSafe) -> ! {
 }
 
 fn run(args: &[OsString]) -> i32 {
+    if matches!(args, [flag] if flag == "--version" || flag == "-V") {
+        return i32::from(
+            writeln!(
+                io::stdout().lock(),
+                "plainbase {}",
+                PlainbaseConfig::VERSION
+            )
+            .is_err(),
+        );
+    }
+    if let [name, flag] = args
+        && name == "paths"
+        && (flag == "-h" || flag == "--help")
+    {
+        return PathsCommand::run_as_main(&args[1..], &system_paths_byte_output());
+    }
+    if let Some(help) = operator_help(args) {
+        return i32::from(io::stdout().lock().write_all(help.as_bytes()).is_err());
+    }
+
     let command = args
         .first()
         .map_or_else(|| "serve".into(), |arg| arg.to_string_lossy());

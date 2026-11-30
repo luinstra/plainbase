@@ -28,17 +28,24 @@ pub struct PathsCommand;
 #[derive(Debug, Parser)]
 #[command(
     name = "plainbase paths",
+    about = "Print the selected state and configuration paths.",
     disable_help_flag = true,
     group(ArgGroup::new("action").required(true).args(["json", "help"]))
 )]
 struct PathsArgs {
+    /// Print a JSON report.
     #[arg(long)]
     json: bool,
-    #[arg(long)]
+    /// Print help.
+    #[arg(short, long)]
     help: bool,
 }
 
 impl PathsCommand {
+    pub(super) fn help_command() -> clap::Command {
+        PathsArgs::command()
+    }
+
     /// Runs over the process environment and working directory. They are captured only once the arguments
     /// ask for `--json`, so help and usage never depend on them.
     pub fn run_as_main(args: &[OsString], output: &dyn PathsByteOutput) -> i32 {
@@ -75,16 +82,14 @@ impl PathsCommand {
                 Ok(args) if args.json => {
                     json().and_then(|json| publish_result(output, &frame(&json)?))
                 }
-                // A generated synopsis keeps the byte frame bounded and leaves refused tokens out of it.
-                parsed => {
-                    frame(&PathsArgs::command().render_usage().to_string()).and_then(|usage| {
-                        if parsed.is_ok() {
-                            publish_result(output, &usage)
-                        } else {
-                            Ok(if output.error(&usage) { 2 } else { 1 })
-                        }
-                    })
+                Ok(_) => {
+                    let help = Self::help_command().render_help().to_string();
+                    frame(help.trim_end_matches('\n'))
+                        .and_then(|help| publish_result(output, &help))
                 }
+                // A generated synopsis leaves refused tokens out of the byte frame.
+                Err(_) => frame(&PathsArgs::command().render_usage().to_string())
+                    .map(|usage| if output.error(&usage) { 2 } else { 1 }),
             };
         // This public boundary never discloses the text of an unexpected failure.
         outcome.unwrap_or_else(|refusal| refuse(output, refusal.message()))
@@ -478,7 +483,9 @@ mod tests {
         assert!(!home.exists());
         let help = PathsCapture::new();
         assert_eq!(help.run(&["--help"], &[], &base), 0);
-        assert_eq!(help.out.get(), encoded(USAGE));
+        let help_text = PathWire::decode(&help.out.get()).unwrap();
+        assert!(help_text.contains("Print the selected state and configuration paths."));
+        assert!(help_text.contains(USAGE));
         assert!(help.err.get().is_empty());
         assert!(entries(&base).is_empty());
     }

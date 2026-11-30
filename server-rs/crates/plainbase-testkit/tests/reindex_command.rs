@@ -438,7 +438,7 @@ fn reindex_propagates_a_failed_usage_write() -> Result<(), CommandFixtureError> 
 }
 
 #[test]
-fn reindex_argument_acceptance_matches_kotlin() -> Result<(), CommandFixtureError> {
+fn reindex_argument_acceptance_matches_fixture() -> Result<(), CommandFixtureError> {
     let cases: Vec<(Vec<String>, i32)> = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/reindex_command/arguments.json"
@@ -456,6 +456,11 @@ fn reindex_argument_acceptance_matches_kotlin() -> Result<(), CommandFixtureErro
                 "{args:?}"
             );
             assert_eq!(output.stdout().is_empty(), exit == 2, "{args:?}");
+            if exit == 0 && !args.is_empty() {
+                assert!(output.stdout().contains("Usage: plainbase reindex"));
+                assert!(output.stderr().is_empty());
+                assert!(!config.search_database_path().exists());
+            }
         }
         Ok(())
     })

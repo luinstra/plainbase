@@ -9,7 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::sync::Arc;
 
-use clap::Parser;
+use clap::{Command, CommandFactory, Parser};
 use plainbase_config::{AuthMode, ConfigLoader, InvocationInputs, PlainbaseConfig};
 use plainbase_domain::kt::{self, Clock, SystemClock};
 use plainbase_domain::page::PageId;
@@ -37,7 +37,7 @@ use plainbase_store::sqldelight::{
 use crate::runtime::ContentRepositories;
 
 use super::CommandOutput;
-use super::argv::{TailKind, parse_tail};
+use super::argv::{TailKind, parse_tail, render_command_help};
 
 type BoxError = Box<dyn Error + Send + Sync>;
 type CommandResult = Result<i32, BoxError>;
@@ -47,6 +47,21 @@ type CommandResult = Result<i32, BoxError>;
 pub struct AdminCommand;
 
 impl AdminCommand {
+    pub(super) fn help_command() -> Command {
+        Command::new("admin")
+            .bin_name("plainbase admin")
+            .about("Manage credentials, roles and page retirements.")
+            .subcommand_required(true)
+            .subcommands([
+                MintTokenArgs::command(),
+                RevokeTokenArgs::command(),
+                ListTokensArgs::command(),
+                GrantRoleArgs::command(),
+                ForceRetireArgs::command(),
+                SetupTokenArgs::command(),
+            ])
+    }
+
     /// Reads installed configuration before choosing an admin subcommand.
     pub fn run_as_main(args: &[OsString], output: &dyn CommandOutput) -> CommandResult {
         let inputs = InvocationInputs::capture()?;
@@ -93,6 +108,10 @@ impl AdminCommand {
         minter: impl FnOnce() -> ApiTokenMinter,
         release_data_lock: impl FnOnce(DataDirLock) -> io::Result<()>,
     ) -> CommandResult {
+        if let Some(help) = render_command_help(Self::help_command, args) {
+            output.result(help.trim_end_matches('\n'), true)?;
+            return Ok(0);
+        }
         let outcome = catch_command(|| {
             let Some((subcommand, tail)) = args.split_first() else {
                 return admin_usage(output);
@@ -304,8 +323,10 @@ fn usage(output: &dyn CommandOutput, message: &str) -> CommandResult {
 }
 
 #[derive(Debug, Parser)]
+#[command(name = "mint-token", about = "Create an API token for an agent.")]
 struct MintTokenArgs {
     label: String,
+    #[arg(help = "Use READ_ONLY, PROPOSE or COMMIT. Defaults to READ_ONLY.")]
     mode: Option<String>,
 }
 
@@ -358,6 +379,7 @@ fn mint_token(
 }
 
 #[derive(Debug, Parser)]
+#[command(name = "revoke-token", about = "Revoke an API token by its ID.")]
 struct RevokeTokenArgs {
     id: String,
 }
@@ -377,6 +399,7 @@ fn revoke_token(
 }
 
 #[derive(Debug, Parser)]
+#[command(name = "list-tokens", about = "List API token metadata.")]
 struct ListTokensArgs {}
 
 fn list_tokens(
@@ -418,9 +441,14 @@ fn describe_token(row: &ApiTokenMeta) -> String {
 }
 
 #[derive(Debug, Parser)]
+#[command(
+    name = "grant-role",
+    about = "Set a role for a user identified by issuer and external ID."
+)]
 struct GrantRoleArgs {
     issuer: String,
     external_id: String,
+    #[arg(help = "Use VIEWER, EDITOR or ADMIN.")]
     role: String,
 }
 
@@ -466,6 +494,10 @@ fn grant_role(
 }
 
 #[derive(Debug, Parser)]
+#[command(
+    name = "force-retire",
+    about = "Retire a page binding in the specified root."
+)]
 struct ForceRetireArgs {
     root: String,
     id: String,
@@ -581,7 +613,12 @@ fn retire(
 }
 
 #[derive(Debug, Parser)]
+#[command(
+    name = "setup-token",
+    about = "Create a setup token for builtin authentication."
+)]
 struct SetupTokenArgs {
+    /// Allow token creation when an enabled administrator already exists.
     #[arg(long)]
     force: bool,
 }

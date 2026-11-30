@@ -142,13 +142,19 @@ edit_page legacy "$legacy_edit"
 # The old root server can replace this host fixture with a root-owned mode-0600 file.
 docker exec "$container" chmod a+r /content/legacy.md
 grep -Fq "$legacy_edit" "$content/legacy.md" || fail '0.7.0 API edit was missing from the host file'
+expect "$(state_owners "$state" /data/plainbase.db)" $'0:0\n0:0' '0.7.0 state directory and database ownership'
+readonly_state="type=volume,source=$state,target=/data,readonly"
+cli_version=$(docker run --rm --mount "$readonly_state" -e PLAINBASE_COMMAND_EVENTS=invalid "$new_image" --version)
+cli_help=$(docker run --rm --user "$content_owner" --mount "$readonly_state" "$new_image" --help)
+[[ $cli_help == *'Usage: plainbase'* && $cli_help == *'--version'* ]] || fail 'New image did not print general CLI help'
+expect "$(state_owners "$state" /data/plainbase.db)" $'0:0\n0:0' 'state ownership after new image CLI checks'
 stop
 remove_container
-expect "$(state_owners "$state" /data/plainbase.db)" $'0:0\n0:0' '0.7.0 state directory and database ownership'
 
 begin '2. Upgrade the volume, edit bind-mounted content and stop with SIGTERM'
 start "$new_image" "$state" "$content"
 wait_healthy
+expect "$cli_version" "plainbase $(request /healthz | jq -er .version)" 'new image CLI version matches healthz'
 expect "$(server_identity)" "$content_owner" '0.8 server UID:GID'
 expect "$(docker exec "$container" stat -c '%u:%g' /data /data/plainbase.db)" \
     "$content_owner"$'\n'"$content_owner" 'migrated state directory and database ownership'

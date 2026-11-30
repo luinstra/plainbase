@@ -30,6 +30,10 @@ tokens minted under 0.8. Both releases rebuild the derived `search.db` and `disc
 startup. Keep `plainbase.db` and the authoritative content. This rollback procedure assumes that
 the previous release already uses schema 18.
 
+Before stopping 0.7.x for the upgrade, confirm the prepared 0.8 binary with `plainbase --version`
+or the prepared image with `docker run --rm <image> --version`. Check that it prints the intended
+release or release candidate. The image can report its version without mounting your state volume.
+
 If the server is running, record its version from `/healthz`. For every switch, close normal
 traffic, pause automatic restarts and offline writers, then stop the server. Both releases
 coordinate on the same `plainbase.lock` and `roots.lock` files within one state directory. Leave
@@ -1270,6 +1274,7 @@ environment file arguments.
 Set `PLAINBASE_LOG_FORMAT=plain` and `PLAINBASE_COMMAND_EVENTS=plain` to use readable output
 in the image. `PLAINBASE_LOG_LEVEL` filters operational logs in either format.
 
+Run `plainbase --help` for the command list or `plainbase <command> --help` for command usage.
 One-shot commands write results and reports to stdout, and usage errors and expected refusals to
 stderr. Exit codes are 0 for success, 1 for runtime failures, and 2 for usage errors or certain
 state-based refusals. For example, `admin setup-token` returns 2 if an enabled administrator

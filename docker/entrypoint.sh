@@ -25,6 +25,16 @@ numeric_id() {
     return 1
 }
 
+# Standalone CLI information needs neither volume setup nor service identity overrides.
+case "$#:${1-}" in
+    1:--version|1:-V|1:--help|1:-h|1:help)
+        if [ "$(id -u)" = 0 ]; then
+            exec setpriv --reuid=10001 --regid=10001 --clear-groups /opt/plainbase/bin/plainbase "$@"
+        fi
+        exec /opt/plainbase/bin/plainbase "$@"
+        ;;
+esac
+
 export HOME=/data
 if [ "$(id -u)" != 0 ]; then
     if [ ! -d /data ] || [ ! -w /data ] || [ ! -x /data ]; then

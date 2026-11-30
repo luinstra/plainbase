@@ -173,6 +173,11 @@ fn admin_argv_matches_the_acceptance_fixture() {
             }
 
             assert_eq!(exit, 0, "{argv:?}: {}", output.stderr());
+            if expected == 0 {
+                assert!(output.stdout().contains("Usage: plainbase admin"));
+                assert!(output.stderr().is_empty());
+                return;
+            }
             match expected["command"].as_str().unwrap() {
                 "mint-token" => {
                     let rows = stored_tokens(&config);
@@ -283,7 +288,17 @@ fn driver_open_error_logs_suppressed_closes_once_in_order() {
 fn flag_like_mint_labels_and_revoke_id_are_literal_positionals() {
     with_data(|data| {
         let config = config(data);
-        assert_eq!(run(&config, &["mint-token", "--help"]), 0);
+        let output = CommandOutputFixture::default();
+        let help = ["mint-token".into(), "--help".into()];
+        assert_eq!(run_captured(&config, &help, &output), 0);
+        assert!(
+            output
+                .stdout()
+                .contains("Usage: plainbase admin mint-token")
+        );
+        assert!(output.stderr().is_empty());
+        assert!(!config.app_database_path().exists());
+        assert_eq!(run(&config, &["mint-token", "--help", "READ_ONLY"]), 0);
         assert_eq!(run(&config, &["mint-token", "--"]), 0);
         let mut labels: Vec<_> = stored_tokens(&config)
             .into_iter()

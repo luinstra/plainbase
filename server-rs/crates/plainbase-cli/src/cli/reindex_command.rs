@@ -36,6 +36,10 @@ type RunResult<T> = Result<T, RunFailure>;
 const USAGE: &str = "usage: plainbase reindex";
 
 #[derive(Parser)]
+#[command(
+    name = "plainbase reindex",
+    about = "Rebuild the search index while the server is stopped."
+)]
 struct ReindexArgs;
 
 /// Wraps each root's freshly opened store on the way into the page pass.
@@ -51,6 +55,10 @@ pub type StoreDecorator<'a> =
 pub struct ReindexCommand;
 
 impl ReindexCommand {
+    pub(super) fn help_command() -> clap::Command {
+        <ReindexArgs as clap::CommandFactory>::command()
+    }
+
     /// Loads the same operator config as `serve` before parsing the tail, so a file-only object
     /// backend reindexes its hydrated mirror. Unexpected config-loading errors reach the caller.
     pub fn run_as_main(args: &[OsString], output: &dyn CommandOutput) -> Result<i32, BoxError> {
@@ -105,7 +113,11 @@ impl ReindexCommand {
         output: &dyn CommandOutput,
         operations: &OfflineStoreOperations,
     ) -> Result<i32, CommandOutputError> {
-        if parse_tail::<ReindexArgs>(None, args, TailKind::Empty).is_err() {
+        if let Err(error) = parse_tail::<ReindexArgs>(None, args, TailKind::Empty) {
+            if error.kind() == clap::error::ErrorKind::DisplayHelp {
+                output.result(error.to_string().trim_end_matches('\n'), true)?;
+                return Ok(0);
+            }
             output.error(USAGE)?;
             return Ok(2);
         }

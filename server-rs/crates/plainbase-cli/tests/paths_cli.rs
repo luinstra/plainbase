@@ -13,7 +13,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use plainbase_config::PlainbaseConfig;
 use plainbase_domain::kt::decode_to_string;
+use plainbase_fs::{DataDirLock, Marker};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -109,13 +111,161 @@ fn main_argv_acceptance_matches_fixture() {
     .unwrap();
     assert_eq!(cases.len(), 8);
     let (_fixture, base) = paths_fixture();
+    let mut mismatches = Vec::new();
     for case in cases {
         let result = paths_child(&base, &case.argv, []);
+        if case.status == 0 {
+            if result.status.code() != Some(0)
+                || result.stdout.is_empty()
+                || !result.stderr.is_empty()
+            {
+                mismatches.push((
+                    case.argv,
+                    result.status.code(),
+                    decode_to_string(&result.stderr),
+                ));
+            }
+            continue;
+        }
         let diagnostic = format!(
             "Unknown command: {} (expected: serve | adopt | reindex | admin | root | paths)\n",
             case.argv[0]
         );
         assert_refusal(&result, case.status, diagnostic.as_bytes());
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+}
+
+#[test]
+fn version_reports_the_health_version_before_events_config_and_state_lock() {
+    let (_fixture, base) = paths_fixture();
+    let state = base.join("state");
+    let held = DataDirLock::try_acquire(&state, Marker::DataDir)
+        .unwrap()
+        .unwrap();
+    fs::write(state.join("plainbase.toml"), "malformed = {").unwrap();
+    let env = [
+        ("DATA_DIR", path_text(&state)),
+        ("PLAINBASE_COMMAND_EVENTS", "invalid"),
+    ];
+    let expected = format!("plainbase {}\n", PlainbaseConfig::VERSION);
+    let results = ["--version", "-V"].map(|arg| (arg, paths_child(&base, &[arg], env)));
+    for (arg, result) in results {
+        assert_eq!(result.status.code(), Some(0), "{arg}: {:?}", result.stderr);
+        assert_eq!(result.stdout, expected.as_bytes(), "{arg}");
+        assert!(result.stderr.is_empty(), "{arg}");
+    }
+    assert_eq!(fs::read_dir(&state).unwrap().count(), 2);
+    held.release().unwrap();
+}
+
+#[test]
+fn top_level_help_aliases_share_public_usage_without_state() {
+    let (_fixture, base) = paths_fixture();
+    let state = base.join("state");
+    fs::write(&state, b"not a directory").unwrap();
+    let env = [
+        ("DATA_DIR", path_text(&state)),
+        ("PLAINBASE_COMMAND_EVENTS", "invalid"),
+    ];
+    let results = ["--help", "-h", "help"].map(|arg| paths_child(&base, &[arg], env));
+    for result in &results {
+        assert_success(result);
+        assert_eq!(result.stdout, results[0].stdout);
+    }
+    assert_eq!(fs::read(&state).unwrap(), b"not a directory");
+    let help = std::str::from_utf8(&results[0].stdout).unwrap();
+    assert!(help.contains("Usage: plainbase [COMMAND]"));
+    for name in ["serve", "adopt", "reindex", "admin", "root", "paths"] {
+        assert!(
+            help.lines().any(|line| {
+                line.trim_start()
+                    .strip_prefix(name)
+                    .is_some_and(|description| {
+                        description.starts_with(' ') && description.trim().ends_with('.')
+                    })
+            }),
+            "{name}: {help}",
+        );
+    }
+    for option in ["--version", "--help"] {
+        assert!(help.contains(option), "{option}: {help}");
+    }
+    for private in ["desktop-serve", "s3-smoke"] {
+        assert!(!help.contains(private), "{private}: {help}");
+    }
+}
+
+#[test]
+fn public_subcommands_and_groups_print_scoped_help() {
+    let (_fixture, base) = paths_fixture();
+    let state = base.join("state");
+    fs::write(&state, b"not a directory").unwrap();
+    let env = [
+        ("DATA_DIR", path_text(&state)),
+        ("PLAINBASE_COMMAND_EVENTS", "invalid"),
+    ];
+    let mut mismatches = Vec::new();
+    for command in [
+        &["serve"][..],
+        &["adopt"],
+        &["reindex"],
+        &["paths"],
+        &["admin"],
+        &["admin", "mint-token"],
+        &["admin", "revoke-token"],
+        &["admin", "list-tokens"],
+        &["admin", "grant-role"],
+        &["admin", "force-retire"],
+        &["admin", "setup-token"],
+        &["root"],
+        &["root", "add"],
+        &["root", "remove"],
+        &["root", "list"],
+    ] {
+        let usage = format!("Usage: plainbase {}", command.join(" "));
+        let mut variants = vec![[command, &["-h"]].concat(), [command, &["--help"]].concat()];
+        if let [group @ ("admin" | "root"), leaf] = command {
+            variants.push(vec![group, "help", leaf]);
+        } else if matches!(command, ["admin" | "root"]) {
+            variants.push([command, &["help"]].concat());
+        }
+        for args in variants {
+            let result = paths_child(&base, &args, env);
+            let stdout = decode_to_string(&result.stdout);
+            if result.status.code() != Some(0)
+                || !result.stderr.is_empty()
+                || !stdout.contains(&usage)
+                || !stdout.contains("-h")
+                || !stdout.contains("--help")
+                || stdout.contains("--version")
+                || stdout.contains('—')
+            {
+                mismatches.push((
+                    args,
+                    result.status.code(),
+                    stdout,
+                    decode_to_string(&result.stderr),
+                ));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+    assert_eq!(fs::read(&state).unwrap(), b"not a directory");
+}
+
+#[test]
+fn bad_subcommand_flags_keep_status_two_and_existing_usage() {
+    let (_fixture, base) = paths_fixture();
+    let state = base.join("state");
+    let env = [("DATA_DIR", path_text(&state))];
+    assert_refusal(
+        &paths_child(&base, &["reindex", "--bogus"], env),
+        2,
+        b"usage: plainbase reindex\n",
+    );
+    for args in [["paths", "--bogus"], ["paths", "--version"]] {
+        assert_refusal(&paths_child(&base, &args, env), 2, USAGE);
     }
 }
 
@@ -343,7 +493,13 @@ fn paths_cli_argument_and_contributing_input_failures_keep_streams_separate() {
     }
     let help = paths_child(&base, &["paths", "--help"], []);
     assert_success(&help);
-    assert_eq!(help.stdout, USAGE);
+    assert!(
+        decode_to_string(&help.stdout)
+            .contains("Print the selected state and configuration paths.")
+    );
+    let short_help = paths_child(&base, &["paths", "-h"], []);
+    assert_success(&short_help);
+    assert_eq!(short_help.stdout, help.stdout);
 
     assert_eq!(cases.input_errors.len(), 5);
     for case in &cases.input_errors {
