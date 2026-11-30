@@ -14,7 +14,7 @@ use indexmap::{IndexMap, IndexSet};
 use super::rebuild_scheduler::panic_message;
 use crate::content::{ContentPathPolicy, ContentRead, ContentStore, TreePath, allows_rooted_file};
 use crate::history::{HistoryError, HistoryProvider};
-use crate::kt::{self, error_chain};
+use crate::kt::error_chain;
 use crate::model::{IdentityIssue, RedirectConflict};
 use crate::page::{FrontmatterParser, IndexedPage, IndexedRender, PageIndex, RootSection};
 use crate::principal::ManageGrant;
@@ -475,13 +475,13 @@ impl IndexBuilder {
                     .map(|heading| heading.text.clone())
             })
             .unwrap_or_else(|| stem(&target.path).to_owned());
-        let (render, search_sections) =
-            IndexedRender::capture(supports_replay, &bytes, rendered.html, rendered.sections);
+        let content_hash = self.citations.content_hash(&bytes);
+        let (render, markdown, search_sections) =
+            IndexedRender::capture(supports_replay, bytes, rendered.html, rendered.sections);
         let reindexed = Arc::new(IndexedPage {
             frontmatter: parsed,
-            // Kotlin `String(bytes, Charsets.UTF_8)`: the JDK's replacing decoder, as `decodeToString`.
-            markdown: kt::decode_to_string(&bytes),
-            content_hash: self.citations.content_hash(&bytes),
+            markdown,
+            content_hash,
             commit,
             title,
             headings: rendered.headings,
@@ -649,7 +649,7 @@ impl IndexBuilder {
             .collect();
         let snapshot = Arc::new(
             self.snapshot_assembler
-                .assemble(&scans, &identities, &roots, &previous)
+                .assemble(scans, &identities, &roots, &previous)
                 .map_err(internal)?,
         );
         self.record_aliases(&previous_url_paths, &snapshot, &mut raised)?;
@@ -1104,6 +1104,7 @@ mod tests {
         WatchHandle,
     };
     use crate::history::{Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange};
+    use crate::kt;
     use crate::page::{Frontmatter, Heading, PageId, PageIndexView};
     use crate::principal::EditGrant;
     use crate::render::MarkdownRenderer;

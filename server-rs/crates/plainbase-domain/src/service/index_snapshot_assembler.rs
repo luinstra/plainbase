@@ -5,7 +5,6 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use crate::content::TreePath;
-use crate::kt;
 use crate::page::{
     Frontmatter, IndexedPage, IndexedRender, PageIndex, PageIndexError, RootSection,
 };
@@ -50,7 +49,7 @@ impl IndexSnapshotAssembler {
     /// `roots` supplies the unique registered roots in publication order, including every scanned root.
     pub fn assemble(
         &self,
-        scans: &[SourceScan],
+        scans: Vec<SourceScan>,
         identities: &IndexMap<RootedPath, Identity>,
         roots: &[RootName],
         previous: &PageIndex,
@@ -87,7 +86,7 @@ impl IndexSnapshotAssembler {
             .collect::<Result<Vec<_>, SnapshotAssemblyError>>()?;
         let provisional = PageIndex::new(provisional_sections)?;
         let scanned: Vec<RootSection> = scans
-            .iter()
+            .into_iter()
             .zip(provisional.sections())
             .map(|(scan, section)| {
                 let view = provisional.view(&scan.root);
@@ -96,7 +95,7 @@ impl IndexSnapshotAssembler {
                 let pages = section
                     .pages
                     .iter()
-                    .zip(&scan.drafts)
+                    .zip(scan.drafts)
                     .map(|(page, draft)| {
                         let rendered = renderer.render(&page.path, &draft.bytes);
                         let title = draft
@@ -111,17 +110,18 @@ impl IndexSnapshotAssembler {
                                     .map(|heading| heading.text.clone())
                             })
                             .unwrap_or_else(|| stem(&page.path).to_owned());
-                        let (render, _) = IndexedRender::capture(
+                        let content_hash = self.citations.content_hash(&draft.bytes);
+                        let (render, markdown, _) = IndexedRender::capture(
                             supports_replay,
-                            &draft.bytes,
+                            draft.bytes,
                             rendered.html,
                             rendered.sections,
                         );
                         Arc::new(IndexedPage {
                             title,
-                            frontmatter: draft.frontmatter.clone(),
-                            markdown: kt::decode_to_string(&draft.bytes),
-                            content_hash: self.citations.content_hash(&draft.bytes),
+                            frontmatter: draft.frontmatter,
+                            markdown,
+                            content_hash,
                             commit: scan
                                 .commits
                                 .get(&page.path)
@@ -212,6 +212,7 @@ mod tests {
     use super::*;
     use crate::content::{ContentFile, ContentFolder};
     use crate::history::{Commit, CommitIdentity};
+    use crate::kt;
     use crate::model::{LinkOutcome, PageLink};
     use crate::page::{FrontmatterValue, Heading, PageId, PageIndexView, Scalar};
     use crate::render::{MarkdownRenderer, RenderedPage, RenderedSection};
@@ -419,11 +420,12 @@ mod tests {
             ],
         );
         let scans = vec![primary, other];
+        let identities = identities(&scans);
 
         let snapshot = assembler(&renders)
             .assemble(
-                &scans,
-                &identities(&scans),
+                scans,
+                &identities,
                 &[RootName::PRIMARY, extra()],
                 &PageIndex::empty(),
             )
@@ -496,10 +498,11 @@ mod tests {
                 vec![draft("kept.md", b"# Kept\n", Frontmatter::empty())],
             ),
         ];
+        let first_identities = identities(&first_scans);
         let previous = assembler
             .assemble(
-                &first_scans,
-                &identities(&first_scans),
+                first_scans,
+                &first_identities,
                 &[RootName::PRIMARY, extra()],
                 &PageIndex::empty(),
             )
@@ -511,7 +514,7 @@ mod tests {
         let ghost = RootName::require("ghost").unwrap();
         let next = assembler
             .assemble(
-                &[incomplete],
+                vec![incomplete],
                 &IndexMap::new(),
                 &[extra(), ghost, RootName::PRIMARY],
                 &previous,
@@ -537,23 +540,19 @@ mod tests {
             extra(),
             vec![draft("a.md", b"# A\n", Frontmatter::empty())],
         )];
+        let identities = identities(&scans);
+        let mut unassigned = scans.clone();
+        unassigned[0].urls.by_page.clear();
         assert_eq!(
             assembler(&renders)
-                .assemble(&scans, &IndexMap::new(), &[extra()], &PageIndex::empty())
+                .assemble(scans, &IndexMap::new(), &[extra()], &PageIndex::empty())
                 .unwrap_err()
                 .to_string(),
             "Key RootedPath(root=extra, path=a.md) is missing in the map."
         );
 
-        let mut unassigned = scans.clone();
-        unassigned[0].urls.by_page.clear();
         let failure = assembler(&renders)
-            .assemble(
-                &unassigned,
-                &identities(&unassigned),
-                &[extra()],
-                &PageIndex::empty(),
-            )
+            .assemble(unassigned, &identities, &[extra()], &PageIndex::empty())
             .unwrap_err();
         assert_eq!(
             failure,
@@ -571,9 +570,10 @@ mod tests {
             scan(extra(), vec![draft("a.md", b"# A\n", Frontmatter::empty())]),
             scan(extra(), vec![draft("b.md", b"# B\n", Frontmatter::empty())]),
         ];
+        let identities = identities(&scans);
         assert_eq!(
             assembler(&renders)
-                .assemble(&scans, &identities(&scans), &[extra()], &PageIndex::empty())
+                .assemble(scans, &identities, &[extra()], &PageIndex::empty())
                 .unwrap_err(),
             SnapshotAssemblyError::Index(PageIndexError::DuplicateRootSection)
         );

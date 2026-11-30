@@ -489,22 +489,29 @@ impl Default for IndexedRender {
 }
 
 impl IndexedRender {
-    /// Returns call-local sections when the snapshot stores source for replay.
+    /// Takes ownership of the source and returns Markdown plus call-local sections for replayable pages.
     pub(crate) fn capture(
         supports_replay: bool,
-        source: &[u8],
+        source: Vec<u8>,
         html: String,
         sections: Vec<RenderedSection>,
-    ) -> (Self, Vec<RenderedSection>) {
+    ) -> (Self, String, Vec<RenderedSection>) {
+        let (markdown, raw) = match String::from_utf8(source) {
+            Ok(mut markdown) => {
+                markdown.shrink_to_fit();
+                (markdown, None)
+            }
+            Err(error) => {
+                let source = error.into_bytes();
+                let markdown = kt::decode_to_string(&source);
+                let raw = supports_replay.then(|| source.into_boxed_slice());
+                (markdown, raw)
+            }
+        };
         if supports_replay {
-            (
-                Self::Deferred {
-                    raw: str::from_utf8(source).is_err().then(|| source.into()),
-                },
-                sections,
-            )
+            (Self::Deferred { raw }, markdown, sections)
         } else {
-            (Self::Prepared { html, sections }, Vec::new())
+            (Self::Prepared { html, sections }, markdown, Vec::new())
         }
     }
 }
