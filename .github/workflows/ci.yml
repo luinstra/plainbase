@@ -225,6 +225,18 @@ jobs:
           path: |
             frontend/test-results/
 
+  # ---- Rust dependency policy: advisories, licenses, bans and sources (server-rs/deny.toml) ----
+  rust-deny:
+    name: Rust dependency policy (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
+        with:
+          manifest-path: server-rs/Cargo.toml
+          command: check
+
   converter-test:
     name: Config converter tests
     runs-on: ubuntu-latest
@@ -260,6 +272,7 @@ jobs:
       - multi-root-smoke
       - docker-image
       - frontend-smoke
+      - rust-deny
       - converter-test
     runs-on: ubuntu-latest
     steps:
