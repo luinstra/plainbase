@@ -1,0 +1,29 @@
+{
+  "hosts": [
+    [],
+    ["Host: attacker.invalid"],
+    ["Host: localhost:{port}"],
+    ["Host: 127.0.0.1:{port}", "Host: 127.0.0.1:{port}"],
+    ["Host: 127.0.0.1:{port}, 127.0.0.1:{port}"]
+  ],
+  "origins": [
+    [],
+    ["Origin: null"],
+    ["Origin: http://127.0.0.1:{wrong_port}"],
+    ["Origin: http://localhost:{port}"],
+    ["Origin: https://127.0.0.1:{port}"],
+    ["Origin: {origin}/"],
+    ["Origin: {origin}", "Origin: {origin}"],
+    ["Origin: {origin}, {origin}"]
+  ],
+  "unsafe_methods": ["POST", "PUT", "PATCH", "DELETE", "TRACE", "CONNECT", "PROPFIND", "get"],
+  "invalid_requests": [
+    {"input": "", "diagnostic": "before request"},
+    {"input": "{\"protocol\":2,\"nonce\":\"{nonce}\"}\n", "diagnostic": "protocol"},
+    {"input": "{\"protocol\":1}\n", "diagnostic": "request"},
+    {"input": "{\"protocol\":1,\"nonce\":\"wrong\"}\n", "diagnostic": "nonce"},
+    {"input": "{broken}\n", "diagnostic": "request"},
+    {"input": "x", "diagnostic": "16384", "repeat": 16384}
+  ],
+  "unicode_roots": ["cafe\u0301", "caf\u00e9"]
+}

@@ -1,0 +1,17 @@
+# name	Markdown	section ids (- is preamble)	section text (tab between sections)	words (tab between sections)	headings (level|text|id)
+nested-list	- outer open\n  - nested done\n	-	outer open\nnested done	outer open nested done	
+rule	- a\n  ***\n  b	-	a\nb	a b	
+nested-ordered	- unordered before\n  1. ordered after\n	-	unordered before\nordered after	unordered before ordered after	
+fenced-code	- fence before\n  ```text\n  code after\n  ```\n	-	fence before\ncode after	fence before code after	
+quote	- quote before\n  > quoted after\n	-	quote before\nquoted after	quote before quoted after	
+callout	- alert before\n  > [!NOTE]\n  >\n  > alert after\n	-	alert before\nalert after	alert before alert after	
+html-block	- html before\n  <script>\n  excluded\n  </script>\n  html after\n	-	html before\nhtml after	html before html after	
+tight-table	- table before\n  | head left | head right |\n  | --- | --- |\n  | cell left | cell right |\n	-	table before\nhead left\nhead right\ncell left\ncell right	table before head left head right cell left cell right	
+loose-table-control	- table before\n\n  | head left | head right |\n  | --- | --- |\n  | cell left | cell right |\n\n  table after\n	-	table before\nhead left\nhead right\ncell left\ncell right\ntable after	table before head left head right cell left cell right table after	
+light-table-noninterrupt-control	- table before\n  head left | head right\n  --- | ---\n  cell left | cell right\n	-	table before\nhead left | head right\n--- | ---\ncell left | cell right	table before head left | head right --- | --- cell left | cell right	
+indented-code-control	- indent before\n\n      code after\n\n  indent tail\n	-	indent before\ncode after\nindent tail	indent before code after indent tail	
+indented-noninterrupt-control	- indent before\n      code continuation\n	-	indent before\ncode continuation	indent before code continuation	
+definition-list	term\n: definition first\n: definition second\n	-	term\ndefinition first\ndefinition second	term definition first definition second	
+footnote	- note before\n  [^r1]: note after\n	-	note before\nnote after	note before note after	
+task-items	- [ ] task first\n- [x] task second\n	-	task first\ntask second	task first task second	
+paragraphs	paragraph first\n\nparagraph second\n	-	paragraph first\nparagraph second	paragraph first paragraph second	

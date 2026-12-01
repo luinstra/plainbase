@@ -1,0 +1,3 @@
+/assets/%GG
+/api/v1/pages/by-path/%
+/docs/%GG

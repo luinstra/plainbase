@@ -1,0 +1,20 @@
+error[E0061]: this function takes 3 arguments but 4 arguments were supplied
+ --> tests/compile_fail/git_mint_observation_id.rs:6:13
+  |
+6 |     let _ = AbsenceProof::git(
+  |             ^^^^^^^^^^^^^^^^^
+...
+9 |         ObservationId::new(1),
+  |         --------------------- unexpected argument #3 of type `ObservationId`
+  |
+note: associated function defined here
+ --> src/root/absence_proof.rs
+  |
+  |     pub fn git(
+  |            ^^^
+help: remove the extra argument
+  |
+8 -         RootName::PRIMARY,
+9 -         ObservationId::new(1),
+8 +         RootName::PRIMARY,
+  |

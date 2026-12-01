@@ -1,0 +1,8 @@
+mint	{"label":"ci","mode":"commit"}
+blank-label	{"label":" ","mode":"commit"}
+unknown-mode	{"label":"ci","mode":"root"}
+blank-issuer	{"issuer":" ","external_id":"carol","role":"editor"}
+blank-external-id	{"issuer":"proxy","external_id":" ","role":"editor"}
+unknown-role	{"issuer":"proxy","external_id":"carol","role":"owner"}
+read-only	{"label":"ci","mode":"read-only"}
+grant	{"issuer":"proxy","external_id":"carol","role":"editor"}

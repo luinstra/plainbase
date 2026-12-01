@@ -1,8 +1,8 @@
 # Engineering rules
 
 Read for code, architecture, dependency, storage and configuration work. The
-[backend map](../backend-architecture.md) and [ADRs](../decisions/README.md) describe the implemented
-boundaries; source and tests decide whether an old plan still describes the current checkout.
+[backend map](../backend-architecture.md) lists the Rust crates. Use source, tests and the
+[ADRs](../decisions/README.md) to verify implementation boundaries.
 
 ## Content and state
 
@@ -32,18 +32,18 @@ boundaries; source and tests decide whether an old plan still describes the curr
 
 ## Database concurrency and resource bounds
 
-- Identify the driver before making a concurrency claim. `BeginImmediateSqliteDriver` uses a shared
-  connection for memory URLs and a thread-local connection manager for ordinary file URLs, releasing
-  connections outside transaction lifetimes. An in-memory concurrency test does not establish the
-  file-backed failure mode. Prefer one SQL statement for a hot read requiring one consistent snapshot.
+- Identify the driver before making a concurrency claim. The Rust `BeginImmediateSqliteDriver` pools
+  file-backed connections and uses one exclusive connection for an in-memory database. Exercise the
+  file-backed driver to verify its concurrency behavior. Prefer one SQL statement for a hot read
+  requiring one consistent snapshot.
 - Every app-DB transaction uses `BEGIN IMMEDIATE`, including read-only bodies, and holds the write
   lock from BEGIN. Keep expensive non-DB work (hashing, file I/O, network) outside it while retaining
   necessary transactional checks. Audit callers and cleanup whenever a change moves where exceptions
   can occur. See [SQLite operations](../operating-plainbase.md) and the
-  [driver](../../server/src/main/kotlin/com/plainbase/frameworks/sqldelight/BeginImmediateSqliteDriver.kt).
-- Size memory bounds against the configured heap and concurrency. The native 256 MiB default is the
-  local, low-concurrency profile; server deployments can raise it. Avoid hard-coded budgets that assume
-  every deployment has that heap. See [heap configuration](../configuration.md#heap-size-native-binary---not-an-env-var).
+  [driver](../../server-rs/crates/plainbase-store/src/sqldelight/begin_immediate_sqlite_driver.rs).
+- Size memory bounds for the workload and concurrency. In object mode, measure cold hydration as
+  well as serving against the deployment's memory limit. See
+  [container trust and memory](../deploy/object-storage.md#container-trust-and-memory).
 
 ## Evolving contracts and reader addresses
 
@@ -55,7 +55,7 @@ boundaries; source and tests decide whether an old plan still describes the curr
 - When a pre-1.0 namespace decision arises, propose useful reservations while they are cheap to remove;
   adding them later can refuse existing installations. Check actual registrations and refusal paths.
   Update test names/rationale with the behavior, not just booleans. See
-  [ReservedSegments](../../server/src/main/kotlin/com/plainbase/domain/root/ReservedSegments.kt).
+  [reserved root segments](../../server-rs/crates/plainbase-domain/src/root/reserved_segments.rs).
 - Reader addresses come from server-provided page/folder URLs. Match a folder URL verbatim after a
   by-path 404; never slugify or invent it client-side. An authored index/README replaces the generated
   listing, and its bare-page address canonicalizes to the folder. Preserve the current-address guard
@@ -64,33 +64,32 @@ boundaries; source and tests decide whether an old plan still describes the curr
 
 ## Dependencies and boundaries
 
-- **Server dependencies default to no.** Justify an addition against GraalVM native-image
-  (reflection-free or supplied metadata). Record runtime-classpath changes with
-  `./gradlew :server:writeDependencyAllowlist`; commit `server/dependency-allowlist.txt` with the
-  catalog change. Do not weaken the allowlist to make a build pass.
-- Netty, Jackson, Gson and Exposed are banned, including transitive resolution. Ktor uses CIO;
-  serialization uses kotlinx.serialization. App state uses SQLDelight. Derived search/discussion
-  databases use raw JDBC over the same xerial driver, never SQLDelight or a second driver. They have
-  no migrations; schema changes use drop/recreate.
-  See [ADR-0004](../decisions/0004-raw-jdbc-for-derived-search-db.md).
+- **Server dependencies default to no.** Give a reason for any Cargo addition.
+- Use the Rust workspace's existing boundaries. Keep `plainbase-domain` free of framework adapters
+  and preserve the shared guarded authorization boundaries used by REST and MCP. Rust uses bundled
+  SQLite through `rusqlite`. Keep the durable application database separate from the derived search
+  and discussion indexes, which rebuild from their sources.
+- The frozen Kotlin server under `server/` retains its GraalVM native-image constraints. Netty,
+  Jackson, Gson and Exposed are banned, including transitive resolution. Ktor uses CIO and
+  serialization uses kotlinx.serialization. App state uses SQLDelight. Derived indexes use raw
+  JDBC over the same xerial driver, with drop/recreate for schema changes. See
+  [ADR-0004](../decisions/0004-raw-jdbc-for-derived-search-db.md).
+- For a runtime-classpath change under `server/`, update `server/dependency-allowlist.txt` with
+  `./gradlew :server:writeDependencyAllowlist` and include it with the catalog change. Keep
+  `DomainPurityTest` and `ChokePointArchitectureTest` in force for that server.
 - Future compute-heavy services such as embeddings/OCR belong outside this binary. Existing embedded
   FTS5 is part of the current design, not permission to add a large in-process compute stack.
-- Keep `domain/` free of framework imports and `frameworks/` adapters grouped by technology. Ports use
-  natural nouns or `XxxProvider`; implementations use `<Tech><Port>`. Preserve the architecture tests
-  (`DomainPurityTest`, `ChokePointArchitectureTest`) and shared guarded authorization boundaries.
 - Extract pure decision logic where it clarifies ownership, without layering abstractions merely to
   satisfy a diagram. Use immutable snapshots/build-then-swap where appropriate; do not add speculative
   concurrency controls to single-owner code.
 
 ## Code style
 
-- Match the cleanest nearby implementation. Use idiomatic Kotlin: standard guards for argument/state
-  validation, collection/string builders, nullable results rather than sentinels, and direct iteration.
-  Preserve domain-specific exception types when the contract requires them; avoid gratuitous rewrites.
-- Kotlinter/ktlint and `.editorconfig` own formatting. Preserve the author's layout; 140 columns.
-- Use kotlin-logging with lazy lambdas. Prefer companion-object loggers for classes and top-level
-  loggers where file composition fits. `println` is for CLI output contracts only, never diagnostics.
-  The level knob is `PLAINBASE_LOG_LEVEL`.
+- Match the cleanest nearby implementation and preserve domain-specific errors where the contract
+  requires them. Use rustfmt and Clippy in the Rust workspace. Use tracing for operational logs and
+  keep command results on stdout. The shared log level setting is `PLAINBASE_LOG_LEVEL`.
+- For edits under `server/`, use idiomatic Kotlin and follow Kotlinter/ktlint and `.editorconfig`
+  (140 columns). Use kotlin-logging for operational logs and reserve `println` for CLI output.
 - Explain decisions and invariants in comments, not control flow. Avoid build-cycle labels and
   references that only make sense alongside gitignored plans. Give each non-obvious invariant one
   maintained explanation instead of repeating proof essays.

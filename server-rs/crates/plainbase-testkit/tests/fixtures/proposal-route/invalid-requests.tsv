@@ -1,0 +1,15 @@
+edit without page_id	invalid_propose_request	{"operation":"edit","base_hash":"$hash","proposed_content":"x","rationale":"r"}
+create with page_id	invalid_propose_request	{"operation":"create","root":"docs","page_id":"$id","target_path":"a.md","proposed_content":"x","rationale":"r"}
+well-formed stale hash	stale_base	{"operation":"edit","page_id":"$id","base_hash":"$stale","proposed_content":"y","rationale":"tighten it"}
+edit without base_hash	invalid_propose_request	{"operation":"edit","page_id":"$id","proposed_content":"x","rationale":"r"}
+edit target_path differs from actual path	invalid_propose_request	{"operation":"edit","page_id":"$id","base_hash":"$hash","target_path":"other.md","proposed_content":"x","rationale":"r"}
+edit with unknown page_id	stale_base	{"operation":"edit","page_id":"0190dead-0000-7000-8000-000000000000","base_hash":"$hash","proposed_content":"x","rationale":"r"}
+create without target_path	invalid_propose_request	{"operation":"create","root":"docs","proposed_content":"x","rationale":"r"}
+create with base_hash	invalid_propose_request	{"operation":"create","root":"docs","target_path":"a.md","base_hash":"$hash","proposed_content":"x","rationale":"r"}
+blank proposed_content	invalid_propose_request	{"operation":"create","root":"docs","target_path":"a.md","proposed_content":"   ","rationale":"r"}
+blank rationale	invalid_propose_request	{"operation":"create","root":"docs","target_path":"a.md","proposed_content":"x","rationale":"  "}
+unknown operation	invalid_propose_request	{"operation":"delete","target_path":"a.md","proposed_content":"x","rationale":"r"}
+malformed JSON envelope	invalid_propose_request	{"operation":"create","root":"docs",
+target_path attempts to escape the content tree	invalid_propose_request	{"operation":"create","root":"docs","target_path":"../../etc/passwd","proposed_content":"x","rationale":"r"}
+non-UUID page_id	invalid_propose_request	{"operation":"edit","page_id":"not-a-uuid","base_hash":"$hash","proposed_content":"x","rationale":"r"}
+malformed hash shape	invalid_propose_request	{"operation":"edit","page_id":"$id","base_hash":"deadbeef","proposed_content":"x","rationale":"r"}

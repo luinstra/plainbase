@@ -1,0 +1,17 @@
+# name<TAB>raw bytes in hex<TAB>HTML<TAB>headings (level|text|id|start|end)<TAB>blocks (kind:start-end)<TAB>expected invariant or ok
+valid-unicode	c3a978	<p data-pb-src="0-3">éx</p>		Paragraph:0-3	ok
+inside-codepoint	c3a978	<p data-pb-src="1-3">éx</p>		Paragraph:1-3	I2
+outside-file	c3a978	<p data-pb-src="0-4">éx</p>		Paragraph:0-4	I2
+empty-range	c3a978	<p data-pb-src="0-0">éx</p>		Paragraph:0-0	I2
+before-body	2d2d2d0a613a20620a2d2d2d0ac3a978	<p data-pb-src="0-16">éx</p>		Paragraph:0-16	I2
+valid-body	2d2d2d0a613a20620a2d2d2d0ac3a978	<p data-pb-src="13-16">éx</p>		Paragraph:13-16	ok
+different-blocks	c3a978	<p data-pb-src="0-3">éx</p>		Paragraph:0-2	I1
+valid-heading	2320480a	<h1 id="h" data-pb-src="0-4">H</h1>	1|H|h|0|4	Heading:0-4	ok
+missing-heading-range	2320480a	<h1 id="h" data-pb-src="0-4">H</h1>	1|H|h||	Heading:0-4	I1
+different-heading-range	2320480a	<h1 id="h" data-pb-src="0-4">H</h1>	1|H|h|0|3	Heading:0-4	I1
+different-heading-id	2320480a	<h1 id="other" data-pb-src="0-4">H</h1>	1|H|h|0|4	Heading:0-4	I4
+duplicate-heading-id	2320480a2320480a	<h1 id="h" data-pb-src="0-4">H</h1><h1 id="h" data-pb-src="4-8">H</h1>	1|H|h|0|4\n1|H|h|4|8	Heading:0-4\nHeading:4-8	I4
+valid-ranges-off	ff	<h1 id="h">H</h1>	1|H|h||		ok
+ranges-off-block	ff	<h1 id="h">H</h1>	1|H|h||	Heading:0-1	I6
+ranges-off-heading	ff	<h1 id="h">H</h1>	1|H|h|0|1		I6
+ranges-off-attribute	ff	<h1 id="h" data-pb-src="0-1">H</h1>	1|H|h||		I6

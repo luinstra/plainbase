@@ -1,0 +1,5 @@
+error[E0451]: field `_private` of struct `GrantMint` is private
+ --> tests/compile_fail/grant_mint_literal.rs:4:29
+  |
+4 |     let _mint = GrantMint { _private: () };
+  |                             ^^^^^^^^ private field

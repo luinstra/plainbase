@@ -1,0 +1,6 @@
+[
+  ["", "invalid_request_body"],
+  ["{", "invalid_request_body"],
+  ["{\"anchor\":{\"kind\":\"page\",\"content_hash\":\"{{content_hash}}\"},\"body\":\"hi\",\"commit\":\"client\"}", "invalid_request_body"],
+  ["{\"anchor\":{\"kind\":\"page\",\"content_hash\":\"{{content_hash}}\"},\"body\":\"\\uD800\"}", "invalid_utf8"]
+]

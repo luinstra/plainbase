@@ -1,0 +1,16 @@
+{
+  "instance_id": "test-instance",
+  "instance_header": "X-Plainbase-Instance",
+  "valid": [
+    {"host":"127.0.0.1","port":1,"authority":"127.0.0.1:1","origin":"http://127.0.0.1:1"},
+    {"host":"127.0.0.1","port":8080,"authority":"127.0.0.1:8080","origin":"http://127.0.0.1:8080"},
+    {"host":"127.0.0.1","port":65535,"authority":"127.0.0.1:65535","origin":"http://127.0.0.1:65535"}
+  ],
+  "invalid": [
+    ["127.0.0.1",0], ["127.0.0.1",-1], ["127.0.0.1",65536],
+    ["127.0.0.1",-2147483648], ["127.0.0.1",2147483647],
+    ["localhost",8080], ["::1",8080], ["127.1.2.3",8080]
+  ],
+  "invalid_message": "managed connector must be numeric loopback with a bound port",
+  "published_message": "managed connector was already published"
+}

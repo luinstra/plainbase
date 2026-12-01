@@ -1,0 +1,8 @@
+theme	themes
+theme	Themes
+theme	THEMES
+theme	tHeMeS
+nested	themes/x
+nested	other
+permission	111
+permission	444

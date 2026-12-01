@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { beginAuthTransition, endAuthTransition, clearCsrfToken } from "../api/csrf";
 import { pageByPathQuery, sessionQuery, treeQuery } from "../api/queries";
 import type { PageResponse, TreeResponse } from "../api/types";
 import { creationUrlPreview } from "../components/NewPageDialog";
@@ -52,6 +53,21 @@ async function open(view: ReturnType<typeof render>) {
 }
 
 describe("new page modal navigation", () => {
+  it("retains the real local refusal message and draft during an auth transition", async () => {
+    const { view, fetchSpy } = mount();
+    await open(view);
+    fireEvent.change(view.getByRole("textbox", { name: "Title" }), { target: { value: "Retained draft" } });
+    const transition = beginAuthTransition("login");
+    try {
+      fireEvent.click(view.getByRole("button", { name: "Create page" }));
+      await waitFor(() => expect(view.getByRole("alert").textContent).toBe("Sign-in state changed or is being updated. Check the action's outcome before trying again."));
+      expect(view.getByRole("alert").textContent).not.toContain("HTTP 0");
+      expect(view.getByRole("dialog", { name: "New page" })).toBeTruthy();
+      expect((view.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("Retained draft");
+      expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+    } finally { endAuthTransition(transition); clearCsrfToken(); }
+  });
+
   it("chooses a folder by its display label while keeping the exact submitted path", async () => {
     const { view, fetchSpy } = mount();
     await open(view);

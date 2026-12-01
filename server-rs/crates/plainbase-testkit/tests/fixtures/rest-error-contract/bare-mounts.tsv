@@ -1,0 +1,4 @@
+/assets	Expected an asset path: /assets/{path}
+/assets/	Expected an asset path: /assets/{path}
+/browse	Expected a content file path: /browse/{file-path}
+/api/v1/pages/by-path	Expected a page path: /api/v1/pages/by-path/{path}

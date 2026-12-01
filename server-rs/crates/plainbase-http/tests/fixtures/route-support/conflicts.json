@@ -1,0 +1,7 @@
+{
+  "uri": "/api/v1/pages/%30197b1c0-5e2a-7b34-9c1d-2f6a8e4b7d01/history?from=a%2fb&x=a+b&x=%2B&empty=",
+  "candidate_urls": [
+    "/api/v1/pages/%30197b1c0-5e2a-7b34-9c1d-2f6a8e4b7d01/history?from=a%2fb&x=a+b&x=%2B&empty=&root=notes",
+    "/api/v1/pages/%30197b1c0-5e2a-7b34-9c1d-2f6a8e4b7d01/history?from=a%2fb&x=a+b&x=%2B&empty=&root=docs"
+  ]
+}

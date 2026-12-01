@@ -1,0 +1,5 @@
+other-group	122	42	EACCES	43
+own-group	123	42	EPERM	42
+exited	124	42	EACCES	ESRCH
+lookup-failure	125	42	EPERM	EIO
+zero-group	2	42	EPERM	0

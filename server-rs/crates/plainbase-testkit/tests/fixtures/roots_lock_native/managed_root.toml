@@ -1,0 +1,5 @@
+[roots.__ROOT_NAME__]
+backend = "local"
+path = __ROOT_PATH__
+editable = false
+history = "off"

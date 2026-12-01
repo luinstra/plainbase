@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","method":"completion/complete","id":1,"params":{"ref":{"type":"ref/prompt","name":"example"},"argument":{"name":"value","value":"x"}}}	{"code":-32601,"message":"Server does not support completion/complete"}
+{"jsonrpc":"2.0","method":"prompts/list","id":1}	{"code":-32601,"message":"Server does not support prompts/list"}
+{"jsonrpc":"2.0","method":"resources/list","id":1}	{"code":-32601,"message":"Server does not support resources/list"}
+{"jsonrpc":"2.0","method":"resources/templates/list","id":1}	{"code":-32601,"message":"Server does not support resources/templates/list"}

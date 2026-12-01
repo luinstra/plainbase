@@ -1,0 +1,19 @@
+line_comment:
+-- a semicolon ; is not a statement
+SELECT 'line_comment';
+block_comment:
+/* neither is ; here
+fake_label:
+*/
+SELECT 'block_comment';
+single_quote:
+SELECT 'semi;''colon';
+double_quote:
+SELECT 1 AS "semi;""colon";
+backtick:
+SELECT 1 AS `semi;``colon`;
+bracket:
+SELECT 1 AS [semi;colon];
+comments_only:
+-- ;
+/* ; */;

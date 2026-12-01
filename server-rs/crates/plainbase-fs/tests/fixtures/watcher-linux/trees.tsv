@@ -1,0 +1,30 @@
+# group phase path content (- creates a directory, escaped newline)
+new	seed	seed.md	# Seed\n
+new	create	newdir/nested.md	# Nested\n
+new	edit	newdir/nested.md	# Nested, edited\n
+configured	seed	docs/remove/page.md	# Remove\n
+configured	seed	.crew/reviews	-
+configured	seed	outside	-
+configured	seed	docs/_folder.yaml	title: Docs\n
+configured	edit	.crew/reviews/ignored.md	# Ignored\n
+configured	edit	outside/ignored.md	# Ignored\n
+configured	edit	.crew/keep.md	# Keep\n
+configured	edit	docs/sentinel.md	# Sentinel\n
+configured	edit	docs/_folder.yaml	title: Documentation\n
+wildcard	seed	README.md	# Readme\n
+wildcard	seed	docs/page.md	# Page\n
+wildcard	seed	.crew/plan.md	# Plan\n
+wildcard	seed	node_modules/pkg/ignored.md	# Ignored\n
+wildcard	edit	README.md	# Readme, edited\n
+wildcard	edit	docs/page.md	# Page, edited\n
+bounded	seed	a/sub	-
+bounded	seed	a/README.md	# A\n
+bounded	staged	b/sub/README.md	# B\n
+bounded	edit	a/README.md	# A, observed\n
+emptyglob	seed	ignored	-
+quiet	seed	docs/page.md	# Read me\n
+quiet	seed	README.md	# Root\n
+excluded	seed	data/themes	-
+excluded	seed	.git/objects	-
+excluded	seed	docs	-
+twolevels	seed	discussions/entry/deeper	-

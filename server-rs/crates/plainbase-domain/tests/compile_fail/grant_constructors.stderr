@@ -1,0 +1,115 @@
+error[E0061]: this function takes 1 argument but 0 arguments were supplied
+ --> tests/compile_fail/grant_constructors.rs:7:5
+  |
+7 |     EditGrant::new();
+  |     ^^^^^^^^^^^^^^-- argument #1 of type `&GrantMint` is missing
+  |
+note: associated function defined here
+ --> src/principal/grants.rs
+  |
+  |     pub fn new(_mint: &GrantMint) -> EditGrant {
+  |            ^^^
+help: provide the argument
+  |
+7 |     EditGrant::new(/* &GrantMint */);
+  |                    ++++++++++++++++
+
+error[E0061]: this function takes 1 argument but 0 arguments were supplied
+ --> tests/compile_fail/grant_constructors.rs:8:5
+  |
+8 |     CreateGrant::new();
+  |     ^^^^^^^^^^^^^^^^-- argument #1 of type `&GrantMint` is missing
+  |
+note: associated function defined here
+ --> src/principal/grants.rs
+  |
+  |     pub fn new(_mint: &GrantMint) -> CreateGrant {
+  |            ^^^
+help: provide the argument
+  |
+8 |     CreateGrant::new(/* &GrantMint */);
+  |                      ++++++++++++++++
+
+error[E0061]: this function takes 1 argument but 0 arguments were supplied
+ --> tests/compile_fail/grant_constructors.rs:9:5
+  |
+9 |     ManageGrant::new();
+  |     ^^^^^^^^^^^^^^^^-- argument #1 of type `&GrantMint` is missing
+  |
+note: associated function defined here
+ --> src/principal/grants.rs
+  |
+  |     pub fn new(_mint: &GrantMint) -> ManageGrant {
+  |            ^^^
+help: provide the argument
+  |
+9 |     ManageGrant::new(/* &GrantMint */);
+  |                      ++++++++++++++++
+
+error[E0061]: this function takes 1 argument but 0 arguments were supplied
+  --> tests/compile_fail/grant_constructors.rs:10:5
+   |
+10 |     ApproveGrant::new();
+   |     ^^^^^^^^^^^^^^^^^-- argument #1 of type `&GrantMint` is missing
+   |
+note: associated function defined here
+  --> src/principal/grants.rs
+   |
+   |     pub fn new(_mint: &GrantMint) -> ApproveGrant {
+   |            ^^^
+help: provide the argument
+   |
+10 |     ApproveGrant::new(/* &GrantMint */);
+   |                       ++++++++++++++++
+
+error[E0061]: this function takes 5 arguments but 4 arguments were supplied
+  --> tests/compile_fail/grant_constructors.rs:11:5
+   |
+11 |     DiscussionGrant::new(None, DiscussionAction::Start, ReliedOn::default(), false);
+   |     ^^^^^^^^^^^^^^^^^^^^ ---- argument #1 of type `&GrantMint` is missing
+   |
+note: associated function defined here
+  --> src/principal/grants.rs
+   |
+   |     pub fn new(
+   |            ^^^
+help: provide the argument
+   |
+11 |     DiscussionGrant::new(/* &GrantMint */, None, DiscussionAction::Start, ReliedOn::default(), false);
+   |                          +++++++++++++++++
+
+error[E0277]: the trait bound `GrantMint: Default` is not satisfied
+  --> tests/compile_fail/grant_constructors.rs:13:6
+   |
+13 |     <GrantMint as Default>::default();
+   |      ^^^^^^^^^ the trait `Default` is not implemented for `GrantMint`
+
+error[E0277]: the trait bound `EditGrant: Default` is not satisfied
+  --> tests/compile_fail/grant_constructors.rs:14:6
+   |
+14 |     <EditGrant as Default>::default();
+   |      ^^^^^^^^^ the trait `Default` is not implemented for `EditGrant`
+
+error[E0277]: the trait bound `CreateGrant: Default` is not satisfied
+  --> tests/compile_fail/grant_constructors.rs:15:6
+   |
+15 |     <CreateGrant as Default>::default();
+   |      ^^^^^^^^^^^ the trait `Default` is not implemented for `CreateGrant`
+
+error[E0277]: the trait bound `ManageGrant: Default` is not satisfied
+  --> tests/compile_fail/grant_constructors.rs:16:6
+   |
+16 |     <ManageGrant as Default>::default();
+   |      ^^^^^^^^^^^ the trait `Default` is not implemented for `ManageGrant`
+
+error[E0277]: the trait bound `ApproveGrant: Default` is not satisfied
+  --> tests/compile_fail/grant_constructors.rs:17:6
+   |
+17 |     <ApproveGrant as Default>::default();
+   |      ^^^^^^^^^^^^ the trait `Default` is not implemented for `ApproveGrant`
+
+error[E0277]: the trait bound `DiscussionGrant: Default` is not satisfied
+  --> tests/compile_fail/grant_constructors.rs:18:6
+   |
+18 |     <DiscussionGrant as Default>::default();
+   |      ^^^^^^^^^^^^^^^ the trait `Default` is not implemented for `DiscussionGrant`

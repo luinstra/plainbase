@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { clearCsrfToken } from "../api/csrf";
 import { discussionDetailQuery, pageDiscussionsQuery } from "../api/discussions";
 import { pageByPathQuery, pageHtmlQuery, sessionQuery, treeQuery } from "../api/queries";
-import type { DiscussionDetailResponse } from "../api/types";
+import type { DiscussionDetailResponse, SessionResponse } from "../api/types";
 import { createAppRouter } from "../router";
 import { DiscussionReattach } from "../components/DiscussionReattach";
 
@@ -27,10 +27,10 @@ const page = { id: "page", root: "extra", path: "note.md", url: "/extra/note", t
 const source = { ...page, slug: "note", citation: { page_id: page.id, heading_id: null, path: page.path,
   content_hash: page.content_hash, commit: null, uri: "plainbase://page/page" },
   html: '<p data-pb-src="0-14">banana 😀</p><p data-pb-src="16-26">Next quote</p>', headings: [] };
-function mount(fetcher: typeof fetch, at = "/discussions/extra/thread", strict = false, builtin = false, disabled = false, primeTree = true) {
+function mount(fetcher: typeof fetch, at = "/discussions/extra/thread", strict = false, builtin = false, disabled = false, primeTree = true, session?: SessionResponse) {
   vi.stubGlobal("fetch", fetcher);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  client.setQueryData(sessionQuery.queryKey, { authenticated: builtin, username: builtin ? "Admin" : null,
+  client.setQueryData(sessionQuery.queryKey, session ?? { authenticated: builtin, username: builtin ? "Admin" : null,
     csrf_token: null, auth_mode: builtin ? "builtin" : "off" });
   if (primeTree) client.setQueryData(treeQuery.queryKey, { roots: ["extra", "docs"].map((root) => ({ root, ...(disabled && root === "extra" ? { discussionsEnabled: false } : {}), primary: root === "extra",
     available: true, editable: true, tree: { type: "folder" as const, name: "", title: null, description: null, path: "", url: `/${root}`, page_count: 0, children: [] } })) });
@@ -483,7 +483,8 @@ it("detail-only disablement also hides the discussion escape link after a same-p
   await waitFor(() => expect(view.container.querySelector(".pb-margin-discussions")).toBeNull());
   sourceFailed = true;
   await act(async () => { await view.client.invalidateQueries({ queryKey: pageHtmlQuery("page", "extra").queryKey }); });
-  await screen.findByText("Source unavailable");
+  await screen.findByText(/Could not refresh this page content\./);
+  expect(screen.getByRole("button", { name: "Retry page content" })).toBeTruthy();
   expect(screen.queryByRole("link", { name: "Discussions in extra" })).toBeNull();
   expect(screen.getByText("File")).toBeTruthy();
 });
@@ -543,7 +544,9 @@ function selectText(element: HTMLElement, start = 0, end = element.textContent!.
 
 it("reattaches only after explicit preview and confirmation using rooted source and the original capture, preserving original evidence twice", async () => {
   const data = envelope();
-  let sourceReads = 0;
+  const sourceSignals: AbortSignal[] = [];
+  let finishDiscarded!: (response: Response) => void;
+  const discarded = new Promise<Response>((resolve) => { finishDiscarded = resolve; });
   const f = fixture(data, async (url, init) => {
     const body = JSON.parse(String(init.body));
     if (url.includes("anchor-preview")) return Response.json({ content_hash: "sha256:current", byte_start: 1, byte_end: 4,
@@ -552,13 +555,31 @@ it("reattaches only after explicit preview and confirmation using rooted source 
       anchor: { ...original, content_hash: "sha256:current", quote: body.anchor.selected_text === "ana" ? "banana 😀" : "Next quote" } };
     return Response.json({ id: "thread", comment_id: null, commit: null });
   });
-  mount(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input).includes("/html")) sourceReads++;
+  const view = mount(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).includes("/html")) {
+      sourceSignals.push(init!.signal!);
+      // StrictMode removes the first observer. Deliberately ignore abort here to prove its
+      // discarded response cannot populate the cache or replace the accepted source.
+      if (sourceSignals.length === 1) return discarded;
+    }
     return f.fetcher(input, init);
   }) as typeof fetch, undefined, true);
+  let acceptedSources = 0;
+  const unsubscribe = view.client.getQueryCache().subscribe((event) => {
+    if (event.type === "updated" && event.action.type === "success" &&
+      event.query.queryHash === JSON.stringify(pageHtmlQuery("page", "extra").queryKey)) acceptedSources++;
+  });
   fireEvent.click(await findDiscussionButton({ name: "Reattach" }));
   expect(await screen.findByRole("heading", { name: "Select a new passage" })).toBe(document.activeElement);
   selectText(await screen.findByText("banana 😀", { selector: "p" }), 1, 4);
+  expect(sourceSignals).toHaveLength(2);
+  expect(sourceSignals[0].aborted).toBe(true);
+  expect(sourceSignals[1].aborted).toBe(false);
+  expect(acceptedSources).toBe(1);
+  await act(async () => { finishDiscarded(Response.json({ ...source, content_hash: "sha256:discarded",
+    html: "<p>Discarded source must not replace the selected passage</p>" })); });
+  expect(view.client.getQueryData(pageHtmlQuery("page", "extra").queryKey)).toEqual(source);
+  expect(screen.queryByText("Discarded source must not replace the selected passage")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Preview selected passage" }));
   expect(await screen.findByText("Whole block selected")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Reattach discussion" })).toHaveProperty("disabled", true);
@@ -583,7 +604,11 @@ it("reattaches only after explicit preview and confirmation using rooted source 
   fireEvent.click(screen.getByText("Discussion details", { selector: "summary" }));
   await waitFor(() => expect(screen.getByRole("heading", { name: "Latest reattachment" }).closest("section")?.textContent).toContain("Next quote"));
   expect(document.querySelector(".pb-discussion-context")?.textContent).toContain("Original evidence");
-  expect(sourceReads).toBe(1);
+  // Two started requests, but only one accepted source: StrictMode's discarded work was aborted.
+  // Neither accepted reattachment starts another HTML read while that rooted source is fresh.
+  expect(sourceSignals).toHaveLength(2);
+  expect(acceptedSources).toBe(1);
+  unsubscribe();
 });
 
 it("edits returned Markdown on a resolved thread, retains a dirty buffer on refresh and restores focus on cancel", async () => {
@@ -1721,4 +1746,32 @@ it("configured-disable mutation error retains an old client's reply draft", asyn
   await screen.findByText(/Discussions are disabled for this root. Your draft is still here/);
   expect(field).toHaveProperty("value", "Keep my reply");
   expect(f.calls).toHaveLength(1);
+});
+
+
+it("shows the specific verification refusal after an actual edit send and requires full inspection without replay", async () => {
+  const session: SessionResponse = { authenticated: true, username: "Admin", csrf_token: "owned-edit-token", auth_mode: "builtin" };
+  let sessions = 0; let details = 0;
+  const f = fixture(envelope(), async (_url, init) => {
+    expect((init.headers as Record<string, string>)["X-CSRF-Token"]).toBe("owned-edit-token");
+    return Response.json({ error: { code: "csrf_failed" } }, { status: 403 });
+  });
+  mount(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/session")) return ++sessions === 1 ? Response.json(session) : new Response(null, { status: 503 });
+    if (String(input).includes("/discussions/thread?")) details++;
+    return f.fetcher(input, init);
+  }) as typeof fetch, "/discussions/extra/thread", false, true, false, true, session);
+  fireEvent.click(await findDiscussionButton({ name: "Edit comment" }));
+  const field = screen.getByRole("textbox", { name: "Comment" }); fireEvent.change(field, { target: { value: "Keep my refused edit" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+  const notice = await within(field.closest("form")!).findByRole("alert");
+  expect(notice.textContent).toContain("Could not verify sign-in state. Check the action's outcome before trying again.");
+  expect(notice.textContent).not.toContain("outcome is unclear");
+  expect(f.calls).toHaveLength(1); expect(sessions).toBe(2);
+  expect(screen.getByRole("textbox", { name: "Comment" })).toBe(field); expect(field).toHaveProperty("value", "Keep my refused edit");
+  expect(screen.getByRole("button", { name: "Save comment" })).toHaveProperty("disabled", true);
+  const before = details; fireEvent.click(within(notice).getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(details).toBeGreaterThan(before));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save comment" })).toHaveProperty("disabled", false));
+  expect(f.calls).toHaveLength(1); expect(field).toHaveProperty("value", "Keep my refused edit");
 });

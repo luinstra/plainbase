@@ -1,0 +1,29 @@
+# The top-1 hit of each query over the demo-docs corpus, for the FTS5 column weights (title 10, heading 5,
+# body 1, tags 2, aliases 2, owner 2) and the unicode61 remove_diacritics 1 tokenizer. Pinned but reviewable,
+# not frozen: a deliberate weight change or SQLite upgrade may move a row. Regenerate by rerunning the queries,
+# checking that each top-1 is sensible, and transcribing it. The set has no CJK terms; the trigram fallback
+# test covers CJK.
+#
+# What the set shows: a title match beats a body mention (handbook, welcome, monitoring); a heading match
+# beats body text (rollback, prerequisites, postmortems, ingress); tag and alias hits rank sensibly
+# (quickstart, oncall, runbook); multi-token and prefix queries land (deploy guide, getting started).
+#
+# The rows are the JVM server's golden, copied unchanged.
+#
+# Columns (tab-separated): query  expected-top1-path  expected-top1-heading_id ("-" = page-level)
+#
+kubernetes	infra/kubernetes.md	-
+deploy guide	guides/deploy-guide.md	-
+rollback	guides/deploy-guide.md	rollback
+prerequisites	guides/deploy-guide.md	prerequisites
+handbook	team/handbook.md	team-handbook
+monitoring	infra/monitoring.md	-
+terraform	infra/terraform.md	-
+quickstart	guides/getting-started.md	-
+oncall	infra/incident-runbook.md	-
+runbook	infra/incident-runbook.md	incident-runbook
+postmortems	infra/incident-runbook.md	postmortems
+ingress	infra/networking.md	ingress
+onboarding	team/onboarding.md	-
+getting started	guides/getting-started.md	-
+welcome	index.md	-

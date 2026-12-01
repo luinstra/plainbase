@@ -1,0 +1,399 @@
+[
+  {
+    "name": "root.defaults",
+    "class": "RootTreeDto",
+    "input": {
+      "root": "docs",
+      "available": true,
+      "editable": true,
+      "primary": true,
+      "tree": {
+        "type": "folder",
+        "name": "",
+        "title": null,
+        "description": null,
+        "path": "",
+        "url": "/docs",
+        "page_count": 0,
+        "children": []
+      }
+    }
+  },
+  {
+    "name": "root.overrides",
+    "class": "RootTreeDto",
+    "input": {
+      "root": "archive",
+      "displayName": "q\"b\\s/\b\f\n\r\t\u0000\u001f é 編 😀  ",
+      "available": false,
+      "editable": false,
+      "primary": false,
+      "tree": {
+        "type": "folder",
+        "name": "",
+        "title": null,
+        "description": null,
+        "path": "",
+        "url": null,
+        "page_count": 0,
+        "children": []
+      },
+      "discussionsEnabled": false
+    }
+  },
+  {
+    "name": "root.emptyDisplay",
+    "class": "RootTreeDto",
+    "input": {
+      "root": "docs",
+      "displayName": "",
+      "available": true,
+      "editable": false,
+      "primary": false,
+      "tree": {
+        "type": "folder",
+        "name": "",
+        "title": null,
+        "description": null,
+        "path": "",
+        "url": "/docs",
+        "page_count": 0,
+        "children": []
+      }
+    }
+  },
+  {
+    "name": "preview",
+    "class": "PreviewResponse",
+    "input": {
+      "html": "q\"b\\s/\b\f\n\r\t\u0000\u001f é 編 😀  ",
+      "headings": [
+        {
+          "id": "intro",
+          "level": 6,
+          "text": "q\"b\\s/\b\f\n\r\t\u0000\u001f é 編 😀  "
+        }
+      ]
+    }
+  },
+  {
+    "name": "asset",
+    "class": "AssetUploadResponse",
+    "input": {
+      "url": "/assets/docs/%C3%A9.png",
+      "path": "é.png",
+      "content_hash": "hash"
+    }
+  },
+  {
+    "name": "rescan",
+    "class": "RescanResponse",
+    "input": {
+      "status": "q\"b\\s/\b\f\n\r\t\u0000\u001f é 編 😀  ",
+      "pages": -2147483648
+    }
+  },
+  {
+    "name": "reindex",
+    "class": "ReindexResponse",
+    "input": {
+      "status": "ok",
+      "pages": 2147483647
+    }
+  },
+  {
+    "name": "created.unindexed",
+    "class": "CreatedButUnindexedResponse",
+    "input": {
+      "id": "01900000-0000-7000-8000-000000000001",
+      "url": null,
+      "content_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "commit": null,
+      "warning": {
+        "code": "reindex_deferred",
+        "message": "deferred"
+      }
+    }
+  },
+  {
+    "name": "degraded.default",
+    "class": "DegradedToProposalResponse",
+    "input": {
+      "proposal_id": "p",
+      "status": "PENDING",
+      "unified_diff": "q\"b\\s/\b\f\n\r\t\u0000\u001f é 編 😀  "
+    }
+  },
+  {
+    "name": "degraded.false",
+    "class": "DegradedToProposalResponse",
+    "input": {
+      "degraded": false,
+      "proposal_id": "p",
+      "status": "PENDING",
+      "unified_diff": ""
+    }
+  },
+  {
+    "name": "ambiguous",
+    "class": "AmbiguousPageIdEnvelope",
+    "input": {
+      "error": {
+        "code": "ambiguous_page_id",
+        "message": "q\"b\\s/\b\f\n\r\t\u0000\u001f é 編 😀  ",
+        "candidates": [
+          {
+            "root": "z",
+            "url": "/history?root=z"
+          },
+          {
+            "root": "a",
+            "url": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "body.large",
+    "class": "BodyTooLargeEnvelope",
+    "input": {
+      "error": {
+        "code": "body_too_large",
+        "message": "q\"b\\s/\b\f\n\r\t\u0000\u001f é 編 😀  ",
+        "max_bytes": 9223372036854775807
+      }
+    }
+  },
+  {
+    "name": "body.negative",
+    "class": "BodyTooLargeEnvelope",
+    "input": {
+      "error": {
+        "code": "body_too_large",
+        "message": "limit",
+        "max_bytes": -9223372036854775808
+      }
+    }
+  },
+  {
+    "name": "written",
+    "outcome": {
+      "kind": "written",
+      "hash": "new",
+      "commit": null
+    },
+    "submitted": "submitted"
+  },
+  {
+    "name": "written.commit",
+    "outcome": {
+      "kind": "written",
+      "hash": "new",
+      "commit": "abc"
+    },
+    "submitted": "submitted"
+  },
+  {
+    "name": "unindexed",
+    "outcome": {
+      "kind": "unindexed",
+      "hash": "new",
+      "cause": "private details"
+    },
+    "submitted": "submitted"
+  },
+  {
+    "name": "retry",
+    "outcome": {
+      "kind": "conflict",
+      "reason": "content_changed",
+      "hash": "submitted",
+      "content": "q\"b\\s/\b\f\n\r\t\u0000\u001f é 編 😀  ",
+      "path": "a.md"
+    },
+    "submitted": "submitted"
+  },
+  {
+    "name": "changed",
+    "outcome": {
+      "kind": "conflict",
+      "reason": "content_changed",
+      "hash": "other",
+      "content": "q\"b\\s/\b\f\n\r\t\u0000\u001f é 編 😀  ",
+      "path": "a.md"
+    },
+    "submitted": "submitted"
+  },
+  {
+    "name": "deleted",
+    "outcome": {
+      "kind": "conflict",
+      "reason": "page_deleted",
+      "hash": null,
+      "content": null,
+      "path": "old.md"
+    },
+    "submitted": "submitted"
+  },
+  {
+    "name": "moved",
+    "outcome": {
+      "kind": "conflict",
+      "reason": "page_moved",
+      "hash": "submitted",
+      "content": "q\"b\\s/\b\f\n\r\t\u0000\u001f é 編 😀  ",
+      "path": "new.md"
+    },
+    "submitted": "submitted"
+  },
+  {
+    "name": "unknown.reason",
+    "outcome": {
+      "kind": "conflict",
+      "reason": "future",
+      "hash": null,
+      "content": null,
+      "path": null
+    },
+    "submitted": "submitted"
+  },
+  {
+    "name": "unsupported.id",
+    "outcome": {
+      "kind": "unsupported",
+      "field": "id"
+    },
+    "submitted": "submitted"
+  },
+  {
+    "name": "unsupported.slug",
+    "outcome": {
+      "kind": "unsupported",
+      "field": "slug"
+    },
+    "submitted": "submitted"
+  },
+  {
+    "name": "unsupported.redirect",
+    "outcome": {
+      "kind": "unsupported",
+      "field": "redirect_from"
+    },
+    "submitted": "submitted"
+  },
+  {
+    "name": "unsupported.unknown",
+    "outcome": {
+      "kind": "unsupported",
+      "field": "q\"b\\s/\b\f\n\r\t\u0000\u001f é 編 😀  "
+    },
+    "submitted": "submitted"
+  },
+  {
+    "name": "unreadable",
+    "outcome": {
+      "kind": "unreadable",
+      "cause": "private details"
+    },
+    "submitted": "submitted"
+  },
+  {
+    "name": "exists",
+    "outcome": {
+      "kind": "exists",
+      "path": "a.md"
+    },
+    "submitted": "submitted"
+  },
+  {
+    "name": "invalid",
+    "outcome": {
+      "kind": "invalid",
+      "reason": "bad"
+    },
+    "submitted": "submitted"
+  },
+  {
+    "name": "slug",
+    "outcome": {
+      "kind": "slug",
+      "url": "a"
+    },
+    "submitted": "submitted"
+  },
+  {
+    "name": "native.degraded",
+    "class": "DegradedToProposalResponse",
+    "input": {
+      "proposal_id": "01900000-0000-7000-9000-000000000001",
+      "status": "PENDING",
+      "unified_diff": "@@ -0,0 +1,1 @@\n+x\n"
+    }
+  },
+  {
+    "name": "shared.treeResponse",
+    "class": "TreeResponse",
+    "shared": "treeResponse"
+  },
+  {
+    "name": "shared.pageHtmlResponse",
+    "class": "PageHtmlResponse",
+    "shared": "pageHtmlResponse"
+  },
+  {
+    "name": "shared.writtenResponse",
+    "class": "WrittenResponse",
+    "shared": "writtenResponse"
+  },
+  {
+    "name": "shared.writtenButUnindexedResponse",
+    "class": "WrittenButUnindexedResponse",
+    "shared": "writtenButUnindexedResponse"
+  },
+  {
+    "name": "shared.degradedToProposalResponse",
+    "class": "DegradedToProposalResponse",
+    "shared": "degradedToProposalResponse"
+  },
+  {
+    "name": "shared.writeConflictEnvelope",
+    "class": "WriteConflictEnvelope",
+    "shared": "writeConflictEnvelope"
+  },
+  {
+    "name": "shared.writeConflictEnvelopeDeleted",
+    "class": "WriteConflictEnvelope",
+    "shared": "writeConflictEnvelopeDeleted"
+  },
+  {
+    "name": "shared.unsupportedEditEnvelope",
+    "class": "UnsupportedEditEnvelope",
+    "shared": "unsupportedEditEnvelope"
+  },
+  {
+    "name": "shared.bodyTooLargeEnvelope",
+    "class": "BodyTooLargeEnvelope",
+    "shared": "bodyTooLargeEnvelope"
+  },
+  {
+    "name": "shared.pageExistsEnvelope",
+    "class": "PageExistsEnvelope",
+    "shared": "pageExistsEnvelope"
+  },
+  {
+    "name": "shared.createdResponse",
+    "class": "CreatedResponse",
+    "shared": "createdResponse"
+  },
+  {
+    "name": "shared.createdButUnindexedResponse",
+    "class": "CreatedButUnindexedResponse",
+    "shared": "createdButUnindexedResponse"
+  },
+  {
+    "name": "shared.previewResponse",
+    "class": "PreviewResponse",
+    "shared": "previewResponse"
+  }
+]

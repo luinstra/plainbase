@@ -1,0 +1,9 @@
+cap_fixed	/cap	plainbase	-	fixed	129	413	-	reuse	{"error":{"code":"body_too_large","message":"Request body exceeds the 128-byte limit","max_bytes":128}}
+cap_chunked	/cap	plainbase	-	chunked	129	413	-	reuse	{"error":{"code":"body_too_large","message":"Request body exceeds the 128-byte limit","max_bytes":128}}
+malformed_target	/assets/%GG	plainbase	-	fixed	0	400	-	reuse	{"error":{"code":"invalid_path","message":"Malformed percent-encoding in request path"}}
+admission	/probe	plainbase	-	fixed	0	503	close	close	{"error":{"code":"server_starting","message":"Server is starting"}}
+managed_host	/probe	plainbase	-	fixed	0	421	close	close	{"error":{"code":"managed_host_refused","message":"Managed request authority refused"}}
+managed_origin	/probe	127.0.0.1:8675	http://other	chunked	0	403	close	close	{"error":{"code":"cross_origin","message":"Managed request authority refused"}}
+held	/cap	plainbase	-	chunked	129	413	-	held	{"error":{"code":"body_too_large","message":"Request body exceeds the 128-byte limit","max_bytes":128}}
+late_headers	/cap	plainbase	-	fixed	129	413	-	late_headers	{"error":{"code":"body_too_large","message":"Request body exceeds the 128-byte limit","max_bytes":128}}
+expect_continue	/assets/%GG	plainbase	-	fixed	0	400	-	expect	{"error":{"code":"invalid_path","message":"Malformed percent-encoding in request path"}}

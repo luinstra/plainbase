@@ -1,0 +1,6 @@
+[
+  ["\\uFFFE", "\uFFFE", "rawslug.md"],
+  ["\\uFFFF", "\uFFFF", "rawslug.md"],
+  ["\\u2028", "\u2028", "raw-slug.md"],
+  ["\\u2029", "\u2029", "raw-slug.md"]
+]

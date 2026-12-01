@@ -1,0 +1,3 @@
+#!/bin/sh
+echo 'fatal: detected dubious ownership in repository' >&2
+exit 128

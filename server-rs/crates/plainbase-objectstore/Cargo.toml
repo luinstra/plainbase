@@ -1,0 +1,42 @@
+[package]
+name = "plainbase-objectstore"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+arc-swap.workspace = true
+indexmap.workspace = true
+tempfile.workspace = true
+plainbase-domain.workspace = true
+plainbase-lifecycle.workspace = true
+plainbase-fs.workspace = true
+plainbase-config.workspace = true
+bytes.workspace = true
+getrandom.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+roxmltree.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tokio-rustls.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+plainbase-domain = { workspace = true, features = ["test-mint"] }
+proptest.workspace = true

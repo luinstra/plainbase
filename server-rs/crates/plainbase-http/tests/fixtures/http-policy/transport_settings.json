@@ -1,0 +1,20 @@
+[
+  {
+    "name":"loopback","host":"127.0.0.1","port":8080,
+    "max_write_body_bytes":1234,"max_asset_bytes":5678,
+    "trusted_proxy_cidrs":[],"mcp_allowed_hosts":[],"mcp_allowed_origins":[],
+    "expected_hosts":["127.0.0.1","localhost"],
+    "expected_origins":["http://127.0.0.1:8080","https://127.0.0.1:8080","http://localhost:8080"],
+    "secure_cookie":false
+  },
+  {
+    "name":"routable","host":"docs.example.com","port":8080,
+    "max_write_body_bytes":2345,"max_asset_bytes":6789,
+    "trusted_proxy_cidrs":["10.0.0.0/8"],
+    "mcp_allowed_hosts":["proxy.example.com","proxy.example.com"],
+    "mcp_allowed_origins":["https://proxy.example.com","https://proxy.example.com"],
+    "expected_hosts":["proxy.example.com","proxy.example.com"],
+    "expected_origins":["https://proxy.example.com","https://proxy.example.com"],
+    "secure_cookie":true
+  }
+]

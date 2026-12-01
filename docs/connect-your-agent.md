@@ -1,8 +1,8 @@
 # Connect your agent (MCP)
 
 Plainbase ships an **in-binary MCP server** - the same single native binary that serves the web UI also
-speaks the [Model Context Protocol](https://modelcontextprotocol.io) over SSE. An agent (Claude Code, the MCP
-inspector, or any MCP client) connects with an app-issued `pb_` token and gets exactly **eleven tools** over the same
+speaks the [Model Context Protocol](https://modelcontextprotocol.io) over Streamable HTTP. An agent (Claude Code, the MCP
+inspector, or another client supporting Streamable HTTP) connects with an app-issued `pb_` token and gets exactly **eleven tools** over the same
 guarded services as REST. Successful discussion response shapes are shared; authentication/session
 and error handling retain intentional transport differences. Agents *propose* page changes for human approval;
 authorized agents can write discussions directly.
@@ -11,7 +11,9 @@ authorized agents can write discussions directly.
 
 Tokens are minted with the admin CLI against the target service's configured `DATA_DIR`. Stop the server first because
 the command needs that `DATA_DIR` lock, then restart the same service afterward; do not use a separate `DATA_DIR`, which
-would mint tokens for a different service database. Choose a mode:
+would mint tokens for a different service database. Use `auth.mode=builtin` or `auth.mode=proxy` when
+token modes must serve as an access boundary. With the default `auth.mode=off`, REST role enforcement
+is disabled. Choose a mode:
 
 - `read-only` - search and read pages, proposals, and discussions, plus REST anchor preview; no writes.
 - `propose` - read, open page change proposals for human review, and directly start discussions or add comments;
@@ -37,32 +39,51 @@ pb_a1b2c3d4e5f6a7b8_3hVZ…<43 base64url chars>…
 store this now - it is not recoverable; the server keeps only its hash
 ```
 
-The second line is the **plaintext token** - copy it now; only its hash is stored. Revoke it any time with
-`plainbase admin revoke-token a1b2c3d4e5f6a7b8` (revocation takes effect immediately, even on a live MCP
-session - the next tool call is denied).
+Copy the **plaintext token** on the second line now. Plainbase stores only its hash. In `builtin` or
+`proxy` mode, revoke a token on a running server from the admin UI or with
+`POST /api/v1/admin/tokens/{id}/revoke`. In any mode, you can stop the server and use
+`plainbase admin revoke-token a1b2c3d4e5f6a7b8` against its configured state directory. Use that
+CLI path in `off` mode. The next MCP request with the revoked token is denied.
 
-## 2. Point your MCP client at the SSE endpoint
+## 2. Point your MCP client at the Streamable HTTP endpoint
 
 | | |
 |---|---|
 | **Endpoint** | `https://<host>/api/v1/mcp` |
-| **Transport** | SSE (the SSE GET opens the stream; the client POSTs messages back on the sessionId it's handed) |
-| **Auth** | `Authorization: Bearer pb_…` on the SSE GET |
+| **Transport** | Streamable HTTP |
+| **Auth** | `Authorization: Bearer pb_…` on each MCP request |
 
-The bearer is refused over a **non-secure transport**: a `pb_` token presented over plaintext on a non-loopback
-bind is `421 Misdirected Request` (it is never read over a leaky connection). Serve MCP over loopback (dev) or
-behind a TLS-terminating reverse proxy.
+If you are upgrading from 0.7.x, change the transport in the client even if its URL already ends in
+`/api/v1/mcp`. The legacy SSE transport is gone. Streamable HTTP can still carry event-stream
+responses to client POSTs.
+
+Treat a cancelled or disconnected write as having an unknown outcome. A separate
+`notifications/cancelled` POST can return `202` while the original tool call continues. Check whether
+the proposal, discussion or comment was recorded before retrying.
+
+Use HTTPS before sending a bearer token to a remote server. Plainbase accepts bearer credentials
+from a loopback socket peer or through a trusted proxy that forwards the request as HTTPS. A bearer
+refused for insecure transport gets `421 Misdirected Request`. A Docker port published on
+host loopback can still reach Plainbase from a non-loopback container-network peer. Those requests
+get `421` over plaintext even with `PLAINBASE_INSECURE_HTTP=true`. If a token was
+sent over plaintext to a remote server, revoke it and mint a replacement.
 
 **Reverse-proxy deployments:** the server enforces DNS-rebinding protection - by default it only accepts a
-`Host`/`Origin` matching the configured bind host plus loopback. Behind a proxy, add your external host/origin:
+`Host`/`Origin` matching the configured bind host plus loopback. Add your external host and origin
+in `DATA_DIR/plainbase.toml`. For a file already using `[auth]`, add just the two settings inside
+that table. If it uses top-level `auth.*` assignments, add `auth.mcpAllowedHosts` and
+`auth.mcpAllowedOrigins` alongside them before the first table header. For a new `auth` section,
+use the table below.
 
-```hocon
-# DATA_DIR/plainbase.conf
-auth.mcpAllowedHosts   = ["docs.example.com"]
-auth.mcpAllowedOrigins = ["https://docs.example.com"]
+```toml
+[auth]
+mcpAllowedHosts = ["docs.example.com"]
+mcpAllowedOrigins = ["https://docs.example.com"]
 ```
 
-(or the env equivalents `PLAINBASE_MCP_ALLOWED_HOSTS` / `PLAINBASE_MCP_ALLOWED_ORIGINS`, comma-separated.)
+Use `PLAINBASE_MCP_ALLOWED_HOSTS` and `PLAINBASE_MCP_ALLOWED_ORIGINS` for the equivalent comma-separated
+environment settings. The allowlists compare hostnames. The Origin entry's scheme and port do not
+narrow the hostname match.
 
 ## 3. A worked session
 
@@ -94,8 +115,10 @@ A typical search → read → propose flow:
 ← { "id": "0198…", "status": "PENDING", "unified_diff": "--- …\n+++ …\n@@ …" }
 ```
 
-The response is a **proposal id** in `PENDING` - a human reviews and approves it in the web UI. Agents cannot
-approve their own (or any) proposals. To create a NEW page instead of editing, use
+The response is a **proposal id** in `PENDING`. A human can review it in the web UI. MCP exposes no
+approval tool. In `builtin` and `proxy` modes, REST approval requires an administrator and denies
+agent tokens. With `auth.mode=off`, the REST approval endpoint does not enforce that role check.
+To create a NEW page instead of editing, use
 `{ "operation": "create", "root": "docs", "target_path": "notes/new.md", "proposed_content": "…", "rationale": "…" }`
 (no `page_id`/`base_hash`). A create must name its `root` - there is no default, and an omitted one is
 `invalid_root`: which root a page lands in decides whose tree it joins and whose policy accepts it. An edit does

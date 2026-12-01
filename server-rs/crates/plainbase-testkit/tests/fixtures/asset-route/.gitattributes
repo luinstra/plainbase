@@ -1,0 +1,2 @@
+# The asset test asserts this file's exact BOM and CRLF bytes.
+flow.mmd -text

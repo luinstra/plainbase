@@ -6,15 +6,12 @@ on:
   pull_request:
 
 jobs:
-  # ---- The release floor: universal JAR build + JVM test suite + spike ----
-  # A native-image regression must NEVER fail this job (§6 Phase 0, task 5).
+  # ---- Frontend and Rust workspace checks ----
   build-test:
-    name: Build + test (JVM, universal JAR floor)
+    name: Build + test (frontend and Rust)
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
-      statuses: write
     steps:
       - uses: actions/checkout@v7
 
@@ -28,54 +25,32 @@ jobs:
         with:
           cache-provider: basic
 
-      - name: Build (backend + embedded frontend) and run tests
-        run: ./gradlew build --console=plain
+      - name: Install pinned Rust toolchain
+        working-directory: server-rs
+        run: |
+          channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*(#.*)?$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
 
-      - name: Git child-process cleanup (JVM)
-        id: g3z_jvm_gate
-        timeout-minutes: 5
-        run: ./gradlew :server:gitZombieJvmPid1 --console=plain
-
-      - name: Upload JVM child-process diagnostics
-        if: always() && (steps.g3z_jvm_gate.outcome == 'failure' || steps.g3z_jvm_gate.outcome == 'cancelled')
-        uses: actions/upload-artifact@v7
+      # Caches the registry and compiled dependencies per job, keyed on the toolchain and lockfile. The action does not
+      # hash the workspace root manifest, which holds the build profiles, so it is added to the key.
+      - name: Cache Cargo downloads and build output
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          name: g3z-jvm-evidence
-          if-no-files-found: warn
-          path: |
-            server/build/reports/g3z/jvm/**/command.argv
-            server/build/reports/g3z/jvm/**/exit.txt
-            server/build/reports/g3z/jvm/**/stderr.log
-            server/build/reports/g3z/jvm/**/stdout.log
-            server/build/reports/g3z/jvm/**/summary.txt
+          workspaces: server-rs -> target
+          key: ${{ hashFiles('server-rs/Cargo.toml') }}
 
-      - name: Generate Kover XML report
-        run: ./gradlew koverXmlReport --console=plain
+      # The release-graph test runs an offline `cargo tree --target all`, which needs every platform's crates.
+      - name: Fetch Cargo dependencies for every target
+        working-directory: server-rs
+        run: cargo fetch --locked
 
-      - name: Upload coverage to Coveralls
-        uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          file: build/reports/kover/report.xml
-          format: jacoco
-          fail-on-error: true
+      - name: Build and run frontend and Rust checks
+        run: ./gradlew :frontend:build :server-rs:cargoCheck --console=plain
 
-      - name: Run full-stack dependency spike on the JVM
-        run: ./gradlew :server:run --args="spike" --console=plain
-
-      - name: Upload distribution
-        uses: actions/upload-artifact@v7
-        with:
-          name: plainbase-jvm-dist
-          path: server/build/distributions/
-
-  # ---- Enforced-mode auth/CSRF gate (C1c): the JVM dist boots auth.mode=builtin on loopback
-  # and the full auth/CSRF matrix runs against real sockets — closing the auth-off blind spot
-  # (every other smoke here boots with auth.mode defaulting to off). ----
-  enforced-auth-smoke:
-    name: Enforced-mode auth/CSRF smoke (builtin, loopback)
-    runs-on: ubuntu-latest
-    needs: build-test
+  rust-production-dist:
+    name: Rust production distribution
+    # Keep the build runner's glibc compatible with the Debian Trixie image.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
 
@@ -84,88 +59,75 @@ jobs:
           distribution: temurin
           java-version: "25"
 
-      - uses: actions/download-artifact@v8
+      - uses: gradle/actions/setup-gradle@v6
         with:
-          name: plainbase-jvm-dist
-          path: dist
+          cache-provider: basic
 
-      - name: Unpack distribution
+      - name: Install pinned Rust toolchain
+        working-directory: server-rs
         run: |
-          shopt -s nullglob
-          tars=(dist/*.tar)
-          [ ${#tars[@]} -eq 1 ] || { echo "expected exactly one dist tar, got: ${tars[*]:-none}" >&2; exit 1; }
-          tar -xf "${tars[0]}" -C dist
+          channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*(#.*)?$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
 
-      - name: Enforced builtin smoke
-        run: |
-          shopt -s nullglob
-          bins=(dist/*/bin/plainbase)
-          [ ${#bins[@]} -eq 1 ] || { echo "expected exactly one launcher, got: ${bins[*]:-none}" >&2; exit 1; }
-          bash scripts/ci/enforced-auth-smoke.sh "${bins[0]}"
+      # Caches the registry and compiled dependencies per job, keyed on the toolchain and lockfile. The action does not
+      # hash the workspace root manifest, which holds the build profiles, so it is added to the key.
+      - name: Cache Cargo downloads and build output
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: server-rs -> target
+          key: ${{ hashFiles('server-rs/Cargo.toml') }}
 
-  # ---- Multi-root topology gate: the SAME binary-agnostic script the native gate runs, on the JVM
-  # dist. The universal JAR is the release floor and a native failure blocks only the native artifact
-  # — so a topology regression that reproduces on the JAR has to be able to paint the FLOOR red, and
-  # a native-only leg cannot do that. (enforced-auth-smoke runs on both legs for the same reason.) ----
+      - name: Build and verify the Rust release distribution
+        run: ./gradlew :server-rs:productionDistCheck --console=plain
+
+      - name: Enforced auth smoke (Rust release)
+        run: bash scripts/ci/enforced-auth-smoke.sh ./server-rs/target/release/plainbase
+
+      - name: Server home directory CLI smoke (Rust release)
+        run: scripts/ci/server-home-smoke.sh "$GITHUB_WORKSPACE/server-rs/target/release/plainbase"
+
+      - name: Rust startup bound (2 s on shared runners)
+        run: bash scripts/ci/native-startup-bound.sh ./server-rs/target/release/plainbase 8082 2000
+
+      - name: Upload Rust release executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: plainbase-rust-linux-x64
+          path: server-rs/target/release/plainbase
+          if-no-files-found: error
+
   multi-root-smoke:
-    name: Multi-root topology smoke (JVM dist)
+    name: Multi-root topology smoke (Rust release)
     runs-on: ubuntu-latest
-    needs: build-test
+    needs: rust-production-dist
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "25"
-
       - uses: actions/download-artifact@v8
         with:
-          name: plainbase-jvm-dist
-          path: dist
-
-      - name: Unpack distribution
-        run: |
-          shopt -s nullglob
-          tars=(dist/*.tar)
-          [ ${#tars[@]} -eq 1 ] || { echo "expected exactly one dist tar, got: ${tars[*]:-none}" >&2; exit 1; }
-          tar -xf "${tars[0]}" -C dist
+          name: plainbase-rust-linux-x64
+          path: ${{ runner.temp }}/plainbase-release
 
       - name: Multi-root topology smoke
         run: |
-          shopt -s nullglob
-          bins=(dist/*/bin/plainbase)
-          [ ${#bins[@]} -eq 1 ] || { echo "expected exactly one launcher, got: ${bins[*]:-none}" >&2; exit 1; }
-          bash scripts/ci/multi-root-smoke.sh "${bins[0]}"
+          chmod +x "$RUNNER_TEMP/plainbase-release/plainbase"
+          bash scripts/ci/multi-root-smoke.sh "$RUNNER_TEMP/plainbase-release/plainbase"
 
   # ---- Docker image (compose tier) ----
   docker-image:
     name: Docker image build
     runs-on: ubuntu-latest
-    needs: build-test
+    needs: rust-production-dist
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v8
         with:
-          name: plainbase-jvm-dist
-          path: ${{ runner.temp }}/plainbase-image-artifact
+          name: plainbase-rust-linux-x64
+          path: ${{ runner.temp }}/plainbase-release
 
-      - name: Prepare tested JVM distribution for image
-        run: |
-          shopt -s nullglob
-          artifacts="$RUNNER_TEMP/plainbase-image-artifact"
-          unpack="$RUNNER_TEMP/plainbase-image-unpacked"
-          tars=("$artifacts"/*.tar)
-          [ ${#tars[@]} -eq 1 ] || { echo "expected exactly one dist tar, got: ${tars[*]:-none}" >&2; exit 1; }
-          mkdir "$unpack"
-          tar -xf "${tars[0]}" -C "$unpack"
-          roots=("$unpack"/*)
-          [ ${#roots[@]} -eq 1 ] || { echo "expected exactly one distribution root" >&2; exit 1; }
-          test -x "${roots[0]}/bin/plainbase"
-          test -d "${roots[0]}/lib"
-          mkdir -p server/build/install/plainbase
-          cp -a "${roots[0]}/." server/build/install/plainbase/
+      - name: Stage tested Rust executable for image
+        run: install -Dm755 "$RUNNER_TEMP/plainbase-release/plainbase" dist/docker/plainbase
 
       - uses: docker/setup-buildx-action@v4
 
@@ -177,10 +139,13 @@ jobs:
           tags: plainbase:ci
           load: true
 
+      - name: Smoke test non-root upgrade and rollback
+        run: bash scripts/ci/docker-upgrade-smoke.sh plainbase:ci
+
       - name: Smoke test image (health endpoint + SPA shell)
         run: |
           # The image binds DEFAULT_HOST=127.0.0.1 (secure-by-default, ADR-0008), which a published
-          # port can't reach — so run the container as the local DEV tier: bind 0.0.0.0 with the
+          # port can't reach. Run the container as the local DEV tier: bind 0.0.0.0 with the
           # explicit PLAINBASE_INSECURE_HTTP override that clears the fail-closed bind guard. This is an
           # ephemeral localhost-only CI container; a real deployment is fronted by a TLS reverse proxy.
           docker run -d --name plainbase-smoke -p 8080:8080 \
@@ -200,123 +165,21 @@ jobs:
           grep -q 'PLAINBASE_INSECURE_HTTP' plainbase-smoke.log
           docker rm -f plainbase-smoke
 
-      # C1c: a published-port connection enters the container from the bridge gateway — a REAL
-      # non-loopback socket peer — so this fires the 421 transport refusal and the full proxy
+      # C1c: a published-port connection enters the container from the bridge gateway, a real
+      # non-loopback socket peer. This fires the 421 transport refusal and the full proxy
       # extraction/X-Forwarded-Host path the loopback smokes never can.
       - name: Enforced-mode transport + proxy smoke (non-loopback peer)
         run: bash scripts/ci/enforced-auth-docker-smoke.sh plainbase:ci
 
-  # ---- Native gate (Phase 0, non-negotiable): build the native binary, run the
-  # test suite AND the spike against it. Covers linux-x64; the platform matrix
-  # grows by Phase 6. Failure here blocks the native ARTIFACT, never the JAR job.
-  native-gate:
-    name: Native gate (linux-x64)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      # GraalVM from the current line (25): native-image buildtools 1.x and its
-      # reachability-metadata repository require it. Kotlin bytecode targets 25
-      # via the Gradle toolchain — the native binary is built FROM 25-targeted
-      # class files BY the GraalVM 25 compiler.
-      - uses: graalvm/setup-graalvm@v1
-        with:
-          version: "25.3.4.1"
-          java-version: "25"
-          distribution: graalvm-community
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Verify GraalVM CE version
-        run: |
-          java -version
-          native-image --version | grep -F 'GraalVM Runtime Environment GraalVM CE 25.3.4.1+1.1'
-
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
-
-      - name: Build native binary
-        run: ./gradlew :server:nativeCompile --console=plain
-
-      - name: Run test suite as native image
-        run: ./gradlew :server:nativeTest --console=plain
-
-      - name: Git child-process cleanup (native)
-        id: g3z_native_gate
-        timeout-minutes: 5
-        run: ./gradlew :server:gitZombieNativePid1 --console=plain
-
-      - name: Upload native child-process diagnostics
-        if: always() && (steps.g3z_native_gate.outcome == 'failure' || steps.g3z_native_gate.outcome == 'cancelled')
-        uses: actions/upload-artifact@v7
-        with:
-          name: g3z-native-evidence
-          if-no-files-found: warn
-          path: |
-            server/build/reports/g3z/native/**/command.argv
-            server/build/reports/g3z/native/**/exit.txt
-            server/build/reports/g3z/native/**/stderr.log
-            server/build/reports/g3z/native/**/stdout.log
-            server/build/reports/g3z/native/**/summary.txt
-            server/build/reports/g3z/native/**/xml/**/*.xml
-
-      - name: Run full-stack dependency spike against the native binary (9/9 hard gate)
-        run: ./server/build/native/nativeCompile/plainbase spike
-
-      - name: Server home directory CLI smoke (native)
-        run: scripts/ci/server-home-smoke.sh "$GITHUB_WORKSPACE/server/build/native/nativeCompile/plainbase"
-
-      - name: Smoke test — native binary serves health endpoint with no JRE
-        run: |
-          CONTENT_DIR=fixtures/demo-docs DATA_DIR=/tmp/pb-data \
-            ./server/build/native/nativeCompile/plainbase serve &
-          SERVER_PID=$!
-          for i in $(seq 1 30); do
-            if curl -fsS http://localhost:8080/healthz; then ok=1; break; fi
-            sleep 1
-          done
-          test "$ok" = "1"
-          curl -fsSL http://localhost:8080/ | grep -q '<div id="root">'
-          kill $SERVER_PID
-
-      # SecureRandom/SHA-256 is a named native divergence surface — prove enforced auth under the
-      # native image too (same script, distinct port so a straggler from the previous step can't
-      # collide; the script's fresh DATA_DIR avoids lock collisions).
-      - name: Enforced builtin smoke (native binary)
-        run: bash scripts/ci/enforced-auth-smoke.sh ./server/build/native/nativeCompile/plainbase 8081
-
-      # C2 master criterion: native startup < 1 s — exec-to-first-200-/healthz, gated on the median
-      # of 5 sequential restarts at ms granularity (the 1 s-granularity smoke above can't assert
-      # this). Port 8082: the job already used 8080 (smoke) and 8081 (enforced smoke), and both
-      # earlier servers have been killed by the time this step binds.
-      #
-      # Budget 2000 ms here is a CI regression TRIPWIRE, not the target: GitHub's shared runners are
-      # ~2x slower than local (~467 ms local median → ~933 ms CI median, one run at 1004 ms), so
-      # gating at 1000 ms would flake on ~67 ms of headroom. 2000 ms ≈ 2x the CI median. The <1 s
-      # target stays enforced by the script's DEFAULT budget on local/production runs.
-      - name: Native startup bound (regression tripwire, 2 s on shared runner; <1 s target is local)
-        run: bash scripts/ci/native-startup-bound.sh ./server/build/native/nativeCompile/plainbase 8082 2000
-
-      # The multi-root topology, end to end against the real binary: both config provenances, the
-      # `plainbase root` refusals, a missing root's 503, and the detached-root WARN boot. Port 8083 —
-      # every earlier server in this job (8080/8081/8082) has been killed by the time this one binds.
-      - name: Multi-root topology smoke (native binary)
-        run: bash scripts/ci/multi-root-smoke.sh ./server/build/native/nativeCompile/plainbase 8083
-
-      - name: Upload native binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: plainbase-linux-x64
-          path: server/build/native/nativeCompile/plainbase
-
   # ---- Playwright smoke (C1c): deliberately OUTSIDE `./gradlew build` (hermetic-floor rationale,
-  # frontend/build.gradle.kts) and a separate job so a browser-download/flake never paints the JAR
+  # frontend/build.gradle.kts) and a separate job so a browser-download/flake never paints the build
   # floor red. The test-scoped fixture starts exactly one of four scenarios per attempt: auth-off,
   # enforced-builtin (review.spec.ts approval flow), or either multi-root install. It carries the C1a CSP
   # zero-violation gate (csp.spec.ts) into CI. ----
   frontend-smoke:
     name: Playwright smoke (open + enforced-builtin + multi-root, CSP gate)
     runs-on: ubuntu-latest
+    needs: rust-production-dist
     steps:
       - uses: actions/checkout@v7
 
@@ -328,6 +191,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: plainbase-rust-linux-x64
+          path: ${{ runner.temp }}/plainbase-release
 
       # Keyed on the lockfile: the browser revision is a function of the pinned @playwright/test
       # version. The task's own ensure-chromium.mjs sees the browser present on a warm cache and
@@ -348,7 +216,9 @@ jobs:
 
       - name: Playwright smoke (fixture owns a fresh server for every attempt)
         # The auth-caret project uses Chromium caret browsing in headed mode; review auth stays headless.
-        run: xvfb-run -a ./gradlew :frontend:smokeTest --console=plain
+        run: |
+          chmod +x "$RUNNER_TEMP/plainbase-release/plainbase"
+          xvfb-run -a ./gradlew :frontend:smokeTest --console=plain "-PsmokeBinary=$RUNNER_TEMP/plainbase-release/plainbase"
 
       - name: Upload Playwright failure artifacts
         if: failure()
@@ -358,6 +228,31 @@ jobs:
           if-no-files-found: warn
           path: |
             frontend/test-results/
+
+  # ---- Rust dependency policy: advisories, licenses, bans and sources (server-rs/deny.toml) ----
+  rust-deny:
+    name: Rust dependency policy (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
+        with:
+          manifest-path: server-rs/Cargo.toml
+          command: check
+
+  converter-test:
+    name: Config converter tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Run converter tests
+        run: >-
+          uv run --no-project --with pytest==9.0.2 --with pyhocon==0.3.63 --with pyparsing==3.3.2
+          --with tomli-w==1.2.0 pytest -q scripts/tests
 
   # ---- The ONE required status check on `main`.
   #
@@ -377,11 +272,12 @@ jobs:
     if: always()
     needs:
       - build-test
-      - enforced-auth-smoke
+      - rust-production-dist
       - multi-root-smoke
       - docker-image
-      - native-gate
       - frontend-smoke
+      - rust-deny
+      - converter-test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

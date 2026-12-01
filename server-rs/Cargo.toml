@@ -1,0 +1,115 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.8.0"
+edition = "2024"
+rust-version = "1.99.1"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+# The Rust port names module files after their Kotlin source files.
+module_inception = "allow"
+
+# Request handlers, teardown phases and the watcher catch unwinds so a bug in one step does not end the process.
+# An aborting profile would turn every such bug into a process exit.
+[profile.dev]
+panic = "unwind"
+
+# Dependencies (Argon2, SQLite, the markdown parser, HTTP) run an order of magnitude slower unoptimized, and the test
+# suites lean on them. Workspace crates stay unoptimized so they compile fast and debug normally.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+panic = "unwind"
+
+[workspace.dependencies]
+plainbase-domain = { path = "crates/plainbase-domain" }
+plainbase-fsevents = { path = "crates/plainbase-fsevents" }
+plainbase-lifecycle = { path = "crates/plainbase-lifecycle" }
+plainbase-fs = { path = "crates/plainbase-fs" }
+plainbase-config = { path = "crates/plainbase-config" }
+plainbase-store = { path = "crates/plainbase-store" }
+plainbase-security = { path = "crates/plainbase-security" }
+plainbase-objectstore = { path = "crates/plainbase-objectstore" }
+plainbase-git = { path = "crates/plainbase-git" }
+plainbase-markdown = { path = "crates/plainbase-markdown" }
+plainbase-protocol = { path = "crates/plainbase-protocol" }
+plainbase-guard = { path = "crates/plainbase-guard" }
+plainbase-http = { path = "crates/plainbase-http" }
+plainbase-cli = { path = "crates/plainbase-cli" }
+plainbase-sys = { path = "crates/plainbase-sys" }
+
+# External crates carry exact pins, as desktop/Cargo.toml does.
+aho-corasick = "=1.1.5"
+arc-swap = "=1.9.5"
+argon2 = "=0.6.0"
+axum = { version = "=0.8.9", default-features = false }
+base16ct = { version = "=1.0.0", features = ["alloc"] }
+base64 = "=0.22.1"
+bytes = "=1.12.1"
+clap = { version = "=4.6.7", features = ["derive"] }
+dispatch2 = { version = "=0.3.1", default-features = false, features = ["std"] }
+getrandom = "=0.4.3"
+hashlink = "=0.12.2"
+hmac = "=0.13.0"
+http = "=1.5.0"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.12.0", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
+indexmap = "=2.14.2"
+inotify = { version = "=0.11.5", default-features = false }
+ipnet = "=2.12.2"
+libc = "=0.2.191"
+nix = { version = "=0.31.3", default-features = false }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFArray", "CFString"] }
+objc2-core-services = { version = "=0.3.2", default-features = false, features = ["std", "FSEvents", "dispatch2"] }
+percent-encoding = "=2.3.2"
+proptest = "=1.12.0"
+pulldown-cmark = "=0.13.6"
+regex = "=1.13.1"
+roxmltree = "=0.21.2"
+rmcp = { version = "=3.10.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
+rusqlite = { version = "=0.42.0", features = ["bundled"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
+rustls-native-certs = "=0.8.5"
+rustix = { version = "=1.1.6", features = ["fs", "event", "process"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.154", features = ["preserve_order", "raw_value"] }
+sha1 = "=0.11.0"
+sha2 = "=0.11.1"
+signal-hook = "=0.4.5"
+subtle = "=2.6.1"
+tempfile = "=3.27.0"
+thiserror = "=2.0.21"
+time = "=0.3.55"
+tokio = { version = "=1.54.1", default-features = false, features = ["rt-multi-thread", "net", "time"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
+tokio-util = "=0.7.20"
+toml_edit = { version = "=0.25.19", default-features = false, features = ["parse", "display"] }
+toml_parser = { version = "=1.1.5", default-features = false, features = ["alloc"] }
+tower = { version = "=0.5.3", default-features = false }
+tower-http = { version = "=0.6.11", default-features = false, features = ["catch-panic"] }
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "json", "env-filter"] }
+unicase = "=2.10.0"
+# Compile-fail probes for the D10 capabilities (round 6 plan Q2): stable rustdoc does not check a doctest's error code.
+trybuild = "=1.0.122"
+# Unicode data (decision D7): ICU4X 2.0.x with its compiled Unicode 16.0 data, the JDK 25 version. A newer
+# ICU4X carries newer Unicode data and changes slugs, so moving these pins is a URL-affecting change.
+icu_casemap = "=2.0.1"
+icu_locale_core = "=2.0.1"
+icu_normalizer = "=2.0.1"
+icu_properties = "=2.0.2"
+# Direct data dependencies pin the Unicode tables independently of the ICU API crates.
+icu_casemap_data = "=2.0.0"
+icu_normalizer_data = "=2.0.0"
+icu_properties_data = "=2.0.1"
+uuid = { version = "=1.18.1", features = ["v7", "v4"] }
+yaml-rust2 = { version = "=0.13.2", default-features = false }
+zeroize = "=1.9.1"

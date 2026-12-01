@@ -1,0 +1,19 @@
+[
+  {"argv": ["-h"], "exit": 0},
+  {"argv": ["help"], "exit": 0},
+  {"argv": ["help", "add"], "exit": 0},
+  {"argv": ["--help"], "exit": 0},
+  {"argv": ["--version"], "exit": 2},
+  {"argv": ["-V"], "exit": 2},
+  {"argv": ["--"], "exit": 2},
+  {"argv": ["list", "--"], "exit": 2},
+  {"argv": ["add", "notes", "/p", "--history=off"], "exit": 2},
+  {"argv": ["add", "notes", "--unknown"], "exit": 2},
+  {"argv": ["add", "notes", "/p", "--preview"], "exit": 2},
+  {"argv": ["add", "notes", "/p", "--confirm", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"], "exit": 2},
+  {"argv": ["add", "notes", "/p", "--history", "auto"], "exit": 2},
+  {"argv": ["add", "notes", "-p"], "add": {"name": "notes", "path": "-p", "editable": false, "history": "OFF"}},
+  {"argv": ["add", "notes", "/p=notes"], "add": {"name": "notes", "path": "/p=notes", "editable": false, "history": "OFF"}},
+  {"argv": ["add", "notes", "/p", "--history", "OFF"], "add": {"name": "notes", "path": "/p", "editable": false, "history": "OFF"}},
+  {"argv": ["add", "notes", "/p", "--history", "NATIVE"], "add": {"name": "notes", "path": "/p", "editable": false, "history": "NATIVE"}}
+]

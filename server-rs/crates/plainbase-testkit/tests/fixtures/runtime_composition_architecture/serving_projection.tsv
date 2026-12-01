@@ -1,0 +1,46 @@
+assembly-order	on_serving_runtime_collected(&serving, &policy);
+assembly-order	let security = security_assembly( config, policy, Arc::clone(&credentials.api_token_service), auth, proxy_csrf, );
+assembly-order	let transport = transport_settings(config);
+assembly-order	Ok(build_guarded_application( &serving, security, transport, themes, ))
+guarded	pub fn build_guarded_application( serving: &ServingRuntime, security: SecurityAssembly, transport: TransportSettings, themes: Arc<dyn ThemeStylesheets>, ) -> RouteParts {
+guarded	let index = &serving.index;
+guarded	RouteInputs::new( Arc::clone(&index.registry), Arc::clone(&index.availability), Arc::clone(&index.convergence), Arc::clone(&index.limbo), &security, transport,
+guarded	resolver: Arc::clone(&serving.resolver),
+guarded	absence: Arc::clone(&serving.absence),
+guarded	let stores = Arc::new(index.stores.clone());
+guarded	let histories = index .registry .roots() .iter() .filter_map(|root| { index .histories .get(&root.name) .ok() .map(|history| (root.name.clone(), Arc::clone(history))) }) .collect();
+guarded	index_builder: Arc::clone(&index.builder),
+guarded	page_service: Arc::clone(&serving.page_service),
+guarded	search_service: Arc::clone(&serving.search_service),
+guarded	alias_registry: Arc::clone(&index.alias_registry),
+guarded	write_pipeline: Arc::clone(&serving.write_pipeline),
+guarded	id_provider: Arc::clone(&index.id_provider),
+guarded	proposals: Arc::clone(&serving.proposal_service),
+guarded	labeler: Arc::clone(&serving.proposal_labeler),
+guarded	agent_direct_commit_globs: serving.agent_direct_commit_globs.clone(),
+guarded	stores: Arc::clone(&stores), histories,
+guarded	policy: Arc::clone(&security.policy),
+guarded	let builder = Arc::clone(&index.builder);
+guarded	current_index: Box::new(move || builder.current()),
+guarded	let read = Box::new(GuardedReadFacade::new(GuardedReadFacadePorts {
+guarded	RouteParts::new( inputs, Services::new( read, mutate, proposals, themes, serving.discussion_facade.clone(), Arc::clone(&index.id_provider), security,
+guarded	policies: index.policies.clone(),
+security	pub struct SecurityAssembly { pub policy: Arc<PolicyService>, pub tokens: Arc<ApiTokenService>, pub auth: AuthServices, pub proxy_csrf: ProxyCsrf,
+security	pub fn security_assembly( config: &PlainbaseConfig, policy: Arc<PolicyService>, tokens: Arc<ApiTokenService>, auth: AuthServices, proxy_csrf: ProxyCsrf, ) -> SecurityAssembly {
+security	let config = &config.auth;
+security	SecurityAssembly { policy, tokens, auth, proxy_csrf, mode: config.mode, trusted_proxy_cidrs: config.trusted_proxy_cidrs.clone(), proxy_secret: config.proxy_secret.clone(), proxy_identity_header: config.proxy_identity_header.clone(), }
+security	pub fn extract( &self, headers: &HeaderMap, socket_peer: &str, ) -> Result<PrincipalExtraction, PrincipalExtractionError> {
+security	extract_principal( PrincipalRequest {
+security	}, &self.tokens, Some(&self.auth.session), )
+security	impl fmt::Debug for SecurityAssembly {
+security	f.debug_struct("SecurityAssembly") .field("mode", &self.mode) .finish_non_exhaustive()
+route	pub limbo: Arc<RootLimbo>,
+route	pub(super) fn new( registry: Arc<RootRegistry>, availability: Arc<RootAvailability>, convergence: Arc<RootConvergence>, limbo: Arc<RootLimbo>, security: &SecurityAssembly, transport: TransportSettings, ) -> Self {
+route	Self { registry, availability, convergence, limbo, transport,
+route	themes: Arc<dyn ThemeStylesheets>,
+route	pub(super) fn new( read: Box<dyn ReadFacade>, mutate: Arc<dyn MutatingFacade>, proposals: Arc<dyn ProposalFacade>, themes: Arc<dyn ThemeStylesheets>, discussions: Option<Arc<dyn DiscussionTransportFacade>>, id_provider: Arc<dyn IdProvider>, security: SecurityAssembly, ) -> Self {
+route	Self { read, mutate, proposals, themes, discussions, id_provider, security, extract_override: None,
+route	None => self.security.extract(headers, socket_peer),
+route	pub(super) fn new(inputs: RouteInputs, services: Services) -> Self {
+route	pub fn seal(self) -> RouteState {
+route	blocking: Blocking::new(self.services),

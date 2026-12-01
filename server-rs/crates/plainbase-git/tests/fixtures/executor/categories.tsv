@@ -1,0 +1,5 @@
+hash-object	--stdin	hash-object
+-c	core.useReplaceRefs=false	rev-parse	HEAD	rev-parse
+-c	fetch.fsckObjects=true	fetch	origin	fetch
+hostile	--message=secret payload	run
+-c	hostile.config=secret	gc	--prune=now	run

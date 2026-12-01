@@ -1,0 +1,5 @@
+plainbase.db-journal	text:orphan
+plainbase.db-wal	text:orphan
+plainbase.db-shm	text:orphan
+plainbase.db	empty:
+plainbase.db	sql:CREATE TABLE unrelated(value TEXT)

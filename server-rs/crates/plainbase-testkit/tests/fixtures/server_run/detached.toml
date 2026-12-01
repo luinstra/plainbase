@@ -1,0 +1,4 @@
+port = 0
+auth.mode = "off"
+git.enabled = false
+maxAssetBytes = 10485761

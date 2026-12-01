@@ -11,6 +11,7 @@ import { SearchPalette } from "./SearchPalette";
 import { Sidebar } from "./Sidebar";
 import { ThemeToggle } from "./ThemeToggle";
 import { NewPageLink, NewPageProvider, useNewPageFlow } from "./NewPageFlow";
+import { AuthControls } from "./AuthControls";
 
 /** Opens the (always-mounted) palette via its custom event — the click counterpart to Cmd/Ctrl+K. */
 function SearchTrigger() {
@@ -139,6 +140,7 @@ function ShellContent() {
           <ThemeToggle />
         </div>
       </header>
+      <AuthControls />
       <div className="flex w-full">
         <Sidebar showReview={session.data?.authenticated === true} />
         <main className="pb-main min-w-0 flex-1 px-4 py-8 lg:pl-12 lg:pr-8" data-pb-main>

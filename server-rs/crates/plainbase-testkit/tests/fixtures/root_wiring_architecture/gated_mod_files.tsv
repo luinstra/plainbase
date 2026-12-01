@@ -1,0 +1,8 @@
+# declaring file	source, with \n between lines	files it declares test-only, comma-separated, - for none
+plainbase-x/src/lib.rs	#[cfg(test)]\nmod x;	plainbase-x/src/x.rs,plainbase-x/src/x/mod.rs
+plainbase-x/src/main.rs	#[cfg(test)]\npub(crate) mod x;	plainbase-x/src/x.rs,plainbase-x/src/x/mod.rs
+plainbase-x/src/foo/mod.rs	#[cfg(test)]\n/// Fixtures.\nmod x;	plainbase-x/src/foo/x.rs,plainbase-x/src/foo/x/mod.rs
+plainbase-x/src/foo.rs	#[cfg(test)]\nmod x;	plainbase-x/src/foo/x.rs,plainbase-x/src/foo/x/mod.rs
+plainbase-x/src/xmod.rs	#[cfg(test)]\nmod x;	plainbase-x/src/xmod/x.rs,plainbase-x/src/xmod/x/mod.rs
+plainbase-x/src/foo.rs	#[cfg(test)]\nmod x {\n}	-
+plainbase-x/src/foo.rs	mod x;	-

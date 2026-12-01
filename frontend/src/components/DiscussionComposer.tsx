@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, type FormEvent, type ReactNode } from "react";
 import { ApiError } from "../api/client";
+import { MutationSessionChangedError } from "../api/csrf";
 import { focusDiscussionElement } from "../lib/discussionFocus";
 
 export function commentValidation(body: string, purpose: "posting" | "saving" = "posting"): string | null {
@@ -16,6 +17,7 @@ export function commentValidation(body: string, purpose: "posting" | "saving" = 
 }
 
 export function discussionActionError(error: unknown, action: "edit" | "retract" | "purge" | "resolve" | "reopen" | "reattach"): string {
+  if (error instanceof MutationSessionChangedError) return error.message;
   if (!(error instanceof ApiError)) return "The outcome is unclear. Refresh and inspect whether the change happened before trying again.";
   if (error.code === "root_unavailable" || error.code === "absence_unverified")
     return "This root is unavailable. Refresh and check before trying again. Your action is still here.";
@@ -61,6 +63,7 @@ export function discussionActionError(error: unknown, action: "edit" | "retract"
 }
 
 export function discussionWriteError(error: unknown): string {
+  if (error instanceof MutationSessionChangedError) return error.message;
   if (!(error instanceof ApiError)) return "The outcome is unclear. Refresh and check whether it posted before trying again.";
   switch (error.code) {
     case "page_changed": return "The page changed. Reload it, review the text, and try again.";

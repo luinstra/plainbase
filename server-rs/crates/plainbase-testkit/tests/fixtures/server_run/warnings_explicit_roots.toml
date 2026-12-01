@@ -1,0 +1,16 @@
+[roots.zeta]
+path = @ZETA@
+editable = false
+
+[roots.docs]
+path = @DOCS@
+editable = false
+
+[roots.alpha]
+path = @ALPHA@
+editable = false
+
+[auth.agentDirectCommit.roots]
+zeta = ["**"]
+docs = ["**"]
+alpha = ["**"]

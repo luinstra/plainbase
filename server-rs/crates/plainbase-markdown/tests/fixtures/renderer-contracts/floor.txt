@@ -1,0 +1,58 @@
+Start(Paragraph)
+End(Paragraph)
+Start(Heading)
+End(Heading)
+Start(BlockQuote)
+End(BlockQuote)
+Start(BlockQuote(None))
+End(BlockQuote(None))
+Start(BlockQuote(Some))
+End(BlockQuote(Some))
+Start(CodeBlock)
+End(CodeBlock)
+Start(HtmlBlock)
+End(HtmlBlock)
+Start(List)
+End(List)
+Start(Item)
+End(Item)
+Start(FootnoteDefinition)
+End(FootnoteDefinition)
+Start(DefinitionList)
+End(DefinitionList)
+Start(DefinitionListTitle)
+End(DefinitionListTitle)
+Start(DefinitionListDefinition)
+End(DefinitionListDefinition)
+Start(Table)
+End(Table)
+Start(TableHead)
+End(TableHead)
+Start(TableRow)
+End(TableRow)
+Start(TableCell)
+End(TableCell)
+Start(Emphasis)
+End(Emphasis)
+Start(Strong)
+End(Strong)
+Start(Strikethrough)
+End(Strikethrough)
+Start(Link)
+End(Link)
+Start(Image)
+End(Image)
+Text
+Html
+Rule
+Code
+InlineHtml
+SoftBreak
+HardBreak
+TaskListMarker
+FootnoteReference
+body_start > 0
+broken link
+broken image
+resolved href
+resolved src

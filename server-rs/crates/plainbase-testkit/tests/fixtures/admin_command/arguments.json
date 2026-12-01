@@ -1,0 +1,19 @@
+[
+  [[], 2],
+  [["bogus-subcommand"], 2],
+  [["-h"], 0],
+  [["help"], 0],
+  [["--help"], 0],
+  [["--version"], 2],
+  [["-V"], 2],
+  [["--"], 2],
+  [["list-tokens", "--"], 2],
+  [["list-tokens"], {"command": "list-tokens"}],
+  [["mint-token", "ci", "READ_ONLY"], {"command": "mint-token", "label": "ci", "mode": "READ_ONLY"}],
+  [["mint-token", "ci", "read_only"], {"command": "mint-token", "label": "ci", "mode": "READ_ONLY"}],
+  [["mint-token", "ci", "read-only"], {"command": "mint-token", "label": "ci", "mode": "READ_ONLY"}],
+  [["mint-token", "ci", " commit "], {"command": "mint-token", "label": "ci", "mode": "COMMIT"}],
+  [["grant-role", "proxy", "u", "ADMIN"], {"command": "grant-role", "issuer": "proxy", "external_id": "u", "role": "ADMIN"}],
+  [["grant-role", "proxy", "u", "admın"], {"command": "grant-role", "issuer": "proxy", "external_id": "u", "role": "ADMIN"}],
+  [["grant-role", "--", "x", "admin"], {"command": "grant-role", "issuer": "--", "external_id": "x", "role": "ADMIN"}]
+]

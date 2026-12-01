@@ -1,0 +1,49 @@
+error: lifetime may not live long enough
+  --> tests/fixtures/route-context/no_facade_outside_blocking_run.rs:13:53
+   |
+13 |     let _ = state.blocking().run(ticket, |services| services.read()).await;
+   |                                           --------- ^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
+   |                                           |       |
+   |                                           |       return type of closure is &'2 dyn plainbase_domain::service::read_facade::ReadFacade
+   |                                           has type `&'1 Services`
+
+error[E0599]: no method named `read` found for reference `&RouteState` in the current scope
+ --> tests/fixtures/route-context/no_facade_outside_blocking_run.rs:4:19
+  |
+4 |     let _ = state.read();
+  |                   ^^^^ method not found in `&RouteState`
+
+error[E0599]: no method named `mutate` found for reference `&RouteState` in the current scope
+ --> tests/fixtures/route-context/no_facade_outside_blocking_run.rs:5:19
+  |
+5 |     let _ = state.mutate();
+  |                   ^^^^^^ method not found in `&RouteState`
+
+error[E0599]: no method named `proposals` found for reference `&RouteState` in the current scope
+ --> tests/fixtures/route-context/no_facade_outside_blocking_run.rs:6:19
+  |
+6 |     let _ = state.proposals();
+  |                   ^^^^^^^^^ method not found in `&RouteState`
+
+error[E0599]: no method named `discussions` found for reference `&RouteState` in the current scope
+ --> tests/fixtures/route-context/no_facade_outside_blocking_run.rs:7:19
+  |
+7 |     let _ = state.discussions();
+  |                   ^^^^^^^^^^^
+  |
+help: there is a method `discussions_enabled` with a similar name
+  |
+7 |     let _ = state.discussions_enabled();
+  |                              ++++++++
+
+error[E0599]: no method named `read` found for reference `&Blocking<Services>` in the current scope
+ --> tests/fixtures/route-context/no_facade_outside_blocking_run.rs:8:30
+  |
+8 |     let _ = state.blocking().read();
+  |                              ^^^^ method not found in `&Blocking<Services>`
+
+error[E0616]: field `services` of struct `Blocking` is private
+ --> tests/fixtures/route-context/no_facade_outside_blocking_run.rs:9:30
+  |
+9 |     let _ = state.blocking().services;
+  |                              ^^^^^^^^ private field

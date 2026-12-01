@@ -1,0 +1,10 @@
+{
+  "main": [
+    ["plain.md", "# Plain\n\nNo frontmatter here.\n"],
+    ["titled.md", "---\ntitle: Titled\n---\n# Titled\n"],
+    ["refused.md", "---\n'quoted': key\n---\nbody\n"]
+  ],
+  "handbook": [
+    ["onboarding.md", "---\ntitle: Onboarding\n---\n\n# Onboarding\n"]
+  ]
+}

@@ -1,0 +1,2 @@
+partial	closing a partially constructed discussions.db connection failed
+unclosed	closing an unclosed discussions.db connection failed

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, constants, cpSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Readable } from "node:stream";
@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 
 const frontendDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const repoRoot = path.dirname(frontendDir);
-const binary = path.join(repoRoot, "server", "build", "install", "plainbase", "bin", "plainbase");
 const startupTimeoutMs = 60_000;
 const gracefulShutdownMs = 5_000;
 const forcedShutdownMs = 2_000;
@@ -85,8 +84,15 @@ export async function startSmokeServer(
   options: SmokeServerOptions = {},
 ): Promise<SmokeServer> {
   const startupDeadline = Date.now() + startupTimeoutMs;
-  if (!existsSync(binary)) {
-    throw new Error(`Missing ${binary}; run ./gradlew :server:installDist first.`);
+  const binary = process.env.PLAINBASE_SMOKE_BINARY;
+  if (!binary || !path.isAbsolute(binary)) {
+    throw new Error("Run ./gradlew :frontend:smokeTest with an absolute -PsmokeBinary path if overriding the release.");
+  }
+  try {
+    accessSync(binary, constants.X_OK);
+    if (!statSync(binary).isFile()) throw new Error("Launcher is not a regular file");
+  } catch (cause) {
+    throw new Error(`Cannot execute smoke server binary: ${binary}`, { cause });
   }
 
   let runRoot: string | undefined;
@@ -133,9 +139,18 @@ export async function startSmokeServer(
         writeFileSync(path.join(collection, `${commentId}.md`),
           `---\nformat: "plainbase-comment/1"\nid: "${commentId}"\ndiscussion_id: "${discussionId}"\nauthor_issuer: "anonymous"\nauthor_id: "local"\nauthor_label: "Local"\nauthor_kind: "anonymous"\ncreated: "2026-09-28T00:00:00.000Z"\n---\nPreserved ${root} comment.\n`);
       }
-      writeFileSync(path.join(dataDir, "plainbase.conf"), ["roots {",
-        `  docs { path = ${JSON.stringify(contentDir)}, history = off }`,
-        `  extra { path = ${JSON.stringify(extraDir)}, editable = true, history = off, discussionsEnabled = false }`, "}", ""].join("\n"));
+      writeFileSync(path.join(dataDir, "plainbase.toml"), [
+        "[roots.docs]",
+        `path = ${JSON.stringify(contentDir)}`,
+        'history = "off"',
+        "",
+        "[roots.extra]",
+        `path = ${JSON.stringify(extraDir)}`,
+        "editable = true",
+        'history = "off"',
+        "discussionsEnabled = false",
+        "",
+      ].join("\n"));
     } else if (scenario.roots !== "single") {
       if (scenario.roots === "multi") {
         cpSync(path.join(repoRoot, "fixtures", "demo-docs", "guides"), path.join(extraDir, "guides"), { recursive: true });
@@ -146,16 +161,8 @@ export async function startSmokeServer(
         // temporary extra root observable for tests that copy a discussion between roots.
         mkdirSync(path.join(extraDir, ".plainbase", "discussions"), { recursive: true });
       }
-      writeFileSync(
-        path.join(dataDir, "plainbase.conf"),
-        [
-          "roots {",
-          `  docs { path = ${JSON.stringify(contentDir)} }`,
-          `  extra { path = ${JSON.stringify(extraDir)}, editable = true }`,
-          "}",
-          "",
-        ].join("\n"),
-      );
+      writeFileSync(path.join(dataDir, "plainbase.toml"), `[roots.docs]\npath = ${JSON.stringify(contentDir)}\n`);
+      writeFileSync(path.join(dataDir, "roots.toml"), `[roots.extra]\npath = ${JSON.stringify(extraDir)}\neditable = true\n`);
     }
 
     for (const [name, contents] of Object.entries(options.files ?? {})) {
@@ -165,10 +172,10 @@ export async function startSmokeServer(
       writeFileSync(target, contents);
     }
     if (options.theme) {
-      appendFileSync(path.join(dataDir, "plainbase.conf"), [
-        "theme {",
-        ...Object.entries(options.theme).map(([mode, leaf]) => `  ${mode} = ${JSON.stringify(leaf)}`),
-        "}", "",
+      appendFileSync(path.join(dataDir, "plainbase.toml"), [
+        "[theme]",
+        ...Object.entries(options.theme).map(([mode, leaf]) => `${mode} = ${JSON.stringify(leaf)}`),
+        "",
       ].join("\n"));
     }
 
@@ -180,11 +187,12 @@ export async function startSmokeServer(
       PLAINBASE_AUTH_MODE: scenario.authMode,
       PLAINBASE_GIT_ENABLED: scenario.roots === "discussion-config" ? "false" : "true",
       PLAINBASE_HOST: "127.0.0.1",
+      PLAINBASE_LOG_FORMAT: "text",
       PLAINBASE_LOG_LEVEL: "INFO",
       PLAINBASE_PORT: String(port),
     };
 
-    const seed = scenario.authMode === "builtin" ? await mintSeed(env, startupDeadline) : undefined;
+    const seed = scenario.authMode === "builtin" ? await mintSeed(binary, env, startupDeadline) : undefined;
     const serverProcess = spawn(binary, ["serve"], { env, stdio: ["ignore", "pipe", "pipe"] });
     processState = trackProcess(serverProcess, port, logs);
     logs = processState.logs;
@@ -243,14 +251,14 @@ export async function allocatePort(): Promise<number> {
   return port;
 }
 
-async function mintSeed(env: NodeJS.ProcessEnv, deadline: number): Promise<SmokeSeed> {
+async function mintSeed(binary: string, env: NodeJS.ProcessEnv, deadline: number): Promise<SmokeSeed> {
   return {
-    setupToken: await mintToken(env, ["admin", "setup-token"], "setup token", deadline),
-    agentToken: await mintToken(env, ["admin", "mint-token", "smoke-agent", "propose"], "agent token", deadline),
+    setupToken: await mintToken(binary, env, ["admin", "setup-token"], "setup token", deadline),
+    agentToken: await mintToken(binary, env, ["admin", "mint-token", "smoke-agent", "propose"], "agent token", deadline),
   };
 }
 
-async function mintToken(env: NodeJS.ProcessEnv, args: string[], label: string, deadline: number): Promise<string> {
+async function mintToken(binary: string, env: NodeJS.ProcessEnv, args: string[], label: string, deadline: number): Promise<string> {
   let stdout: string;
   try {
     stdout = await runCredentialCommand(binary, args, env, remainingMs(deadline));

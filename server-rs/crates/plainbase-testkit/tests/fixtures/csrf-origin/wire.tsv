@@ -1,0 +1,20 @@
+absent	-	-	-	true
+same	http://127.0.0.1:47184	-	-	true
+same-path-query	http://127.0.0.1:47184/arbitrary?p=x#fragment	-	-	true
+referer-same	-	http://127.0.0.1:47184/doc?q=1	-	true
+cross	https://outside.invalid	-	-	false
+referer-cross	-	https://outside.invalid/doc	-	false
+null	null	-	-	false
+relative	/doc	-	-	false
+scheme-relative	//127.0.0.1:47184/doc	-	-	true
+uppercase-scheme	HTTP://127.0.0.1:47184	-	-	true
+wrong-scheme-same-port	https://127.0.0.1:47184	-	-	true
+userinfo	http://alice@127.0.0.1:47184	-	-	true
+bad-port	http://127.0.0.1:bad	-	-	false
+missing-port	http://127.0.0.1	-	-	false
+multiple	http://127.0.0.1:47184 https://outside.invalid	-	-	false
+origin-over-referer	null	http://127.0.0.1:47184	-	false
+forwarded-same	https://proxy.invalid	-	proxy.invalid:8443	true
+forwarded-other-port	-	https://proxy.invalid:9443/doc	proxy.invalid:8443	true
+forwarded-wrong-scheme	http://proxy.invalid	-	proxy.invalid	false
+forwarded-wrong-host	https://other.invalid	-	proxy.invalid	false

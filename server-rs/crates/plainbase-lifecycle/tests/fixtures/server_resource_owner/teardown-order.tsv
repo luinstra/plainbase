@@ -1,0 +1,17 @@
+phase	entry
+http server	http server
+http server	http admitted work
+watchers	content watcher primary
+watchers	content watcher docs
+watchers	discussion watcher
+rebuild scheduler	rebuild scheduler
+rebuild scheduler	discussion re-parse executor
+rebuild scheduler	anchor pre-compute
+git maintenance	git maintenance tasks
+git bundle DR	git bundle DR
+object store transport	object store client
+http runtime	tokio runtime
+discussion database	discussions.db
+search database	search.db
+app database	app.db
+DATA_DIR lock	DATA_DIR lock

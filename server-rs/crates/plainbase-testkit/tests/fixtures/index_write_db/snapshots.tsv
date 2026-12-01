@@ -1,0 +1,2 @@
+version	{"version":999,"bindings":[]}
+invalid	{"version":1,"bindings":[{"path":"x","id":"not-a-uuid"}]}

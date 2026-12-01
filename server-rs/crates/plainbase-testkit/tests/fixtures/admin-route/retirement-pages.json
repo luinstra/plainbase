@@ -1,0 +1,4 @@
+[
+  ["victim.md", "---\nid: 01900000-0000-7000-8000-000000005001\ntitle: Victim\n---\n\n# Victim\n\nadminvictimterm\n"],
+  ["anchor.md", "---\nid: 01900000-0000-7000-8000-000000005002\ntitle: Anchor\n---\n\n# Anchor\n\nadminanchorterm\n"]
+]

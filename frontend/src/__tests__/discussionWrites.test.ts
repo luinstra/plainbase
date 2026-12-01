@@ -48,7 +48,8 @@ it("uses the pre-write CSRF refresh for lifecycle writes but never retries ordin
   let posts = 0;
   let reads = 0;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    if (String(input) === "/api/v1/session") return Response.json({ csrf_token: ++reads === 1 ? "old" : "new" });
+    if (String(input) === "/api/v1/session") return Response.json({ authenticated: true, username: "reader", auth_mode: "proxy",
+      csrf_token: ++reads === 1 ? "old" : "new" });
     return ++posts === 1 ? Response.json({ error: { code: "csrf_failed", message: "stale" } }, { status: 403 }) :
       Response.json({ id: "thread", comment_id: null, commit: null });
   }));
@@ -63,7 +64,10 @@ it("uses the pre-write CSRF refresh for lifecycle writes but never retries ordin
   await expect(purgeDiscussionComment("extra", "thread", "comment")).rejects.toMatchObject({ status: 403 });
   expect(posts).toBe(1);
   posts = 0;
-  vi.stubGlobal("fetch", vi.fn(async () => { posts++; return Response.json({ id: null, comment_id: null, commit: null }); }));
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input) === "/api/v1/session") return Response.json({ csrf_token: "valid" });
+    posts++; return Response.json({ id: null, comment_id: null, commit: null });
+  }));
   await expect(retractDiscussionComment("extra", "thread", "comment")).rejects.toThrow(/outcome/i);
   expect(posts).toBe(1);
 });
@@ -100,7 +104,8 @@ it("retries only a CSRF failure once and preserves an ordinary denial", async ()
   let sessionReads = 0;
   let posts = 0;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    if (String(input) === "/api/v1/session") return Response.json({ csrf_token: ++sessionReads === 1 ? "stale" : "fresh" });
+    if (String(input) === "/api/v1/session") return Response.json({ authenticated: true, username: "reader", auth_mode: "proxy",
+      csrf_token: ++sessionReads === 1 ? "stale" : "fresh" });
     posts++;
     return posts === 1 ? Response.json({ error: { code: "csrf_failed", message: "expired" } }, { status: 403 }) :
       Response.json({ id: "thread", comment_id: null, commit: null }, { status: 201 });

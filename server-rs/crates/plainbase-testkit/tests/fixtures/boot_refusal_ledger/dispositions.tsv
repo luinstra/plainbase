@@ -1,0 +1,8 @@
+loadForCommand	COVERED: the CLI loads and decodes the candidate before writing it
+gate: topology matrix	COVERED: the boot inspector produces these refusals and boot_gate_for collects them
+gate: bind guard	COVERED: the boot inspector produces these refusals and boot_gate_for collects them
+gate: per-root git gate	COVERED: boot_gate_for evaluates the gate for each available root
+DataDirLock contention	EXCLUDED: a candidate cannot change who else holds DATA_DIR. The root command takes roots.lock so it can stage topology while serve runs.
+detachedRootsRefusal	EXCLUDED: reading id_map requires opening an app database whose first open runs migrations under the DATA_DIR lock. Root remove always prints the consequence.
+object-mode bundle restore + hydrate	EXCLUDED: an explicit roots table in an object-mode candidate is refused by the loader. The root command always supplies that table.
+prepare()	EXCLUDED: preparation initializes Git and creates git-home. The gate only inspects and changes the root command makes do not change the outcome of preparation.

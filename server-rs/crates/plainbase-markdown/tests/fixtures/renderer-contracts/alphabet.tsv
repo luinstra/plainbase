@@ -1,0 +1,76 @@
+# name<TAB>token (backslash escapes)
+hash	#
+quote	>
+dash	-
+star	*
+underscore	_
+open-bracket	[
+close-bracket	]
+open-paren	(
+close-paren	)
+bang	!
+backtick	`
+pipe	|
+tilde	~
+colon	:
+caret	^
+dollar	$
+at	@
+lf	\n
+cr	\r
+tab	\t
+space	 
+ordered-dot	1.
+ordered-paren	9)
+zero	0
+one	1
+two	2
+three	3
+four	4
+five	5
+six	6
+seven	7
+eight	8
+nine	9
+less-than	<
+ampersand	&
+double-quote	"
+apostrophe	'
+semicolon	;
+equals	=
+div-open	<div>
+div-close	</div>
+span	<span>
+comment-open	<!--
+comment-close	-->
+amp-entity	&amp;
+colon-entity	&colon;
+quote-entity	&#x22;
+blocked-scheme	javascript:
+www	www.
+https	https://
+destination	](
+title	"title"
+angle	 <
+ascii	a
+unicode	é
+note	\n> [!NOTE]\n> 
+warning	\n> [!WARNING]\n> 
+table	\n| a | b |\n| --- | --- |\n| c | d |\n
+footnote-ref	[^a]
+footnote-definition	\n\n[^a]: note\n
+definition-list	\nterm\n: def\n
+unchecked	\n- [ ] 
+checked	\n- [x] 
+fence	\n```rust\ncode\n```\n
+image	![
+strong	**strong**
+inline-code	`code`
+inline-html	a <span>html</span>
+rule	\n\n***\n
+softbreak	a\nb
+hardbreak	a  \nb
+broken-link	[missing](missing.md)
+broken-image	![missing](missing.png)
+resolved-link	[page](resolved.md)
+resolved-image	![asset](resolved.png)

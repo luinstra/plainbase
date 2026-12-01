@@ -1,0 +1,6 @@
+SqlDelightIdMapRepository
+SqlDelightUrlAliasRepository
+SqlDelightPageCheckpointRepository
+SqlDelightDirtyPageRepository
+SqlDelightRetirementRepository
+SqlDelightRootTopologyRepository

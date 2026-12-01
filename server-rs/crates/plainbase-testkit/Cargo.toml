@@ -1,0 +1,49 @@
+[package]
+name = "plainbase-testkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+indexmap.workspace = true
+plainbase-config.workspace = true
+plainbase-domain.workspace = true
+plainbase-fs.workspace = true
+plainbase-git.workspace = true
+plainbase-markdown.workspace = true
+plainbase-objectstore.workspace = true
+plainbase-security.workspace = true
+plainbase-store.workspace = true
+rusqlite.workspace = true
+tempfile.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+base64.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+plainbase-cli.workspace = true
+plainbase-domain = { workspace = true, features = ["test-mint"] }
+plainbase-guard.workspace = true
+plainbase-http.workspace = true
+plainbase-lifecycle.workspace = true
+plainbase-protocol.workspace = true
+regex.workspace = true
+rmcp.workspace = true
+rusqlite = { workspace = true, features = ["trace"] }
+rustix.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tower = { workspace = true, features = ["util"] }
+tracing.workspace = true
+yaml-rust2.workspace = true

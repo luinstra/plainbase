@@ -1,0 +1,5 @@
+deferred	root_boot_probes(
+deferred	prepare_root_boot_inputs
+deferred	RootStoreFactory
+transport	TransportSecurityPolicy::derive
+transport	bind_refusal

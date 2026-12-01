@@ -1,0 +1,11 @@
+# name<TAB>raw page<TAB>body start<TAB>preprocessed body
+none	# A\n	0	# A\n
+bom	﻿# A\n	3	# A\n
+lf	---\na: b\n---\n# A\n	13	# A\n
+crlf	---\r\na: b\r\n...\r\n# A\r\n	16	# A\r\n
+cr	---\ra: b\r---\r# A\r	13	# A\n
+closer-eof	---\na: b\n...	12	
+unclosed	---\na: b\n# A\n	0	---\na: b\n# A\n
+space-opener	--- \na: b\n---\n# A\n	0	--- \na: b\n---\n# A\n
+space-closer	---\na: b\n--- \n# A\n	0	---\na: b\n--- \n# A\n
+bom-frontmatter	﻿---\na: b\n---\n# A\n	16	# A\n

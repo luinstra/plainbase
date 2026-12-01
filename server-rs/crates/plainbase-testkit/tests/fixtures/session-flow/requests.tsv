@@ -1,0 +1,3 @@
+login	{"username":"alice","password":"pw"}
+old-login	{"username":"alice","password":"old-pw"}
+change	{"current_password":"old-pw","new_password":"new-pw"}

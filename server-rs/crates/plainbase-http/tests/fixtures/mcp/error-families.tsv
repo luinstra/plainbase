@@ -1,0 +1,9 @@
+forbidden	{"error":{"code":"forbidden","message":"You do not have permission for this action"}}
+unauthorized	{"error":{"code":"unauthorized","message":"Authentication required"}}
+root_not_editable	{"error":{"code":"root_not_editable","message":"This root is configured read-only (editable = false); page writes are not accepted here"}}
+discussions_unsupported	{"error":{"code":"discussions_unsupported","message":"Discussions are unavailable for object-backed roots"}}
+discussions_disabled	{"error":{"code":"discussions_disabled","message":"Discussions are disabled for this root"}}
+root_unavailable	{"error":{"code":"root_unavailable","message":"Root 'docs' is not serving (missing_at_boot). Nothing was written. The page is NOT deleted - keep your citations. Retry after the operator restores the root and restarts."}}
+absence_unverified	{"error":{"code":"absence_unverified","message":"The page 'alpha.md' is still bound in root 'docs' and its content cannot be read right now. It is NOT deleted - KEEP your citations, and do not re-create it. Nothing was written. Retry shortly."}}
+ambiguous_page_id	{"code":"ambiguous_page_id","id":"11111111-1111-4111-8111-111111111111","candidates":[{"root":"docs","id":"11111111-1111-4111-8111-111111111111"},{"root":"archive","id":"11111111-1111-4111-8111-111111111111"}],"message":"This id exists in more than one root; retry with the `root` argument."}
+discussion_refused	{"error":{"code":"not_found","message":"Discussion request refused: not_found"}}

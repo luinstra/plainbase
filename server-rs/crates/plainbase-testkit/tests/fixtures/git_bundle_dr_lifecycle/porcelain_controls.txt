@@ -1,0 +1,25 @@
+Synthetic sources for the porcelain argv scanner. Each case starts with a header line `== <expected count> <description>`
+and runs to the next header; the scanner reads each case as it reads a production file.
+== 1 a borrowed string-slice argv naming add
+exec.run(&["add", "page.md"], &[], None, None);
+== 1 an OsStr argv naming commit, one element per line as rustfmt lays out a long array
+let args = [
+    OsStr::new("commit"),
+    OsStr::new("-m"),
+    message.as_ref(),
+];
+== 1 a vec argv naming commit
+let mut args = vec!["commit", "-m", message];
+== 0 commit-tree is plumbing
+let mut args = vec!["commit-tree", tree_sha];
+== 0 the --add flag of update-index is not the add subcommand
+exec.run(&["update-index", "--add", "--cacheinfo", &cacheinfo], index_env, None, None);
+== 0 a porcelain argv inside a test module is not production code
+#[cfg(test)]
+mod tests {
+    fn seed() {
+        git(&["add", "a.md"]);
+    }
+}
+== 0 a porcelain argv in a line comment is not code
+// exec.run(&["commit", "-m", "x"], &[], None, None);

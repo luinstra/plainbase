@@ -1,0 +1,15 @@
+{
+  "drift_before_rebase": "---\ntitle: Doc\n---\n\n# Doc\n\nDRIFTED.\n",
+  "drift_before_apply": "---\ntitle: Doc\n---\n\n# Doc\n\nDRIFTED underneath.\n",
+  "renamed": "---\ntitle: Doc\nid: 0190ffff-ffff-7fff-8fff-ffffffffffff\n---\n\n# Doc\n\nbody.\n",
+  "movable": "---\ntitle: Doc\nid: 0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a\n---\n\n# Doc\n\nbody.\n",
+  "movable_edited": "---\ntitle: Doc\nid: 0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a\n---\n\n# Doc\n\nedited body.\n",
+  "authored": "---\ntype: Reference\ntitle: Authored\ncustom: untouched\n---\n\n# Authored\n",
+  "brand_new": "# New\n",
+  "create_race": "# Race\n",
+  "duplicate": "# Dup\n",
+  "quoted_key": "---\n\"quoted key\": v\n---\n\nbody\n",
+  "supplied_id": "---\nid: 0190ffff-ffff-7fff-8fff-ffffffffffff\n---\n\nbody\n",
+  "plain": "# Just a heading\n",
+  "intervening": "---\ntitle: Doc\n---\n\n# Doc\n\nintervening.\n"
+}

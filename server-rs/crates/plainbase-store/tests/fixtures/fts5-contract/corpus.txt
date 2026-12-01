@@ -1,0 +1,18 @@
+# PAGE¦number¦root¦path¦title¦hash¦status¦tags¦aliases¦owner
+PAGE¦1¦docs¦docs/page-1.md¦Deploy Guide¦sha256:1¦active¦ops¦-¦platform
+SEC¦-¦Rolling deploy checklist for the cluster.
+SEC¦steps¦Drain nodes before the rolling deploy begins.
+SEC¦rollback¦Rollback restores the previous release.
+PAGE¦2¦docs¦docs/page-2.md¦Welcome¦sha256:2¦active¦-¦homepage¦-
+SEC¦-¦deploy notes: deploy early, deploy often
+PAGE¦3¦docs¦docs/page-3.md¦Quarterly Report¦sha256:3¦active¦finance|fiscal¦-¦treasury
+SEC¦-¦Numbers for the quarter.
+SEC¦details¦Spreadsheets and forecasts.
+PAGE¦4¦docs¦docs/page-4.md¦Old Runbook¦sha256:4¦archived¦-¦-¦-
+SEC¦-¦Legacy deploy instructions, kept for the archive.
+PAGE¦5¦docs¦docs/page-5.md¦Clone¦sha256:5¦active¦-¦-¦-
+SEC¦-¦twin payload
+PAGE¦6¦docs¦docs/page-6.md¦Clone¦sha256:6¦active¦-¦-¦-
+SEC¦-¦twin payload
+PAGE¦7¦docs¦docs/page-7.md¦Clone¦sha256:7¦active¦-¦-¦-
+SEC¦-¦twin payload

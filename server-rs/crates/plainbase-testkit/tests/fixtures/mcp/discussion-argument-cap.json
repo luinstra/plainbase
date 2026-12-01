@@ -1,0 +1,6 @@
+[
+  ["list_discussions", {"root":"docs","extra":"@padding@"}],
+  ["get_discussion", {"id":"bad","extra":"@padding@"}],
+  ["start_discussion", {"page_id":"bad","body":"@padding@"}],
+  ["add_comment", {"id":"bad","body":"@padding@"}]
+]

@@ -1,0 +1,3 @@
+mismatch	{path} did not land as written (3 chars on disk, 5 promoted): the write reported success and the filesystem disagrees, so the promote is not trustworthy
+directory	could not fsync {parent}: {path} is written, but its directory entry is not flushed
+publish	the filesystem could not publish {path} atomically, so {path} is unchanged: cross-device link or rename

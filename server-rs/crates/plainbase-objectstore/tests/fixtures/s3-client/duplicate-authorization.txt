@@ -1,0 +1,1 @@
+AWS4-HMAC-SHA256 Credential=AKIDTEST/20260705/auto/s3/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date;x-trace, Signature=de5147aa8dafd73b8c922740079cac602a17ee8734794f2be06036f760eba881

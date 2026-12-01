@@ -1,0 +1,5 @@
+# Bundled SQLite is the only C build. Without this, clang contracts the multiply-adds in FTS5's bm25 into FMA
+# instructions and search scores differ from the Kotlin server's (xerial's prebuilt SQLite) in the last bit.
+# Cargo reads this file only when run from inside server-rs; from elsewhere, set the same CFLAGS in the environment.
+[env]
+CFLAGS = "-ffp-contract=off"

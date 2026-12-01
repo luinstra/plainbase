@@ -1,0 +1,15 @@
+x.png
+x.jpg
+x.jpeg
+x.gif
+x.webp
+x.ico
+x.css
+x.txt
+x.csv
+x.json
+x.yaml
+x.yml
+x.woff
+x.woff2
+x.unknown-extension

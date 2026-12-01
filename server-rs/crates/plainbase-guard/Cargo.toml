@@ -1,0 +1,26 @@
+[package]
+name = "plainbase-guard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+plainbase-domain.workspace = true
+plainbase-markdown.workspace = true
+plainbase-protocol.workspace = true
+arc-swap.workspace = true
+indexmap.workspace = true
+serde_json.workspace = true
+time.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+plainbase-domain = { workspace = true, features = ["test-mint"] }
+plainbase-store.workspace = true
+plainbase-security.workspace = true
+rusqlite.workspace = true
+tempfile.workspace = true

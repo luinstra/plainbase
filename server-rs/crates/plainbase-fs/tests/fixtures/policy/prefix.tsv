@@ -1,0 +1,10 @@
+# pattern	literal prefix separated by pipes
+docs/**	docs
+docs//*.md	docs|
+./*.md	.
+café/.private/**	café|.private
+*/x	
+?/x	
+[x]/x	
+{x,y}/x	
+x]/y	

@@ -1,4 +1,4 @@
-# Plainbase — reverse-proxy SSO reference STACK (A4b, `auth.mode=proxy`).
+# Plainbase reverse-proxy SSO reference stack (`auth.mode=proxy`).
 #
 # REFERENCE MATERIAL, not a CI-runnable stack. Validated ONLY by `docker compose config`
 # (a lint), never `docker compose up` in CI (named-subnet/IPAM allocation is environment-
@@ -10,23 +10,20 @@
 #                      │ strip-then-set X-Forwarded-User + X-Plainbase-Proxy-Secret
 #                      └──────────────> plainbase:8080  (in-network only, never published)
 #
-# This is a STANDALONE stack — NOT an overlay on the base `docker-compose.yml`. Layering the
-# base here would inherit its host-loopback publish, which must NOT happen in proxy mode (Caddy
-# is the only published service). Run it on its OWN, from the REPO ROOT (the project dir compose
-# resolves the `build:`/bind-mount paths against). Load the env file beside this file for
-# configuration validation:
+# Run this stack on its own to keep Caddy as the only published service. When validating from
+# the repo root, pass the env file beside this Compose file.
 #   docker compose -f deploy/proxy/docker-compose.proxy.yml --env-file deploy/proxy/.env config
 #
-# `config` only validates configuration; it does not build or require `installDist`.
-# Before building an image or starting with `up --build`, successfully prepare the JVM distribution
-# with Java 25: `./gradlew :server:installDist --console=plain`; repeat after source changes.
-# Docker packages that output and does not compile source.
+# Stage the Rust binary before building the image. The embedded frontend build requires Java 25.
+#   bash scripts/ci/stage-docker-binary.sh amd64
+#   DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose -f deploy/proxy/docker-compose.proxy.yml \
+#     --env-file deploy/proxy/.env up --build
+# For arm64, use `arm64` and `linux/arm64` together. Restage after source changes.
 #
 # THE TRUST ANCHOR IS THE SECRET, NOT THE CIDR. plainbase + the proxy share a dedicated
 # `internal` network with a pinned subnet; PLAINBASE_TRUSTED_PROXY is that subnet. Trusting
-# the isolated compose subnet is acceptable HERE only because (a) nothing else is published
-# and (b) PLAINBASE_PROXY_SECRET is the real authenticator — a sibling on the subnet that
-# does NOT know the secret cannot stamp a valid identity header.
+# the isolated compose subnet is acceptable here because Caddy is the only published service
+# and PLAINBASE_PROXY_SECRET is required to stamp a valid identity header.
 #
 # Set these in a `.env` next to this file (NEVER inline a secret in the compose file):
 #   PLAINBASE_PROXY_SECRET=<a long random shared value>
@@ -34,9 +31,6 @@
 
 services:
   plainbase:
-    # Full standalone definition — NOT merged with the base file. In-network only (NO `ports:`):
-    # Caddy is the sole published service. Build context is the repo root (this file lives two
-    # dirs down under deploy/proxy/).
     build: ../..
     networks:
       internal:
@@ -48,12 +42,11 @@ services:
       # app. No bind-guard override is needed: proxy mode with a trusted-proxy CIDR + secret IS the
       # secure context the guard requires.
       PLAINBASE_HOST: 0.0.0.0
-      # The dedicated internal subnet (see `networks:` below) — the secret is the trust anchor,
-      # this CIDR only scopes WHICH peers may even attempt the trusted path.
+      # This CIDR restricts which peers can present a proxy identity.
       PLAINBASE_TRUSTED_PROXY: 172.31.7.0/24
       PLAINBASE_PROXY_SECRET: ${PLAINBASE_PROXY_SECRET:?set PLAINBASE_PROXY_SECRET in deploy/proxy/.env}
-      # Map a STABLE IdP subject (oauth2-proxy's authenticated user id), NOT email — email
-      # reassignment would transfer roles. Default header name is X-Forwarded-User.
+      # Use a stable IdP subject so email reassignment cannot transfer roles.
+      # The default header name is X-Forwarded-User.
     volumes:
       # Point this bind mount at your own Markdown tree; the demo fixtures are the default.
       - ../../fixtures/demo-docs:/content
@@ -71,7 +64,7 @@ services:
       - "80:80"
     volumes:
       # Run standalone (single `-f deploy/proxy/docker-compose.proxy.yml`), so the PROJECT dir compose
-      # resolves bind mounts against is THIS file's dir (deploy/proxy/) — name the Caddyfile from here.
+      # resolves bind mounts against is this file's directory (deploy/proxy/).
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config

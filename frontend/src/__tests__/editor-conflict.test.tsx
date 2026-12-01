@@ -294,10 +294,14 @@ describe("W6 conflict UX", () => {
     // A second save now fails with a 413 — the stale conflict banner must be gone and the new error shown
     // (the notice is render-gated behind `!conflict`, so a stale banner would otherwise mask it).
     const save = view.container.querySelector<HTMLButtonElement>("[data-pb-save]")!;
+    const editor = view.container.querySelector(".cm-editor");
+    const buffer = editor?.textContent;
     fireEvent.click(save);
 
     await waitFor(() => {
       expect(view.container.querySelector("[data-pb-editor-notice]")?.textContent).toContain("1048576");
+      expect(view.container.querySelector(".cm-editor")).toBe(editor);
+      expect(editor?.textContent).toBe(buffer);
       expect(view.container.querySelector("[data-pb-conflict]")).toBeNull();
     });
   });

@@ -1,0 +1,8 @@
+/_plainbase/theme-light.css/
+/_plainbase/theme-light.css.map
+/_plainbase/THEME-LIGHT.css
+/_plainbase/theme-light
+/_plainbase/themes/theme-light.css
+/_plainbase/custom.css/
+/_plainbase/Custom.css
+/_plainbase/paper.css

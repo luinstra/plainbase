@@ -1,0 +1,841 @@
+[
+  {
+    "name": "golden",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "3ff4000000000000",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "empty",
+    "value": {
+      "query": "",
+      "engine": "",
+      "limit": 0,
+      "offset": 0,
+      "total": 0,
+      "hits": []
+    }
+  },
+  {
+    "name": "unicode-and-hit-order",
+    "value": {
+      "query": "q\"b\\s/\b\f\n\r\t\u0000\u001f é 編 😀  ",
+      "engine": "embedded",
+      "limit": 20,
+      "offset": 0,
+      "total": 2,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "notes",
+          "path": "guides/é.md",
+          "url": "/notes/guides/é",
+          "title": "Title 😀",
+          "heading_id": "usage",
+          "heading_text": "Usage 😀",
+          "heading_path": [
+            "Parent 😀",
+            "Usage 😀"
+          ],
+          "snippet": "A😀編 B",
+          "highlights": [
+            {
+              "start": 1,
+              "end": 3
+            },
+            {
+              "start": 3,
+              "end": 4
+            }
+          ],
+          "score_bits": "3ff4000000000000",
+          "citation": {
+            "root": "notes",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": "usage",
+            "path": "guides/é.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": "0123456789abcdef0123456789abcdef01234567"
+          }
+        },
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "3ff4000000000000",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "empty-optionals",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": "",
+          "title": "",
+          "heading_id": "",
+          "heading_text": "",
+          "heading_path": [
+            ""
+          ],
+          "snippet": "",
+          "highlights": [],
+          "score_bits": "3ff4000000000000",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": "",
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": ""
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "integer-widths",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": -2147483648,
+      "offset": 2147483647,
+      "total": 9223372036854775807,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": -2147483648,
+              "end": 2147483647
+            }
+          ],
+          "score_bits": "3ff4000000000000",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "tie-even",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "c2e6a5c12b3db494",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "minimum-subnormal",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "0000000000000001",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "maximum",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "7fefffffffffffff",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "negative-maximum",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "ffefffffffffffff",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "small-exponent",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "3e7ad7f29abcaf48",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "large-exponent",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "4415af1d78b58c40",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "integral",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "4008000000000000",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "positive-zero",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "0000000000000000",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "negative-zero",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "8000000000000000",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "plain-lower-bound",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "3f50624dd2f1a9fc",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "scientific-lower-bound",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "3f1a36e2eb1c432d",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "plain-upper-bound",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "416312cfe0000000",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "scientific-upper-bound",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "416312d000000000",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "minimum-normal",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "0010000000000000",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "nan",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "7ff8000000000000",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "positive-infinity",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "7ff0000000000000",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "negative-infinity",
+    "value": {
+      "query": "deploy",
+      "engine": "fts5",
+      "limit": 20,
+      "offset": 0,
+      "total": 1,
+      "hits": [
+        {
+          "page_id": "01970000-0000-7000-8000-000000000002",
+          "root": "docs",
+          "path": "shadowed.md",
+          "url": null,
+          "title": "Shadowed",
+          "heading_id": null,
+          "heading_text": null,
+          "heading_path": [],
+          "snippet": "Deploy targets are listed here.",
+          "highlights": [
+            {
+              "start": 0,
+              "end": 6
+            }
+          ],
+          "score_bits": "fff0000000000000",
+          "citation": {
+            "root": "docs",
+            "page_id": "01970000-0000-7000-8000-000000000002",
+            "heading_id": null,
+            "path": "shadowed.md",
+            "content_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "commit": null
+          }
+        }
+      ]
+    }
+  }
+]

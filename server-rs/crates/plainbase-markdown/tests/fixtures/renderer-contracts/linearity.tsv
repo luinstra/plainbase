@@ -1,0 +1,16 @@
+# name<TAB>generator<TAB>repeated token<TAB>suffix
+overlapping-emphasis	repeat	*a **a 	
+underscore	repeat	a_ 	
+open-link	repeat	[a	
+close-link	repeat	a]	
+open-destination	repeat	[a](<b	
+code-spans	repeat	`a 	
+duplicate-headings	repeat	# a\n	
+footnotes	repeat	x[^1] 	\n\n[^1]: note\n
+www-parens	repeat	(www.	
+www-underscores	repeat	_www.	
+failed-url	repeat	https://(	
+failed-email	repeat	a@	
+wide-table	table		
+long-url	url	a	
+backward-email-lookahead	repeat	a_www..	_www.example.com@x

@@ -1,0 +1,8 @@
+[roots.docs]
+path = "/roots/m"
+
+[roots.alpha]
+path = "/roots/a"
+
+[roots.zeta]
+path = "/roots/z"

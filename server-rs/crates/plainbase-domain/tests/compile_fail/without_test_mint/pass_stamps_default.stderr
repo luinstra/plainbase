@@ -1,0 +1,5 @@
+error[E0599]: no associated function or constant named `default` found for struct `PassStamps` in the current scope
+ --> tests/compile_fail/without_test_mint/pass_stamps_default.rs:5:31
+  |
+5 |     let _stamps = PassStamps::default();
+  |                               ^^^^^^^ associated function or constant not found in `PassStamps`

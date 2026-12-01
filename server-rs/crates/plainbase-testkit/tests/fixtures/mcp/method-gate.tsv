@@ -1,0 +1,13 @@
+# case	method(s)	credential	accept	version	status	stamps per request	allow	content-type	body (- denotes an absent header)
+delete-revoked	DELETE	revoked	-	-	401	0	-	application/json	{"error":{"code":"unauthorized","message":"Authentication required"}}
+delete-allowed-valid	DELETE	active	-	-	405	1	POST	-	Method Not Allowed
+put-allowed-valid	PUT	active	-	-	405	1	POST	-	Method Not Allowed
+patch-allowed-valid	PATCH	active	-	-	405	1	POST	-	Method Not Allowed
+get-legacy-sse	GET	active	text/event-stream	-	404	1	-	application/json	{"error":{"code":"not_found","message":"Use Streamable HTTP to connect to Plainbase MCP. See docs/connect-your-agent.md."}}
+get-protocol-2025-06-18	GET	active	text/event-stream	2025-06-18	405	1	POST	-	Method Not Allowed
+get-protocol-2025-11-25	GET	active	text/event-stream	2025-11-25	405	1	POST	-	Method Not Allowed
+get-protocol-2026-07-28	GET	active	text/event-stream	2026-07-28	405	1	POST	-	Method Not Allowed
+get-no-event-accept	GET	active	-	-	405	1	POST	-	Method Not Allowed
+no-bearer	POST,GET	none	application/json, text/event-stream	-	401	0	-	application/json	{"error":{"code":"unauthorized","message":"Authentication required"}}
+non-agent	POST,GET	human	application/json, text/event-stream	-	401	0	-	application/json	{"error":{"code":"unauthorized","message":"Authentication required"}}
+revoked	POST,GET	revoked	application/json, text/event-stream	-	401	0	-	application/json	{"error":{"code":"unauthorized","message":"Authentication required"}}

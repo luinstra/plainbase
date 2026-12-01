@@ -1,0 +1,5 @@
+[roots.docs]
+path = "CONTENT"
+
+[roots.hand]
+path = "/roots/hand"

@@ -1,0 +1,18 @@
+[
+  {
+    "pageId": "01900000-0000-7000-8000-000000000001",
+    "root": "notes",
+    "path": "guides/start.md",
+    "qualifyRoot": false,
+    "plain": "intent: write id 01900000-0000-7000-8000-000000000001 -> guides/start.md\n",
+    "json": "{\"type\":\"write_intent\",\"pageId\":\"01900000-0000-7000-8000-000000000001\",\"root\":\"notes\",\"path\":\"guides/start.md\"}\n"
+  },
+  {
+    "pageId": "id\"\\\t\r\n\u0001",
+    "root": "notes",
+    "path": "guides/ü 🌲 \"\t\r\n\u0001.md",
+    "qualifyRoot": true,
+    "plain": "intent: write id id\"\\\t\r\n\u0001 -> notes:guides/ü 🌲 \"\t\r\n\u0001.md\n",
+    "json": "{\"type\":\"write_intent\",\"pageId\":\"id\\\"\\\\\\t\\r\\n\\u0001\",\"root\":\"notes\",\"path\":\"guides/ü 🌲 \\\"\\t\\r\\n\\u0001.md\"}\n"
+  }
+]

@@ -1,0 +1,11 @@
+case	bearer	cookie	peer	proto	cidr	builtin
+valid_loopback		cookie-value	127.0.0.1			true
+revoked		garbage	127.0.0.1			true
+absent			203.0.113.7			true
+insecure		cookie-value	203.0.113.7			true
+proxy_https		cookie-value	10.1.2.3	https	10.0.0.0/8	true
+bearer_wins	pb_abc	cookie-value	127.0.0.1			true
+bearer_rejected	pb_badtoken	cookie-value	127.0.0.1			true
+builtin_disabled		cookie-value	127.0.0.1			false
+builtin_enabled		cookie-value	127.0.0.1			true
+bearer_builtin_disabled	pb_abc	cookie-value	127.0.0.1			false

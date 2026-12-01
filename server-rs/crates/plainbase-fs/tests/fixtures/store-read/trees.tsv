@@ -1,0 +1,65 @@
+# scenario	type	path	body (backslash escapes)
+ignore	F	page.md	# page
+ignore	F	.DS_Store	junk
+ignore	F	.gitignore	*.tmp
+ignore	F	.git/HEAD	ref: refs/heads/main
+ignore	F	.obsidian/workspace.json	{}
+data	F	page.md	# page
+data	F	data/plainbase.db	not for the index
+data	F	data/search.db	not for the index
+themes	F	page.md	# Page\n
+themes	F	data/themes/x.yaml	private theme data
+themes	F	data/themes/x.css	private theme data
+themes	F	data/themes/x.md	private theme data
+glob	F	keep.md	keep
+glob	F	drafts/wip.md	wip
+membership	F	docs/page.md	# Page
+membership	F	docs/diagram.svg	svg
+membership	F	outside.md	# Outside
+membership	F	.crew/plan.md	# Plan
+membership	F	.crew/reviews/rejected.md	# Rejected
+membership	F	.crew/.private/secret.md	# Secret
+bounded	F	README.md	# Readme\n
+bounded	F	docs/page.md	# Page\n
+bounded	F	.crew/plan.md	# Plan\n
+bounded	F	node_modules/pkg/ignored.md	# Ignored\n
+ancestor	F	docs/page.md	# Public\n
+ancestor	F	private/page.md	# Private secret\n
+nfd	F	réunion.md	RÉUNION-CONTENT
+control	F	ta\tb.md	TAB-CONTENT
+slug	F	section/_folder.yaml	title: My Section\norder: 3\nslug: my-section\n
+slug	F	section/page.md	# page
+metadata	F	visible/_folder.yaml	title: Visible title\n
+metadata	F	visible/page.md	# Visible\n
+metadata	F	docs/_folder.yaml	title: Must stay hidden\n
+metadata	F	docs/page.md	# Docs\n
+metadata	F	private/_folder.yaml	title: Private title\n
+metadata	F	private/page.md	# Private\n
+nfd-dir	F	réunion/note.md	NESTED-CONTENT
+bad-meta	B	section/_folder.yaml	fffe00
+bad-meta	F	section/page.md	# page
+real	F	real.md	real
+list	F	top.md	top
+list	F	sub/child.md	child
+stat	F	page.md	12345
+stat	D	folder	
+stat-membership	F	real.md	real
+stat-membership	F	section/_folder.yaml	title: Section\n
+git	F	page.md	# page
+git	F	.git/config	SECRET-GIT-CONFIG
+dot	F	page.md	# page
+dot	F	.DS_Store	junk
+dot	F	.obsidian/workspace.json	{}
+secret	F	secret.md	OUT-OF-ROOT-SECRET
+outside-dir	F	etc/passwd.md	OUT-OF-ROOT-PASSWD
+swapped	F	dangling.md	dangling
+swapped	F	escaping.md	escaping
+page	F	page.md	# Page\n
+meta-link	F	section/page.md	# page
+outside-meta	F	evil-folder.yaml	title: OUT-OF-ROOT\norder: 99\n
+alias	F	state/plainbase.db	database sentinel
+alias	F	page.md	# Allowed
+future-alias	F	future-state/plainbase.db	future database sentinel
+future-alias	F	page.md	# Allowed
+disappearing	F	first.md	first
+disappearing	F	second.md	second

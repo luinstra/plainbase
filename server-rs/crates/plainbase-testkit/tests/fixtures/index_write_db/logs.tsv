@@ -1,0 +1,2 @@
+version	root 'decode-row''s at-risk snapshot is version 999 (expected 1): it can satisfy NOTHING, so the root stays UNRESOLVED
+invalid	root 'decode-row''s at-risk snapshot names an invalid binding ('x'): the root stays UNRESOLVED

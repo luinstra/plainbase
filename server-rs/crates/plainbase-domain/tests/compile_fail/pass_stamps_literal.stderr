@@ -1,0 +1,9 @@
+error[E0451]: fields `observation` and `binding` of struct `PassStamps` are private
+ --> tests/compile_fail/pass_stamps_literal.rs:6:9
+  |
+5 |     let _stamps = PassStamps {
+  |                   ---------- in this type
+6 |         observation: Default::default(),
+  |         ^^^^^^^^^^^ private field
+7 |         binding: Default::default(),
+  |         ^^^^^^^ private field

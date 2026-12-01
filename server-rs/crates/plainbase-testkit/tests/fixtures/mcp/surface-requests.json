@@ -1,0 +1,19 @@
+{
+  "malformed_ids": [{}, {"id": 42}, {"id": "not-a-uuid"}],
+  "unknown_proposal": {"id": "01900000-0000-7000-9000-000000000099"},
+  "malformed_operations": [{}, {"operation": 42}, {"operation": "delete"}],
+  "parser_precedence": [
+    {
+      "request": "{\"operation\":\"edit\",\"page_id\":\"0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a\",\"base_hash\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"proposed_content\":\" \",\"rationale\":\" \"}",
+      "expected": "{\"error\":{\"code\":\"invalid_propose_request\",\"message\":\"proposed_content must not be empty\"}}"
+    },
+    {
+      "request": "{\"operation\":\"create\",\"root\":\"ghost\",\"target_path\":\"../escape.md\",\"proposed_content\":\"# New\",\"rationale\":\"because\"}",
+      "expected": "{\"error\":{\"code\":\"invalid_root\",\"message\":\"Unknown root: 'ghost'\"}}"
+    }
+  ],
+  "excluded_create": {
+    "request": "{\"operation\":\"create\",\"root\":\"docs\",\"target_path\":\"private/new.md\",\"proposed_content\":\"# New\",\"rationale\":\"add\"}",
+    "expected": "{\"error\":{\"code\":\"invalid_propose_request\",\"message\":\"target_path is excluded by the root content policy.\"}}"
+  }
+}

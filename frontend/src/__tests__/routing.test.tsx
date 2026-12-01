@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
-import { render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { pageByPathQuery, pageHtmlQuery, pageQuery, sessionQuery, treeQuery } from "../api/queries";
 import type { PageHtmlResponse, PageResponse, TreeResponse } from "../api/types";
 import { createAppRouter } from "../router";
+import { clearCsrfToken, csrfToken } from "../api/csrf";
 import { primePageDiscussionLists, emptyDiscussionList } from "./pageDiscussionFixture";
 
 /**
@@ -183,6 +184,234 @@ function renderAt(initialPath: string, prime: (qc: QueryClient) => void) {
 }
 
 describe("routing flows", () => {
+  it.each(["off 404", "503", "cached 404"])("recovers only an empty session endpoint after a joint outage: %s", async (mode) => {
+    let retry = false; let treeReads = 0; let otherReads = 0;
+    const retrySessionResponses: number[] = [];
+    let releaseTree!: () => void;
+    const heldTree = new Promise<void>((resolve) => { releaseTree = resolve; });
+    const anonymous = { authenticated: false, username: null, csrf_token: null, auth_mode: "builtin" };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/session")) {
+        const response = new Response(null, { status: retry && mode !== "503" ? 404 : 503 });
+        if (retry) {
+          const readBody = response.json.bind(response);
+          response.json = async () => {
+            try { return await readBody(); }
+            finally { retrySessionResponses.push(response.status); }
+          };
+        }
+        return response;
+      }
+      if (url.endsWith("/tree")) {
+        treeReads++;
+        if (retry) { await heldTree; return Response.json(emptyTree); }
+        return new Response(null, { status: 503 });
+      }
+      otherReads++; throw new Error("Unexpected privileged or mutation request");
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    if (mode === "cached 404") client.setQueryData(sessionQuery.queryKey, anonymous);
+    const history = createMemoryHistory({ initialEntries: ["/"] });
+    const router = createAppRouter(client, history);
+    let view: ReturnType<typeof render> | undefined;
+    try {
+      await router.load();
+      view = render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+      await view.findByText("Verify access to view this workspace.");
+      if (mode === "cached 404") {
+        await act(async () => { await client.fetchQuery({ ...sessionQuery, staleTime: 0 }).catch(() => {}); });
+      }
+      await waitFor(() => {
+        // Cached session transport failure cancels its read and preserves success data with uncertain authority.
+        expect(client.getQueryState(sessionQuery.queryKey)?.status).toBe(mode === "cached 404" ? "success" : "error");
+        expect(client.getQueryState(treeQuery.queryKey)?.status).toBe("error");
+        expect(client.isFetching()).toBe(0);
+      });
+      expect(client.getQueryData(treeQuery.queryKey)).toBeUndefined();
+      expect(client.getQueryData(sessionQuery.queryKey)).toEqual(mode === "cached 404" ? anonymous : undefined);
+      expect(view.queryByRole("link", { name: "Open workspace" })).toBeNull();
+      const main = view.container.querySelector("[data-pb-main]"); const before = treeReads;
+      retry = true; fireEvent.click(view.getByRole("button", { name: "Retry session" }));
+      // Require the retry's real response body to settle before inspecting query/UI completion.
+      await waitFor(() => expect(retrySessionResponses).toEqual([mode === "503" ? 503 : 404]));
+      if (mode === "off 404") {
+        await waitFor(() => expect(treeReads).toBe(before + 1));
+        expect(view.container.querySelector("[data-pb-main]")).toBe(main);
+        expect(history.location.pathname).toBe("/");
+        await act(async () => releaseTree());
+        expect((await view.findByRole("link", { name: "Open workspace" })).getAttribute("href")).toBe("/docs");
+        expect(treeReads).toBe(before + 1);
+      } else {
+        await waitFor(() => {
+          expect(client.isFetching()).toBe(0);
+          expect((view!.getByRole("button", { name: "Retry session" }) as HTMLButtonElement).disabled).toBe(false);
+        });
+        expect(treeReads).toBe(before);
+        expect(view.queryByRole("link", { name: "Open workspace" })).toBeNull();
+        expect(view.getByText(mode === "cached 404" ? /^Your cached session could not be verified\./ : "Could not check sign-in. Your open drafts are still here.")).toBeTruthy();
+        expect(client.getQueryData(sessionQuery.queryKey)).toEqual(mode === "cached 404" ? anonymous : undefined);
+      }
+      expect(view.container.querySelector("[data-pb-main]")).toBe(main);
+      expect(history.location.pathname).toBe("/"); expect(otherReads).toBe(0);
+    } finally { releaseTree(); view?.unmount(); client.clear(); clearCsrfToken(); vi.unstubAllGlobals(); }
+  });
+
+  it.each(["network", "503", "malformed", "proxy anonymous"])("recovers the empty-cache root from %s evidence through Account without navigation", async (failure) => {
+    let releaseInitial!: () => void; let releaseRetry!: () => void; let releaseLogin!: () => void;
+    const initial = new Promise<void>((resolve) => { releaseInitial = resolve; });
+    const retry = new Promise<void>((resolve) => { releaseRetry = resolve; });
+    const login = new Promise<void>((resolve) => { releaseLogin = resolve; });
+    const anonymous = { authenticated: false, username: null, csrf_token: null, auth_mode: failure === "proxy anonymous" ? "proxy" : "builtin" };
+    let phase: "initial" | "retry" | "login" = "initial";
+    let started = false; let retryStarted = false; let loginStarted = false; let authenticated = false; let logins = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/session")) {
+        if (phase === "initial") {
+          started = true; await initial;
+          if (failure === "network") throw new TypeError("offline");
+          if (failure === "503") return Response.json({ error: { code: "unavailable", message: "Unavailable" } }, { status: 503 });
+          return Response.json(failure === "malformed" ? { authenticated: "unknown" } : anonymous);
+        }
+        if (phase === "retry") { retryStarted = true; await retry; }
+        if (phase === "login") { loginStarted = true; await login; }
+        return Response.json(authenticated ? { ...anonymous, authenticated: true, username: "Root reader", csrf_token: "root-token" } : anonymous);
+      }
+      if (url.endsWith("/login")) { logins++; authenticated = true; phase = "login"; return Response.json({ csrf_token: "root-token" }); }
+      if (url.includes("/tree")) return authenticated ? Response.json(emptyTree) : Response.json({ error: { code: "unauthorized", message: "Sign in" } }, { status: 401 });
+      throw new Error(`Unexpected request ${url}`);
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const history = createMemoryHistory({ initialEntries: ["/"] });
+    const router = createAppRouter(client, history);
+    expect(client.getQueryData(sessionQuery.queryKey)).toBeUndefined();
+    expect(client.getQueryData(treeQuery.queryKey)).toBeUndefined();
+    const loading = router.load();
+    let view: ReturnType<typeof render> | undefined;
+    try {
+      await waitFor(() => expect(started).toBe(true));
+      expect(history.location.pathname).toBe("/");
+      releaseInitial(); await loading;
+      view = render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+      const home = await view.findByText("Verify access to view this workspace.");
+      const main = view.container.querySelector("[data-pb-main]");
+      await waitFor(() => expect(client.isFetching({ queryKey: sessionQuery.queryKey })).toBe(0));
+      const account = view.getByRole("region", { name: "Account" });
+      const control = view.getByRole("button", { name: "Retry session" });
+      expect(account.contains(control)).toBe(true);
+      expect(view.queryByRole("link", { name: "Open workspace" })).toBeNull();
+      phase = "retry"; authenticated = failure === "proxy anonymous";
+      fireEvent.click(control);
+      await waitFor(() => expect(retryStarted).toBe(true));
+      expect(view.getByText("Verify access to view this workspace.")).toBe(home);
+      expect(view.container.querySelector("[data-pb-main]")).toBe(main);
+      expect(history.location.pathname).toBe("/");
+      await act(async () => releaseRetry());
+      if (!authenticated) {
+        const username = await view.findByLabelText("Username");
+        fireEvent.change(username, { target: { value: "Root reader" } });
+        fireEvent.change(view.getByLabelText("Password"), { target: { value: "root-password" } });
+        expect(view.getByLabelText("Username")).toBe(username);
+        expect(username).toHaveProperty("value", "Root reader");
+        const password = view.getByLabelText("Password");
+        fireEvent.submit(view.getByRole("form", { name: "Sign in" }));
+        await waitFor(() => expect(loginStarted).toBe(true));
+        expect(view.getByLabelText("Username")).toBe(username);
+        expect(username).toHaveProperty("value", "Root reader");
+        expect(view.getByLabelText("Password")).toBe(password);
+        expect(password).toHaveProperty("value", "root-password");
+        expect(view.getByText("Verify access to view this workspace.")).toBe(home);
+        expect(history.location.pathname).toBe("/");
+        await act(async () => releaseLogin());
+      }
+      expect((await view.findByRole("link", { name: "Open workspace" })).getAttribute("href")).toBe("/docs");
+      expect(view.container.querySelector("[data-pb-main]")).toBe(main);
+      expect(history.location.pathname).toBe("/");
+      expect(logins).toBe(failure === "proxy anonymous" ? 0 : 1);
+      expect(client.getQueryState(treeQuery.queryKey)?.status).toBe("success");
+    } finally {
+      releaseInitial(); releaseRetry(); releaseLogin(); await loading; view?.unmount(); client.clear(); clearCsrfToken(); vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["off 404", "builtin anonymous"])("preserves empty-cache %s root behavior", async (mode) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/session") ?
+      mode === "off 404" ? new Response(null, { status: 404 }) : Response.json({ authenticated: false, username: null, csrf_token: null, auth_mode: "builtin" }) : Response.json(emptyTree)));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const history = createMemoryHistory({ initialEntries: ["/"] });
+    const router = createAppRouter(client, history);
+    let view: ReturnType<typeof render> | undefined;
+    try {
+      await router.load();
+      view = render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+      if (mode === "off 404") {
+        await waitFor(() => expect(history.location.pathname).toBe("/docs"));
+        await waitFor(() => expect(view!.container.querySelector("[data-pb-folder]")).not.toBeNull());
+      } else {
+        await view.findByRole("form", { name: "Sign in" });
+        await view.findByText("Verify access to view this workspace.");
+        expect(history.location.pathname).toBe("/");
+      }
+    } finally { view?.unmount(); client.clear(); clearCsrfToken(); vi.unstubAllGlobals(); }
+  });
+
+  it.each(["fresh", "after result", "held response", "held body"])("reconciles an empty-cache root loader with %s transport evidence before mount", async (boundary) => {
+    const session = { authenticated: true, username: "Loader", csrf_token: "loader-token", auth_mode: "builtin" };
+    const primaryTree = { roots: [{ ...emptyTree.roots[0], root: "handbook", tree: { ...emptyTree.roots[0].tree, url: "/hb" } }] };
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let started = false; let first = true; let adminReads = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/session")) {
+        if (!first) return Response.json({ ...session, csrf_token: "later-token" });
+        first = false;
+        if (boundary === "held response") { started = true; await held; }
+        const response = Response.json(session);
+        if (boundary === "held body") vi.spyOn(response, "json").mockImplementation(async () => { started = true; await held; return session; });
+        return response;
+      }
+      if (url.includes("/admin/")) {
+        adminReads++;
+        return Response.json({ tokens: [{ id: "loader-token-id", label: "Loader current token", mode: "read-only" }], roles: [], entries: [], users: [] });
+      }
+      return Response.json(primaryTree);
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const history = createMemoryHistory({ initialEntries: ["/"] });
+    const router = createAppRouter(client, history);
+    expect(client.getQueryData(sessionQuery.queryKey)).toBeUndefined();
+    const loading = router.load();
+    let view: ReturnType<typeof render> | undefined;
+    try {
+      if (boundary.startsWith("held")) {
+        await waitFor(() => expect(started).toBe(true));
+        await csrfToken(true);
+        release();
+      }
+      await loading;
+      await waitFor(() => expect(history.location.pathname).toBe("/hb"));
+      if (boundary === "after result") await csrfToken(true);
+      view = render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+      await waitFor(() => expect(view!.container.querySelector("[data-pb-folder] h1")?.textContent).toBe("handbook"));
+      if (boundary === "fresh") expect(view.queryByRole("button", { name: "Retry session" })).toBeNull();
+      else expect(await view.findByRole("button", { name: "Retry session" })).toBeTruthy();
+      await act(async () => { await router.navigate({ to: "/admin" }); });
+      await waitFor(() => expect(view!.container.querySelector("[data-pb-admin]")).not.toBeNull());
+      if (boundary === "fresh") {
+        await view.findByText(/Loader current token/);
+        expect(adminReads).toBe(4);
+        expect(view.queryByText(/cached session could not be verified/)).toBeNull();
+      } else {
+        expect(view.queryByText(/Loader current token/)).toBeNull();
+        expect(adminReads).toBe(0);
+      }
+    } finally {
+      release(); await loading; view?.unmount(); client.clear(); clearCsrfToken(); vi.unstubAllGlobals();
+    }
+  });
+
   it.each(["/new/", "/admin/", "/review/", "/discussions/", "/discussions/docs/", "/discussions/docs/thread/"])("renders NotFound for the server-rejected trailing-slash spelling %s", async (path) => {
     const { view } = renderAt(path, () => {});
 

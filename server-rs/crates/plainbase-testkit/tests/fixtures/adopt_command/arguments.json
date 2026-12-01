@@ -1,0 +1,18 @@
+[
+  { "args": [], "exit": 0, "report": "recorded 3 id_map-only identity(ies)" },
+  { "args": ["--write-ids"], "exit": 0, "report": "materialized 2 page(s)" },
+  { "args": ["--write-ids", "--dry-run"], "exit": 0, "report": "dry run: nothing was written" },
+  { "args": ["--dry-run", "--write-ids"], "exit": 0, "report": "dry run: nothing was written" },
+  { "args": ["-h"], "exit": 0 },
+  { "args": ["help"], "exit": 2 },
+  { "args": ["--help"], "exit": 0 },
+  { "args": ["--version"], "exit": 2 },
+  { "args": ["-V"], "exit": 2 },
+  { "args": ["--"], "exit": 2 },
+  { "args": ["--dry-run"], "exit": 2 },
+  { "args": ["--unknown"], "exit": 2 },
+  { "args": ["--write-ids=true"], "exit": 2 },
+  { "args": ["--write-ids", "--"], "exit": 2 },
+  { "args": ["--write-ids", "--write-ids"], "exit": 2 },
+  { "args": ["--write-ids", "--dry-run", "--dry-run"], "exit": 2 }
+]

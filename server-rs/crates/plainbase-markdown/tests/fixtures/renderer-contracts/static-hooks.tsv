@@ -1,0 +1,10 @@
+# group	name	markdown	callout-or-list	title-or-label	checked
+callout	note	> [!NOTE]\n>\n> body\n	note	NOTE	-
+callout	tip	> [!TIP]\n>\n> body\n	tip	TIP	-
+callout	important	> [!IMPORTANT]\n>\n> body\n	important	IMPORTANT	-
+callout	warning	> [!WARNING]\n>\n> body\n	warning	WARNING	-
+callout	caution	> [!CAUTION]\n>\n> body\n	caution	CAUTION	-
+task	ul-unchecked	- [ ] todo\n	ul	Incomplete task	false
+task	ul-checked	- [x] done\n	ul	Completed task	true
+task	ol-unchecked	1. [ ] todo\n	ol	Incomplete task	false
+task	ol-checked	1. [x] done\n	ol	Completed task	true

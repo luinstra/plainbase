@@ -1,0 +1,625 @@
+//! JDK glob dialect used by filesystem ignore rules.
+
+use plainbase_domain::content::Nfc;
+
+/// The JDK's Unix `glob:` dialect, with canonical equivalence through NFC normalization.
+/// Named-character escapes always refuse construction instead of requiring Unicode-name tables,
+/// and so does a class range ending in a backslash, which the JDK turns into a regex escape.
+#[derive(Debug, Clone)]
+pub struct JdkGlob {
+    tokens: Vec<Token>,
+}
+
+/// A malformed or unsupported glob, retaining its description, diagnostic pattern and index.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GlobError {
+    #[error("{description} near index {index}\n{pattern}{caret}", caret = caret_line(pattern, *index))]
+    Syntax {
+        description: &'static str,
+        pattern: String,
+        index: usize,
+    },
+}
+
+/// `PatternSyntaxException.getMessage`: no caret line at or past the end, and tabs keep alignment.
+fn caret_line(pattern: &str, index: usize) -> String {
+    if index >= pattern.encode_utf16().count() {
+        return String::new();
+    }
+    let padding: String = pattern
+        .encode_utf16()
+        .take(index)
+        .map(|unit| if unit == 9 { '\t' } else { ' ' })
+        .collect();
+    format!("\n{padding}^")
+}
+
+/// `Path.of` rejects NUL before a matcher sees the path.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GlobPathError {
+    #[error("Nul character not allowed: {path}")]
+    Nul { path: String },
+}
+
+#[derive(Debug, Clone)]
+enum Token {
+    Literal(char),
+    Any,
+    Star,
+    RecursiveStar,
+    Class(CharacterClass),
+    Split(Vec<usize>),
+    Jump(usize),
+}
+
+#[derive(Debug, Clone)]
+enum CharacterClass {
+    Range(u32, u32),
+    Union(Vec<CharacterClass>),
+    Intersection(Box<CharacterClass>, Box<CharacterClass>),
+    Negated(Box<CharacterClass>),
+}
+
+impl CharacterClass {
+    fn contains(&self, c: char) -> bool {
+        match self {
+            Self::Range(a, b) => *a <= c as u32 && c as u32 <= *b,
+            Self::Union(parts) => parts.iter().any(|part| part.contains(c)),
+            Self::Intersection(a, b) => a.contains(c) && b.contains(c),
+            Self::Negated(part) => !part.contains(c),
+        }
+    }
+}
+
+impl JdkGlob {
+    // The configuration decoder reports syntax errors as invalid configured globs.
+    // Keep the error typed until that configuration boundary.
+    pub fn new(pattern: &str) -> Result<Self, GlobError> {
+        // shortcut: Unicode character names need a lookup table; refuse the whole rule set until
+        // named escapes have a supported implementation, including when Globs would quote them.
+        if let Some(index) = pattern.find("\\N{") {
+            return Err(syntax(
+                &pattern.encode_utf16().collect::<Vec<_>>(),
+                "Named-character escapes are unsupported",
+                pattern[..index].encode_utf16().count(),
+            ));
+        }
+        // NFC on both operands preserves canonical equivalence without macOS CANON_EQ's
+        // segmentation quirks. The domain helper owns the pinned Unicode normalization data.
+        let regex = translate(&Nfc::normalize(pattern))?;
+        Ok(Self {
+            tokens: compile(&regex)?,
+        })
+    }
+
+    /// Matches the whole `Path.of` spelling, including its redundant-slash normalization.
+    pub fn matches(&self, path: &str) -> Result<bool, GlobPathError> {
+        // The JVM path spelling collapses repeated slashes and drops a trailing slash, but keeps
+        // dot and parent components. std::path::components would silently remove dot components.
+        if path.contains('\0') {
+            return Err(GlobPathError::Nul {
+                path: path.to_owned(),
+            });
+        }
+        let mut normalized = String::new();
+        for c in Nfc::normalize(path).chars() {
+            if c != '/' || !normalized.ends_with('/') {
+                normalized.push(c);
+            }
+        }
+        if normalized.len() > 1 && normalized.ends_with('/') {
+            normalized.pop();
+        }
+
+        // Match the JVM's whole-input semantics: only ** uses regex dot
+        // (which excludes Java's five line terminators). * and ? use the non-slash class instead.
+        // Forward epsilon transitions give O(pattern * path) work without backtracking or recursion.
+        let mut active = vec![false; self.tokens.len() + 1];
+        let mut next = active.clone();
+        active[0] = true;
+        self.close_epsilon(&mut active);
+        for c in normalized.chars() {
+            next.fill(false);
+            for (i, token) in self.tokens.iter().enumerate() {
+                if !active[i] {
+                    continue;
+                }
+                let accepts = match token {
+                    Token::Literal(expected) => c == *expected,
+                    Token::Any | Token::Star => c != '/',
+                    Token::RecursiveStar => {
+                        !matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
+                    }
+                    Token::Class(class) => class.contains(c),
+                    Token::Split(_) | Token::Jump(_) => false,
+                };
+                if accepts {
+                    let repeat = matches!(token, Token::Star | Token::RecursiveStar);
+                    next[if repeat { i } else { i + 1 }] = true;
+                }
+            }
+            self.close_epsilon(&mut next);
+            std::mem::swap(&mut active, &mut next);
+        }
+        Ok(active[self.tokens.len()])
+    }
+
+    fn close_epsilon(&self, active: &mut [bool]) {
+        for (i, token) in self.tokens.iter().enumerate() {
+            if !active[i] {
+                continue;
+            }
+            match token {
+                Token::Star | Token::RecursiveStar => active[i + 1] = true,
+                Token::Split(branches) => {
+                    for target in branches {
+                        active[*target] = true;
+                    }
+                }
+                Token::Jump(target) => active[*target] = true,
+                _ => {}
+            }
+        }
+    }
+}
+
+fn syntax(pattern: &[u16], description: &'static str, index: usize) -> GlobError {
+    GlobError::Syntax {
+        description,
+        pattern: String::from_utf16_lossy(pattern),
+        index,
+    }
+}
+
+fn append(output: &mut Vec<u16>, text: &str) {
+    output.extend(text.encode_utf16());
+}
+
+/// Translate the Unix dialect before compiling, so later glob errors precede regex errors as on the JDK.
+fn translate(pattern: &str) -> Result<Vec<u16>, GlobError> {
+    // The JDK glob translator scans UTF-16 units, even when validating supplementary range
+    // endpoints, and syntax errors expose those indices. Matching itself uses code points.
+    let input: Vec<u16> = pattern.encode_utf16().collect();
+    let mut out = vec![u16::from(b'^')];
+    let mut i = 0;
+    let mut in_group = false;
+    let mut backslash_range_end = None;
+    while i < input.len() {
+        let c = input[i];
+        i += 1;
+        match c {
+            92 => {
+                let Some(&next) = input.get(i) else {
+                    return Err(syntax(&input, "No character to escape", i - 1));
+                };
+                i += 1;
+                if b"\\*?[{.^$+]|()".iter().any(|b| u16::from(*b) == next) {
+                    out.push(92);
+                }
+                out.push(next);
+            }
+            91 => {
+                append(&mut out, "[[^/]&&[");
+                if input.get(i) == Some(&94) {
+                    append(&mut out, "\\^");
+                    i += 1;
+                } else {
+                    if input.get(i) == Some(&33) {
+                        out.push(94);
+                        i += 1;
+                    }
+                    if input.get(i) == Some(&45) {
+                        out.push(45);
+                        i += 1;
+                    }
+                }
+                let mut has_start = false;
+                let mut last = 0;
+                let mut c = 91;
+                while i < input.len() {
+                    c = input[i];
+                    i += 1;
+                    if c == 93 {
+                        break;
+                    }
+                    if c == 47 {
+                        return Err(syntax(&input, "Explicit 'name separator' in class", i - 1));
+                    }
+                    if c == 92 || c == 91 || (c == 38 && input.get(i) == Some(&38)) {
+                        out.push(92);
+                    }
+                    out.push(c);
+                    if c == 45 {
+                        if !has_start {
+                            return Err(syntax(&input, "Invalid range", i - 1));
+                        }
+                        c = input.get(i).copied().unwrap_or(0);
+                        i += 1;
+                        if c == 0 || c == 93 {
+                            break;
+                        }
+                        if c < last {
+                            return Err(syntax(&input, "Invalid range", i - 3));
+                        }
+                        // Globs appends the end raw, so a backslash escapes whatever follows it in
+                        // the regex class and can reach any regex class construct. Refuse instead.
+                        if c == 92 {
+                            backslash_range_end.get_or_insert(i - 1);
+                        }
+                        out.push(c);
+                        has_start = false;
+                    } else {
+                        has_start = true;
+                        last = c;
+                    }
+                }
+                if c != 93 {
+                    return Err(syntax(&input, "Missing ']", i - 1));
+                }
+                append(&mut out, "]]");
+            }
+            123 => {
+                if in_group {
+                    return Err(syntax(&input, "Cannot nest groups", i - 1));
+                }
+                append(&mut out, "(?:(?:");
+                in_group = true;
+            }
+            125 if in_group => {
+                append(&mut out, "))");
+                in_group = false;
+            }
+            44 if in_group => append(&mut out, ")|(?:"),
+            42 => {
+                if input.get(i) == Some(&42) {
+                    append(&mut out, ".*");
+                    i += 1;
+                } else {
+                    append(&mut out, "[^/]*");
+                }
+            }
+            63 => append(&mut out, "[^/]"),
+            _ => {
+                if b".^$+{[]|()".iter().any(|b| u16::from(*b) == c) {
+                    out.push(92);
+                }
+                out.push(c);
+            }
+        }
+    }
+    if in_group {
+        return Err(syntax(&input, "Missing '}", i - 1));
+    }
+    // Refused in place of regex compilation, so every glob error keeps the JDK's precedence.
+    if let Some(index) = backslash_range_end {
+        return Err(syntax(
+            &input,
+            "Backslash class range ends are unsupported",
+            index,
+        ));
+    }
+    out.push(36);
+    Ok(out)
+}
+
+struct RegexCursor<'a> {
+    input: &'a [u16],
+    pos: usize,
+}
+
+impl RegexCursor<'_> {
+    fn take(&mut self, text: &str) -> bool {
+        let length = text.len();
+        if self.input[self.pos..]
+            .iter()
+            .copied()
+            .take(length)
+            .eq(text.encode_utf16())
+        {
+            self.pos += length;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn scalar(&mut self) -> Result<char, GlobError> {
+        let scalar = char::decode_utf16(self.input[self.pos..].iter().copied())
+            .next()
+            .ok_or_else(|| self.error("Missing character"))?
+            .map_err(|_| self.error("Invalid Unicode scalar"))?;
+        self.pos += scalar.len_utf16();
+        Ok(scalar)
+    }
+
+    fn error(&self, description: &'static str) -> GlobError {
+        // Java's regex compiler reports code-point indices, unlike the glob translator's UTF-16 indices.
+        let index = char::decode_utf16(self.input[..self.pos].iter().copied())
+            .count()
+            .saturating_sub(1);
+        syntax(self.input, description, index)
+    }
+
+    fn class_scalar(&mut self) -> Result<u32, GlobError> {
+        if self.pos >= self.input.len() {
+            return Err(self.error("Unclosed character class"));
+        }
+        // With backslash range ends refused, a class backslash is always one Globs added before
+        // `\`, `[`, `&` or `^`, so it quotes that character literally.
+        self.take("\\");
+        Ok(self.scalar()? as u32)
+    }
+
+    fn class(&mut self) -> Result<CharacterClass, GlobError> {
+        let negated = self.take("^");
+        let mut parts = Vec::new();
+        loop {
+            if self.pos >= self.input.len() {
+                return Err(self.error("Unclosed character class"));
+            }
+            if !parts.is_empty() && self.take("]") {
+                break;
+            }
+            if self.take("[") {
+                parts.push(self.class()?);
+                continue;
+            }
+            // Only the translator's `[[^/]&&[...]]` wrapper intersects: Globs quotes any other
+            // `&&` except after a range ending in `&`, and that range consumes the first `&`.
+            if self.take("&&[") {
+                let left = CharacterClass::Union(std::mem::take(&mut parts));
+                parts.push(CharacterClass::Intersection(
+                    Box::new(left),
+                    Box::new(self.class()?),
+                ));
+                continue;
+            }
+            let start = self.class_scalar()?;
+            if self.input.get(self.pos) == Some(&45)
+                && !matches!(self.input.get(self.pos + 1), Some(91 | 93))
+            {
+                self.pos += 1;
+                let end = self.class_scalar()?;
+                if end < start {
+                    return Err(self.error("Illegal character range"));
+                }
+                parts.push(CharacterClass::Range(start, end));
+            } else {
+                parts.push(CharacterClass::Range(start, start));
+            }
+        }
+        let class = CharacterClass::Union(parts);
+        Ok(if negated {
+            CharacterClass::Negated(Box::new(class))
+        } else {
+            class
+        })
+    }
+}
+
+fn compile(regex: &[u16]) -> Result<Vec<Token>, GlobError> {
+    // Preserve the JDK translator's class ranges, including a range ending in `[` that
+    // opens a nested regex class, rather than accepting a shell glob dialect.
+    let mut cursor = RegexCursor {
+        input: regex,
+        pos: 1,
+    };
+    let mut tokens = Vec::new();
+    let mut group: Option<(usize, Vec<usize>, Vec<usize>)> = None;
+    while cursor.pos < regex.len() - 1 {
+        if cursor.take("(?:(?:") {
+            group = Some((tokens.len(), vec![tokens.len() + 1], Vec::new()));
+            tokens.push(Token::Split(Vec::new()));
+        } else if cursor.take(")|(?:") {
+            let (_, branches, jumps) = group
+                .as_mut()
+                .ok_or_else(|| cursor.error("Unmatched group separator"))?;
+            jumps.push(tokens.len());
+            tokens.push(Token::Jump(0));
+            branches.push(tokens.len());
+        } else if cursor.take("))") {
+            let (start, branches, jumps) = group
+                .take()
+                .ok_or_else(|| cursor.error("Unmatched group end"))?;
+            for jump in jumps {
+                tokens[jump] = Token::Jump(tokens.len());
+            }
+            tokens[start] = Token::Split(branches);
+        } else if cursor.take(".*") {
+            tokens.push(Token::RecursiveStar);
+        } else if cursor.take("[^/]") {
+            tokens.push(if cursor.take("*") {
+                Token::Star
+            } else {
+                Token::Any
+            });
+        } else if cursor.take("[") {
+            tokens.push(Token::Class(cursor.class()?));
+        } else {
+            cursor.take("\\");
+            tokens.push(Token::Literal(cursor.scalar()?));
+        }
+    }
+    Ok(tokens)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_compiler_input_returns_typed_errors() {
+        for input in [vec![0xd800], vec![0xdc00], vec![]] {
+            let mut cursor = RegexCursor {
+                input: &input,
+                pos: 0,
+            };
+            assert!(matches!(cursor.scalar(), Err(GlobError::Syntax { .. })));
+        }
+        for regex in ["^)|(?:$", "^))$"] {
+            assert!(matches!(
+                compile(&regex.encode_utf16().collect::<Vec<_>>()),
+                Err(GlobError::Syntax { .. })
+            ));
+        }
+    }
+
+    const ORACLE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/glob/oracle.tsv"
+    ));
+
+    fn decode(text: &str) -> String {
+        if text == "-" {
+            return String::new();
+        }
+        let bytes = text
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    fn outcome(pattern: &str, path: &str) -> String {
+        match JdkGlob::new(pattern) {
+            Ok(glob) => glob
+                .matches(path)
+                .map(|matched| matched.to_string())
+                .unwrap_or_else(|_| "path".to_owned()),
+            Err(GlobError::Syntax {
+                description, index, ..
+            }) => {
+                let hex = description
+                    .bytes()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>();
+                format!("syntax:{index}:{hex}")
+            }
+        }
+    }
+
+    #[test]
+    fn jvm_differential_matches_every_non_combining_non_zwj_case() {
+        let mut count = 0;
+        for line in ORACLE.lines().filter(|line| !line.starts_with('#')) {
+            let fields: Vec<_> = line.split('\t').collect();
+            if fields[1] != "differential" {
+                continue;
+            }
+            count += 1;
+            let pattern = decode(fields[2]);
+            let path = decode(fields[3]);
+            assert_eq!(
+                fields[4], fields[5],
+                "oracle platforms disagree: {}",
+                fields[0]
+            );
+            assert_eq!(
+                outcome(&pattern, &path),
+                fields[4],
+                "{}: {pattern:?}, {path:?}",
+                fields[0]
+            );
+        }
+        assert_eq!(count, 135);
+    }
+
+    #[test]
+    fn backslash_class_range_ends_refuse_the_entire_pattern() {
+        // Recorded deviation: Globs appends a range end raw, so a backslash end escapes the next
+        // regex class character. JDK 25 then matches "5" with `[ -\\d]` and a newline with
+        // `[ -\\v]`, misses "a" with `[ab -\&&]`, and reports "Bad intersection syntax" for
+        // `[ab -\\\&&]`. All of them refuse, as do JDK-exact spellings such as `[A-\x5A]`. A glob
+        // error anywhere in the pattern still wins, so those rows stay in the differential.
+        let mut count = 0;
+        for line in ORACLE.lines().filter(|line| !line.starts_with('#')) {
+            let fields: Vec<_> = line.split('\t').collect();
+            if fields[1] != "refused-backslash-range" {
+                continue;
+            }
+            count += 1;
+            let pattern = decode(fields[2]);
+            assert!(
+                matches!(
+                    JdkGlob::new(&pattern),
+                    Err(GlobError::Syntax {
+                        description: "Backslash class range ends are unsupported",
+                        ..
+                    })
+                ),
+                "{}: {pattern:?}",
+                fields[0]
+            );
+        }
+        assert_eq!(count, 162);
+    }
+
+    #[test]
+    fn messages_follow_pattern_syntax_exception_layout() {
+        // JDK 25 getMessage omits the caret line at or past the pattern end and pads with the
+        // pattern's own tabs. The first two messages are copied from the JDK.
+        let message = |pattern: &str| JdkGlob::new(pattern).unwrap_err().to_string();
+        assert_eq!(message("[a-"), "Missing '] near index 3\n[a-");
+        assert_eq!(
+            message("[!-\tp-h]"),
+            "Invalid range near index 4\n[!-\tp-h]\n   \t^"
+        );
+        assert_eq!(
+            message("[ -\\\\d]"),
+            "Backslash class range ends are unsupported near index 3\n[ -\\\\d]\n   ^"
+        );
+    }
+
+    #[test]
+    fn named_character_escapes_refuse_the_entire_pattern() {
+        // Recorded deviation: JDK accepts named escapes (and quotes them in other positions).
+        // Refuse every occurrence instead of maintaining a Unicode-name table or silently matching.
+        let mut count = 0;
+        for line in ORACLE.lines().filter(|line| !line.starts_with('#')) {
+            let fields: Vec<_> = line.split('\t').collect();
+            if fields[1] != "refused-named" {
+                continue;
+            }
+            count += 1;
+            let pattern = decode(fields[2]);
+            assert!(
+                JdkGlob::new(&pattern).is_err(),
+                "{}: {pattern:?}, {path:?}",
+                fields[0],
+                path = decode(fields[3])
+            );
+        }
+        assert_eq!(count, 4);
+    }
+
+    #[test]
+    fn canonical_equivalence_and_linux_code_point_semantics() {
+        // Recorded macOS JDK 25 deviations: * refuses both q + U+0303 and woman-ZWJ-laptop;
+        // ?? refuses q + U+0303 and ??? refuses woman-ZWJ-laptop. Linux semantics accept them.
+        // These CANON_EQ segmentation effects are intentionally replaced by NFC equivalence.
+        let mut count = 0;
+        for line in ORACLE.lines().filter(|line| !line.starts_with('#')) {
+            let fields: Vec<_> = line.split('\t').collect();
+            if fields[1] != "invariant" {
+                continue;
+            }
+            count += 1;
+            let pattern = decode(fields[2]);
+            let path = decode(fields[3]);
+            for pattern_form in [Nfc::normalize(&pattern), Nfc::decompose(&pattern)] {
+                for path_form in [Nfc::normalize(&path), Nfc::decompose(&path)] {
+                    assert_eq!(
+                        outcome(&pattern_form, &path_form),
+                        fields[5],
+                        "{}: {pattern_form:?}, {path_form:?}",
+                        fields[0]
+                    );
+                }
+            }
+        }
+        assert_eq!(count, 15);
+    }
+}

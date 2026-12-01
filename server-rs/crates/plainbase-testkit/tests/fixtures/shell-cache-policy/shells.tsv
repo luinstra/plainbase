@@ -1,0 +1,13 @@
+/index.html	200
+/admin	200
+/review/0197c4d5-1234-7abc-8def-0123456789ab	200
+/docs	200
+/docs/anything	200
+/nope/x	404
+/docs/%C3%28	404
+/docs/a%2Fb	404
+/review/a/b	404
+/browse/docs/a%2Fb.mmd	404
+/browse/nope/x.mmd	404
+/browse/docs/a%5Cb.mmd	404
+/browse/docs/x.mmd	200

@@ -1,0 +1,9 @@
+[roots.docs]
+path = __CONTENT_PATH__
+history = "off"
+editable = true
+
+[roots.operator]
+path = __OPERATOR_PATH__
+history = "off"
+editable = false

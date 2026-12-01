@@ -2,8 +2,7 @@
 
 Operator notes for running Plainbase in production and on a dev box. This document covers search
 freshness, the manual-reindex paths, the filesystem-native virtue, adopting an existing repo,
-backups and disaster recovery, performance budgets and the startup gate, and the recorded v0.1
-limitations.
+backups and disaster recovery, startup performance, and known limitations.
 
 For **single-sign-on behind a reverse proxy** (`auth.mode=proxy`), see
 [`deploy/reverse-proxy-sso.md`](deploy/reverse-proxy-sso.md) and the standalone Caddy + oauth2-proxy
@@ -21,14 +20,260 @@ loopback bind/remote checks, but bracketed aliases and arbitrary hostnames are n
 naming that variable when an entry is malformed. The guard performs no hostname lookup, so a DNS name
 cannot turn a bind or socket peer into a trusted address; put a proxy's numeric CIDR in configuration.
 
-## Upgrading the binary: stop the old one FIRST (schema v17)
+## Upgrading to 0.8 and rolling back
 
-Per-root page identity ([ADR-0012](decisions/0012-per-root-page-identity.md)) makes a page's identity the
-pair `(root, id)` rather than the id alone, which rewrites `id_map` to `UNIQUE(id, root)` at schema v17.
-A pre-v17 binary does not understand the new constraint and runs its
-global cross-root `unbindStale`/`unretire` against it, silently wiping another root's rows. Shut the
-running server down BEFORE upgrading the binary. A v17-or-later binary REFUSES to open a still-NEWER
-DB, but it cannot stop an OLDER binary that is already running, and there is no downgrade.
+Plainbase 0.8 replaces the Kotlin server with a Rust executable. For a JAR-based deployment,
+switch to a supported platform executable or the Linux container image. Rollback means running your
+previous 0.7.x release (`0.7.0` for this cutover) on the **same** `DATA_DIR` with the same content
+locations. The application database, `plainbase.db`, stays at schema 18. The previous release can open it and accepts agent
+tokens minted under 0.8. Both releases rebuild the derived `search.db` and `discussions.db` on
+startup. Keep `plainbase.db` and the authoritative content. This rollback procedure assumes that
+the previous release already uses schema 18.
+
+Before stopping 0.7.x for the upgrade, confirm the prepared 0.8 binary with `plainbase --version`
+or the prepared image with `docker run --rm <image> --version`. Check that it prints the intended
+release or release candidate. The image can report its version without mounting your state volume.
+
+If the server is running, record its version from `/healthz`. For every switch, close normal
+traffic, pause automatic restarts and offline writers, then stop the server. Both releases
+coordinate on the same `plainbase.lock` and `roots.lock` files within one state directory. Leave
+these markers in place and keep other instances off the same content and bucket during the switch.
+
+Before starting either version, compare its effective state, auth, root and storage settings with
+what you intend to use. Check the service environment and launch directory as well as the files.
+An environment-only change can redirect content or override the auth mode.
+
+### Upgrade from 0.7.x
+
+1. Make a private backup of the complete stopped `DATA_DIR`, including the legacy `.conf` files
+   and any `roots.conf.bak`. Back up external files they depend on, including symlink and HOCON
+   include targets. Save the 0.7 launcher or pinned image, Compose files if used, JVM options and
+   any private Java truststore settings and files. Preserve the service configuration, the
+   environment or secret sources it uses, and any MCP client settings and builtin auth scripts.
+   Back up every authoritative [content location](#backups) and record the effective state path,
+   launch directory, auth mode, roots and storage settings. For Compose, use the existing project
+   and the same state volume at `/data`. See [identify the Compose mounts](#identify-the-compose-mounts).
+2. Convert any `plainbase.conf` or `roots.conf` **before the first 0.8 start**. Run the converter on
+   the selected offline state directory. From a checkout, replace the example path with the state
+   directory.
+
+   ```sh
+   uv run scripts/convert-config.py /absolute/path/to/state --dry-run
+   uv run scripts/convert-config.py /absolute/path/to/state
+   ```
+
+   With release downloads, use `uv run ./plainbase-convert-config.py /absolute/path/to/state`
+   with the same optional `--dry-run`. The script needs uv, Python 3.11 or later and its pinned
+   `tomli-w` dependency. Prepare the dependency cache or maintenance environment ahead of time
+   if it has no network access.
+   For a bind mount, run it against the host state path. For a named volume, use a maintenance
+   container with uv. Mount the same volume at `/data` and the release or checkout converter at
+   `/converter/plainbase-convert-config.py`. Run `uv run /converter/plainbase-convert-config.py /data --dry-run`
+   there, then rerun without `--dry-run` to write. See [converter refusals](#what-the-converter-refuses).
+   If the installation uses only environment variables and has no legacy config or roots backup to
+   recover, skip conversion.
+3. Review the generated `plainbase.toml` and `roots.toml` against the effective 0.7 settings.
+   If you converted in a private copy or wrote TOML separately, copy each reviewed file into the
+   active `DATA_DIR`. For a named volume, put the files in `/data` in the maintenance container
+   that mounts that volume. Confirm the 0.8 service user can read each installed TOML file. Keep
+   the original `.conf` files for rollback.
+4. [Prepare and start 0.8](#prepare-and-start-08) with the recorded state and content. Then
+   [select the 0.8 client settings, verify and reopen traffic](#verify-each-switch).
+
+### Identify the Compose mounts
+
+From the original Compose project, get the existing Plainbase container ID, even if the container
+is stopped. Use the same project name, Compose files and environment file you normally use:
+
+```sh
+docker compose ps --all --quiet plainbase
+```
+
+List its mounts. Replace the sample container ID with the result above.
+
+```sh
+docker inspect --format '{{range .Mounts}}{{println .Destination .Type .Name .Source}}{{end}}' CONTAINER_ID
+```
+
+For `/data` on a named volume, record the exact volume name and use it in both the maintenance
+container and the restarted service. Compose can create a different volume when the project name
+changes. For `/data` on a bind mount, use the reported source directory as the converter's state path.
+Before starting the replacement, compare `/data`, `/content` and any extra-root mounts against
+its rendered `docker compose config`. Review the output privately because it can contain secrets.
+If Compose normally restarts the service, use a temporary override with `restart: "no"` on the
+`plainbase` service while verifying the replacement.
+
+### Prepare and start 0.8
+
+Remove JVM launcher options such as `-Xmx`, `-XX:` and `PLAINBASE_OPTS` from the 0.8 launch and use
+the [logging environment variables](#operational-logs-and-one-shot-command-output). For a private
+bucket CA previously configured in a Java truststore, configure the
+[system trust store](deploy/object-storage.md#container-trust-and-memory) used by 0.8.
+
+1. Prepare the target executable or image with the intended service settings.
+
+   - **Native binary:** Select the 0.8 executable for your platform and set its executable bit if
+     needed. Use it in your service launcher.
+   - **Compose with the published image:** Use the digest from the 0.8 release Compose asset in your
+     service definition. Pull it with `docker compose pull plainbase`.
+   - **Compose from a checkout:** From the 0.8 checkout, stage the binary and build the image.
+     Staging requires Java 25 and Docker. Use BuildKit and Compose v2.
+
+     ```sh
+     bash scripts/ci/stage-docker-binary.sh amd64
+     export DOCKER_DEFAULT_PLATFORM=linux/amd64
+     docker compose build plainbase
+     ```
+
+     For arm64, use `arm64` and `linux/arm64` together. If the service declares `platform:`, match
+     it to the staged binary as well. Keep the selected platform for the commands below and restage
+     if the source changes before building again.
+
+2. With the server still stopped, check [Docker run identity and permissions](#docker-run-identity)
+   for a container deployment. Run the 0.8 executable's `plainbase paths --json` and
+   `plainbase root list` as the service user with its launch directory, environment and active
+   `DATA_DIR`. For Compose, run these against the prepared service definition.
+
+   ```sh
+   docker compose run --rm --no-deps plainbase paths --json
+   docker compose run --rm --no-deps plainbase root list
+   ```
+
+   Confirm the selected state and config paths and the effective root list before continuing.
+3. Start the native service with the prepared launcher (`plainbase serve` for a direct launch), or
+   start the prepared Compose service with `docker compose up --detach --no-build plainbase`.
+
+### Docker run identity
+
+The 0.8 image starts its entrypoint as root and runs the server as a non-root user. When `/content`
+has a non-root owner, the entrypoint uses the directory's UID and GID. Otherwise it uses the
+image's `plainbase` account (`10001:10001`). Set `PLAINBASE_UID` or `PLAINBASE_GID` to override
+either part with a nonzero numeric ID. The server's `HOME` is `/data`.
+
+On the first launch against a root-owned 0.7 `/data` volume, the entrypoint changes the state
+files and the volume directory to the chosen UID and GID. Later launches skip this work when
+the volume directory already has those IDs. Ownership changes happen before the application lock.
+Stop the server and offline writers before any launch that can change ownership, including
+one-shot Compose commands and launches with different IDs. Use the service mounts and identity
+settings for one-shot commands. If the directory already matches but contains files still owned
+by root, correct those files while the service is stopped. This can happen with an existing state
+bind mount or after a rollback to 0.7.
+
+The entrypoint leaves `/content` ownership and permissions alone. When starting as root, it
+warns and continues if the selected UID and GID cannot write there. For edits, grant the
+selected identity write access, or match `PLAINBASE_UID` and `PLAINBASE_GID` to a non-root
+content owner that already has access. For a read-only
+deployment, mount the content read-only. The old root server could leave files readable only
+by root, including after an API edit. Grant the new identity read access to all pages and
+traverse access to the directories before upgrading. For writes, check the ownership and
+permissions of nested page directories and `.plainbase/discussions/` on the host. An unreadable
+page can prevent a root's initial scan. For Git-backed content, the service user must also own
+the repository for Git to accept it. If you serve a root without Git history, set `history = "off"`
+in its root config.
+Keep state and content on separate mounts with no shared files via hard links or nested mounts.
+Provision permissions separately for nondefault state and content paths and keep `/data`
+writable for `HOME`.
+
+To choose the process identity directly, set Compose `user:` or Docker `--user` to a non-root
+user. The entrypoint runs the server as that identity and requires `/data` to be writable
+by it. Chown the volume before starting, or set `PLAINBASE_UID` and `PLAINBASE_GID` to those IDs
+and start once without `user:` or `--user` so the image can fix ownership.
+
+### What the converter refuses
+
+The converter reads the legacy files and writes the corresponding TOML alongside them. It leaves
+the `.conf` files and the database intact. A dry run prints the converted values instead of writing
+anything. Treat that output as private because legacy settings can contain a proxy secret.
+
+- A missing state directory, no legacy config input, an unreadable or non-regular input, invalid
+  UTF-8, malformed HOCON, or settings whose types cannot be converted. Inspect the reported file
+  and line or setting before retrying.
+- HOCON includes and substitutions that depend on the environment, other files, or an unresolved,
+  cyclic, object or list value. Resolvable same-file scalar substitutions can be converted.
+  Unsupported key syntax and ambiguous `+=` expressions also refuse. To retry, flatten includes
+  and resolve substitutions in a private copy of the legacy config, or write the equivalent TOML
+  directly. Preserve the original `.conf` files for rollback. Apply any settings you move to the
+  environment in the service configuration.
+- A regular `roots.conf.bak` with no `roots.conf`. Inspect the backup and restore it as `roots.conf`
+  before converting, so a missing managed-root file cannot silently drop roots.
+- Existing TOML. Review and move it out of the way before regenerating. If both legacy inputs
+  exist and a previous conversion published only one output, the converter can write the missing
+  file when the existing output is a regular file and matches the conversion byte for byte.
+  Publication requires an atomic no-replace rename. A platform or filesystem that cannot perform
+  it fails the write to protect existing files.
+
+Review the converted settings against the original effective configuration. The converter only
+emits recognized settings. It does not reproduce source comments or the structure of the old file.
+
+### Roll back to 0.7.x, then return to 0.8
+
+1. Close traffic, pause automatic restarts and offline writers, and stop 0.8. Save its launcher,
+   environment, OS trust and client settings for the return. Rust uses TOML and leaves the `.conf`
+   files intact. Kotlin reads the `.conf` files. Before starting 0.7.x,
+   translate any TOML-only changes you want to keep back into HOCON in `plainbase.conf` and `roots.conf`.
+   Reconcile the auth mode, roots (including any removals), backend, plus the bucket and prefix or the
+   local paths. Check the service environment for overrides and use the intended content locations.
+2. While no server is running, remove a stale `tmp/history.bundle.lock` from the state directory
+   if interrupted Rust history-bundle work left it behind. The previous release can still serve
+   pages with that file present, but its Git bundle creation and uploads are blocked.
+3. Restore the saved 0.7 launcher and, for a JVM deployment, its JVM options and private Java
+   truststore settings and mounts. For Compose, restore the saved project settings and check the
+   [mounts](#identify-the-compose-mounts) before starting.
+
+   The 0.7 Docker image runs as root by default and can read the state and content owned by
+   the 0.8 service user. Keep the same `/data` volume. If you changed the ownership of a local
+   Git root for 0.8, restore its previous ownership before starting 0.7. For object storage
+   with Git history enabled, restore ownership of the offline `/data` volume and its files to
+   `0:0`. Git requires the 0.7 root process to own the repository under `/data/mirror`. A default
+   0.8 start will migrate the volume to the selected non-root identity again.
+
+   - **Native binary or JAR:** Start the saved 0.7 launcher on the same state and content.
+   - **Compose with the published image:** Restore the pinned 0.7 image. If needed, pull it with
+     `docker compose pull plainbase`. Start it with `docker compose up --detach --no-build plainbase`.
+   - **Compose from a checkout:** Use the saved 0.7 checkout. Build with
+     `docker compose build --build-arg RELEASE_VERSION=0.7.0 plainbase`, using your rollback version
+     in place of `0.7.0`. Start it with `docker compose up --detach --no-build plainbase`.
+
+   Then [select the 0.7 client settings, verify and reopen traffic](#verify-each-switch).
+4. To return to 0.8, close traffic, pause automatic restarts and offline writers, and stop 0.7.x.
+   Reconcile the Rust configuration whenever Kotlin's effective settings may have changed. Check
+   the service environment, HOCON includes and environment substitutions even if both `.conf`
+   files are byte-identical.
+
+   1. In the active `DATA_DIR`, back up both `plainbase.toml` and `roots.toml` if present, then
+      move them out of their active filenames. Keep the backups private.
+   2. Resolve any `roots.conf.bak` before converting. If a legacy file was removed on purpose,
+      check which settings and roots its absence selects. Run the [converter](#what-the-converter-refuses)
+      on the remaining `.conf` files. If it refuses a HOCON shape such as an include or
+      environment substitution, flatten the effective Kotlin settings in a private copy and
+      convert that copy, or write the equivalent TOML directly. Put the reviewed TOML in the
+      active `DATA_DIR`, check that the service user can read it, and retain the original `.conf`
+      files. With no legacy inputs left, reconcile directly in TOML.
+   3. Compare the result with the TOML backups and carry forward any still-needed TOML-only
+      settings. Review the auth mode, storage settings and environment overrides against the
+      intended configuration.
+5. Reapply the 0.8 launcher, service environment and OS trust settings, including any changes
+   from reconciliation. For Docker, check for root-owned files created during the rollback
+   under [Docker run identity](#docker-run-identity). [Prepare and start 0.8](#prepare-and-start-08), then
+   [select the 0.8 client settings, verify and reopen traffic](#verify-each-switch).
+
+### Verify each switch
+
+1. Check `/healthz` for the expected `version` and `roots`. Verify the state path or Compose mount
+   and content locations.
+2. Select the target version's client settings before testing authentication, reads and search.
+   For 0.8, switch MCP clients to
+   [Streamable HTTP](connect-your-agent.md#2-point-your-mcp-client-at-the-streamable-http-endpoint)
+   and make builtin login, setup and password-reset scripts send
+   [JSON with `Content-Type: application/json`](http-agent-workflow.md#builtin-login-setup-and-reset-requests).
+   For 0.7, switch MCP clients back to legacy SSE and restore the saved 0.7 builtin auth scripts
+   if needed.
+3. Test the expected authentication behavior, including the login script if you use one. Then read
+   and search for a known page with the clients and credentials you plan to use. If discussions are
+   enabled, open a known thread too.
+4. Once the checks pass, reopen traffic and resume automatic restarts and offline writers. If you
+   used a temporary Compose override, restore the saved restart policy on the verified container
+   (for example, `docker update --restart=unless-stopped CONTAINER_ID`) and stop using the override.
 
 ## The content tree is plain Markdown on disk
 
@@ -107,7 +352,7 @@ placeholder is selected for replacement. The block remains ordinary Markdown: pr
 ## Search freshness: editing files outside Plainbase
 
 Plainbase watches **every root that is available at startup** (`CONTENT_DIR`, or each `roots.*.path`
-when a `roots {}` block is configured) and re-indexes when files change, so an edit made outside
+when a `[roots]` table is configured) and re-indexes when files change, so an edit made outside
 Plainbase (in your editor, via `git checkout`, etc.) becomes searchable automatically. The end-to-end
 latency is **debounce (0.5 s) + a full index rebuild + the search sync**.
 
@@ -117,33 +362,28 @@ until you restore it and restart - see
 
 ### Platform note - the 5-second promise binds Linux
 
-Native Windows and direct Windows JVM operation are intentionally deferred. On a Windows host, the
-supported path is the `linux-x64` binary under WSL2, with both `CONTENT_DIR` and `DATA_DIR` inside the
-distribution's Linux filesystem (for example, `/home/<user>/plainbase/content` and
+On a Windows host, use the Linux binary under WSL2. Run `uname -m` inside the distribution
+and choose `plainbase-linux-x64` for `x86_64` or `plainbase-linux-arm64` for `aarch64`.
+Keep both `CONTENT_DIR` and `DATA_DIR` inside the distribution's Linux filesystem (for example,
+`/home/<user>/plainbase/content` and
 `/home/<user>/plainbase/data`). Do not place either directory under `/mnt/c`, `/mnt/d`, or another
 Windows-mounted drive: the paths look Linux-like, but the underlying Windows filesystem retains
 different permission, symlink, file-identity, watcher, and performance semantics. For `DATA_DIR` the
 stakes are data integrity, not just semantics: Plainbase relies on cross-process advisory file locks
 (`DataDirLock`), SQLite's locking, and atomic rename plus directory fsync, none of which is reliable
-over the `/mnt/*` 9P translation layer. On the distro filesystem, `inotify` works normally and the
-5-second promise below holds.
+over the `/mnt/*` 9P translation layer. The Linux watcher and latency target apply on the distro
+filesystem.
 
-For Docker Desktop, use the same boundary: run Compose from a checkout inside the WSL distribution
-and bind-mount content from that Linux filesystem. First run `./gradlew :server:installDist --console=plain`
-with Java 25 in that checkout; require success before packaging and repeat after source changes.
-Docker packages the built JVM distribution. A Docker-managed named volume is appropriate for
-`DATA_DIR`; bind-mounting `C:\...` into a Linux container does not turn the underlying filesystem into
-a native Linux filesystem.
+For Docker Desktop, run Compose from a checkout inside the WSL distribution and bind-mount
+content from that Linux filesystem. A Docker-managed named volume is appropriate for `DATA_DIR`.
+See the [Docker Compose quickstart](../README.md#quickstart-docker-compose) for release images and
+local staging.
 
-- **Linux** (the deployment platform) uses `inotify`: file-change events arrive in milliseconds. The
-  "searchable within 5 seconds" promise is an automated test on Linux.
-- **macOS** dev boxes use the JDK's `PollingWatchService` (multi-second poll interval; the
-  `com.sun.nio.file` sensitivity modifiers are not reliably effective on JDK 21+). So **the 5-second
-  promise does not bind macOS.** The practical answer on a Mac is a manual **rescan**
-  (`POST /api/v1/admin/rescan`): it re-scans every available root (the index pass is one whole-corpus
-  pass, never a single tree), picks up the just-edited file, and diff-syncs search. **Reindex (below) will NOT surface a fresh disk edit** - it rebuilds the search
-  engine from the *already-published* page snapshot, so a file the watcher hasn't picked up yet isn't
-  in that snapshot. From Phase 3, Plainbase-initiated saves are immediate on every platform.
+- **Linux** uses inotify. The five-second target applies to small and mid-sized trees.
+- **macOS** uses FSEvents. The Linux latency target applies to Linux deployments. If an external edit
+  has not surfaced, run
+  `POST /api/v1/admin/rescan` to scan all available roots and update the published snapshot.
+  Running-server reindex uses the existing published snapshot. Use rescan for a fresh disk edit.
 
 ### Tree-size scaling caveat
 
@@ -204,10 +444,10 @@ reported input count.
 The CLI requires every configured root to be available and the page pass to be complete; otherwise it refuses the
 search generation swap.
 
-Like `serve`, the offline CLIs (`reindex`, `adopt`) read `DATA_DIR/plainbase.conf` (env still wins), so a
+Like `serve`, the offline CLIs (`reindex`, `adopt`) read `DATA_DIR/plainbase.toml` (env still wins), so a
 file-configured `storage.backend=object` makes them operate on the bucket mirror - not the local
-content root - matching the running server for the same `DATA_DIR`. A file-configured `roots {}`
-block likewise makes them operate on `roots.docs.path`, not an ignored `CONTENT_DIR`.
+content root, like the running server for the same `DATA_DIR`. An operator setting for
+`roots.docs.path` overrides `CONTENT_DIR`. The offline commands also use roots registered in `roots.toml`.
 
 **Do not run `plainbase reindex` against a live server** - use the endpoint instead. The CLI and a
 running server are separate processes with separate write monitors; while SQLite's own locking
@@ -248,8 +488,8 @@ copy, so the on-disk file only reappears on restart. On a *running* server, use
 ## Discussions
 
 Discussions support enabled editable local roots (default-on). Set `roots.<name>.discussionsEnabled = false` in the
-declaring `plainbase.conf`, restart the server, then reload browser tabs to disable access and UI; files and Git history are
-preserved. Re-enable, restart, and reload tabs to reparse the preserved files and obtain fresh availability. The root registry
+declaring `plainbase.toml`, restart the server, then reload browser tabs to disable access and UI.
+Files and Git history are preserved. Re-enable, restart, and reload tabs to reparse the preserved files and obtain fresh availability. The root registry
 is immutable for each run; there is no runtime hot reload or supported seamless toggle in an open tab.
 Read-only and object-mode roots report them unavailable;
 see the [support and authorship rules](configuration.md#discussions-support-and-authorship).
@@ -300,7 +540,7 @@ storage can still refuse reads. New discussion creation fails closed with `503 c
 until the page-count index recovers. Recovery uses exponential backoff capped at five minutes;
 a successful full reparse for the current recovery generation restores indexed reads.
 
-`DATA_DIR/discussions.db` is derived JDBC/SQLite state, rebuilt from root files at boot. Schema
+`DATA_DIR/discussions.db` is derived SQLite state, rebuilt from root files at boot. Schema
 mismatch rebuilds it rather than migrating it. For a manual reset, stop Plainbase, remove this
 derived database and its `-wal`/`-shm` sidecars, then restart. Keep every root collection intact, including disabled roots.
 Global derived-row truncation still runs at boot; disabled roots receive no per-root sweep, reconciliation, reparse or
@@ -395,10 +635,10 @@ never terminally failed, and an approve or rebase against it answers 503 rather 
 ```json
 {
   "status": "ok",
-  "version": "0.1.0",
+  "version": "0.8.0",
   "roots": [
-    { "root": "docs",    "available": true,  "reason": null },
-    { "root": "archive", "available": false, "reason": "vanished" }
+    { "root": "docs",    "available": true,  "limbo": 0 },
+    { "root": "archive", "available": false, "reason": "vanished", "limbo": 0 }
   ]
 }
 ```
@@ -407,8 +647,9 @@ The top-level `status` stays `"ok"`: this is a LIVENESS probe, and a vanished ex
 a k8s probe into a restart loop - a restart cannot remount a disk, and killing a server that is still
 serving every other root only makes the outage worse. Alert on the `roots` array instead.
 
-`reason` is one of `missing_at_boot`, `vanished`, or `watcher_failed`. `GET /api/v1/tree` carries the
-same bit as `"available": false` on the root's entry (with an empty subtree - never a stale listing).
+`reason` is omitted for available roots. For an unavailable root it is one of `missing_at_boot`,
+`vanished`, or `watcher_failed`. Each root reports the number of page bindings in limbo as `limbo`.
+`GET /api/v1/tree` carries the same bit as `"available": false` on the root's entry, with an empty subtree.
 
 **Recovery is: restore the directory, then RESTART the server.** Unavailability is sticky on purpose -
 a vanished root's scan and identity state cannot be trusted afterwards, so the server will not silently
@@ -482,14 +723,13 @@ removed by an accepted retirement proof is not recreated by the search failure.
 
 `plainbase root add`/`remove`
 (see [Configuration: the CLI and the two files](configuration.md#the-cli-and-the-two-files)) writes
-`DATA_DIR/roots.conf`; nothing changes for a running server until you restart it - the CLI has no
-runtime API to talk to a live process, and the server does not hot-reload topology.
+`DATA_DIR/roots.toml`. Restart the server to load the new topology.
 Restart also brings an added enabled editable local root into discussion watcher/index coverage.
 
 `root remove <name>` does not touch the root's content or its database rows. Its pages keep their
 `id_map`, `url_alias` and `page_checkpoint` rows exactly as they were; the rows just become
 **detached**, because the name no longer names a configured root. `root add` of the **same** name
-later revives them, and under per-root identity (C5) that revival is permalink-SAFE: each page keeps
+later revives them, and under per-root identity that revival is permalink-SAFE: each page keeps
 its own `id:` and answers the same rooted `/p/{name}/{id}` it did before. Two things are still worth
 naming:
 
@@ -497,7 +737,7 @@ naming:
   (`/p/{root}/{id}`), so the root's name is baked into every one of them. Bring the same directory back
   under a new name and the pages answer at `/p/{newname}/{id}` while the old `/p/{oldname}/{id}` URLs
   404 - the `id:` values are untouched; it is the ROOT segment that moved.
-- **Rank only reorders source precedence.** `root add` APPENDS to `roots.conf`, so a re-added root
+- **Rank only reorders source precedence.** `root add` APPENDS to `roots.toml`, so a re-added root
   ranks last - but rank decides SOURCE PRECEDENCE and the order a bare `/p/{id}` lists its candidate
   roots (see
   [Configuration: the order of the block](configuration.md#the-order-of-the-block-decides-source-precedence-not-permalinks)),
@@ -509,23 +749,21 @@ a root, though, is a permalink-affecting operation** - prefer fixing the topolog
 remove now and an add-under-a-new-name later.
 
 **If the removed root held every page binding in `DATA_DIR`, the next boot refuses to serve.** This is
-the 100%-detached guard (ADR-0011 D15): a nonempty `id_map` whose roots are entirely disjoint from the
-configured names looks like the wrong `DATA_DIR` or a wholesale-rewritten `roots.conf`, so `serve` fails
+the 100%-detached guard: a nonempty `id_map` whose roots are entirely disjoint from the
+configured names looks like the wrong `DATA_DIR` or a wholesale-rewritten `roots.toml`, so `serve` fails
 closed rather than silently minting fresh identities for a corpus it can no longer place. Add the root
-back (or fix `roots.conf`), then restart.
+back (or fix `roots.toml`), then restart.
 
-The rewrite of `roots.conf` is atomic (a temp file, then an atomic rename), so a `root add`/`remove`
-interrupted halfway leaves the previous file untouched. On a `DATA_DIR` whose filesystem has no atomic
-rename - an NFS/SMB mount - the CLI falls back to a copy, warns that it did, and copies the previous
-file to `roots.conf.bak` first. If you ever find that `.bak` sitting there, a write was interrupted
-mid-copy: it is the last config that booted, and `mv roots.conf.bak roots.conf` restores it.
+The CLI stages a complete `roots.toml` in the state directory, then atomically replaces the live
+file. A filesystem that cannot perform the replacement makes the command fail without copying over
+the live file. Keep a backup of the managed topology. If the live TOML is damaged, restore known-good
+TOML before restarting, or deliberately recover the desired topology from legacy `roots.conf` or
+`roots.conf.bak` and convert it. A regular legacy backup is a recovery source for `roots.conf`, not a
+backup of later TOML edits.
 
-A last-root `remove` also refuses to unlink `roots.conf` when any `roots.conf.bak` entry is present, including a
-directory or symlink, and leaves both entries untouched. The command checks that sibling without following symlinks;
-the startup warning and damaged-file recovery path still recognize only a regular backup file, so a directory or
-dangling symlink may be silent at startup. Inspect such an entry deliberately: restore a known-good regular backup
-with `mv roots.conf.bak roots.conf`, or resolve/remove the entry intentionally before retrying the command. The
-refusal ends the command with exit `1` and no success or detached-row consequence output.
+When removing the last managed root, resolve any `roots.conf.bak` entry first. If `roots.conf`
+remains alongside the TOML, the CLI keeps an empty `[roots]` table in `roots.toml` so startup
+continues to ignore the legacy topology. See [the root CLI](configuration.md#the-cli-and-the-two-files).
 
 ## When to upgrade to Meilisearch
 
@@ -543,45 +781,41 @@ Turning this tier on is future work - this section documents the intended shape,
 can flip on with an env var (there isn't one; see
 [Configuration](configuration.md#meilisearch-is-not-a-config-key)).
 
-Meilisearch's own query-latency budget is checked manually today, not gated in CI - unlike the
-shipped FTS5 p95 < 200 ms budget (see [Performance & the startup gate](#performance--the-startup-gate)),
-which a corpus perf test enforces on every build.
+Measure search latency and quality on a representative corpus before changing infrastructure.
 
 ## Backups
 
 **Back up every store that holds authoritative content - and on a multi-root install that is more than one
 directory.** Which stores those are depends on `storage.backend`:
 
-- **local** (the default): **every configured root's directory is authoritative content, and every one of
-  them needs backing up.** With no `roots {}` block that is the single `CONTENT_DIR` tree (see
-  [the content tree is plain Markdown on disk](#the-content-tree-is-plain-markdown-on-disk) above). With a
-  `roots {}` block it is `roots.docs.path` **plus each extra root's `path`** - `roots.handbook.path`,
-  `roots.runbooks.path`, and so on. Roots are disjoint directories with no shared storage and nothing else
-  in the deployment holds a copy of them, so backing up `docs` alone silently leaves the rest of your corpus
-  unprotected.
+- **local** (the default): run `plainbase root list` using the installed version and the service's state,
+  environment and launch directory, then back up every listed local root. The primary `docs` root uses the operator's
+  `roots.docs.path` when set, or `CONTENT_DIR` otherwise. Include extra roots from both `plainbase.toml`
+  and `roots.toml`, even when the primary comes from `CONTENT_DIR`.
 - **object**: the S3-compatible **bucket** is the authority - back *it* up, and `CONTENT_DIR` is ignored
   entirely (the Object-storage subsection below covers that case). Object mode is single-root today: a
-  `roots {}` block cannot be combined with `storage.backend=object` (ADR-0011 D10).
+  `[roots]` table cannot be combined with `storage.backend=object`.
 
-Back up `DATA_DIR/plainbase.db` too, in EITHER mode: it holds durable identity bindings, retirement history and
-aliases as well as users, agent tokens, proposals, roles, sessions and the audit log - the one database in `DATA_DIR`
-holding *real*, non-derived state. Advice: Also back up selected CSS and YAML/YML scheme files directly
-in `DATA_DIR` or `DATA_DIR/themes`, plus `DATA_DIR/custom.css` and `DATA_DIR/plainbase.conf`
-whenever it holds a `theme` block; see
-[theme deployment and editing](theming.md#deploying-and-editing).
+In both modes, back up `DATA_DIR/plainbase.db` for durable identity, retirement, security and
+workflow state. Back up `DATA_DIR/plainbase.toml` and `DATA_DIR/roots.toml` whenever present, plus
+any `.conf` files and `roots.conf.bak` needed for rollback. Preserve service environment settings
+and external configuration dependencies in private backups. Include `DATA_DIR/custom.css` and any
+selected CSS or scheme files. See [theme deployment and editing](theming.md#deploying-and-editing).
 `DATA_DIR/search.db` and `DATA_DIR/discussions.db` need no backup:
 both are fully [derived state](#searchdb-and-discussionsdb-are-derived-state). Search rebuilds from the content tree;
 discussions rebuild at boot from `.plainbase/discussions/` in each enabled editable local root. Back up all authoritative
 collections with their content roots, including configured-disabled roots. Object-mode, read-only and non-local roots do not support
-discussions. In object mode `DATA_DIR/mirror` and `DATA_DIR/mirror-state`
-are likewise derived and need none.
+discussions. In object mode the mirrored content and `DATA_DIR/mirror-state` are likewise derived.
+With Git enabled, preserve the local history as described below.
 
 ### Object-storage backend (`storage.backend=object`)
 
 In object mode the S3-compatible **bucket** is the canonical content store - back IT up, the same way
-you'd back up the content root locally. `DATA_DIR/mirror` and `DATA_DIR/mirror-state` are derived, deletable
-cache (delete them and they self-heal from the bucket on the next boot), so they need no backup; `plainbase.db`
-still holds durable identity, retirement, security and workflow state and still wants one.
+you'd back up the content root locally. The mirrored content and `DATA_DIR/mirror-state` rebuild from
+the bucket at boot. Before discarding the mirror, stop Plainbase and, if Git is enabled, preserve
+`DATA_DIR/mirror/.git` or verify that the remote bundle contains its current tip. The final
+shutdown upload can fail, leaving commits in the local repository alone. Back up `plainbase.db`
+for durable identity, retirement, security and workflow state.
 
 **Consistency requirement.** Object mode needs a bucket with **strong read-after-write AND strong LIST
 consistency** - R2 and AWS S3 both provide this. On an eventually-consistent-LIST S3-compatible backend a
@@ -655,14 +889,10 @@ self-heals never accumulate unbounded debris.
 
 **Strict-hydrate boot-loop escape hatch.** On the restore path specifically (a bundle-restore/reconcile is
 owed), hydrate runs *strict*: any bucket-fetch or mirror-write failure for a SINGLE key aborts the boot
-outright rather than silently leaving the mirror incomplete (FORK-1 design - a silently-incomplete mirror
-would let the boot reconcile mis-delete that key from history). If that failure is persistent (a
-permanently corrupted or inaccessible bucket object), this is a fail-loud boot loop by design: every
-restart hits the same strict-hydrate failure and aborts again. The operator escape is
-`rm DATA_DIR/restore-pending` - that clears the FORK-2 sentinel, so the next boot sees a complete `.git`
-with no sentinel and takes the ordinary warm, non-strict path instead (skipping that boot's reconcile
-commit; the reconcile obligation is simply dropped, not deferred). Content itself is never at risk during
-any of this - only the commit-grained history reconcile is gated.
+outright. Reconciling an incomplete mirror could remove that key from history. A persistent failure,
+such as an inaccessible bucket object, aborts every restart. With Plainbase stopped and a complete local
+`.git`, remove `DATA_DIR/restore-pending` to take the ordinary warm startup path. This drops the
+pending reconcile commit. The bucket remains authoritative for current content.
 
 That `restore-pending` hatch only helps once `.git` is already complete. A CORRUPT bucket bundle is a
 different failure: the GET succeeds, but the restore fetch itself fails (`fetch.fsckObjects` rejects the
@@ -678,20 +908,15 @@ carried in that bundle is lost.
 - the dirty-page journal, the git bundle, export - but never a backup schedule). Pick the recipe for
 your store, sized to how much history you want:
 
-- **Local (`storage.backend=local`):** the existing guidance above -
-  [back up EVERY configured root's directory](#backups) (`CONTENT_DIR` with no `roots {}` block; otherwise
-  `roots.docs.path` **and every extra root's `path`** - each root is an independent content authority and
-  nothing else in the deployment holds a copy of it; plus `DATA_DIR/plainbase.db` for durable identity,
-  retirement, security and workflow state). Unchanged otherwise.
+- **Local (`storage.backend=local`):** [back up every configured root](#backups) and
+  `DATA_DIR/plainbase.db` for durable identity, retirement, security and workflow state.
 - **AWS S3 (or any versioning-capable store):** enable bucket
   [versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html) plus a
   **noncurrent-version lifecycle rule** for near-free point-in-time restore. **Same-bucket caveat:**
   in-bucket versioning survives an accidental object overwrite, but it survives neither a bucket
   deletion nor an account compromise - real disaster recovery is an **off-bucket** copy (below).
-- **Cloudflare R2:** R2 has **no native object versioning** (lifecycle management is GA, but lifecycle
-  is not versioning; versioning is on Cloudflare's public roadmap, not shipped). So the R2 recipe is a
-  **scheduled external copy**: an `rclone sync` cron to a second bucket or host (or the equivalent with
-  any S3 tool). This is the off-bucket copy, so it doubles as real DR.
+- **Buckets without versioning:** use a **scheduled external copy**. For example, schedule `rclone sync`
+  from R2 to a second bucket or host. Keep snapshots on the backup target when you need older versions.
 - **Either provider, for real DR:** periodic `rclone` / `aws s3 sync` snapshots to a second
   bucket/host/cold storage - an off-bucket copy is the only thing that survives bucket deletion or
   account compromise.
@@ -700,8 +925,8 @@ your store, sized to how much history you want:
 of backend - a local `.git` worktree in local mode, the bucket-shipped `history.bundle` in object mode -
 on top of whichever content backup you run.
 
-**The three-choices exposure (R17).** Object mode + `git.enabled=false` + no external backup on a
-no-versioning provider (i.e. R2 with no `rclone` cron) = **current-state durability only**. That is not
+**Point-in-time recovery.** Object mode + `git.enabled=false` + no external backup on a
+bucket without versioning = **current-state durability only**. That is not
 a bug; it is the sum of three explicit operator choices, the same posture a backup-less local deploy has
 always had. The git-disabled startup WARN names it exactly: *"object mode with git disabled: no
 commit-grained history; content point-in-time recovery is your backup schedule (see the backup
@@ -712,16 +937,14 @@ section.
 
 ## Losing `DATA_DIR`: what recovers and what doesn't
 
-`DATA_DIR` can vanish entirely - a lost volume, a wiped container - and Plainbase boots clean against
-the surviving authoritative content: in **local** mode that is **every configured root's directory**
-(`CONTENT_DIR` with no `roots {}` block; otherwise `roots.docs.path` and each extra root's `path`), and
-in **object** mode it is the bucket (`CONTENT_DIR` is ignored; `DATA_DIR/mirror` re-hydrates from the
-bucket on the next boot). The authoritative content is the source of truth, so most state re-derives; the app database
-`DATA_DIR/plainbase.db` also holds *real* state that does not.
+If `DATA_DIR` is lost, restore or reconstruct the effective configuration before starting the
+server. Restore the TOML files and service environment from [backups](#backups), then verify auth,
+root and storage settings. In local mode, point to every surviving content root. In object mode,
+reselect the bucket and prefix so startup can rehydrate `DATA_DIR/mirror`. The application database
+also holds durable state that requires a backup.
 
 **Recovers on the next boot, automatically:**
 
-- the directory itself (created on startup),
 - a fresh `plainbase.db`, created and migrated to the current schema,
 - a rebuilt, fully populated `search.db`,
 - a rebuilt `discussions.db` from `.plainbase/discussions/` in each enabled editable local root,
@@ -752,30 +975,24 @@ bucket on the next boot). The authoritative content is the source of truth, so m
   written) if it cannot see one of them - a root it skipped would be a root whose ids stayed in
   `DATA_DIR` alone, which is the exact loss this command exists to prevent. If it refuses, restore the
   missing path and re-run: adopt is idempotent.
-- back up **every configured root's directory** (`CONTENT_DIR` with no `roots {}` block; otherwise
-  `roots.docs.path` and each extra root's `path`) always; back up `DATA_DIR/plainbase.db` too for durable
-  identity, retirement, security and workflow state.
-- on a multi-root install, back up `DATA_DIR/plainbase.conf` and `DATA_DIR/roots.conf` too. Neither is
+- Follow the [backup inventory](#backups) for every configured root and `DATA_DIR/plainbase.db`.
+- back up `DATA_DIR/plainbase.toml` and `DATA_DIR/roots.toml` when present, along with any
+  retained legacy configuration needed for rollback. Neither is
   reconstructable from the content trees: they're the only record of *which* directories are roots,
   under what names, with what `editable`/`history` settings, and **in what ORDER** - and the order is
   not cosmetic. The root NAMES are baked into every rooted `/p/{root}/{id}` permalink and citation, so
   a restore that brings a root back under a different name rots every citation into it; and a root's
-  rank is its line in the `roots {}` block, which decides SOURCE PRECEDENCE - the order a bare `/p/{id}`
+  rank is its declaration order in the `[roots]` table, which decides SOURCE PRECEDENCE - the order a bare `/p/{id}`
   lists its candidate roots - not who keeps a shared id (two roots holding one `id:` both keep it, each
   at its own rooted permalink; see
   [Configuration: the order of the block](configuration.md#the-order-of-the-block-decides-source-precedence-not-permalinks)).
   Lose these files without a backup and a restore has the pages back but not the topology that made
   them a multi-root install.
 - Advice: Back up selected CSS and YAML/YML scheme files directly in `DATA_DIR` or `DATA_DIR/themes`,
-  plus `DATA_DIR/custom.css` and `DATA_DIR/plainbase.conf` whenever it holds a `theme` block, on a single-root install too.
+  plus `DATA_DIR/custom.css` and `DATA_DIR/plainbase.toml` whenever it holds a `[theme]` table, on a single-root install too.
 
-Two disaster-recovery drills run on every build: `IndexDestroyRebuildDrillTest` (stop → delete
-`search.db` → `plainbase reindex`, with `SearchEquivalenceTest` covering the engine level) and
-`LostDataDirRecoveryTest` (whole-`DATA_DIR` loss through the serve-boot recovery seams, asserting
-which ids survive and that `search.db` repopulates at boot). What those two drills do *not* assert:
-`redirect_from` re-derivation and move-alias loss are pinned by the broader `IndexBuilder` suite, not
-by these drills; the whole-database row losses (users, tokens, sessions, roles, audit log, proposals)
-follow directly from nuking `plainbase.db` and are not separately tested.
+When rehearsing recovery, test both the derived-index reset and loss of the entire state directory
+with disposable copies. Compare search results and rooted permalinks before and after each drill.
 
 ### Object-mode DR drills (operator recipes)
 
@@ -792,23 +1009,25 @@ There is no on-demand forced-hydrate admin action today. Restore recipes reflect
   Cloudflare R2 in an isolated two-page test prefix. The restored page 404'd before the copy,
   `rescan` answered 200 while the page stayed 404 (proving rescan never reads the bucket), and a
   restart served it with byte-identical content._
-- **Bundle history restore (required drill, `git.enabled=true` only).** Wipe `DATA_DIR`, boot, and
-  verify `git -C <DATA_DIR>/mirror log` shows history up to the last shipped bundle plus exactly one
-  `reconcile: bucket state at boot` commit for the divergence (the mechanism documented under
-  [Object-storage backend](#object-storage-backend-storagebackendobject) above). _Rehearsed for real:
+- **Bundle history restore (required drill, `git.enabled=true` only).** With disposable state and an
+  isolated bucket or prefix, ship a valid bundle, stop the instance and make a known out-of-band edit
+  to a page in the bucket. Restore the object and Git settings and service environment to a fresh
+  `DATA_DIR`. Boot and verify `git -C <DATA_DIR>/mirror log` shows history up to the last shipped bundle plus exactly one
+  `reconcile: bucket state at boot` commit containing the edit. If you skip the edit and the hydrated
+  tree matches the bundle tip, expect zero new commits. _Rehearsed for real:
   2026-09-19 against Cloudflare R2 in an isolated test prefix. An API edit shipped a valid bundle;
   after an out-of-band bucket edit, a fresh `DATA_DIR` recovered the prior history plus exactly one
   reconcile commit. The bucket content survived byte-for-byte, and the re-shipped bundle contained
   the recovered HEAD before shutdown._
-- **Versioned-S3 per-object restore (BONUS tier, documented, never drilled).** On a versioning-enabled
+- **Per-object restore on a versioned S3 bucket.** On a versioning-enabled
   S3 bucket, `aws s3api list-object-versions` then copy a prior `versionId` over the current key; then
-  restart or wait for the poll (same surfacing rule - not `rescan`). Versioned-S3 deployments only; R2
-  has no versioning (see [Per-backend backup guidance](#backups) above).
+  restart or wait for the poll. For buckets without versioning, use an external copy as described in
+  [Backups](#backups).
 
 ## Stopping Plainbase: SIGTERM and supervisor grace
 
 `docker stop`, systemd and Kubernetes normally deliver **SIGTERM**. Plainbase also routes SIGINT through the
-same shutdown path. The path is ordered: close HTTP admission and stop the CIO engine, drain the final admitted
+same shutdown path. The path is ordered: close HTTP admission and stop the listener, drain the final admitted
 calls, close content watchers, drain rebuild/maintenance work, make the final object-mode DR attempt when
 enabled, close transports and databases, then release the `DATA_DIR` lock. Dependent closes must not release
 that lock while an admitted write is still completing.
@@ -821,11 +1040,10 @@ response (`503`) is additive: it prevents new work from entering the closing sys
 follows the ordered drain. The `shutting down: ...` and `shutdown complete in ...` stderr lines are the start and
 completion cues; completion is the positive acknowledgement, and missing logs alone do not prove SIGKILL.
 
-The CIO engine is configured with a **3-second graceful-stop interval and a 5-second engine timeout**. CIO's five-second
-allowance includes its three-second grace: if work remains, CIO cancels it and waits up to the remaining two seconds.
-Application disposal has a separate configured five-second wait, giving a ten-second configured-wait forecast, not a
-completion bound. Actual completion can outlast it. The later final-call drain, watcher and scheduler joins, Git
-maintenance, DR bundle creation/upload, transport close, ordinary I/O and lock acquisition can each take longer.
+The HTTP connection drain has a **3-second grace interval** before remaining connection tasks
+are stopped. The shutdown diagnostics budget 10 seconds for HTTP cleanup. Admitted work still
+drains to completion. Watcher and scheduler joins, Git maintenance, DR bundle creation/upload,
+transport close, ordinary I/O and lock acquisition can each extend shutdown.
 Completion waits can also remain pending indefinitely when a collaborator or a shared writer never completes. The
 8-second `WARN` is a shutdown diagnostic; it is not a supervisor deadline and does not force Plainbase to return.
 
@@ -855,7 +1073,7 @@ actual runtime/storage endpoint in the measurement record. A deliberately held w
 a production-latency estimate. Any term whose completion is inherently unbounded cannot support a graceful
 guarantee; the supervisor timeout remains a forced-termination boundary.
 
-One measured LOCAL example used one root, 32 deterministic valid-ID Markdown pages of 4,096 bytes each (131,072
+One local measurement before 0.8 used one root, 32 deterministic valid-ID Markdown pages of 4,096 bytes each (131,072
 initial content bytes), one same-size authenticated PUT completed before SIGTERM, and Git disabled with no OBJECT
 backend. Its initial rebuild was 139 ms, the PUT was 18 ms, and the owner's completed shutdown log was 1,026 ms;
 that log is the measured `H + W + R + D` owner aggregate. The parent's 1,046 ms signal-to-exit interval is the
@@ -865,7 +1083,7 @@ separately sampled, so they remain within the owner aggregate and watcher/schedu
 For this Git-disabled LOCAL/OBJECT-absent workload
 `M = C = S = Q = B = U = 0`; `Q` is the final Git-state probe and `U` is object prehash/upload. Lock waits belong
 once inside the operation that incurs them. With one chosen 500 ms margin, `G_example = 1,046 + 500 = 1,546 ms`,
-rounded once to a 2-second example supervisor setting. This is one ordinary local observation, not a product
+rounded once to a 2-second example supervisor setting. This is one historical local observation, not a product
 default, capacity guarantee, or maximum; do not add the 500 ms margin again outside `G`. Remote OBJECT capacity
 inputs remain provisional because endpoint, bundle-size, contention, cadence, ship, final-Git, and upload capacity
 were not measured here. See the [historical shutdown and Git measurements](reports/server-shutdown-and-git-measurements.md)
@@ -876,8 +1094,7 @@ Kubernetes' default `terminationGracePeriodSeconds` is **30 seconds** and includ
 too short. Docker Compose's `stop_grace_period` and `stop_signal` apply to the standalone Compose file actually
 started. The repository's root `docker-compose.yml` (local development) and
 `deploy/proxy/docker-compose.proxy.yml` (deploy/proxy) are separate stacks, not merged overlays; configure and
-measure the one you run. Compose `init: true` and Docker's `--init` option can forward signals and reap child
-processes, but they are process-hygiene aids, not Plainbase correctness requirements. A custom image or Kubernetes
+measure the one you run. The shipped image uses tini to forward signals and reap child processes. A custom image or Kubernetes
 deployment should use a PID 1 that forwards signals and reaps children; Kubernetes has no universal Docker-style
 init flag, and this guidance is neither a grace-period guarantee nor a new correctness prerequisite.
 
@@ -898,8 +1115,10 @@ shutdown log rather than treating forced termination as a clean completion.
 What the object-mode diagnostics mean and what you do about each:
 
 - **`durable_but_unmirrored`.** The write IS durable at the bucket; only the local mirror apply failed.
-  The mark is retained and self-heals on the next poll or boot. This is **not** data loss - no action
-  needed beyond noting it if it recurs (a persistently failing mirror apply points at local disk).
+  Plainbase attempts immediate repair. Read the page back through Plainbase and compare it with
+  the bucket object. Fix the local storage failure, such as a full disk or wrong permissions.
+  If the mirror is still stale, restart to run boot hydration and dirty-page reconciliation,
+  then check readback again. Polling skips updates for paths that still carry a dirty mark.
 - **`outcome_unknown`.** An ambiguous network outcome (the PUT may or may not have landed). The mark is
   retained; a boot hydrate-then-reconcile heals it, and a retry is safe (the conditional write makes a
   double-apply a no-op).
@@ -908,10 +1127,10 @@ What the object-mode diagnostics mean and what you do about each:
   provider-level precondition code, R2's 412 for both create-conflict and stale-CAS, is absorbed by the
   adapter; operators only ever see the app-level 409.)
 - **IAM signature: a green boot, then a persistent write 503 (403-mapped) on EVERY save.** The boot LIST
-  proved READ, not WRITE - your credentials are missing PUT. Fix the IAM grant, not the app (see
+  verified list access. Check the PUT grant for the affected keys (see
   [Least-privilege IAM](deploy/object-storage.md#least-privilege-iam-stated-honestly)).
-- **Q13 outage signature: writes 503 while reads keep serving 200.** The bucket (write authority) is out;
-  the app is fine - reads are local by construction. A boot attempted DURING an outage fails fast by
+- **Outage signature: writes 503 while reads keep serving 200.** The bucket is unavailable.
+  Reads continue from the local mirror. A boot attempted DURING an outage fails fast by
   design (the boot LIST self-check).
 - **A throttled GET (503/SlowDown, 429) takes longer instead of failing.** The in-memory mirror GETs
   (hydrate and poll) alone retry, up to 3
@@ -920,10 +1139,9 @@ What the object-mode diagnostics mean and what you do about each:
   throttled boot still refuses on its LIST self-check (the bullet above). The worst case per GET is round-trip
   inclusive: up to 4 request timeouts plus about 2 seconds of backoff, so about 2 minutes at the default
   30 s request timeout. A boot against a throttling provider is slow, never unbounded.
-- **R16 fail-closed signature: an object-mode boot refusing on a TLS or signature rejection.** That is
-  the guard working, not a failure to route around. Never disable certificate validation to "fix" it -
-  fix the endpoint or install the host CA trust (see
-  [base-image requirements](deploy/object-storage.md#native-binary-base-image-requirements)).
+- **Startup TLS or signature refusal:** for TLS, repair the endpoint certificate or install the CA in the system
+  trust store. For a signature rejection, check the endpoint, bucket, signing region, credentials and host clock. See
+  [container trust and memory](deploy/object-storage.md#container-trust-and-memory).
 
 ## Adopting an existing repo
 
@@ -931,7 +1149,7 @@ What the object-mode diagnostics mean and what you do about each:
 in each page's frontmatter that survives moves, renames, and (per the section above) a lost
 `DATA_DIR`.
 
-**It adopts every configured root, or none.** With a `roots {}` block it reads them all first, works out
+**Adoption plans across all configured roots before writing.** It reads them all first, works out
 every page's identity in one pass over the whole corpus, and only then writes (one section of output per
 root, named). If any configured root's path is not available it refuses outright - exit 1, nothing
 written - rather than half-adopt a corpus, and a root that disappears *while it is running* aborts the
@@ -953,10 +1171,10 @@ exists to repair, so a re-run converges on it. Adoption deletes nothing and is i
 Reading everything before writing anything is also what lets it settle a page id that two files in ONE
 root both claim (a copy-paste within a tree, say): the same id cannot live twice in one root, so one page
 keeps it and the other is given a fresh one, reported as a `duplicate_id`. The SAME id in two DIFFERENT
-roots is not a contest at all under per-root identity (C5) - a file copied between trees keeps its id in
+roots is not a contest at all under per-root identity - a file copied between trees keeps its id in
 BOTH, each root answering its own rooted `/p/{root}/{id}` - so adopt reassigns nothing there and reports
-nothing. `adopt --write-ids --dry-run` previews exactly these decisions - the same bytes - without
-touching a file.
+nothing. `adopt --write-ids --dry-run` previews those decisions without touching a file.
+Materialization plans again, and newly generated IDs can differ from the preview.
 
 Start read-only, always:
 
@@ -968,7 +1186,12 @@ This is **PREVIEW mode** - it opens a read-only database driver and writes nothi
 database included; it prints what *would* be materialized and what *would* be refused (and why),
 so you can review before committing to anything.
 
-When the preview looks right, materialize it:
+In object mode the preview inventories the current local mirror. An empty or stale mirror can
+show zero pages or omit pages that materialization will hydrate and update in the bucket. Let the
+server hydrate or poll the mirror, verify the mirror against the configured bucket and prefix, and
+rerun the preview. Keep the bucket stable between that check and materialization.
+
+When the preview covers the intended tree, stop the server and materialize:
 
 ```
 plainbase adopt --write-ids
@@ -976,9 +1199,8 @@ plainbase adopt --write-ids
 
 This writes an `id:` line into every page's frontmatter (MATERIALIZE). The CLI logs each intended
 write (`intent: write id <id> -> <path>`) *before* performing it, so an interrupted run is
-reconcilable - re-running `adopt` is idempotent. On network filesystems (NFS/SMB) the CLI also
-emits a durability caveat: atomic rename isn't available there, so writes fall back to
-copy+delete, which is not crash-atomic.
+reconcilable - re-running `adopt` is idempotent. Local writes attempt an atomic rename first.
+Only a cross-device rename error triggers the copy-and-delete fallback, which loses crash atomicity.
 
 Bare `plainbase adopt` (no flags) is **RECORD mode** - it writes `id_map` rows to `plainbase.db`
 instead of touching your files (and does create/migrate that database). It's the lower-commitment
@@ -992,57 +1214,27 @@ tree, not in derived state.
 
 Exact usage: `plainbase adopt [--write-ids [--dry-run]]` - no other flag combination is accepted.
 
-## Performance & the startup gate
+<a id="performance--the-startup-gate"></a>
 
-Three classes of number back Plainbase's performance story - keep them straight, because only some
-are checked-in contracts.
+## Startup performance
 
-**Cited budgets (asserted on every build, checked-in thresholds):**
-
-- Page-render p95 < 300 ms, measured at index time over a 1,000-page + 20-large-page corpus
-  (`RenderCorpusPerfTest`).
-- Full reindex (page pass + engine rebuild) < 60 s over the 1,000-page corpus
-  (`Fts5CorpusPerfTest`).
-- FTS5 search p95 < 200 ms, warm, over the same corpus (`Fts5CorpusPerfTest`).
-- Native-startup CI regression tripwire: 2000 ms (`ci.yml`, the `native-gate` job).
-
-**Measured-during-C2 observations** (reproduce them yourself rather than trusting these numbers as
-they age):
-
-- Native cold-start (exec → first `200 /healthz`, against an *empty* content dir): ~467 ms local
-  median, ~933 ms median on GitHub's shared CI runners (one run measured 1004 ms) - CI runners run
-  roughly 2x slower than local/prod hardware, which is why the CI gate above is a 2000 ms tripwire,
-  not the real target.
-- Reproduce it yourself:
-
-  ```
-  scripts/ci/native-startup-bound.sh <path-to-plainbase-launcher> [port=8082] [budget-ms=1000]
-  ```
-
-  This boots the launcher 5 times against a fresh, empty `DATA_DIR` + `CONTENT_DIR` per run and
-  gates on the median. The strict **< 1 s target stays local/prod** (the script's own default
-  budget); CI merely tripwires regressions at roughly 2x its own median.
-
-**Why the split:** booting against an empty content dir isolates process-exec + class-init + Koin +
-SQLDelight open/migrate + the CIO bind + the first request - *not* corpus indexing. (Booting the
-~41-page demo corpus instead measures ~1005 ms median - corpus-index-dominated, not startup; that
-time is already budgeted by the render/reindex thresholds above, so it doesn't belong in the
-startup gate.)
+Measure startup from process launch to the first `200 /healthz`. An empty content directory
+isolates startup overhead. A representative corpus includes the initial scan and index build and
+gives a better estimate for a live deployment. Use disposable state and content for these checks.
 
 **Cloud startup budgets (object mode).** A separate drill covers object-mode boot: warm under 3 s, cold
-under 10 s at the ~1k-page contract (a strict bound - a median exactly at 3 s / 10 s fails, matching the
-local tripwire), checked by `scripts/ops/cloud-startup-budget.sh` against a real, prefix-scoped
-~1k-corpus bucket. Two asymmetries with the local tripwire above matter:
+under 10 s at the ~1k-page contract. The bounds are strict. A median exactly at either threshold
+fails. Run `scripts/ops/cloud-startup-budget.sh` against a real, prefix-scoped
+~1k-corpus bucket. Keep these two limits in mind.
 
-- **It is NOT in CI** (CI has no bucket and no credentials), so unlike the local backend there is **no
-  between-release regression guard** for cloud budgets. The obligation lives in the
-  [pre-release checklist](DEVELOPMENT.md#pre-release-checklist) instead.
-- **The warm number is a rebuild+serve budget, not a cold-JVM-start figure.** Every boot runs a full
+- **The drill needs a real bucket and credentials.** Run it against an isolated prefix with a
+  representative corpus.
+- **The warm number includes rebuild and startup.** Every boot runs a full
   `IndexBuilder.rebuild()` over the hydrated mirror before `/healthz` serves 200, so the warm number is
   exec -> first 200 `/healthz` INCLUDING that rebuild. At ~1k pages the rebuild can dominate - which is
   why the drill is measured at the ~1k contract, not against a trivial corpus.
 
-Measured medians (provider, platform, corpus size, date): **cold 9562 ms / warm 2106 ms** - Cloudflare
+Historical medians before 0.8: **cold 9562 ms / warm 2106 ms** - Cloudflare
 R2, macOS (Apple Silicon, native binary) over a residential link, 1000-page corpus, 2026-07-29. Both
 under budget (cold < 10 s, warm < 3 s). Read the cold number with its environment in mind: the budget
 models the deployed topology (server adjacent to the bucket, ~1-3 ms RTT), so a residential-link pass
@@ -1067,36 +1259,35 @@ summarized in the [shutdown and Git measurements report](reports/server-shutdown
 
 ## Operational logs and one-shot command output
 
-Local JVM and native launches write readable operational records to stderr. The container image selects
-the JSON profile before JVM initialization, so `docker logs` and Kubernetes collectors receive one JSON
-object per operational line:
+Operational logs go to stderr. The executable defaults to readable text, and the container defaults
+to JSON Lines. View either through your normal log collector:
 
 ```sh
 ./plainbase serve 2>plainbase.log
-docker logs -f plainbase
+docker compose logs -f plainbase
 kubectl logs -f deployment/plainbase
 ```
 
-`PLAINBASE_LOG_LEVEL` filters operational telemetry in both profiles. To override an image's default,
-replace its launcher options, for example
-`PLAINBASE_OPTS=-Dlogback.configurationFile=logback.xml -Dplainbase.commandEvents=plain`.
+Run the Compose command from the original project with your usual project, Compose file and
+environment file arguments.
 
-One-shot CLI commands retain a separate wire contract: results and reports are stdout; usage and expected
-refusals are stderr; exit codes remain 0/1/2 for success/runtime/usage. Token commands print plaintext only
-on stdout, so capture that stream separately. `adopt --write-ids` publishes its pre-write event as plain
-stdout locally and typed JSON stderr in the container, and refuses the write if that event cannot be flushed.
+Set `PLAINBASE_LOG_FORMAT=plain` and `PLAINBASE_COMMAND_EVENTS=plain` to use readable output
+in the image. `PLAINBASE_LOG_LEVEL` filters operational logs in either format.
 
-## Known limitations (v0.1)
+Run `plainbase --help` for the command list or `plainbase <command> --help` for command usage.
+One-shot commands write results and reports to stdout, and usage errors and expected refusals to
+stderr. Exit codes are 0 for success, 1 for runtime failures, and 2 for usage errors or certain
+state-based refusals. For example, `admin setup-token` returns 2 if an enabled administrator
+already exists and `--force` was omitted. Token commands print plaintext only on stdout.
+`adopt --write-ids` flushes its pre-write event before mutating.
+In `plain` event mode it goes to stdout. In `json` event mode it goes to stderr as a typed event.
+See [logging and command channels](configuration.md#logging-and-command-channels).
 
-Recorded cuts - conscious v0.1 trade-offs, not gaps discovered later and not TODOs:
+## Known limitations
 
-- **Audit-log read asymmetry.** Denied *reads* are deliberately not audited (`checkRead`'s KDoc
-  says so plainly: "Not audited") - only mutating denials (edit/create/manage/approve) record a
-  decision row. A read-probing agent leaves no trail in the audit log. Don't treat the audit log as
-  a complete access log; it's a complete *mutation* log.
-- **Sub-1280px metadata rail cut.** The frontmatter edit rail is hidden below Tailwind's `xl`
-  breakpoint (≈1280 px viewport width) - below that width the frontmatter form isn't editable in
-  the UI, though the raw markdown buffer still is. A conscious v0.1 cut, not a bug.
+- **Audit log.** The audit log records write authorization decisions, including denied writes.
+  Ordinary content read denials are unaudited. Administrative reads such as listing tokens go
+  through the audited management permission check.
 
 **Maintainer watch-items** (correct today, worth re-checking if the surrounding code moves):
 
@@ -1112,29 +1303,28 @@ Recorded cuts - conscious v0.1 trade-offs, not gaps discovered later and not TOD
 
 ## Offline migration to the home directory
 
-Server, no-subcommand startup, `root`, `admin`, `adopt`, and `reindex` default their app-owned
-state/config to `$HOME/.plainbase`. Explicit nonblank DATA_DIR is fully supported indefinitely and
-is the lowest-risk upgrade: use the old **absolute** DATA_DIR in your service/cron environment.
-Missing/blank/relative HOME refuses when DATA_DIR is absent; blank DATA_DIR also refuses. Docker's
-explicit `/data` is unchanged. `./gradlew :server:run` follows the same default and can touch real
-home state; use disposable explicit DATA_DIR and CONTENT_DIR for development (README example).
+The server and offline commands default to `$HOME/.plainbase`. To keep your old state where it is,
+set its absolute path as `DATA_DIR` in the service or cron environment. When `DATA_DIR` is unset,
+`HOME` must be nonblank and absolute. A blank `DATA_DIR` is an error. Docker uses explicit
+`/data`. Use `plainbase paths --json` to inspect selection without opening the configuration or
+starting the server.
 
 To copy an old installation offline, perform these steps in order. These are operator actions,
 not an automatic migration. Never copy an active SQLite database or merge two state directories.
 
 1. Record the old absolute DATA_DIR, original launch CWD, service/cron environment, all resolved
-   content root targets, external HOCON includes/substitutions and secret sources. Relative
+   content root targets, configuration symlinks, external inputs and secret sources. Relative
    CONTENT_DIR, `contentDir` and `roots.*.path` still use launch CWD. Resolve their actual absolute
    targets **before** changing declarations. Keep each root pointed at its recorded original target,
-   including when substitutions name DATA_DIR. Do not move documents or roots nested in old DATA_DIR;
+   including when the legacy configuration used substitutions referring to DATA_DIR. Do not move documents or roots nested in old DATA_DIR;
    a copied nested tree does not become a new content authority.
 2. Stop the server **and every CLI writer/scheduler**. Account for both `plainbase.lock` and the
    independent `roots.lock`. A leftover lock file proves neither a live process nor quiescence;
    inspect the processes/service ownership. Never delete lock files to force access.
-3. Back up the complete quiescent state directory, including dotfiles, config, roots.conf and its
-   backup, SQLite sidecars, themes and other state. Independently back up every actual content
+3. Back up the complete quiescent state directory, including dotfiles, `plainbase.toml`, `roots.toml`,
+   retained legacy config and backup files, SQLite sidecars, themes and other state. Independently back up every actual content
    authority, including hidden discussion data and Git history (and the bucket in object mode).
-   Preserve permissions and secret confidentiality. Review symlink/external include targets:
+   Preserve permissions and secret confidentiality. Review symlinks and external config dependencies:
    copying a directory does not make external files self-contained. Do not log config contents.
 4. Choose a destination that does not exist. Create private staging beside it, copy and verify,
    preserving the original for rollback. The example below requires a separate, already protected
@@ -1182,6 +1372,13 @@ not an automatic migration. Never copy an active SQLite database or merge two st
    )
    test ! -d "$staging/state"
    rmdir "$staging"
+   ```
+
+   If the destination contains legacy-only configuration and you will validate it with 0.8,
+   [convert and review the destination's config](#upgrade-from-07x) now, while the server is stopped.
+   Keep the original state and legacy config intact. Continue in the same shell after the review.
+
+   ```sh
    cd "$original_cwd"
    DATA_DIR="$destination" /absolute/path/to/plainbase root list
    # Compare inventory to the recorded old instance before starting anything.
@@ -1195,8 +1392,8 @@ not an automatic migration. Never copy an active SQLite database or merge two st
    Plainbase launch and leave the original, backup and copied state (including any nested destination
    copy) for inspection. Do not retry the move blindly or perform destructive recovery.
 
-   A byte-identical copy alone does not prove relative HOCON includes, substitutions, symlinks or
-   references into old DATA_DIR are portable. Review those before publishing; adjust only after
+   A byte-identical copy alone does not prove relative content paths, configuration symlinks or
+   references into the old DATA_DIR are portable. Review those before publishing. Adjust only after
    recording actual content targets, and verify the reviewed copy again. The `quick_check` output
    must be `ok`; otherwise stop. Do not print secrets while investigating.
 5. First validate with **explicit new DATA_DIR**, original CWD and environment/content settings.
@@ -1204,15 +1401,15 @@ not an automatic migration. Never copy an active SQLite database or merge two st
    run old/new copies concurrently against the same content or bucket. The old CWD's `data`
    evidence still refuses an implicit launch even when home is populated. Keep explicit new
    DATA_DIR, or archive/rename old state only after success, without breaking nested content or
-   external include targets. Use absolute content/root paths and review them before changing CWD.
+   external configuration dependencies. Use absolute content/root paths and review them before changing CWD.
 6. Roll back by stopping the new instance first, then restoring original DATA_DIR/CWD/environment.
    After writes in the new instance, the untouched old copy is stale: do not discard new state by
    reverting to it. Back up and move the **current complete state** back offline, or restore a
    consistent matched state/content backup. No lock deletion or destructive cleanup is required.
 
 The bounded legacy guard checks only launch-CWD `data` for `plainbase.db` and its WAL/SHM sidecars,
-`plainbase.conf`, `roots.conf`/`.bak`, `custom.css`, or `themes`. Even malformed/dangling entries count;
-access failures and a dangling `data` symlink refuse. A theme-name false positive can be resolved
+`plainbase.toml`, `roots.toml`, `plainbase.conf`, `roots.conf`, `roots.conf.bak`, `custom.css`, or `themes`. Even malformed or dangling entries count.
+Access failures and a dangling `data` symlink refuse. A theme-name false positive can be resolved
 with explicit absolute DATA_DIR. Empty/unrelated or cache/mirror/runtime-only directories do not
 count. Same-directory aliases are allowed only when identity can be proven. This is not protection
 against hostile concurrent filesystem replacement. See [configuration](configuration.md#data-and-content-path-selection).

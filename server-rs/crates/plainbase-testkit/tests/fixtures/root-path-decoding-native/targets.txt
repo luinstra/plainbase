@@ -1,0 +1,6 @@
+/%64ocs/guides/deploy-guide
+/docs/guides/deploy-guide
+/docs%2Feng
+/docs/a%2Fb
+/docs/%C3%28
+/docs/%E6%97%A5

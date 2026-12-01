@@ -1,0 +1,16 @@
+# query	expected page path	expected heading (- for page level)
+kubernetes	infra/kubernetes.md	-
+deploy guide	guides/deploy-guide.md	-
+rollback	guides/deploy-guide.md	rollback
+prerequisites	guides/deploy-guide.md	prerequisites
+handbook	team/handbook.md	team-handbook
+monitoring	infra/monitoring.md	-
+terraform	infra/terraform.md	-
+quickstart	guides/getting-started.md	-
+oncall	infra/incident-runbook.md	-
+runbook	infra/incident-runbook.md	incident-runbook
+postmortems	infra/incident-runbook.md	postmortems
+ingress	infra/networking.md	ingress
+onboarding	team/onboarding.md	-
+getting started	guides/getting-started.md	-
+welcome	index.md	-

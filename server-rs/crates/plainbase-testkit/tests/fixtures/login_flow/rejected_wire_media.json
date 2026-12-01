@@ -1,0 +1,9 @@
+[
+  ["missing subtype", ["application/"]],
+  ["missing type", ["/json"]],
+  ["extra slash", ["application/json/extra"]],
+  ["no slash", ["json"]],
+  ["two JSON fields", ["application/json", "application/json"]],
+  ["JSON then plain fields", ["application/json", "text/plain"]],
+  ["plain then JSON fields", ["text/plain", "application/json"]]
+]

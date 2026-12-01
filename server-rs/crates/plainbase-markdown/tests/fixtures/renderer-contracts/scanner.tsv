@@ -1,0 +1,23 @@
+# name<TAB>ranges on<TAB>expected invariant or ok<TAB>HTML
+attributed	true	ok	<p data-pb-src="0-1">a</p>
+escaped	true	ok	<p data-pb-src="0-1">&lt;&gt;&amp;&quot;'</p>
+escaped-target	true	ok	<p data-pb-src="0-1"><a data-pb-link-error="broken_missing" data-pb-link-target="&lt;&amp;&quot;" data-pb-link-src="0-1">a</a></p>
+fragment	false	ok	<p>fragment</p>
+checkbox	true	ok	<ul data-pb-src="0-1"><li data-pb-src="0-1" class="task-list-item"><input type="checkbox" class="task-list-item-checkbox" disabled checked aria-label="Completed task" />a</li></ul>
+orphan	true	I3	a
+nested-orphan	true	I3	<div><p>a</p></div>
+script	false	I7	<script>alert(1)</script>
+onclick	false	I7	<p onclick="alert(1)">a</p>
+broken-href	false	I7	<a data-pb-link-error="broken_missing" href="/bad">a</a>
+broken-src	false	I7	<img data-pb-link-error="broken_missing" src="/bad" alt="a" />
+raw-text-amp	false	I7	<p>a & b</p>
+raw-text-quote	false	I7	<p>"a"</p>
+raw-text-gt	false	I7	<p>a > b</p>
+raw-target-amp	false	I7	<a data-pb-link-error="broken_missing" data-pb-link-target="a&b">a</a>
+raw-target-lt	false	I7	<a data-pb-link-error="broken_missing" data-pb-link-target="a<b">a</a>
+raw-target-quote	false	I7	<a data-pb-link-error="broken_missing" data-pb-link-target="a"b">a</a>
+unknown-attribute	false	I7	<p data-unknown="a">a</p>
+duplicate-attribute	false	I7	<a href="/a" href="/b">a</a>
+unclosed	false	I7	<p>a
+outside-link-range	true	I5	<p data-pb-src="0-1"><a data-pb-link-error="broken_missing" data-pb-link-src="0-2">a</a></p>
+outside-nearest-range	true	I5	<div data-pb-src="0-3"><p data-pb-src="0-1"><a data-pb-link-error="broken_missing" data-pb-link-src="1-2">a</a></p></div>

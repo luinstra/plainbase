@@ -1,33 +1,37 @@
 # Configuration
 
-Full reference for every environment variable Plainbase reads. The README keeps a five-row quick
-table for the everyday knobs (`CONTENT_DIR`, `DATA_DIR`, `PLAINBASE_HOST`, `PLAINBASE_PORT`,
-`PLAINBASE_LOG_LEVEL`); this is the complete surface. `ConfigLoader` loads the configuration sources;
-`ConfigDecoder` and the pure `ConfigValuePolicy` decode them into `PlainbaseConfig`
-(`server/src/main/kotlin/com/plainbase/frameworks/config/`). The exception is
-`PLAINBASE_LOG_LEVEL`, a logback-level env var noted below. Some settings are file-only, with no env
-twin; the `roots {}` block and the `theme` keys are examples, each with its own section below.
+Plainbase reads file settings from `DATA_DIR/plainbase.toml`. The root CLI maintains
+`DATA_DIR/roots.toml`. The [reference table](#reference-table) lists the environment variables
+and their file equivalents. Root declarations and theme selections are file-only.
 
 ## Logging and command channels
 
-Logging is launcher/backend configuration, not a `PlainbaseConfig` field. Native binaries and local
-JVM distributions use the readable `logback.xml` profile; the container image selects
-`logback-container.xml` before the JVM starts and emits JSON Lines operational logs to stderr.
-`PLAINBASE_LOG_LEVEL` controls either profile. A launcher may override the container default with, for
-example, `PLAINBASE_OPTS=-Dlogback.configurationFile=logback.xml`.
+Operational logs go to stderr. These settings are environment-only and take effect on restart:
 
-Command results and reports use stdout. One-time token plaintext is written only to that result channel.
-Usage errors and expected refusals use stderr. Operational logs and adoption command events never contain
-token plaintext, credentials, authorization headers, cookies, or signed URLs. The `adopt --write-ids`
-pre-write event is synchronously flushed before mutation; it is plain stdout locally and typed JSON stderr
-in the container, independent of the ordinary log level.
+| Env var | Default | Effect |
+|---|---|---|
+| `PLAINBASE_LOG_FORMAT` | `plain` | Set to `json` for JSON Lines. Other values use readable text. |
+| `PLAINBASE_LOG_LEVEL` | `INFO` | Filters operational logs. Levels are `OFF`, `ERROR`, `WARN`, `INFO`, `DEBUG`, and `TRACE` (`ALL` is an alias for `TRACE`). Names are case-insensitive. Unrecognized values use `DEBUG`. |
+| `PLAINBASE_COMMAND_EVENTS` | `plain` | Set to `json` for typed events on stderr. The public CLI refuses values other than `plain` or `json`. The `paths` command uses its own output and ignores this variable. |
+
+The container image sets both format variables to `json`. The MCP library keeps its own threshold
+of `WARN`. Command results and reports use stdout,
+including one-time token plaintext. Usage errors and expected refusals use stderr. The
+`adopt --write-ids` pre-write event is flushed before mutation and goes to stdout in `plain` mode or
+stderr in `json` mode, independent of the operational log level.
 
 ## Env-wins-over-file, restart-only
 
-Environment variables always win over `DATA_DIR/plainbase.conf` (HOCON, ADR-0009): the file only
-supplies values env omits. Secrets (`PLAINBASE_PROXY_SECRET`) belong in env, not the file - the
-file path exists for completeness, not as the recommended place for a secret. Config loads once at
-boot; every key here is restart-only, there is no hot reload.
+Environment variables keep their existing names and take precedence over corresponding file settings.
+A set-but-blank `PLAINBASE_AUTH_MODE` selects `off`, including when the file selects another mode.
+Unset it to use the file's mode. Supply `PLAINBASE_PROXY_SECRET` via the service environment.
+Plainbase loads configuration once on startup.
+
+Plainbase 0.8 uses TOML ([ADR-0017](decisions/0017-toml-config-at-cutover.md)). If a TOML file and
+its legacy `.conf` counterpart coexist, the loader uses TOML and logs a warning
+`Ignoring <legacy path> because <TOML path> is present.` Legacy-only configuration must be
+[converted before starting](operating-plainbase.md#upgrading-to-08-and-rolling-back). A damaged TOML
+file must be repaired or restored before startup.
 
 ## Address inputs and trusted-proxy CIDRs
 
@@ -48,10 +52,15 @@ An explicit nonblank `DATA_DIR` wins without consulting HOME. Relative values re
 launch CWD; spaces and Unicode are preserved, and a literal `~` is not expanded by Plainbase.
 Empty or whitespace-only `DATA_DIR` is rejected. When absent, HOME must
 be a nonblank, valid absolute environment path; state/config use its `.plainbase` child directly.
-There is no JVM `user.home` fallback. Service managers and cron must supply a valid HOME or an
-absolute `DATA_DIR`. Resolution creates no state and does not fall back after an open/write failure.
-File-side `dataDir` cannot redirect the directory containing that file. HOCON includes and
-substitutions retain their existing behavior.
+Service managers and cron must supply a valid HOME or an absolute `DATA_DIR`.
+Resolution creates no state and does not fall back after an open/write failure. Choose the state
+directory through the environment. `plainbase.toml` has no setting to move it.
+
+Use `plainbase paths --json` to inspect the selected state directory and the two TOML paths without
+starting the server. Its JSON reports `context.dataDir`, `context.invocationCwd`, and the paths
+`configFiles.operator` and `configFiles.managedRoots`. It checks path selection and the legacy-directory
+guard and reports `configuration: "not_checked"` without opening either file or creating state.
+An explicit `DATA_DIR` pointing at the default directory still reports explicit selection.
 
 App-owned state includes sensitive authentication data: user records/password hashes, sessions,
 tokens and permissions. Access follows the existing filesystem permissions, ACLs and process umask;
@@ -63,7 +72,8 @@ semantics. Changing umask does **not** retroactively restrict existing files or 
 their access separately.
 
 Without explicit `DATA_DIR`, any entry named `plainbase.db`, `plainbase.db-wal`, `plainbase.db-shm`,
-`plainbase.conf`, `roots.conf`, `roots.conf.bak`, `custom.css`, or `themes` in launch-CWD `data`
+`plainbase.toml`, `roots.toml`, `plainbase.conf`, `roots.conf`, `roots.conf.bak`, `custom.css`,
+or `themes` in launch-CWD `data`
 causes a refusal unless that directory is proven to be the selected home directory itself.
 This read-only check includes malformed entries and dangling symlinks; inaccessible evidence and
 a dangling `data` symlink also refuse. Empty/unrelated or derived-cache-only `data` directories do
@@ -79,53 +89,53 @@ changing CWD; the existing boot checks still apply. Documents are not moved. Con
 such as `DATA_DIR=/data` retain their meaning.
 
 With a local document root at HOME itself (`CONTENT_DIR=$HOME` or a configured root with that path),
-the default `$HOME/.plainbase` state occupies the root's reserved Discussions namespace. The existing
-`RESERVED_COLLECTION` rule in [ConfigBootInspector](../server/src/main/kotlin/com/plainbase/frameworks/config/ConfigBootInspector.kt)
-refuses that placement. Use a separate document root, or a reviewed explicit DATA_DIR outside the
-content root's reserved `.plainbase` namespace. All existing boot placement checks still apply.
+the default `$HOME/.plainbase` state occupies the root's reserved Discussions namespace.
+Use a separate document root, or choose an explicit `DATA_DIR` outside that reserved namespace.
+Plainbase checks this placement before startup.
 
 ## Reference table
 
-| Env var | Config path | Default | Source |
-|---|---|---|---|
-| `CONTENT_DIR` | `contentDir` | `./content` | ConfigDecoder.kt |
-| `DATA_DIR` | (env/default only, never file) | `$HOME/.plainbase` | ConfigValuePolicy.kt |
-| `PLAINBASE_HOST` | `host` | `127.0.0.1` (`DEFAULT_HOST`) | ConfigDecoder.kt |
-| `PLAINBASE_PORT` | `port` | `8080` (`DEFAULT_PORT`) | ConfigDecoder.kt |
-| `PLAINBASE_LOG_LEVEL` | - | `INFO` | `logback.xml:8-9` (`${PLAINBASE_LOG_LEVEL:-INFO}`; **not** a `PlainbaseConfig` field) |
-| `PLAINBASE_MAX_WRITE_BODY_BYTES` | `maxWriteBodyBytes` | 1 MiB | ConfigDecoder.kt |
-| `PLAINBASE_MAX_ASSET_BYTES` | `maxAssetBytes` | 10 MiB | ConfigDecoder.kt |
-| `PLAINBASE_AUTH_MODE` | `auth.mode` | `off` (blank parses to `OFF`) | ConfigDecoder.kt |
-| `PLAINBASE_TRUSTED_PROXY` | `auth.trustedProxy` | `[]` | ConfigDecoder.kt (comma-list, CIDR-validated at load) |
-| `PLAINBASE_PROXY_SECRET` | `auth.proxySecret` | none (required in `proxy` mode) | ConfigDecoder.kt |
-| `PLAINBASE_PROXY_IDENTITY_HEADER` | `auth.proxyIdentityHeader` | `X-Forwarded-User` | ConfigDecoder.kt |
-| `PLAINBASE_INSECURE_HTTP` | `auth.insecureHttp` | `false` | ConfigDecoder.kt |
-| `PLAINBASE_AGENT_DIRECT_COMMIT_GLOBS` | `auth.agentDirectCommit.globs` | `[]` | ConfigDecoder.kt |
-| `PLAINBASE_MCP_ALLOWED_HOSTS` | `auth.mcpAllowedHosts` | fail-closed bind-host default | ConfigDecoder.kt |
-| `PLAINBASE_MCP_ALLOWED_ORIGINS` | `auth.mcpAllowedOrigins` | fail-closed bind-host default | ConfigDecoder.kt |
-| `PLAINBASE_GIT_ENABLED` | `git.enabled` | auto-detect (`null`) | ConfigDecoder.kt |
-| `PLAINBASE_GIT_AUTHOR_NAME` | `git.authorName` | `Plainbase` | ConfigDecoder.kt |
-| `PLAINBASE_GIT_AUTHOR_EMAIL` | `git.authorEmail` | `plainbase@localhost` | ConfigDecoder.kt |
-| `PLAINBASE_STORAGE_BACKEND` | `storage.backend` | `local` | ConfigDecoder.kt (`local` \| `object`; `object` serves an S3-compatible bucket as the authority) |
-| `PLAINBASE_S3_ENDPOINT` | `storage.object.endpoint` | none (**required** in `object` mode) | ConfigDecoder.kt (absolute https URL; `http` refused unless `PLAINBASE_INSECURE_HTTP`) |
-| `PLAINBASE_S3_BUCKET` | `storage.object.bucket` | none (**required** in `object` mode) | ConfigDecoder.kt |
-| `PLAINBASE_S3_ACCESS_KEY_ID` | (env only, never file) | none (**required** in `object` mode) | ConfigDecoder.kt (secret: env only, never `plainbase.conf`) |
-| `PLAINBASE_S3_SECRET_ACCESS_KEY` | (env only, never file) | none (**required** in `object` mode) | ConfigDecoder.kt (secret: env only, never `plainbase.conf`) |
-| `PLAINBASE_S3_REGION` | `storage.object.region` | `auto` (R2) | ConfigDecoder.kt |
-| `PLAINBASE_S3_PREFIX` | `storage.object.prefix` | `""` | ConfigDecoder.kt (validated through the `TreePath` funnel when non-empty) |
-| `PLAINBASE_S3_PATH_STYLE` | `storage.object.pathStyle` | `true` (R2 account-endpoint) | ConfigDecoder.kt |
-| `PLAINBASE_S3_POLL_SECONDS` | `storage.object.pollSeconds` | `60` | ConfigDecoder.kt |
-| - (file only) | `theme.light` (CSS or scheme file) | bundled light definition | ConfigDecoder.kt |
-| - (file only) | `theme.dark` (CSS or scheme file) | bundled dark definition | ConfigDecoder.kt |
+| Env var | Config path | Default |
+|---|---|---|
+| `CONTENT_DIR` | `contentDir` | `./content` |
+| `DATA_DIR` | env only | `$HOME/.plainbase` |
+| `HOME` | env only | required when `DATA_DIR` is unset |
+| `PLAINBASE_HOST` | `host` | `127.0.0.1` |
+| `PLAINBASE_PORT` | `port` | `8080` |
+| `PLAINBASE_MAX_WRITE_BODY_BYTES` | `maxWriteBodyBytes` | 1 MiB |
+| `PLAINBASE_MAX_ASSET_BYTES` | `maxAssetBytes` | 10 MiB |
+| `PLAINBASE_AUTH_MODE` | `auth.mode` | `off` |
+| `PLAINBASE_TRUSTED_PROXY` | `auth.trustedProxy` | `[]` (comma-separated numeric CIDRs in env) |
+| `PLAINBASE_PROXY_SECRET` | `auth.proxySecret` | none (required in `proxy` mode) |
+| `PLAINBASE_PROXY_IDENTITY_HEADER` | `auth.proxyIdentityHeader` | `X-Forwarded-User` |
+| `PLAINBASE_INSECURE_HTTP` | `auth.insecureHttp` | `false` |
+| `PLAINBASE_AGENT_DIRECT_COMMIT_GLOBS` | `auth.agentDirectCommit.globs` | `[]` |
+| `PLAINBASE_MCP_ALLOWED_HOSTS` | `auth.mcpAllowedHosts` | fail-closed bind-host default |
+| `PLAINBASE_MCP_ALLOWED_ORIGINS` | `auth.mcpAllowedOrigins` | fail-closed bind-host default |
+| `PLAINBASE_GIT_ENABLED` | `git.enabled` | auto-detect |
+| `PLAINBASE_GIT_AUTHOR_NAME` | `git.authorName` | `Plainbase` |
+| `PLAINBASE_GIT_AUTHOR_EMAIL` | `git.authorEmail` | `plainbase@localhost` |
+| `PLAINBASE_STORAGE_BACKEND` | `storage.backend` | `local` |
+| `PLAINBASE_S3_ENDPOINT` | `storage.object.endpoint` | none (required in `object` mode, HTTPS unless insecure HTTP is enabled) |
+| `PLAINBASE_S3_BUCKET` | `storage.object.bucket` | none (required in `object` mode) |
+| `PLAINBASE_S3_ACCESS_KEY_ID` | env only | none (required in `object` mode) |
+| `PLAINBASE_S3_SECRET_ACCESS_KEY` | env only | none (required in `object` mode) |
+| `PLAINBASE_S3_REGION` | `storage.object.region` | `auto` (R2) |
+| `PLAINBASE_S3_PREFIX` | `storage.object.prefix` | `""` |
+| `PLAINBASE_S3_PATH_STYLE` | `storage.object.pathStyle` | `true` (R2 account endpoint) |
+| `PLAINBASE_S3_POLL_SECONDS` | `storage.object.pollSeconds` | `60` |
+| file only | `theme.light` (CSS or scheme file) | bundled light definition |
+| file only | `theme.dark` (CSS or scheme file) | bundled dark definition |
 
 Any `storage.object.*` key set while `storage.backend=local` is ignored with a single startup warning
-that names the keys (a shared `plainbase.conf` across a local and an object deploy stays legal). In
+that names the keys (a shared `plainbase.toml` across a local and an object deploy stays legal). In
 `object` mode `CONTENT_DIR` is ignored (the bucket is the authority); an explicitly-set `CONTENT_DIR`
 warns.
 
-**`object` mode** makes an S3-compatible bucket the authoritative content store; `DATA_DIR/mirror` is a
-local, derived, deletable cache of the bucket (rebuildable at any time - delete it and it self-heals on
-the next boot). The bucket MUST offer **strong read-after-write and strong LIST consistency** (R2 and AWS
+**`object` mode** makes an S3-compatible bucket the authoritative content store. Plainbase rebuilds
+the mirrored content in `DATA_DIR/mirror` from the bucket at boot. With Git enabled, stop Plainbase
+and preserve `DATA_DIR/mirror/.git` or verify that the remote bundle contains its current tip before
+discarding the mirror. The bucket MUST offer **strong read-after-write and strong LIST consistency** (R2 and AWS
 S3 do); an eventually-consistent-LIST backend can transiently reap a just-saved page from the mirror. See
 [operating-plainbase.md](operating-plainbase.md#object-storage-backend-storagebackendobject). At startup `serve` (and offline `adopt --write-ids` / `reindex`) HYDRATE the mirror from
 the bucket before serving, so a fresh install pulls the whole corpus down first. The first bucket LIST
@@ -134,8 +144,7 @@ bad signature makes startup **refuse with an operator-actionable message and exi
 stale or empty tree (never disable certificate validation to work around a TLS failure - fix the endpoint
 or this host's CA trust). Git history over the object backend IS available: set
 `PLAINBASE_GIT_ENABLED=true` to commit every save into `DATA_DIR/mirror` and ship a bucket-backed
-`history.bundle` (C5's git-over-the-mirror + bundle DR), recovering commit-grained history after a
-`DATA_DIR` loss, not just content. Leave git unset/false to run object mode without history. See the
+`history.bundle` to recover commit-grained history after a `DATA_DIR` loss. Leave git unset/false to run object mode without history. See the
 [object-storage deploy guide](deploy/object-storage.md) for a zero-to-serving R2 walkthrough (IAM,
 migration, platform support), [operating-plainbase.md](operating-plainbase.md#backups) for the
 object-mode backup guidance, and [ADR-0010](decisions/0010-object-storage-backend.md) for the design
@@ -158,9 +167,9 @@ being ambiguous with the bare `/p/{id}` permalink.
 
 - one of Plainbase's own top-level URLs, live or foreseeable - `api`, `assets`, `browse`, `healthz`,
   `p`, `fonts`, the SPA's `admin`, `discussions`, `new` and `review`, and the auth/ops/discovery vocabulary
-  (`login`, `search`, `session`, `settings`, `static`, `metrics`, `well-known` and the rest);
-  `ReservedSegments.kt` holds the list in full and it is deliberately generous, because growing it later
-  would boot-refuse an install that had already taken the new word;
+  (`login`, `search`, `session`, `settings`, `static`, `metrics`, `well-known` and the rest). The
+  [full reserved-segment list](../server-rs/crates/plainbase-domain/src/root/reserved_segments.rs)
+  includes names reserved for future use.
 - anything beginning `pb-` or `plainbase-`, or the bare stems `pb` and `plainbase`;
 - a `v` followed by digits and nothing else (`v1`, `v2`, `v10`), which keeps the API-version namespace
   free without enumerating it. `v2beta` and `v1alpha1` are legal names and are NOT reserved.
@@ -168,7 +177,7 @@ being ambiguous with the bare `/p/{id}` permalink.
 Corpus vocabulary is not reserved: `guides`, `notes`, `handbook`, `changelog`, `team` are all fine, and
 so is `docs`. `main` is different: it is the former primary name frozen into migration-stamped rows, so
 it is a reserved segment and cannot be registered as a root. The rule fires wherever a root is registered -
-`plainbase.conf`, `DATA_DIR/roots.conf`, and
+`plainbase.toml`, `DATA_DIR/roots.toml`, and
 `plainbase root add`, which refuses before it writes anything (see
 [the CLI](#the-cli-and-the-two-files) below). A reserved name already sitting in a config file makes that
 config unloadable, so `plainbase root remove` cannot dig you out either: edit the file that declares it.
@@ -185,33 +194,38 @@ else. A directory literally named `main/` inside the primary `docs` root, a `mai
 are all ordinary content. The directory serves at `/docs/main/...`, while a page named `main` or with
 `slug: main` can serve at `/docs/main`; reserving `main` as a root name does not make content named `main` illegal.
 
-## Multiple document roots - the `roots {}` block
+## Multiple document roots - the `[roots]` table
 
-A top-level `roots {}` block in `plainbase.conf` declares the server's document directories
+A top-level `[roots]` table in `plainbase.toml` declares the server's document directories
 ([ADR-0011](decisions/0011-multi-root-document-directories.md)). It is **file-only** - there is no
 env-var grammar for it (a `plainbase root add/remove/list` CLI manages a second, machine-owned file
 instead - see [The CLI and the two files](#the-cli-and-the-two-files) below) - and like every key it
 is restart-only.
 
-```hocon
-roots {
-  docs    { path = "/home/me/docs" }                    # editable=true, history=auto by default
-  memoria { path = "/home/me/dev/memoria/.crew" }       # editable=false, history=off by default
-  notes   { path = "/home/me/notes", editable = true }
-}
+```toml
+[roots.docs]
+path = "/home/me/docs" # editable=true, history="auto" by default
+
+[roots.memoria]
+path = "/home/me/dev/memoria/.crew" # editable=false, history="off" by default
+
+[roots.notes]
+path = "/home/me/notes"
+editable = true
 ```
 
 Per-root keys:
 
 | Key | Meaning | Default (`docs`) | Default (extras) |
 |---|---|---|---|
+| `backend` | backend for a declared root (`"local"`) | `"local"` | `"local"` |
 | `path` | the directory the root serves (**required**, non-blank) | - | - |
 | `editable` | whether pages in this root can be edited/created. **Topology, not authorization**: it is enforced in EVERY auth mode, `off` included, and a write to a read-only root answers 403 `root_not_editable` | `true` | `false` |
 | `history` | `off` \| `auto` \| `native` git history mode | `auto` (today's repo auto-detection) | `off` (Plainbase never commits into a repo it does not own) |
 | `discussionsEnabled` | discussion topology: false disables access and hides discussion UI for this root; preserves files and history | `true` | `true` |
 | `displayName` | optional human-facing label for the root; the root name remains the URL and identity | omitted | omitted |
-| `includes` | optional list of JDK glob patterns selecting files; omitted keeps the legacy default, while `[]` selects no files | omitted | omitted |
-| `excludes` | list of JDK glob patterns subtracted from the selected files | `[]` | `[]` |
+| `includes` | optional glob patterns selecting files. Omit for the default, or set `[]` to select no files | omitted | omitted |
+| `excludes` | list of glob patterns subtracted from the selected files | `[]` | `[]` |
 | `folderLabels` | exact NFC-normalized relative folder paths mapped to display labels; labels do not change URLs or `_folder.yaml` | `{}` | `{}` |
 
 Root content filtering is evaluated at boot and applies consistently to scans, filesystem reads and writes, watches,
@@ -220,8 +234,7 @@ contain `..` segments or backslashes. For includes, `docs/**` selects the subtre
 that exact file-shaped path. Excludes also apply to ancestors, so excluding `docs` removes the entire `docs` subtree.
 `includes` and `excludes` apply only to local roots; a synthesized object-backed primary keeps its existing object-store
 membership behavior and is not filtered by these keys.
-The keys are plural because bare `include` is a HOCON directive, not an ordinary field name.
-JDK glob matching is whole-path matching: `**/*.md` matches nested Markdown but misses a top-level `a.md`, so select
+Glob matching covers the whole path: `**/*.md` matches nested Markdown but misses a top-level `a.md`, so select
 both shapes when both are intended. Dot-prefixed entries remain hidden unless an include contains the literal
 dot-prefixed prefix (for example `.crew/**`; `**/*.md` does not authorize `.crew`). Internally supplied legacy ignore
 rules remain additive; there is no live `content.ignore` configuration key in this release.
@@ -239,8 +252,15 @@ file depth from scans, watches, listings and the sidebar, while any pattern cont
 traversal. Brace alternatives mixing `**` with bounded patterns may traverse more broadly; prefer separate includes
 such as `["*.md", "docs/**"]` over `["{*.md,docs/**}"]` when pruning matters. Actual file matching is unchanged.
 `_folder.yaml` is metadata only and is read for an admitted folder. The configuration is restart-only.
-Quote `folderLabels` keys that contain dots (for example, `folderLabels { "v1.2" = "Version 1.2" }`);
-unquoted dots are HOCON path separators rather than part of one folder key.
+Quote `folderLabels` keys that contain dots to keep them as one folder name:
+
+```toml
+[roots.docs]
+path = "/home/me/docs"
+
+[roots.docs.folderLabels]
+"v1.2" = "Version 1.2"
+```
 
 An excluded file that already has a durable identity is hidden from the published tree and search but its binding is
 retained. If the physical file is moved from a hidden path to a visible path, the hidden incumbent is protected and
@@ -256,9 +276,9 @@ re-adding the root makes those proposals visible again.
 
 ### The ORDER of the block decides SOURCE PRECEDENCE, not permalinks
 
-**A root's rank is its DECLARATION LINE in this block, and the lowest rank wins.** Two roots may hold two
+**A root's rank follows its first appearance in the TOML file. The first root has rank 0.** Two roots may hold two
 different pages carrying the same frontmatter `id:` - a copied file, a forked runbook, a page moved
-by hand between trees. Under per-root identity (C5) BOTH pages KEEP that id: each lives in its own root
+by hand between trees. Under per-root identity BOTH pages KEEP that id: each lives in its own root
 and each answers its OWN rooted permalink `/p/{root}/{id}`. Rank no longer decides who "wins" the id - it
 decides only SOURCE PRECEDENCE, the order a bare, root-less lookup ranks the candidate roots in.
 
@@ -266,22 +286,28 @@ The bare `/p/{id}` permalink no longer picks a winner. A bare id held by more th
 **300 Multiple Choices**, one `Link: rel="alternate"` per candidate root in rank order, so the caller
 disambiguates by naming a root. **Reordering the block therefore reassigns NO permalink:**
 
-```hocon
-# `runbooks` is rank 0, so in a bare /p/{a-shared-id} listing ITS root is offered first.
-roots {
-  runbooks { path = "/srv/runbooks" }
-  docs     { path = "/srv/docs" }
-  archive  { path = "/srv/archive" }
-}
+```toml
+# runbooks appears first in the bare /p/{id} choices.
+[roots.runbooks]
+path = "/srv/runbooks"
 
-# The same three roots, alphabetized with docs first. No value changed and NO permalink moved:
-# /p/runbooks/{a-shared-id} and /p/docs/{a-shared-id} both answer exactly as before. `docs` is
-# rank 0 now, so it is merely offered FIRST in the bare 300 disambiguation list.
-roots {
-  docs     { path = "/srv/docs" }
-  archive  { path = "/srv/archive" }
-  runbooks { path = "/srv/runbooks" }
-}
+[roots.docs]
+path = "/srv/docs"
+
+[roots.archive]
+path = "/srv/archive"
+```
+
+```toml
+# Reordered. docs appears first, and the rooted permalinks are the same.
+[roots.docs]
+path = "/srv/docs"
+
+[roots.archive]
+path = "/srv/archive"
+
+[roots.runbooks]
+path = "/srv/runbooks"
 ```
 
 **Nothing refuses and nothing warns**, and nothing needs to: a shared id is no longer a contest. Both
@@ -289,30 +315,25 @@ orders are valid topologies; a re-rank changes only the order a bare `/p/{id}` l
 never which page any rooted permalink opens. Still, the order is worth keeping deliberate - it is the
 tie-break every bare lookup reads.
 
-Three consequences worth stating outright:
+Two consequences of declaration order follow.
 
-- **`docs` is not automatically rank 0.** It ranks where you declared it, so this really does let
-  `zeta` outrank `docs` - that is the point of honoring the order you wrote:
+- **`docs` ranks where it first appears.** In converted config, the converter emits the original
+  effective order, including the alphabetical tie-break for legacy declarations on the same line.
+  Here `zeta` ranks ahead of `docs`:
 
-  ```hocon
-  roots {
-    zeta { path = "/srv/zeta" }
-    docs { path = "/srv/docs" }
-  }
+  ```toml
+  [roots.zeta]
+  path = "/srv/zeta"
+
+  [roots.docs]
+  path = "/srv/docs"
   ```
 
-- **Roots declared on ONE line rank ALPHABETICALLY, not left-to-right.** Rank reads the declaration
-  LINE, so roots sharing a line are tied and the tie breaks on the name. Written on one line
-  (`roots { zeta { path = "/srv/zeta" }, docs { path = "/srv/docs" } }` - and the comma is not
-  optional there; without a newline between them HOCON refuses to parse the block at all), the
-  example above means the OPPOSITE of what it reads like: both roots are on line 1, so `docs`
-  outranks `zeta`. **Give each root its own line and the question never arises** - which is why every
-  example here does.
-- **`roots.conf` (the CLI's file) always ranks after `plainbase.conf`'s block**, and `plainbase root
+- **`roots.toml` (the CLI's file) always ranks after the `[roots]` table in `plainbase.toml`**, and `plainbase root
   add` **appends**, so a newly added root ranks last. There is NO rename operation: an extra root's name
   is IMMUTABLE, because it is part of every permalink into it, so Plainbase ships no `root rename`/`mv`.
 
-  Moving a managed root declaration from `DATA_DIR/roots.conf` into `plainbase.conf` changes its registry rank because
+  Moving a managed root declaration from `DATA_DIR/roots.toml` into `plainbase.toml` changes its registry rank because
   the hand-written block is ordered before the managed roots. That may change SOURCE precedence and bare-id candidate
   ordering, but it does not change rooted page identity or rooted permalink paths.
 
@@ -324,7 +345,7 @@ Three consequences worth stating outright:
   > **410** with a `Link: rel="alternate"` hint only while the old root remains REGISTERED and has a
   > tombstone for that id.
 
-Rank is also why `DATA_DIR/plainbase.conf` and `DATA_DIR/roots.conf` are worth backing up: they are
+Rank is also why `DATA_DIR/plainbase.toml` and `DATA_DIR/roots.toml` are worth backing up: they are
 the only record of the order (see
 [operating-plainbase.md](operating-plainbase.md#losing-data_dir-what-recovers-and-what-doesnt)).
 
@@ -332,7 +353,7 @@ the only record of the order (see
 
 `auto` on an EXTRA root is a **boot error**. Auto detects a repository and may `git init` one - which
 is exactly what Plainbase must not do in a tree it does not own. An extra root either CLAIMS an
-existing repository explicitly (`history = native`) or records no history (`off`).
+existing repository explicitly (`history = "native"`) or records no history (`off`).
 
 A `native` root is strictly guarded at boot, and the guard **refuses to start** rather than degrade:
 Plainbase will not commit into a **linked worktree**, a **submodule**, or a repository rooted at a
@@ -341,13 +362,13 @@ is not this root's, and you would find out when an unrelated branch had Plainbas
 also never `git init`s a claimed root: a missing `.git` there is reported, not created.
 
 For `docs`, `history` and the `git.enabled` tri-state are two knobs on one thing. `auto` (the
-default, and what every config without a `roots {}` block produces) is compatible with either
-`git.enabled` value. Setting them to CONTRADICT (`history = native` with `git.enabled = false`, or
-`history = off` with `git.enabled = true`) is a boot error naming both keys - never a silent winner.
+default, and what every config without a `[roots]` table produces) is compatible with either
+`git.enabled` value. Setting them to CONTRADICT (`history = "native"` with `git.enabled = false`, or
+`history = "off"` with `git.enabled = true`) is a boot error naming both keys - never a silent winner.
 
 Validation and startup behavior (config faults are actionable `serve:` refusals; unavailable paths are warnings plus 503):
 
-- a root named `docs` is **required** in an explicit `roots {}` block (it is the primary);
+- an explicit `[roots]` table must declare `docs` as the primary root.
 - names are lowercase slugs (`[a-z][a-z0-9]*(-[a-z0-9]+)*`, 2-32 chars), may **not** be page-id-shaped
   (a 32-hex string a page id could parse), and may not take a reserved segment (`api`, `assets`, `new`,
   the `pb-`/`plainbase-` prefixes, the `v[0-9]+` version shape, and the rest of the list). Each is a boot
@@ -355,19 +376,19 @@ Validation and startup behavior (config faults are actionable `serve:` refusals;
   [Root names are top-level URL segments](#root-names-are-top-level-url-segments) above;
 - `docs`'s path is checked at startup. If it is missing or not **readable and searchable** (`r-x`),
   `serve` marks `docs` unavailable and starts with 503 responses for that root until the path is restored
-  and the server is restarted. The same rule applies to `CONTENT_DIR` when there is no `roots {}` block:
+  and the server is restarted. The same rule applies to `CONTENT_DIR` when there is no `[roots]` table:
   it is the `docs` root;
 - a missing/unreadable extra path is a startup **warning**, never a boot error - the root serves 503
   until it is restored AND the server is restarted;
-- `history = auto` on an extra root is refused (see above);
+- `history = "auto"` on an extra root is refused (see above);
 - no two roots may resolve to the same directory (symlinks are resolved for this check), no root may
   nest inside another; `DATA_DIR` equality, reserved collection placement and hidden aliased nesting are refused
   as described above; a root at `DATA_DIR/themes`, in any letter case, is also refused, while other root
   locations inside `DATA_DIR` remain warning-only;
-- `roots {}` cannot be combined with `storage.backend=object` in this release - object deployments
+- `[roots]` cannot be combined with `storage.backend=object` in this release - object deployments
   keep the plain `CONTENT_DIR`-less config shape.
 
-When a `roots {}` block is present, an explicitly set `CONTENT_DIR`/`contentDir` is **ignored** with
+When a `[roots]` table is present, an explicitly set `CONTENT_DIR`/`contentDir` is **ignored** with
 a startup warning: `roots.docs.path` is the primary directory.
 
 ### The CLI and the two files
@@ -383,23 +404,24 @@ Exit codes: `0` success, `1` runtime failure, `2` usage error (the same conventi
 
 **Two files, one merge, one owner each:**
 
-- `plainbase.conf`'s `roots {}` block is yours, by hand. `plainbase root` never opens it for
+- `plainbase.toml`'s `[roots]` table is yours, by hand. `plainbase root` never opens it for
   writing - not a best-effort round-trip, an absence of code. Comments, formatting, key order and
   every hand-written value survive by construction.
-- `DATA_DIR/roots.conf` is the CLI's. Every successful `add`, and every `remove` that leaves a managed survivor,
+- `DATA_DIR/roots.toml` is the CLI's. Every successful `add`, and every `remove` that leaves a managed survivor,
   **rewrites it in full**. Do not hand-edit it - a hand edit is lost on the next `add`/`remove`.
 - At boot the two files **merge**. A root name declared in both is a **boot error** naming the
   file - never a silent winner, never a merge of the two declarations.
 - **`docs` is never CLI-managed.** `plainbase root add docs` and `plainbase root remove docs` are
-  usage errors (exit 2), and `roots.conf` declaring `docs` is a boot error. The primary path keeps
-  coming from a hand-written `roots {}` block in `plainbase.conf`, or from `CONTENT_DIR` when there is none.
+  usage errors (exit 2), and `roots.toml` declaring `docs` is a boot error. The primary path comes from a hand-written `[roots]` table in `plainbase.toml`, or from `CONTENT_DIR` when there is none.
 - **Restart to apply.** `root add`/`remove` edit a file; they do not talk to a running server, and the
   server does not hot-reload topology. Nothing changes until the next restart.
 
 The root CLI has no flags for `discussionsEnabled`, `displayName`, `includes`, `excludes`, or `folderLabels`. To add those settings to an
-existing managed root, stop `serve`, run `plainbase root remove <name>`, then declare that same name and path with the
-new settings in `plainbase.conf` before restarting. Declare the required `docs` root there as well when using an
-explicit `roots {}` block. Do not hand-edit `roots.conf`, and do not leave the same root name in both files: removal
+existing managed root, stop `serve` and record the full root declaration, including `editable` and
+`history`. Run `plainbase root remove <name>`, then add the complete declaration and the new settings
+to `plainbase.toml` before restarting. If the root has a per-root direct-commit grant,
+set that entry aside before removal and restore it with the new root declaration. Declare the required `docs` root there as well when using an
+explicit `[roots]` table. Do not hand-edit `roots.toml`, and do not leave the same root name in both files: removal
 preserves its durable bindings, while duplicate declarations make startup refuse.
 
 `root add` refuses outright (an error message, not a silent skip) on:
@@ -412,8 +434,8 @@ preserves its durable bindings, while duplicate declarations make startup refuse
 - **unsafe `DATA_DIR` placement** - the new path may not equal `DATA_DIR`. `DATA_DIR` inside the root
   is refused when its canonical first relative segment is reserved `.plainbase` (NFC-normalized,
   case-insensitive), or when aliases hide the nesting.
-- **a duplicate declaration** - the name is already in `roots.conf` or in `plainbase.conf`'s block.
-- **object mode** - `roots {}` cannot be combined with `storage.backend=object` in this release, so
+- **a duplicate declaration** - the name is already in `roots.toml` or in the `[roots]` table in `plainbase.toml`.
+- **object mode** - `[roots]` cannot be combined with `storage.backend=object` in this release, so
   there is no local tree for a root to add.
 - **`--history auto`** - an extra root accepts only `off` or `native`; `auto` is always a boot error
   on an extra (it can `git init` a repository Plainbase does not own), so the CLI refuses it up front
@@ -433,23 +455,17 @@ Advice: Move the root outside disposable app state; a `DATA_DIR` wipe would take
 
 `--editable` defaults to `false` for an extra root; `--history` defaults to `off`.
 
-`root remove` of the **last** managed root normally deletes `roots.conf` outright, so the topology is then
-whatever `plainbase.conf` alone says: docs from its `roots {}` block or from `CONTENT_DIR`, plus any
-**other** roots you declared there by hand. `plainbase root` never writes that file, so it cannot
-remove those - deleting `roots.conf` returns the install to single-root behavior only if
-`plainbase.conf` declares no extra roots of its own.
+Removing the **last** managed root leaves the topology declared in `plainbase.toml`, with the
+synthesized `docs` root from `CONTENT_DIR` when no primary is declared there. The CLI removes
+`roots.toml` if there is no legacy `roots.conf`. If `roots.conf` remains, the CLI keeps an empty
+`[roots]` table in `roots.toml` so the loader can still ignore the old file.
 
-If `roots.conf.bak` (or any other entry with that backup name, including a directory or symlink) exists beside the
-live file, a last-root remove exits `1` before unlinking and leaves both entries in place. Its stderr ends with
-`root remove: cannot delete <live-path> while backup entry <backup-path> exists; resolve the backup deliberately, then retry`;
-no success or detached-row consequence lines are printed. This delete guard checks the backup entry without following
-symlinks. Startup's warning and damaged-file recovery classification remains narrower: only a regular backup file is
-classified as backup evidence, so inspect a directory or dangling symlink manually too. If the regular backup is the
-topology you intend to keep, restore it deliberately with `mv roots.conf.bak roots.conf`; otherwise resolve the entry
-deliberately before retrying the remove.
+Any entry named `roots.conf.bak`, including a directory or symlink, makes last-root removal refuse
+with exit `1`. Inspect and resolve that legacy backup before retrying. The CLI writes `roots.toml`
+by atomic replacement. See [root configuration and recovery](operating-plainbase.md#adding-or-removing-a-root-a-config-edit-plus-a-restart).
 
 `root list` prints, per root: name, path, `editable`, `history`, **provenance**
-(`plainbase.conf` / `roots.conf` / `CONTENT_DIR`), and whether the path is a readable directory
+(`plainbase.toml` / `roots.toml` / `CONTENT_DIR`), and whether the path is a readable directory
 **right now**. It does not report live serving state - a separate process cannot know what a running
 server has marked unavailable in memory - so it points at `GET /healthz` for that instead (see
 [When a root is not there](#when-a-root-is-not-there) above).
@@ -459,16 +475,13 @@ server has marked unavailable in memory - so it points at `GET /healthz` for tha
 `auth.agentDirectCommit` is the agent **privilege gate**: a COMMIT-mode agent writing inside a glob
 lands its change UNREVIEWED; outside one it degrades to a proposal for a human.
 
-```hocon
-auth {
-  agentDirectCommit {
-    globs = ["notes/**", "archive:2024/**"]   # DOCS's list - unchanged meaning, colons and all
-    roots {
-      archive  = ["2024/**"]                  # the ONLY way to grant an EXTRA root
-      handbook = ["**"]
-    }
-  }
-}
+```toml
+[auth.agentDirectCommit]
+globs = ["notes/**", "archive:2024/**"] # docs only
+
+[auth.agentDirectCommit.roots]
+archive = ["2024/**"]
+handbook = ["**"]
 ```
 
 **The existing `globs` key is docs-scoped and always will be**, and neither it nor its env var
@@ -535,8 +548,7 @@ then restart the server.
 ## `auth.mode` - the three modes
 
 - **`off`** - no login, no auth. Loopback-dev only, and despite being the "no auth" mode it is
-  still subject to the fail-closed bind guard (`TransportSecurityPolicy.derive(config).bindRefusal` in
-  `TransportSecurityPolicy.kt`): a
+  still subject to the fail-closed bind guard. A
   non-loopback `off` bind is refused unless a trusted proxy or `PLAINBASE_INSECURE_HTTP` override
   is present, because `off` is the **most dangerous** mode if it ever reached a public interface.
 - **`builtin`** - password login; Plainbase manages its own users and sessions.
@@ -565,26 +577,22 @@ missing at boot also needs restoration and restart for watcher coverage. Object-
 
 ### Per-root discussion access
 
-Discussions default to enabled. Set `discussionsEnabled = false` in the root's declaring `plainbase.conf`, then restart the
+Discussions default to enabled. Set `discussionsEnabled = false` in the root's declaring `plainbase.toml`, then restart the
 server and reload browser tabs:
 
-```hocon
-roots {
-  docs {
-    path = "/home/me/docs"
-  }
-  project {
-    path = "/home/me/project"
-    editable = true
-    history = off
-    discussionsEnabled = false
-  }
-}
+```toml
+[roots.docs]
+path = "/home/me/docs"
+
+[roots.project]
+path = "/home/me/project"
+editable = true
+history = "off"
+discussionsEnabled = false
 ```
 
-An explicit roots block must include the primary `docs` declaration; a block containing only an extra toggle is invalid.
-For a CLI-managed root, use the move-to-declaring-file procedure above. `roots.conf` remains CLI-owned; editing it is not a
-supported settings workflow. The parser accepts the existing trimmed, case-insensitive `true`/`false` and `1`/`0` spellings.
+An explicit `[roots]` table must include the primary `docs` declaration.
+For a CLI-managed root, use the move-to-declaring-file procedure above. Use `plainbase.toml` for hand-edited settings. The CLI owns `roots.toml`. Use a TOML boolean (`true` or `false`).
 
 Explicit configured roots are local-only in this release. The synthesized object primary remains default-on; this setting
 is not a way to configure object roots. The flag grants no permission, including in auth mode `off`. Authentication precedes
@@ -602,9 +610,8 @@ files and restores access. The root registry is immutable for each server run; e
 until reloaded. Availability changes require this restart/reload workflow, not a live browser transition.
 Back up every root's authoritative files regardless of this flag. There is no runtime hot reload, global switch or CLI settings flag.
 
-The root name `discussions` is now reserved. Before upgrading, rename any such root in the file that
-declares it: `plainbase.conf` or `DATA_DIR/roots.conf`. The root-removal command cannot run while that
-configuration is refused; this upgrade remedy requires a deliberate declaring-file edit.
+The name `discussions` is reserved. Rename any old root using that name in its declaring file
+before starting. The root CLI cannot load a configuration that declares a reserved name.
 
 With enforced auth, humans can read, start and reply. Every human role, including ADMIN, may edit or
 retract only its own comments. VIEWER may resolve/reopen/reattach only discussions it started;
@@ -618,7 +625,7 @@ authenticate and retain their live token restrictions in off mode; an invalid Pl
 refused there. Off/proxy mode does not derive builtin human identity from a leftover session cookie.
 Author labels and kinds are server-derived snapshots, not client-supplied fields.
 
-Discussion limits are fixed, not new HOCON/environment knobs; the existing `maxWriteBodyBytes` can
+Discussion limits are fixed. The existing `maxWriteBodyBytes` setting can
 further constrain JSON envelopes. See [the authoritative limits table](http-agent-workflow.md#discussion-limits)
 and [operator recovery](operating-plainbase.md#discussions).
 
@@ -627,25 +634,25 @@ and [operator recovery](operating-plainbase.md#discussions).
 `theme.light` and `theme.dark` select a CSS definition or a Tinted Base16 or Base24 scheme (`.yaml` or `.yml`).
 Files may sit directly in `DATA_DIR` or directly in `DATA_DIR/themes`.
 The optional `custom.css` adds partial overrides.
-Put the selections in `DATA_DIR/plainbase.conf`:
+Put the selections in `DATA_DIR/plainbase.toml`:
 
-```hocon
-theme {
-  light = "paper.css"
-  dark = "themes/dracula.yaml"
-}
+```toml
+[theme]
+light = "paper.css"
+dark = "themes/dracula.yaml"
 ```
 
 These names select `DATA_DIR/paper.css` and `DATA_DIR/themes/dracula.yaml`.
 A name must match `(themes/)?[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.(css|yaml|yml)`: the optional `themes/`
 prefix and suffix must be lowercase, and no other directory or path form is accepted.
 `custom.css` and `themes/custom.css` are reserved, case-insensitively.
-The dotted form, such as `theme.light = "paper.css"`, is equivalent.
+A top-level dotted key such as `theme.light = "paper.css"` belongs before the first table header.
+If `[theme]` already exists, edit that table.
 You can set only one mode, leaving the other bundled, or select the same CSS file for both modes.
 A scheme with a declared variant works only in its matching mode; a scheme without a variant works in either.
-An absent or empty `theme` block uses both bundled definitions silently; unknown keys in that block are ignored.
+An absent or empty `[theme]` table uses both bundled definitions silently; unknown keys in that table are ignored.
 
-The selections come from the operator file, not managed `roots.conf`, and have no dedicated
+The selections come from the operator file, not managed `roots.toml`, and have no dedicated
 environment settings. The fixed `DATA_DIR/custom.css` needs no setting and applies in both modes.
 
 Advice: Scope each CSS definition with its mode's selector: `:where(:root:not([data-theme="dark"]))`
@@ -655,8 +662,7 @@ Converted schemes are scoped to the selected mode automatically.
 
 An invalid selection value logs one startup warning naming the key and uses the bundled definition
 for that mode; a valid selection for the other mode is retained. Submitted paths and URLs are not
-echoed in the warning. Malformed HOCON and unresolved substitutions refuse `serve` configuration
-loading.
+echoed in the warning. Malformed TOML refuses `serve` configuration loading.
 
 Restart Plainbase after changing a selection.
 Selected files and `custom.css` are read again for each GET request to their stylesheet endpoints;
@@ -670,28 +676,14 @@ silent. Read and conversion failures share a limit of at most one warning per 60
 Scheme warnings name the setting, file name and reason, with a line number when known; they never include a value or file content.
 See the [theming guide](theming.md) for the input contract, scheme failure reasons, rejected forms and examples.
 
-## Heap size (native binary) - not an env var
+<a id="heap-size-native-binary---not-an-env-var"></a>
 
-The native binary ships with a compiled-in max heap of **256 MiB** (`-R:MaxHeapSize=256m`, baked at
-build time in `server/build.gradle.kts`). This bounds resident memory: GraalVM's Serial GC would
-otherwise let the heap ratchet toward a large physical-memory-derived default and squat there. 256 MiB
-boots the intended corpus range with wide margin; steady RSS lands ~90-160 MiB depending on corpus
-size (a ~50-90 MiB share is off-heap - mmap'd SQLite, JNI, resident image code - and this knob does
-not touch it).
+## Process memory
 
-Override it per process with a standard JVM flag, which always wins over the compiled-in default:
-
-    plainbase -Xmx512m serve         # or -XX:MaxHeapSize=512m
-
-Raise it for a very large corpus. The startup index build holds the whole content tree in memory, so
-a large enough corpus (many thousands of pages) can eventually exceed 256 MiB and fail to boot with
-`OutOfMemoryError: Garbage-collected heap size exceeded`. If you hit that on startup, raise `-Xmx`.
+Size the service or container from measured startup and serving memory on a representative corpus.
+See [object-store sizing](deploy/object-storage.md#container-trust-and-memory) for hydration considerations.
 
 ## Meilisearch is not a config key
 
-`SEARCH_ENGINE` / `MEILI_URL` do **not** exist as Plainbase configuration - grepping
-`server/src/main/kotlin` for either returns zero hits. Meilisearch is an out-of-process **upgrade
-tier**, never a config value; see
-[When to upgrade to Meilisearch](operating-plainbase.md#when-to-upgrade-to-meilisearch) in the
-operating guide. The commented `SEARCH_ENGINE`/`MEILI_URL` lines in `docker-compose.yml` are a
-reserved stub for a future phase, not a live setting you can turn on today.
+Plainbase uses embedded SQLite FTS5. The commented `SEARCH_ENGINE` and `MEILI_URL` settings in the
+repository Compose file are reserved for a future integration. See [When to upgrade to Meilisearch](operating-plainbase.md#when-to-upgrade-to-meilisearch).

@@ -1,0 +1,4 @@
+# Case ID and equivalent TOML input
+env-empty-host-shadows-file	host = "different.example"
+env-content-wins-valid-file	contentDir = "file"
+early-file-error-beats-later-env	auth.insecureHttp = "invalid-file-bool"

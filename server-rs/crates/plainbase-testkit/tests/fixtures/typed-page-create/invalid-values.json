@@ -1,0 +1,6 @@
+{
+  "metadata_escapes": ["\\u0000", "\\u0085", "\\uFFFE", "\\uFFFF", "\\u2028", "\\u2029", "\\uD800", "\\uDC00"],
+  "body_escapes": ["\\uD800", "\\uDC00"],
+  "blank_types": ["", " ", "\t\r\n", "\u2003"],
+  "non_string_types": ["42", "true", "[]", "{}"]
+}

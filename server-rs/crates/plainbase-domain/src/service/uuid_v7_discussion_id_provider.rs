@@ -1,0 +1,76 @@
+//! Port of `server/src/main/kotlin/com/plainbase/domain/service/UuidV7DiscussionIdProvider.kt`.
+
+use super::uuid_v7_id_provider::uuid_generate_v7;
+use crate::discussion::{CommentId, DiscussionId};
+use crate::service::DiscussionIdProvider;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UuidV7DiscussionIdProvider;
+
+impl DiscussionIdProvider for UuidV7DiscussionIdProvider {
+    fn next_discussion(&self) -> DiscussionId {
+        // The UUIDv7 constructor sets the version and RFC variant bits independently of the clock and entropy.
+        DiscussionId::from_uuid(uuid_generate_v7()).unwrap_or_else(|failure| panic!("{failure}"))
+    }
+
+    fn next_comment(&self) -> CommentId {
+        // The UUIDv7 constructor sets the version and RFC variant bits independently of the clock and entropy.
+        CommentId::from_uuid(uuid_generate_v7()).unwrap_or_else(|failure| panic!("{failure}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn mints_v7_ids_with_the_rfc_variant_that_parse_back() {
+        let provider = UuidV7DiscussionIdProvider;
+        let discussion = provider.next_discussion();
+        let comment = provider.next_comment();
+
+        let discussion_value: Vec<char> = discussion.value().chars().collect();
+        assert_eq!('7', discussion_value[14]);
+        assert!("89ab".contains(discussion_value[19]));
+        assert_eq!(
+            Some(discussion.clone()),
+            DiscussionId::of(&discussion.value())
+        );
+
+        let comment_value: Vec<char> = comment.value().chars().collect();
+        assert_eq!('7', comment_value[14]);
+        assert!("89ab".contains(comment_value[19]));
+        assert_eq!(Some(comment.clone()), CommentId::of(&comment.value()));
+    }
+
+    #[test]
+    fn the_provider_mints_distinct_valid_ids() {
+        let provider: &dyn DiscussionIdProvider = &UuidV7DiscussionIdProvider;
+        let discussions: Vec<DiscussionId> =
+            (0..1_000).map(|_| provider.next_discussion()).collect();
+        let comments: Vec<CommentId> = (0..1_000).map(|_| provider.next_comment()).collect();
+        assert_eq!(
+            discussions
+                .iter()
+                .map(DiscussionId::value)
+                .collect::<HashSet<_>>()
+                .len(),
+            1_000
+        );
+        assert_eq!(
+            comments
+                .iter()
+                .map(CommentId::value)
+                .collect::<HashSet<_>>()
+                .len(),
+            1_000
+        );
+        for discussion in &discussions {
+            assert!(DiscussionId::of(&discussion.value()).is_some());
+        }
+        for comment in &comments {
+            assert!(CommentId::of(&comment.value()).is_some());
+        }
+    }
+}

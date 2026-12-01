@@ -1,0 +1,11 @@
+GET	301	/next	true
+GET	302	/next	true
+GET	303	/next	true
+GET	307	/next	true
+GET	308	/next	true
+HEAD	303	/next	true
+HEAD	307	/next	true
+PUT	307	/next	false
+DELETE	302	/next	false
+GET	304	/next	false
+GET	302		false

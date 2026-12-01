@@ -1,0 +1,17 @@
+s3-smoke: endpoint=<endpoint> bucket=scratch region=auto
+s3-smoke: addressing=path_style prefix=<prefix> runtime=rust
+PASS  head-missing           HEAD absent key -> 404 (null)
+PASS  create-if-absent       PUT If-None-Match:* -> stored, etag="1"
+PASS  create-exists          PUT If-None-Match:* on an EXISTING key -> refused with HTTP 412 (record this code)
+PASS  get-roundtrip          GET -> 11 bytes, etag matches the PUT response
+PASS  head-etag              HEAD -> etag matches, size=11
+PASS  cas-replace            PUT If-Match(current) -> stored, etag="2"
+PASS  cas-stale              PUT If-Match(STALE) -> refused with HTTP 412 (record this code)
+PASS  cas-stale-intact       the refused CAS left bytes + etag untouched
+PASS  put-unconditional      PUT (no condition) -> stored, etag="3"
+PASS  hostile-key            PUT+GET round-trip of a space/unicode/&/$/+ key
+PASS  captures               wrote 2 raw LIST bodies to <capture> (record as ListResponseParser goldens)
+PASS  list-paginated         LIST v2 max-keys=2 paginated 2 pages, 4 keys (raw): [<prefix-encoded>b.md, <prefix-encoded>c.md, <prefix-encoded>dir%2F%C3%BCnicode%20%26%20%24pecial%2Bkey.md, <prefix-encoded>page.md]
+PASS  list-decode-get        every LIST-decoded key GET round-tripped (closes LIST->decode->GET for this provider)
+PASS  delete                 DELETE -> gone; second DELETE of the same key succeeded (idempotent)
+s3-smoke OK - record the codes above in .crew/plans/sp1-conditional-write-findings.md

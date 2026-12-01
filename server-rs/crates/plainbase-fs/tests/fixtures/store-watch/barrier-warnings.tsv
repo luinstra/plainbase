@@ -1,0 +1,4 @@
+reentry	watch barrier cannot wait on its own callback thread; the scan is not evidence of absence
+closed	watch barrier was refused because the watcher is closing or closed; the scan is not evidence of absence
+finished	watch barrier was refused because the watcher has finished; the scan is not evidence of absence
+busy	watch barrier delivery was refused or interrupted; the scan is not evidence of absence

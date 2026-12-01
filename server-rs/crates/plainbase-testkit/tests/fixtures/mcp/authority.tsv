@@ -1,0 +1,24 @@
+# Kotlin spike-mcp GET inputs (capture port 47210); refusal bodies are verbatim. On admission, the legacy SSE handshake or absolute-target HTML gives way to the Streamable HTTP pointer.
+# group	case	target	host (- absent, \xff raw byte)	origin (- absent)	status	stamps	content-type	body
+host-port	host-bare	/api/v1/mcp	127.0.0.1	-	404	1	application/json	{"error":{"code":"not_found","message":"Use Streamable HTTP to connect to Plainbase MCP. See docs/connect-your-agent.md."}}
+host-port	host-port	/api/v1/mcp	127.0.0.1:47210	-	404	1	application/json	{"error":{"code":"not_found","message":"Use Streamable HTTP to connect to Plainbase MCP. See docs/connect-your-agent.md."}}
+host-case	host-uppercase	/api/v1/mcp	LOCALHOST	-	404	1	application/json	{"error":{"code":"not_found","message":"Use Streamable HTTP to connect to Plainbase MCP. See docs/connect-your-agent.md."}}
+host-ipv6	host-ipv6	/api/v1/mcp	[::1]	-	403	0	application/json	{"error":{"code":-32000,"message":"Invalid Host: [::1]"},"jsonrpc":"2.0"}
+host-ipv6	host-ipv6-port	/api/v1/mcp	[::1]:47210	-	403	0	application/json	{"error":{"code":-32000,"message":"Invalid Host: [::1]"},"jsonrpc":"2.0"}
+host-malformed	host-malformed	/api/v1/mcp	127.0.0.1:bad	-	403	0	application/json	{"error":{"code":-32000,"message":"Invalid Host header: (malformed or missing)"},"jsonrpc":"2.0"}
+host-malformed	host-nonutf8	/api/v1/mcp	127.0.0.1:\xff	-	403	0	application/json	{"error":{"code":-32000,"message":"Invalid Host header: (malformed or missing)"},"jsonrpc":"2.0"}
+host-absent	host-absent-origin-form	/api/v1/mcp	-	-	403	0	application/json	{"error":{"code":-32000,"message":"Invalid Host header: (malformed or missing)"},"jsonrpc":"2.0"}
+host-absent	host-absent-absolute-form	http://127.0.0.1:47210/api/v1/mcp	-	-	404	1	application/json	{"error":{"code":"not_found","message":"Use Streamable HTTP to connect to Plainbase MCP. See docs/connect-your-agent.md."}}
+host-disallowed	host-disallowed	/api/v1/mcp	outside.invalid	-	403	0	application/json	{"error":{"code":-32000,"message":"Invalid Host: outside.invalid"},"jsonrpc":"2.0"}
+host-disallowed	host-and-origin-disallowed	/api/v1/mcp	outside.invalid	null	403	0	application/json	{"error":{"code":-32000,"message":"Invalid Host: outside.invalid"},"jsonrpc":"2.0"}
+origin-absent	origin-absent	/api/v1/mcp	127.0.0.1:47210	-	404	1	application/json	{"error":{"code":"not_found","message":"Use Streamable HTTP to connect to Plainbase MCP. See docs/connect-your-agent.md."}}
+origin-null	origin-null	/api/v1/mcp	127.0.0.1:47210	null	403	0	application/json	{"error":{"code":-32000,"message":"Invalid Origin header: (unparseable)"},"jsonrpc":"2.0"}
+origin-port	origin-default-port	/api/v1/mcp	127.0.0.1:47210	http://127.0.0.1	404	1	application/json	{"error":{"code":"not_found","message":"Use Streamable HTTP to connect to Plainbase MCP. See docs/connect-your-agent.md."}}
+origin-port	origin-explicit-port	/api/v1/mcp	127.0.0.1:47210	http://127.0.0.1:47210	404	1	application/json	{"error":{"code":"not_found","message":"Use Streamable HTTP to connect to Plainbase MCP. See docs/connect-your-agent.md."}}
+origin-port	origin-trailing-slash	/api/v1/mcp	127.0.0.1:47210	http://127.0.0.1:47210/	404	1	application/json	{"error":{"code":"not_found","message":"Use Streamable HTTP to connect to Plainbase MCP. See docs/connect-your-agent.md."}}
+origin-disallowed	origin-disallowed	/api/v1/mcp	127.0.0.1:47210	https://outside.invalid	403	0	application/json	{"error":{"code":-32000,"message":"Invalid Origin host: outside.invalid"},"jsonrpc":"2.0"}
+# rmcp's syntax check runs after the Kotlin authority check and the bearer stamp.
+rmcp-host	host-with-unicode-port	/api/v1/mcp	127.0.0.1:١	-	400	1	text/plain; charset=utf-8	Bad Request: Invalid Host header encoding
+# These two captured GETs used a non-loopback peer.
+insecure	insecure-valid	/api/v1/mcp	127.0.0.1	-	421	0	application/json	{"error":{"code":"transport_insecure","message":"A credential was presented over a non-secure transport; it was refused before being honored"}}
+insecure	insecure-bad-authority	/api/v1/mcp	outside.invalid	-	403	0	application/json	{"error":{"code":-32000,"message":"Invalid Host: outside.invalid"},"jsonrpc":"2.0"}

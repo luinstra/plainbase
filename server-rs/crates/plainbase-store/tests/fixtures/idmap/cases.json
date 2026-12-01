@@ -1,0 +1,25 @@
+{
+  "ids": ["0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a", "f47ac10b-58cc-4372-a567-0e02b2c3d479", "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5c"],
+  "paths": ["guides/a.md", "notes/réunion.md", "archive/c.md"],
+  "issues": [
+    ["DUPLICATE_ID", "docs", "guides/a.md", "notes/réunion.md", "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a", null],
+    ["PATCH_REFUSED", "docs", "guides/a.md", null, null, "frontmatter keys must be plain unquoted scalars"],
+    ["REDIRECT_CONFLICT", "docs", "notes/réunion.md", null, null, "alias shadowed by live canonical path"],
+    ["PATH_COLLISION", "docs", "notes/réunion.md", "re\u0301union.md", null, null],
+    ["PATH_SLUG_COLLISION", "docs", "guides/a.md", "notes/réunion.md", null, null]
+  ],
+  "bad_epochs": [["real", "1.5", 0], ["integer", "-1", -1], ["integer", "9223372036854775807", 9223372036854775807]],
+  "mismatches": ["swapped", "missing", "unmaterialized", "extra", "tombstone"],
+  "bad_issues": [
+    ["kind = 'duplicate_id'", "No enum constant com.plainbase.domain.model.IdentityIssue.Kind.duplicate_id"],
+    ["kind = 'UNKNOWN'", "No enum constant com.plainbase.domain.model.IdentityIssue.Kind.UNKNOWN"],
+    ["kind = 'DUPLICATE_ID'", "Required value was null."],
+    ["kind = 'PATH_COLLISION'", "Required value was null."],
+    ["kind = 'PATH_SLUG_COLLISION'", "Required value was null."],
+    ["kind = 'REDIRECT_CONFLICT', message = NULL", "Required value was null."],
+    ["message = NULL", "Required value was null."],
+    ["page_id = x'01'", "Expected exactly 16 bytes"],
+    ["root = 'INVALID/'", "not a valid root name"],
+    ["path = '/invalid'", "not a valid content-relative path"]
+  ]
+}

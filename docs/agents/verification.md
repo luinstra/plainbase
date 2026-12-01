@@ -6,38 +6,47 @@ Read before code changes, tests or build-result claims. Use Gradle from the targ
 
 ## Required code-change gates
 
-1. Run `./gradlew build`: the JVM/JAR floor includes compilation, tests, Kotlin lint and dependency
-   allowlist verification. A native-only pass does not replace this floor.
-2. For server changes, run `./gradlew :server:nativeTest`, then
-   `./gradlew :server:nativeCompile`, then `server/build/native/nativeCompile/plainbase spike`.
-   The spike requires 9/9. Keep each shell invocation separate.
-3. Run the relevant additional integration/browser/operating checks for the changed contract.
+1. Run `./gradlew build`. It includes frontend and JVM compilation, tests, lint and dependency
+   allowlist verification, plus `:server-rs:cargoCheck` for Cargo formatting, Clippy with warnings
+   denied, and workspace tests. See [the Rust toolchain setup](../DEVELOPMENT.md#building).
+2. For changes under `server-rs/`, also run `./gradlew :server-rs:productionDistCheck`. It checks
+   the production frontend bundle and shell and runs a smoke against the release executable.
+3. Run the Kotlin native gates below only for changes under the frozen `server/`.
+4. Run the relevant additional integration, browser or operating checks for the changed contract.
+
+Documentation-only changes need a content, link and scope review. Changes that alter executable
+behavior need the applicable code gates.
+
+## Kotlin native gates for `server/`
+
+Run `./gradlew :server:nativeTest`, then `./gradlew :server:nativeCompile`, then
+`server/build/native/nativeCompile/plainbase spike`. The spike requires 9/9. Keep each shell
+invocation separate.
 
 The native gate requires GraalVM CE **25.3.4.1 / JDK 25.0.4.1** on `JAVA_HOME`/`GRAALVM_HOME`;
 the application toolchain is Java 25. Use the official `graal-25.3.4.1` archive, and verify the selected
-binary. CI pins `setup-graalvm` to `version: 25.3.4.1`, `java-version: 25`. The asdf 25.0.2 entry is a
-JVM-only fallback, not a supported native toolchain. Machine-specific install paths are not project defaults.
-The universal JAR is the release floor; native artifact failures must be reported separately and
-block the native artifact.
+binary. The Kotlin CI lane pins `setup-graalvm` to `version: 25.3.4.1`, `java-version: 25`.
+The asdf 25.0.2 entry is a JVM-only fallback. Machine-specific install paths are not project defaults.
 
 ## Prove execution, not just discovery
 
-For `nativeTest`, inspect the **in-image JUnit run summary**: tests found and successful must be
+For `:server:nativeTest`, inspect the **in-image JUnit run summary**: tests found and successful must be
 nonzero, with zero failures. `nativeTestList` XML is the JVM discovery/listing pass, not proof of
 in-image execution. `BUILD SUCCESSFUL`, `SKIPPED`, cached output and missing counts do not establish
 a fresh native run. If fresh execution is required and caching obscures it, rerun deliberately with
 `--rerun-tasks --console=plain` and retain the unfiltered output. Do not reuse historical test counts.
 
-Similarly, confirm Vitest/browser test summaries actually show the requested files and tests.
+For `:server-rs:productionDistCheck`, check the production-bundle test results and the release
+executable smoke result. Confirm Vitest and browser summaries show the requested files and tests.
 A delegate's claimed pass needs its command, worktree/revision, exit result and relevant summary.
 Check actual PR checks before describing a PR as mergeable; after merging, inspect the separate
 push-triggered `main` workflow when merge delivery is in scope.
 
 ## Test design
 
-- Use Kotest/MockK for JVM logic tests. Native tests use kotlin.test/JUnit with `@Tag("native")`,
-  following the existing `src/nativeTest` split. Keep Kotest/MockK out of the native classpath.
-- Native-tag divergence surfaces by default: NIO edge behavior, process execution, xerial JDBC/JNI,
+- In `server/`, use Kotest/MockK for JVM logic tests. Native tests use kotlin.test/JUnit with
+  `@Tag("native")`, following the existing `src/nativeTest` split. Keep Kotest/MockK out of the native classpath.
+- In `server/`, native-tag divergence surfaces by default: NIO edge behavior, process execution, xerial JDBC/JNI,
   charset/Unicode decoding and SecureRandom/crypto. Cover the surface; do not port all pure domain
   tests into the native suite. Keep `#` out of backtick test names (JUnit 6 native ID parsing).
 - Freeze exact values for realistic and adversarial inputs; use safety/determinism/normalization
@@ -64,7 +73,9 @@ Without `-PtestFile`, `vitestFile` runs the same full suite as `npmTest`, includ
 test. With a file filter, only matching tests run. `npmTest` always runs; it is never up-to-date cached.
 `npmTest` alone does not run the type check that `:frontend:build` provides. The smoke suite is
 separate from `build`, downloads Chromium on first use and includes headed caret tests. On headless
-Linux use `xvfb-run -a ./gradlew :frontend:smokeTest`.
+Linux use `xvfb-run -a ./gradlew :frontend:smokeTest`. By default the task launches the Rust
+executable produced by `:server-rs:releaseBinary`. Pass `-PsmokeBinary=/absolute/path/to/plainbase`
+to use a different executable.
 
 For discussion auth caret checks (display required):
 

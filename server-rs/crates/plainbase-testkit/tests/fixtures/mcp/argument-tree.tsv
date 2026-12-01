@@ -1,0 +1,4 @@
+numeric	{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_page","arguments":{"id":1e2}}}
+surrogate	{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"propose_change","arguments":{"operation":"create","root":"docs","target_path":"new.md","proposed_content":"\ud800","rationale":"spike"}}}
+unquoted	{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_page","arguments":{id:"bad"}}}
+over-cap	{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_page","arguments":{"id":"x","padding":"{padding}"}}}

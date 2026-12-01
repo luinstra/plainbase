@@ -1,0 +1,6 @@
+[roots.docs]
+path = @MAIN@
+
+[roots.claimed]
+path = @CLAIMED@
+history = "native"

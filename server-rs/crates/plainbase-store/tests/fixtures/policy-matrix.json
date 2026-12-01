@@ -1,0 +1,333 @@
+{
+  "epoch_millis": 1700000000000,
+  "issuer": "builtin",
+  "id_prefix": "0190aaaa-bbbb-7ccc-8ddd-",
+  "agent_label": "agent",
+  "agent_plaintext": "pb_x",
+  "agent_hash_byte": 0,
+  "state": "ok",
+  "status": "open",
+  "other": "other",
+  "cases": [
+    {
+      "name": "the full role x action matrix for a Human subject",
+      "enforced": true,
+      "grants": [
+        [
+          "viewer",
+          "VIEWER"
+        ],
+        [
+          "editor",
+          "EDITOR"
+        ],
+        [
+          "admin",
+          "ADMIN"
+        ]
+      ],
+      "agents": [],
+      "checks": [
+        {
+          "principal": "viewer",
+          "action": "Read",
+          "allowed": true,
+          "resource": "p"
+        },
+        {
+          "principal": "viewer",
+          "action": "Edit",
+          "allowed": false,
+          "resource": "p"
+        },
+        {
+          "principal": "viewer",
+          "action": "Create",
+          "allowed": false,
+          "resource": "p"
+        },
+        {
+          "principal": "viewer",
+          "action": "Manage",
+          "allowed": false,
+          "resource": "p"
+        },
+        {
+          "principal": "editor",
+          "action": "Read",
+          "allowed": true,
+          "resource": "p"
+        },
+        {
+          "principal": "editor",
+          "action": "Edit",
+          "allowed": true,
+          "resource": "p"
+        },
+        {
+          "principal": "editor",
+          "action": "Create",
+          "allowed": true,
+          "resource": "p"
+        },
+        {
+          "principal": "editor",
+          "action": "Manage",
+          "allowed": false,
+          "resource": "p"
+        },
+        {
+          "principal": "admin",
+          "action": "Read",
+          "allowed": true,
+          "resource": "p"
+        },
+        {
+          "principal": "admin",
+          "action": "Edit",
+          "allowed": true,
+          "resource": "p"
+        },
+        {
+          "principal": "admin",
+          "action": "Create",
+          "allowed": true,
+          "resource": "p"
+        },
+        {
+          "principal": "admin",
+          "action": "Manage",
+          "allowed": true,
+          "resource": "p"
+        }
+      ]
+    },
+    {
+      "name": "anonymous and an unknown identity (no subject_role row) deny everything",
+      "enforced": true,
+      "grants": [],
+      "agents": [],
+      "checks": [
+        {
+          "principal": "anonymous",
+          "action": "Read",
+          "allowed": false,
+          "resource": "p"
+        },
+        {
+          "principal": "anonymous",
+          "action": "Edit",
+          "allowed": false,
+          "resource": "p"
+        },
+        {
+          "principal": "ghost",
+          "action": "Read",
+          "allowed": false,
+          "resource": "p"
+        },
+        {
+          "principal": "ghost",
+          "action": "Manage",
+          "allowed": false,
+          "resource": "p"
+        }
+      ]
+    },
+    {
+      "name": "an Agent's mode maps onto the role axis: READ_ONLY -> VIEWER, PROPOSE/COMMIT -> EDITOR",
+      "enforced": true,
+      "grants": [],
+      "agents": [
+        "READ_ONLY",
+        "PROPOSE",
+        "COMMIT"
+      ],
+      "checks": [
+        {
+          "principal": "READ_ONLY",
+          "action": "Read",
+          "allowed": true,
+          "resource": "p"
+        },
+        {
+          "principal": "READ_ONLY",
+          "action": "Edit",
+          "allowed": false,
+          "resource": "p"
+        },
+        {
+          "principal": "PROPOSE",
+          "action": "Edit",
+          "allowed": true,
+          "resource": "p"
+        },
+        {
+          "principal": "PROPOSE",
+          "action": "Create",
+          "allowed": true,
+          "resource": "p"
+        },
+        {
+          "principal": "PROPOSE",
+          "action": "Manage",
+          "allowed": false,
+          "resource": "p"
+        },
+        {
+          "principal": "COMMIT",
+          "action": "Edit",
+          "allowed": true,
+          "resource": "p"
+        },
+        {
+          "principal": "COMMIT",
+          "action": "Manage",
+          "allowed": false,
+          "resource": "p"
+        }
+      ]
+    },
+    {
+      "name": "non-escalation: a 'role: admin' claim has ZERO effect \u2014 privilege is only the subject_role row",
+      "enforced": true,
+      "grants": [
+        [
+          "editor",
+          "EDITOR"
+        ]
+      ],
+      "agents": [],
+      "checks": [
+        {
+          "principal": "editor",
+          "action": "Manage",
+          "allowed": false,
+          "resource": "admin"
+        },
+        {
+          "principal": "editor",
+          "action": "Edit",
+          "allowed": true,
+          "resource": "role: admin"
+        }
+      ]
+    },
+    {
+      "name": "OFF mode (enforced=false) authorizes EVERY principal incl. Anonymous (the E1 short-circuit)",
+      "enforced": false,
+      "grants": [],
+      "agents": [],
+      "checks": [
+        {
+          "principal": "anonymous",
+          "action": "Approve",
+          "allowed": true,
+          "resource": "proposal:p1:approve"
+        },
+        {
+          "principal": "nobody",
+          "action": "Approve",
+          "allowed": true,
+          "resource": "proposal:p1:approve"
+        }
+      ]
+    },
+    {
+      "name": "agent mode remains live and separate from the human DISCUSS role",
+      "enforced": true,
+      "grants": [],
+      "agents": [
+        "READ_ONLY",
+        "PROPOSE",
+        "COMMIT"
+      ],
+      "checks": [
+        {
+          "principal": "READ_ONLY",
+          "action": "DiscussionRead",
+          "allowed": true,
+          "resource": "discussion/d",
+          "revoke_before": false
+        },
+        {
+          "principal": "READ_ONLY",
+          "action": "Comment",
+          "allowed": false,
+          "resource": "discussion/d",
+          "revoke_before": false
+        },
+        {
+          "principal": "PROPOSE",
+          "action": "Comment",
+          "allowed": true,
+          "resource": "discussion/d",
+          "revoke_before": false
+        },
+        {
+          "principal": "PROPOSE",
+          "action": "Resolve",
+          "allowed": true,
+          "resource": "discussion/d",
+          "revoke_before": false
+        },
+        {
+          "principal": "PROPOSE",
+          "action": "Reattach",
+          "allowed": false,
+          "resource": "discussion/d",
+          "revoke_before": false
+        },
+        {
+          "principal": "PROPOSE",
+          "action": "Purge",
+          "allowed": false,
+          "resource": "discussion/d",
+          "revoke_before": false
+        },
+        {
+          "principal": "COMMIT",
+          "action": "Comment",
+          "allowed": true,
+          "resource": "discussion/d",
+          "revoke_before": false
+        },
+        {
+          "principal": "COMMIT",
+          "action": "Resolve",
+          "allowed": true,
+          "resource": "discussion/d",
+          "revoke_before": false
+        },
+        {
+          "principal": "COMMIT",
+          "action": "Reattach",
+          "allowed": false,
+          "resource": "discussion/d",
+          "revoke_before": false
+        },
+        {
+          "principal": "COMMIT",
+          "action": "Purge",
+          "allowed": false,
+          "resource": "discussion/d",
+          "revoke_before": false
+        },
+        {
+          "principal": "PROPOSE",
+          "action": "DiscussionRead",
+          "allowed": false,
+          "resource": "discussion/d",
+          "revoke_before": true
+        },
+        {
+          "principal": "PROPOSE",
+          "action": "Comment",
+          "allowed": false,
+          "resource": "discussion/d",
+          "revoke_before": false
+        }
+      ]
+    }
+  ]
+}

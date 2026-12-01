@@ -1,0 +1,91 @@
+Synthetic sources for the root wiring architecture scanner. Each case starts with a header line
+`== <check> <expected count> <path> <description>` and runs to the next header.
+== local_constructor 1 plainbase-cli/src/runtime/probe.rs a comment marker inside a string literal hides none of the code after it
+fn f() {
+    let u = "http://x"; LocalContentStore::with_options(p, r, &[], q);
+}
+== local_constructor 0 plainbase-cli/src/runtime/probe.rs an attribute between the gate and the module is still cut
+#[cfg(test)]
+#[rustfmt::skip]
+mod tests {
+    fn t() { LocalContentStore::new(p); }
+}
+== local_constructor 0 plainbase-cli/src/runtime/probe.rs a doc comment between the gate and the module is still cut
+#[cfg(test)]
+/// Fixtures.
+mod tests {
+    fn t() { LocalContentStore::new(p); }
+}
+== local_constructor 1 plainbase-cli/src/runtime/probe.rs the cut ends at the module line's own indent, not at a nested closing brace
+#[cfg(test)]
+mod tests {
+    fn t() {
+        LocalContentStore::new(p);
+    }
+    fn u() { LocalContentStore::new(p); }
+}
+fn f() { LocalContentStore::new(p); }
+== local_constructor 1 plainbase-cli/src/runtime/probe.rs a module closed on its own line hides nothing after it
+#[cfg(test)]
+mod tests {}
+fn f() {
+    LocalContentStore::new(p);
+}
+== local_constructor 1 plainbase-cli/src/runtime/probe.rs a constructor under a new name is still a construction
+fn f() {
+    let store = LocalContentStore::open(root);
+}
+== local_constructor 0 plainbase-cli/src/runtime/probe.rs a construction inside a line comment is not code
+fn f() {
+    // LocalContentStore::new(p);
+}
+== tier_1 1 plainbase-cli/src/runtime/probe.rs a planted consumer comparison against the registry's primary
+fn fold() {
+    if root.name == registry.primary().name { x() }
+}
+== tier_1 1 plainbase-cli/src/runtime/probe.rs the same comparison with the operands swapped
+fn fold() {
+    if self.registry.primary().name != root.name { x() }
+}
+== tier_1 0 plainbase-domain/src/root/root_registry.rs the model's own is_primary body is excluded
+    pub fn is_primary(&self, root: &Root) -> bool {
+        root.name == self.primary().name
+    }
+== tier_1 1 plainbase-domain/src/root/root_tree.rs the exclusion covers the model file only
+    pub fn is_primary(&self, root: &Root) -> bool {
+        root.name == self.primary().name
+    }
+== is_primary_call 1 plainbase-cli/src/runtime/probe.rs a method call
+fn f() {
+    if registry.is_primary(root) { x() }
+}
+== is_primary_call 1 plainbase-cli/src/runtime/probe.rs a call through the type
+fn f() {
+    if RootRegistry::is_primary(&registry, root) { x() }
+}
+== is_primary_call 1 plainbase-cli/src/runtime/probe.rs a call through Self
+fn f() {
+    if Self::is_primary(self, root) { x() }
+}
+== is_primary_call 0 plainbase-domain/src/root/root_registry.rs the definition is not a call
+    pub fn is_primary(&self, root: &Root) -> bool {
+== tier_2 1 plainbase-cli/src/runtime/probe.rs a comparison with the constant on the left
+fn fold() {
+    if RootName::PRIMARY == root.name { x() }
+}
+== snapshot_writer_or_key 1 plainbase-cli/src/runtime/probe.rs a raw-text scan keeps comments
+// a ManifestWriter mention in a comment
+== hoist 1 plainbase-cli/src/runtime/probe.rs a hoist that clones the registry's primary
+let roots: Vec<Root> = once(registry.primary().clone()).chain(registry.extras().cloned()).collect();
+== hoist 1 plainbase-cli/src/runtime/probe.rs a hoist that borrows a bare local
+let roots: Vec<&Root> = once(&primary).chain(extras).collect();
+== hoist 0 plainbase-cli/src/runtime/probe.rs a hoist inside a line comment is not code
+// never write once(registry.primary()).chain(registry.extras())
+== tier_3_trailing_comma 1 plainbase-cli/src/runtime/probe.rs a trailing-comma hoist through the registry's accessor
+once(
+    registry.primary(),
+).chain(extras)
+== tier_3_trailing_comma 1 plainbase-cli/src/runtime/probe.rs a trailing-comma hoist through a bare local
+once(
+    primary,
+).chain(extras)

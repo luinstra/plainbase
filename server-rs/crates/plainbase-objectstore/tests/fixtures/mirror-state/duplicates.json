@@ -1,0 +1,9 @@
+[
+  {"input":"{\"version\":99,\"version\":1,\"entries\":{\"z.md\":\"first\"},\"entries\":{\"a.md\":\"second\",\"z.md\":\"updated\"}}","output":"{\"version\":1,\"entries\":{\"a.md\":\"second\",\"z.md\":\"updated\"}}"},
+  {"input":"{\"version\":1,\"entries\":{\"z.md\":\"first\",\"a.md\":\"second\",\"z.md\":\"updated\"}}","output":"{\"version\":1,\"entries\":{\"z.md\":\"updated\",\"a.md\":\"second\"}}"},
+  {"input":"{\"version\":1,\"entries\":{\"a.md\":null,\"a.md\":\"hidden\"}}","output":null},
+  {"input":"{\"version\":1,\"entries\":{\"a.md\":null},\"entries\":{\"a.md\":\"hidden\"}}","output":null},
+  {"input":"{\"version\":1,\"entries\":{\"x.md\":\"1\"},\"entries\":{\"y.md\":\"2\"}}","output":"{\"version\":1,\"entries\":{\"y.md\":\"2\"}}"},
+  {"input":"{\"version\":1,\"entries\":{\"../x\":\"1\"},\"entries\":{\"y.md\":\"2\"}}","output":"{\"version\":1,\"entries\":{\"y.md\":\"2\"}}"},
+  {"input":"{\"version\":1,\"entries\":{\"x.md\":\"1\"},\"entries\":{}}","output":"{\"version\":1,\"entries\":{}}"}
+]

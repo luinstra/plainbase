@@ -1,0 +1,3 @@
+q=deploy&root=
+q=deploy&root=BAD
+q=deploy&root=docs&root=docs

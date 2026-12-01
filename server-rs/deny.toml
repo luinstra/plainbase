@@ -1,0 +1,38 @@
+# Dependency policy checked by `cargo deny check` (CI job "Rust dependency policy").
+# A new crate, license or source is an explicit decision: extend the lists below in the same change.
+
+[graph]
+all-features = true
+
+[advisories]
+# RustSec vulnerabilities fail the check; ignore one only with its advisory id and a reason.
+ignore = [
+    # Unmaintained, not a vulnerability; reached only through the MCP SDK (rmcp, schemars), not a direct dependency.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; transitive through rmcp and schemars only" },
+]
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# The workspace crates are not published.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -1,0 +1,8 @@
+GET page (json)	GET
+GET page html	GET	/html
+GET page metadata	GET	/metadata
+GET validate-links	GET	/validate-links
+GET history	GET	/history
+GET diff	GET	/diff?from=abc1234&to=def5678
+PUT page (human)	PUT
+POST asset upload	POST	/assets?filename=diagram.png

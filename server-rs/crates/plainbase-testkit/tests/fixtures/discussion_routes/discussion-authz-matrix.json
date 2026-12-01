@@ -1,0 +1,11 @@
+[
+  ["admin", "{{id}}/comments/{{comment_id}}/edit", {"body":"admin edit"}, 403, "docs:discussion/{{id}}/comment/{{comment_id}}"],
+  ["bob", "{{id}}/comments/{{comment_id}}/edit", {"body":"bob edit"}, 200, null],
+  ["bob", "{{id}}/resolve", {}, 403, null],
+  ["propose", "{{id}}/resolve", {}, 200, null],
+  ["commit", "{{id}}/reopen", {}, 200, null],
+  ["commit", "{{id}}/reattach", {"anchor":{"kind":"quote","content_hash":"{{content_hash}}","selected_text":"A target sentence."}}, 403, null],
+  ["alice", "{{id}}/reattach", {"anchor":{"kind":"quote","content_hash":"{{content_hash}}","selected_text":"A target sentence."}}, 422, null],
+  ["alice", "{{id}}/comments/{{comment_id}}/purge", {}, 403, null],
+  ["admin", "{{id}}/comments/{{comment_id}}/purge", {}, 200, "docs:discussion/{{id}}/comment/{{comment_id}}"]
+]

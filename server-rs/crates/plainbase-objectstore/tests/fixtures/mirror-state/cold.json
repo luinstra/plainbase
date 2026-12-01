@@ -1,0 +1,10 @@
+[
+  {"name":"garbage","document":"{ not json"},
+  {"name":"wrong-version","document":"{\"version\":99,\"entries\":{\"a.md\":\"\\\"etag-a\\\"\"}}"},
+  {"name":"invalid-path","document":"{\"version\":1,\"entries\":{\"../escape\":\"\\\"etag\\\"\"}}"},
+  {"name":"unknown-field","document":"{\"version\":1,\"entries\":{},\"extra\":true}"},
+  {"name":"missing-entries","document":"{\"version\":1}"},
+  {"name":"missing-version","document":"{\"entries\":{}}"},
+  {"name":"null-etag","document":"{\"version\":1,\"entries\":{\"a.md\":null}}"},
+  {"name":"invalid-after-valid","document":"{\"version\":1,\"entries\":{\"a.md\":\"good\",\"a//b\":\"bad\"}}"}
+]

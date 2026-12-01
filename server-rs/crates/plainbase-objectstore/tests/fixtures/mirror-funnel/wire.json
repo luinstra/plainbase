@@ -1,0 +1,19 @@
+[
+  {"group":"slash","wire":"guides%2Fdeploy%20guide.md","raw":"guides/deploy guide.md","path":"guides/deploy guide.md"},
+  {"group":"hostile","wire":"a%26b.md","raw":"a&b.md","path":"a&b.md"},
+  {"group":"hostile","wire":"a%24b.md","raw":"a$b.md","path":"a$b.md"},
+  {"group":"hostile","wire":"a%2Bb.md","raw":"a+b.md","path":"a+b.md"},
+  {"group":"hostile","wire":"%E3%82%AC.md","raw":"ガ.md","path":"ガ.md"},
+  {"group":"nfd","wire":"café.md","raw":"café.md","path":"café.md"},
+  {"group":"dot","wire":".git/HEAD","raw":".git/HEAD","path":null},
+  {"group":"dot","wire":"docs/.hidden.md","raw":"docs/.hidden.md","path":null},
+  {"group":"dot","wire":".plainbase/history-bundle.tar","raw":".plainbase/history-bundle.tar","path":null},
+  {"group":"invalid","wire":"../escape.md","raw":"../escape.md","path":null},
+  {"group":"invalid","wire":"a//b.md","raw":"a//b.md","path":null},
+  {"group":"invalid","wire":"","raw":"","path":null},
+  {"group":"escape","wire":"..\\evil.md","raw":"..\\evil.md","path":null},
+  {"group":"escape","wire":"C:/evil.md","raw":"C:/evil.md","path":null},
+  {"group":"escape","wire":"../../evil.md","raw":"../../evil.md","path":null},
+  {"group":"escape","wire":"sub\\..\\evil.md","raw":"sub\\..\\evil.md","path":null},
+  {"group":"control","wire":"guides/intro.md","raw":"guides/intro.md","path":"guides/intro.md"}
+]

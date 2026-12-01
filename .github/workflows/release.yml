@@ -1,6 +1,6 @@
 name: Release
 
-# ---- C5: tag-triggered v0.1.0 release workflow -----------------------------------------------------
+# ---- Tag-triggered release workflow -----------------------------------------------------
 #
 # ONE-TIME SETUP (item 0, addendum): before the FIRST release tag, connect the GHCR package
 # `ghcr.io/luinstra/plainbase` to this repository and set its visibility to PUBLIC in the package
@@ -38,204 +38,52 @@ permissions:
   contents: read
 
 jobs:
-  # ---- The single source of the version + rc expression (item 1) --------------------------------
   meta:
-    name: Version + rc detection
+    name: Validate release version
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
       is_rc: ${{ steps.version.outputs.is_rc }}
+      rust_version: ${{ steps.version.outputs.rust_version }}
     steps:
-      - name: Validate tag + derive version + rc flag
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate tag, workspace version, and Rust channel
         id: version
         env:
-          # Indirection: the raw ref never touches the shell as inline `${{ }}` (mirrors the pattern the
-          # whole workflow uses). Git ref rules permit `;`, `$()`, backtick, `|`, `&`, `"` -- so the tag
-          # is UNTRUSTED input feeding privileged downstream jobs and MUST be validated here first.
           TAG: ${{ github.ref_name }}
         run: |
-          # Strict version shape: vMAJOR.MINOR.PATCH with an optional -rc.N. Anything else is rejected
-          # BEFORE the value is interpolated into any privileged run block / gradle property / image tag.
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
-            echo "::error::Tag '$TAG' is not a valid release tag. Expected vMAJOR.MINOR.PATCH or" \
-                 "vMAJOR.MINOR.PATCH-rc.N (e.g. v0.1.0 or v0.1.0-rc.1)."
-            exit 1
-          fi
-          version="${TAG#v}"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [[ "$TAG" == *-rc* ]]; then
-            echo "is_rc=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "is_rc=false" >> "$GITHUB_OUTPUT"
-          fi
-          echo "Tag $TAG -> version=$version"
+          python3 - <<'PYTHON'
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
 
-  # ---- Per-platform native build+gate+upload jobs (item 2) ---------------------------------------
-  # Three DISCRETE per-OS jobs use nativeCompile -> nativeTest -> spike (9/9, HARD); CI's native-gate
-  # additionally runs the Linux-only gitZombieNativePid1 positive gate. NO `continue-on-error`
-  # anywhere here -- a real spike failure must fail its OWN job hard; fail-isolation lives in the
-  # assembly job's `needs`/`if` (item 4), never on these gate steps (callout 5).
+          tag = os.environ["TAG"]
+          match = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?", tag)
+          if match is None:
+              raise SystemExit("::error::Expected a release tag vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rc.N.")
 
-  native-linux-x64:
-    name: Native gate (linux-x64)
+          workspace = tomllib.loads(Path("server-rs/Cargo.toml").read_text(encoding="utf-8"))
+          version = workspace["workspace"]["package"]["version"]
+          if version != match[1]:
+              raise SystemExit(f"::error::Tag {tag} requires workspace version {match[1]}, found {version}.")
+
+          toolchain = tomllib.loads(Path("server-rs/rust-toolchain.toml").read_text(encoding="utf-8"))
+          rust_version = toolchain["toolchain"]["channel"]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", rust_version):
+              raise SystemExit("::error::Expected a numeric Rust release channel in server-rs/rust-toolchain.toml.")
+
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              print(f"version={tag[1:]}", file=output)
+              print(f"is_rc={str(match[2] is not None).lower()}", file=output)
+              print(f"rust_version={rust_version}", file=output)
+          PYTHON
+
+  frontend:
+    name: Production frontend
     runs-on: ubuntu-latest
     needs: meta
-    env:
-      VERSION: ${{ needs.meta.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: graalvm/setup-graalvm@0426e2e191540e8514dff98dc52a5f5146a2a276 # v1.6.6
-        with:
-          version: "25.3.4.1"
-          java-version: "25"
-          distribution: graalvm-community
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Verify GraalVM CE version
-        run: |
-          java -version
-          native-image --version | grep -F 'GraalVM Runtime Environment GraalVM CE 25.3.4.1+1.1'
-
-      # Keep the existing Actions-cache provider instead of adopting the new commercial default.
-      - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
-        with:
-          cache-provider: basic
-
-      - name: Build native binary (self-reports the tag, item 8)
-        run: ./gradlew :server:nativeCompile -PreleaseVersion="$VERSION" --console=plain
-
-      - name: Run test suite as native image
-        # -PreleaseVersion is passed here too (MINOR fable): otherwise nativeTest regenerates BuildInfo as
-        # the dev SNAPSHOT, so the gate would exercise a DIFFERENT stamp than the shipped binary.
-        run: ./gradlew :server:nativeTest -PreleaseVersion="$VERSION" --console=plain
-
-      - name: Run full-stack dependency spike against the native binary (9/9 hard gate)
-        run: ./server/build/native/nativeCompile/plainbase spike
-
-      - name: Rename asset + log its checksum
-        run: |
-          mkdir -p dist
-          cp server/build/native/nativeCompile/plainbase dist/plainbase-linux-x64
-          chmod +x dist/plainbase-linux-x64
-          sha256sum dist/plainbase-linux-x64
-
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: plainbase-linux-x64
-          path: dist/plainbase-linux-x64
-
-  native-linux-arm64:
-    # Design Fork A (addendum): REQUIRED per master-plan §6. The `v0.1.0-rc.1` dry-run built this job
-    # green end-to-end on the FREE hosted arm64-linux runner (repo is public -- callout 6; `-J-Xmx6g`
-    # rules out QEMU anyway), so it is part of the assembly required-platform set.
-    name: Native gate (linux-arm64)
-    runs-on: ubuntu-24.04-arm
-    needs: meta
-    env:
-      VERSION: ${{ needs.meta.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: graalvm/setup-graalvm@0426e2e191540e8514dff98dc52a5f5146a2a276 # v1.6.6
-        with:
-          version: "25.3.4.1"
-          java-version: "25"
-          distribution: graalvm-community
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Verify GraalVM CE version
-        run: |
-          java -version
-          native-image --version | grep -F 'GraalVM Runtime Environment GraalVM CE 25.3.4.1+1.1'
-
-      - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
-        with:
-          cache-provider: basic
-
-      - name: Build native binary (self-reports the tag, item 8)
-        run: ./gradlew :server:nativeCompile -PreleaseVersion="$VERSION" --console=plain
-
-      - name: Run test suite as native image
-        # -PreleaseVersion is passed here too (MINOR fable): otherwise nativeTest regenerates BuildInfo as
-        # the dev SNAPSHOT, so the gate would exercise a DIFFERENT stamp than the shipped binary.
-        run: ./gradlew :server:nativeTest -PreleaseVersion="$VERSION" --console=plain
-
-      - name: Run full-stack dependency spike against the native binary (9/9 hard gate)
-        run: ./server/build/native/nativeCompile/plainbase spike
-
-      - name: Rename asset + log its checksum
-        run: |
-          mkdir -p dist
-          cp server/build/native/nativeCompile/plainbase dist/plainbase-linux-arm64
-          chmod +x dist/plainbase-linux-arm64
-          sha256sum dist/plainbase-linux-arm64
-
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: plainbase-linux-arm64
-          path: dist/plainbase-linux-arm64
-
-  native-macos-arm64:
-    name: Native gate (macos-arm64)
-    runs-on: macos-26
-    needs: meta
-    env:
-      VERSION: ${{ needs.meta.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: graalvm/setup-graalvm@0426e2e191540e8514dff98dc52a5f5146a2a276 # v1.6.6
-        with:
-          version: "25.3.4.1"
-          java-version: "25"
-          distribution: graalvm-community
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Verify GraalVM CE version
-        run: |
-          java -version
-          native-image --version | grep -F 'GraalVM Runtime Environment GraalVM CE 25.3.4.1+1.1'
-
-      - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
-        with:
-          cache-provider: basic
-
-      - name: Build native binary (self-reports the tag, item 8)
-        run: ./gradlew :server:nativeCompile -PreleaseVersion="$VERSION" --console=plain
-
-      - name: Run test suite as native image
-        # -PreleaseVersion is passed here too (MINOR fable): otherwise nativeTest regenerates BuildInfo as
-        # the dev SNAPSHOT, so the gate would exercise a DIFFERENT stamp than the shipped binary.
-        run: ./gradlew :server:nativeTest -PreleaseVersion="$VERSION" --console=plain
-
-      - name: Run full-stack dependency spike against the native binary (9/9 hard gate)
-        run: ./server/build/native/nativeCompile/plainbase spike
-
-      - name: Rename asset + log its checksum
-        run: |
-          mkdir -p dist
-          cp server/build/native/nativeCompile/plainbase dist/plainbase-macos-arm64
-          chmod +x dist/plainbase-macos-arm64
-          minos="$(otool -l dist/plainbase-macos-arm64 | awk '$2 == "LC_BUILD_VERSION" { in_build=1; next } in_build && $1 == "minos" { print $2; exit }')"
-          [ -n "$minos" ] && [ "$minos" = "14.0" ] || {
-            echo "expected nonempty macOS minos 14.0, got ${minos:-<missing>}" >&2
-            exit 1
-          }
-          shasum -a 256 dist/plainbase-macos-arm64
-
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: plainbase-macos-arm64
-          path: dist/plainbase-macos-arm64
-
-  # ---- Universal-JAR job (item 3) -- the release FLOOR, always required -------------------------
-  jar:
-    name: Universal JAR
-    runs-on: ubuntu-latest
-    needs: meta
-    env:
-      VERSION: ${{ needs.meta.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -244,83 +92,148 @@ jobs:
           distribution: temurin
           java-version: "25"
 
-      - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
-        with:
-          cache-provider: basic
-
-      - name: Build universal distribution (self-reports the tag, item 8)
-        run: ./gradlew :server:installDist -PreleaseVersion="$VERSION" --console=plain
-
-      # POSITIVE stamp assertion (MINOR fable): HealthRouteTest asserts BuildInfo.VERSION == reported, which
-      # is self-consistent BY CONSTRUCTION -- so a stamping regression (property typo, blank fall-through)
-      # would ship SNAPSHOT with every gate green. `generateBuildInfo` is the SAME task the native jobs
-      # drive, so this one check over the release-floor job gates the whole stamping mechanism.
-      - name: Verify the release stamp actually took
-        run: |
-          gen="server/build/generated/source/buildInfo/kotlin/com/plainbase/BuildInfo.kt"
-          grep -F "\"${VERSION}\"" "$gen" \
-            || { echo "::error::BuildInfo.kt did not stamp version '${VERSION}' -- version-stamping regressed."; exit 1; }
-
-      - name: Assert no Windows launcher ships (Windows is unsupported; build.gradle.kts excludes it)
-        run: |
-          test ! -f server/build/install/plainbase/bin/plainbase.bat \
-            || { echo "::error::plainbase.bat is back in the distribution -- the exclusion in server/build.gradle.kts regressed."; exit 1; }
-
-      - name: Tar the dist + log its checksum
-        run: |
-          asset="plainbase-jvm-${VERSION}.tar.gz"
-          tar -czf "$asset" -C server/build/install plainbase
-          sha256sum "$asset"
+      - name: Build production frontend
+        run: ./gradlew :frontend:npmBuild --console=plain
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: plainbase-jvm
-          path: plainbase-jvm-${{ needs.meta.outputs.version }}.tar.gz
+          name: frontend-dist
+          path: frontend/dist
+          if-no-files-found: error
+          overwrite: true
 
-  # ---- GHCR image publish job -- x64-only JVM tier (item 5) --------------------------------------
-  image:
-    name: GHCR JVM image
-    runs-on: ubuntu-latest
-    needs: [meta, jar]
-    # packages:write is IMAGE-JOB-ONLY (risk 6); the digest crosses to the assembly job as a job
-    # OUTPUT below, so assembly never needs registry-write privilege. contents:read also covers the
-    # `gh release view` published-release gate below.
+  native-linux:
+    name: Rust release (linux-${{ matrix.asset_arch }})
+    runs-on: ${{ matrix.runner }}
+    needs: [meta, frontend]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+            asset_arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            asset_arch: arm64
+    env:
+      ARCH: ${{ matrix.arch }}
+      ASSET: plainbase-linux-${{ matrix.asset_arch }}
+      RUST_VERSION: ${{ needs.meta.outputs.rust_version }}
+      PLAINBASE_RELEASE_VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+      - name: Build release binary against Bookworm glibc
+        run: |
+          mkdir -p dist
+          docker run --rm \
+            --platform "linux/$ARCH" \
+            --user "$(id -u):$(id -g)" \
+            --volume "$GITHUB_WORKSPACE:/checkout:ro" \
+            --volume "$GITHUB_WORKSPACE/dist:/out" \
+            --workdir /checkout/server-rs \
+            --env CARGO_TARGET_DIR=/tmp/plainbase-target \
+            --env CFLAGS=-ffp-contract=off \
+            --env PLAINBASE_FRONTEND_DIST=/checkout/frontend/dist \
+            --env PLAINBASE_RELEASE_VERSION \
+            "rust:${RUST_VERSION}-bookworm" bash -euc '
+              cargo +"$1" build --locked --release -p plainbase-cli
+              cp "$CARGO_TARGET_DIR/release/plainbase" "/out/$2"
+            ' bash "$RUST_VERSION" "$ASSET"
+
+      - name: Smoke test release binary
+        run: |
+          python3 scripts/ci/rust-release-smoke.py "dist/$ASSET" frontend/dist --expected-version "$PLAINBASE_RELEASE_VERSION"
+          sha256sum "dist/$ASSET"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.ASSET }}
+          path: dist/${{ env.ASSET }}
+          if-no-files-found: error
+          overwrite: true
+
+  native-macos-arm64:
+    name: Rust release (macos-arm64)
+    runs-on: macos-26
+    needs: [meta, frontend]
+    env:
+      PLAINBASE_RELEASE_VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+      - name: Build release binary with the pinned toolchain
+        working-directory: server-rs
+        env:
+          RUST_VERSION: ${{ needs.meta.outputs.rust_version }}
+          CFLAGS: -ffp-contract=off
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+          PLAINBASE_FRONTEND_DIST: ${{ github.workspace }}/frontend/dist
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          cargo +"$RUST_VERSION" build --locked --release -p plainbase-cli
+
+      - name: Smoke test release binary and check minimum macOS version
+        run: |
+          mkdir -p dist
+          asset=dist/plainbase-macos-arm64
+          cp server-rs/target/release/plainbase "$asset"
+          minos="$(otool -l "$asset" | awk '$2 == "LC_BUILD_VERSION" { in_build=1; next } in_build && $1 == "minos" { print $2; exit }')"
+          if [ "$minos" != "14.0" ]; then
+            echo "::error::Expected macOS minos 14.0, got ${minos:-<missing>}."
+            exit 1
+          fi
+          python3 scripts/ci/rust-release-smoke.py "$asset" frontend/dist --expected-version "$PLAINBASE_RELEASE_VERSION"
+          shasum -a 256 "$asset"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: plainbase-macos-arm64
+          path: dist/plainbase-macos-arm64
+          if-no-files-found: error
+          overwrite: true
+
+  image-platform:
+    name: GHCR image (linux/${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    needs: native-linux
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
-    outputs:
-      digest: ${{ steps.build.outputs.digest }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+            asset_arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            asset_arch: arm64
     env:
-      VERSION: ${{ needs.meta.outputs.version }}
-      # BLOCKING 1: docker/build-push-action uploads `.dockerbuild` build-record artifacts BY DEFAULT.
-      # The assembly job downloads artifacts into the staging manifest, so a stray build record would be
-      # checksummed, attested, and shipped as a release asset. Disable the upload at the source (belt;
-      # the assembly download is also scoped to `plainbase-*` as suspenders).
+      ASSET: plainbase-linux-${{ matrix.asset_arch }}
       DOCKER_BUILD_RECORD_UPLOAD: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: plainbase-jvm
+          name: ${{ env.ASSET }}
           path: ${{ runner.temp }}/plainbase-image-artifact
 
-      - name: Prepare versioned JVM artifact for image
-        run: |
-          shopt -s nullglob
-          artifacts="$RUNNER_TEMP/plainbase-image-artifact"
-          files=("$artifacts"/*)
-          archive="$artifacts/plainbase-jvm-${VERSION}.tar.gz"
-          [ ${#files[@]} -eq 1 ] && [ "${files[0]}" = "$archive" ] || {
-            echo "::error::Expected only plainbase-jvm-${VERSION}.tar.gz from this run."
-            exit 1
-          }
-          mkdir -p server/build/install
-          tar -xzf "$archive" -C server/build/install plainbase
-          test -x server/build/install/plainbase/bin/plainbase
-          test -d server/build/install/plainbase/lib
+      - name: Stage the smoke-tested Linux binary for Docker
+        run: install -Dm755 "$RUNNER_TEMP/plainbase-image-artifact/$ASSET" dist/docker/plainbase
 
       - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
 
@@ -331,14 +244,63 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Idempotency / immutability (risk 3, 7; BLOCKING 4). We do NOT compare image digests across runs:
-      # even with `provenance: false` the OCI image CONFIG blob carries a build-time `created` timestamp
-      # (no SOURCE_DATE_EPOCH / rewrite-timestamp), so a cold-cache rebuild of IDENTICAL source yields a
-      # DIFFERENT digest across runs -- a digest-equality guard would hard-fail a legit rerun (e.g. the
-      # item-0 "gate failed -> flip visibility -> re-run" path, or pushing the rc tag twice). The REAL
-      # invariant is: a PUBLISHED release's image is never overwritten (enforced here) and consumers pin
-      # by `@sha256` (the release captures the digest once, item 7). A rerun/rc re-push simply produces a
-      # fresh digest that flows consistently WITHIN its run -- benign.
+      # Push each platform by digest so only the index job writes the release tag.
+      - name: Build and push the platform image
+        id: build
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          outputs: type=image,name=ghcr.io/luinstra/plainbase,push=true,push-by-digest=true,name-canonical=true,oci-mediatypes=true
+
+      - name: Store platform image digest
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid image digest for linux/$ARCH."
+            exit 1
+          fi
+          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/image-digest-$ARCH"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: image-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/image-digest-${{ matrix.arch }}
+          if-no-files-found: error
+          overwrite: true
+
+  image:
+    name: Publish multi-architecture GHCR image
+    runs-on: ubuntu-latest
+    needs: [meta, image-platform]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: image-digest-*
+          path: ${{ runner.temp }}/plainbase-image-digests
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+
+      - name: Log in to GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Refuse to overwrite a PUBLISHED release's image tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -365,91 +327,52 @@ jobs:
             exit 1
           fi
 
-      # B1 (REV-2): the rc run PUSHES too -- push on BOTH rc and real tags, only the tag STRING and the
-      # release PUBLISH transition (assembly job) differ by is_rc. This is the ONLY thing that keeps the
-      # riskiest chain from going untested (push -> capture digest -> pin compose -> attest -> unauth pull).
-      #
-      # `provenance: false` (BLOCKING 4 reframe): NOT for cross-run digest reproducibility (impossible
-      # here per the note above) but for a CLEAN single-platform image manifest. With BuildKit's default
-      # provenance on, the push produces an OCI INDEX (image + attestation-manifest sibling); we instead
-      # want one image manifest whose digest is exactly what we attest by digest and pin in the compose.
-      # Supply-chain provenance is NOT lost -- it is the explicit attest-build-provenance step below.
-      - name: Package + push image from versioned JVM artifact
-        id: build
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
-        with:
-          context: .
-          push: true
-          provenance: false
-          tags: ghcr.io/luinstra/plainbase:${{ needs.meta.outputs.version }}
+      # Both rc and final tags push and attest the index that the release compose pins.
+      - name: Publish the image index
+        id: index
+        run: |
+          image=ghcr.io/luinstra/plainbase
+          digests="$RUNNER_TEMP/plainbase-image-digests"
+          amd64="$(cat "$digests/image-digest-amd64")"
+          arm64="$(cat "$digests/image-digest-arm64")"
+          if [[ ! "$amd64" =~ ^sha256:[0-9a-f]{64}$ || ! "$arm64" =~ ^sha256:[0-9a-f]{64}$ || "$amd64" == "$arm64" ]]; then
+            echo "::error::Expected distinct linux/amd64 and linux/arm64 image digests."
+            exit 1
+          fi
 
-      - name: Attest image provenance (by digest, not a re-hashed tarball)
+          metadata="$RUNNER_TEMP/plainbase-image.json"
+          docker buildx imagetools create --tag "$image:$VERSION" --metadata-file "$metadata" \
+            "$image@$amd64" "$image@$arm64"
+          digest="$(jq -er '.["containerimage.descriptor"].digest | select(test("^sha256:[0-9a-f]{64}$"))' "$metadata")"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Attest the image index by digest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/luinstra/plainbase
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-digest: ${{ steps.index.outputs.digest }}
           push-to-registry: true
           # Storage records apply only to registry-pushed images and require org ownership; this personal repo opts out while retaining signed provenance.
           create-storage-record: false
 
-  # ---- Manifest-driven assembly / publish job (items 3, 4, 6, 7, 9) -------------------------------
-  # The SINGLE terminal fan-in. contents:write is RELEASE-JOB-ONLY (risk 6); NO packages:write -- the
-  # image digest arrives as a job OUTPUT (needs.image.outputs.digest) so this job attests + pins the
-  # compose WITHOUT registry-write privilege.
   assembly:
     name: Assemble + publish release
     runs-on: ubuntu-latest
-    needs:
-      - meta
-      - native-linux-x64
-      - native-linux-arm64
-      - native-macos-arm64
-      - jar
-      - image
-    # JAR is the non-negotiable floor: if it never succeeded, don't even attempt assembly.
-    if: ${{ always() && needs.jar.result == 'success' }}
+    needs: [meta, frontend, native-linux, native-macos-arm64, image]
+    if: ${{ always() && needs.frontend.result == 'success' }}
     permissions:
       contents: write
       id-token: write
       attestations: write
     env:
-      # All tag/digest values reach the shells below ONLY as quoted env vars (never inline `${{ }}`).
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       VERSION: ${{ needs.meta.outputs.version }}
       DIGEST: ${{ needs.image.outputs.digest }}
     steps:
-      # Step 0: check out the repo. Assembly historically needed NO checkout, because it only ever
-      # touched downloaded artifacts and heredoc-generated content. The per-release notes fragment
-      # (step 4) is the first repo FILE this job reads, so without this the required-fragment check
-      # fails on every release with "Missing docs/release-notes/<v>.md" -- the gate firing for the
-      # wrong reason and taking the release with it.
-      #
-      # MUST stay FIRST: `actions/checkout` defaults `clean: true` (a `git clean -ffdx`), so placing it
-      # after the artifact download would delete `staging/`.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # Step 1: download the uploaded artifacts into one flat staging dir. Scoped to `plainbase-*` (our
-      # upload-artifact names) so a `.dockerbuild` build record (BLOCKING 1) can never enter the shipped
-      # manifest. The release-compose + SHA256SUMS are GENERATED in staging (not downloaded), so the
-      # pattern doesn't exclude them.
-      - name: Download platform/JAR artifacts (plainbase-* only)
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          path: staging
-          pattern: plainbase-*
-          merge-multiple: true
-
-      - name: List staged assets
-        run: ls -la staging
-
-      # Step 2: required-platform hard check. REQUIRED = linux-x64, linux-arm64, macos-arm64, jar,
-      # image (linux-arm64 joined the required set after the v0.1.0-rc.1 dry-run proved it green).
       - name: Required-platform hard check
         env:
-          LINUX_X64: ${{ needs.native-linux-x64.result }}
-          LINUX_ARM64: ${{ needs.native-linux-arm64.result }}
+          LINUX: ${{ needs.native-linux.result }}
           MACOS_ARM64: ${{ needs.native-macos-arm64.result }}
-          JAR_RESULT: ${{ needs.jar.result }}
           IMAGE_RESULT: ${{ needs.image.result }}
         run: |
           fail=0
@@ -462,15 +385,34 @@ jobs:
               echo "$name: OK"
             fi
           }
-          require "linux-x64" "$LINUX_X64"
-          require "linux-arm64" "$LINUX_ARM64"
+          require "linux-x64 and linux-arm64" "$LINUX"
           require "macos-arm64" "$MACOS_ARM64"
-          require "jar" "$JAR_RESULT"
           require "image" "$IMAGE_RESULT"
           if [ "$fail" = "1" ]; then
             echo "::error::One or more REQUIRED jobs failed -- refusing to assemble a release."
             exit 1
           fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The frontend bundle and image digests are internal workflow artifacts.
+      - name: Download platform binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: staging
+          pattern: plainbase-*
+          merge-multiple: true
+
+      - name: Check staged binaries and add the configuration converter
+        run: |
+          for asset in plainbase-linux-x64 plainbase-linux-arm64 plainbase-macos-arm64; do
+            if [ ! -s "staging/$asset" ]; then
+              echo "::error::Missing or empty release binary $asset."
+              exit 1
+            fi
+          done
+          cp scripts/convert-config.py staging/plainbase-convert-config.py
+          ls -la staging
 
       # Step 3: GENERATE the release-compose FIRST (item 7) -- pinned to the pushed image digest, drops
       # `build: .`. This must happen before SHA256SUMS (step 6, B4) so the compose is covered. The
@@ -482,9 +424,8 @@ jobs:
           image="ghcr.io/luinstra/plainbase@${DIGEST}"
           cat > staging/docker-compose.yml <<COMPOSE_EOF
           # Plainbase v${VERSION} -- RELEASE compose (GENERATED at release time, NOT the dev quickstart).
-          # Pinned to the published GHCR image by digest for reproducibility. This ships the JVM tier;
-          # for the fast-start path download a native binary from this release instead. The repo's
-          # committed docker-compose.yml (\`build: .\`) stays the separate LOCAL DEV quickstart.
+          # Pinned to the Linux amd64/arm64 image index for reproducibility. Each image runs the
+          # corresponding Rust release binary. The repository compose file is the LOCAL DEV quickstart.
           #
           # This tier runs plaintext with auth.mode=off (no login) -- a knowing single-user dev posture,
           # NOT production. For a real MULTI-USER / public deployment, do NOT publish this app directly:
@@ -564,19 +505,17 @@ jobs:
             echo "Full checksums: see the attached \`SHA256SUMS\`. Every asset above also carries a"
             echo "build-provenance attestation."
             echo
-            echo "## Docker image (JVM tier -- NOT the native binary)"
+            echo "## Docker image"
             echo
-            echo "\`ghcr.io/luinstra/plainbase@${DIGEST}\` is the JVM tier (\`installDist\` on a JRE base):"
-            echo "slower cold start and higher memory than the native binaries above. Prefer a platform"
-            echo "binary for the fast-start path. The attached, digest-pinned \`docker-compose.yml\` targets"
-            echo "this image, and runs plaintext with \`auth.mode=off\` (no login) by default -- a knowing"
-            echo "single-user dev posture, NOT production. For a multi-user or public deployment, front it"
-            echo "with a TLS-terminating, authenticating reverse proxy (see \`docs/deploy/reverse-proxy-sso.md\`)."
+            echo "\`ghcr.io/luinstra/plainbase@${DIGEST}\` contains the Rust release binaries for Linux amd64 and arm64."
+            echo "The attached, digest-pinned \`docker-compose.yml\` targets this image and runs plaintext"
+            echo "with \`auth.mode=off\` (no login) by default for local single-user development."
+            echo "For a multi-user or public deployment, front it with a TLS-terminating, authenticating"
+            echo "reverse proxy (see \`docs/deploy/reverse-proxy-sso.md\`)."
             echo
-            echo "## Unsigned binaries"
+            echo "## Running the binaries"
             echo
-            echo "The macOS native binary is UNSIGNED -- code-signing and notarization are"
-            echo "not yet part of this workflow. Gatekeeper may warn on first run:"
+            echo "The macOS binary has no Developer ID signature or notarization. Gatekeeper may warn on first run:"
             echo "- macOS: \`xattr -d com.apple.quarantine ./plainbase-macos-arm64\`, or right-click -> Open."
             echo
             echo "On Linux and macOS, set the executable bit on the downloaded binary first:"
@@ -647,12 +586,12 @@ jobs:
           fi
           echo "SHA256SUMS coverage OK: every staged asset except itself has exactly one line, no dangling names."
 
-      # Step 7: attest EACH staged binary + the JAR + the release-compose (their FINAL published
+      # Step 7: attest the binaries, converter, and release compose (their FINAL published
       # bytes) -- the image was already attested BY DIGEST in the image job (item 5/6). Driven by
       # `subject-checksums` (SHA256SUMS itself), not a static path/glob list: this is the SAME
       # manifest-driven principle as the rest of assembly -- whatever SHA256SUMS names (i.e. whatever
       # actually staged, minus itself) is exactly what gets attested.
-      - name: Attest build provenance -- binaries, JAR, and release-compose
+      - name: Attest build provenance for the staged assets
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: staging/SHA256SUMS
@@ -690,7 +629,7 @@ jobs:
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --title "$tag" \
             --notes-file release-notes.md
 
-      - name: Upload release assets (binaries, JAR, SHA256SUMS, release-compose)
+      - name: Upload release assets
         run: |
           tag="v${VERSION}"
           gh release upload "$tag" --repo "$GITHUB_REPOSITORY" staging/* --clobber

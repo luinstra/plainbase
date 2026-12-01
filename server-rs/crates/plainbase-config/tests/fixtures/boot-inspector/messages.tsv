@@ -1,0 +1,14 @@
+missing-legacy	CONTENT_DIR does not exist or is not a directory: @path@
+permissions-legacy	CONTENT_DIR is not readable/searchable: @path@ (fix its permissions so the server can serve it)
+missing-explicit	roots.docs.path does not exist or is not a directory: @path@
+permissions-explicit	roots.docs.path is not readable/searchable: @path@ (fix its permissions so the server can serve it)
+same-legacy	DATA_DIR and CONTENT_DIR must be different directories (both are @path@): app-owned state (plainbase.db, search.db) inside the user-owned content root would re-trigger the watcher after every rebuild - a self-sustaining rebuild loop (§4 separation)
+same-explicit	roots.@name@ and DATA_DIR must be different directories (both are @path@): app-owned state (plainbase.db, search.db) inside a docs root would re-trigger the watcher after every rebuild (§4 separation)
+reserved-legacy	DATA_DIR (@data@) is inside CONTENT_DIR's reserved .plainbase directory, which holds Discussions: place DATA_DIR outside .plainbase
+reserved-explicit	DATA_DIR (@data@) is inside roots.@name@'s reserved .plainbase directory, which holds Discussions: place DATA_DIR outside .plainbase
+themes-legacy	CONTENT_DIR is DATA_DIR/themes (@path@): theme files there are served before login, so it cannot be a content root
+themes-explicit	roots.@name@ is DATA_DIR/themes (@path@): theme files there are served before login, so it cannot be a content root
+alias-legacy	DATA_DIR (@data@) is inside CONTENT_DIR on disk but not by its declared path (@path@): declare CONTENT_DIR and DATA_DIR through consistent paths so the app-state exclusion can apply
+alias-explicit	DATA_DIR (@data@) is inside roots.@name@ on disk but not by its declared path (@path@): declare the root and DATA_DIR through consistent paths so the app-state exclusion can apply
+containment	roots.@name@ (@path@) is INSIDE DATA_DIR (@data@). This serves correctly, but DATA_DIR is app-owned state whose contents are routinely wiped and rebuilt (`search.db` and the object mirror are explicitly disposable) - a wipe here takes this root's content with it. Move the root outside DATA_DIR.
+unavailable	roots.@name@.path does not exist or is not a readable/searchable directory: @path@ - the root will serve 503 for every request until the path is restored AND the server is restarted (its pages, aliases and checkpoints are left untouched in the meantime)

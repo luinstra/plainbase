@@ -1,0 +1,5 @@
+/fonts/..
+/fonts/.
+/fonts/..%2Findex.html
+/fonts/..%2F..%2Flogback.xml
+/fonts/..%2F..%2F

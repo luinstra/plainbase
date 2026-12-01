@@ -1,0 +1,51 @@
+original	original bytes\n
+external	EXTERNAL WRITE WON\n
+save	my CAS save\n
+clean	clean save\n
+rejected	rejected save\n
+blocked_save	blocked save\n
+passthrough	# Hi\n\npass-through.\n
+binary	binary
+fallback	# Fallback\n\nreserve-then-move body.\n
+window	# Window\n\nobserved.\n
+doomed	# Doomed\n
+recovered	# Recovered\n
+swapped	swapped bytes\n
+intended	the intended new bytes\n
+partial	the intended new
+winner	external winner\n
+loser	losing bytes\n
+asset_winner	external asset
+asset_loser	losing asset
+new_bytes	new bytes\n
+blocked	blocked
+hello	hello
+uppercase_original	ORIGINAL
+replaced	REPLACED
+page	# Page\n
+new	new
+x	x
+one	\x01
+nope	# nope\n
+no	# No
+readme	# Readme\n
+file_parent	a file, not a dir
+private_marker	private marker
+outside_marker	outside marker
+allowed_asset	allowed asset
+public	# Public\n
+private	# Private\n
+private_secret	# Private secret\n
+changed	changed
+page_body	# page\n
+binary_asset	binary-asset
+not_directory	not a directory
+skip	# x\n
+not_content	not content
+hi	# hi\n
+allowed	# Allowed\n
+ok	# ok\n
+database	database sentinel
+body	# body\n
+allowed_no_newline	# Allowed
+future_database	future database sentinel

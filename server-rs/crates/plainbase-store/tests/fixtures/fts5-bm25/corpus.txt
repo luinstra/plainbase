@@ -1,0 +1,17 @@
+# PAGE¦number¦root¦path¦title¦hash¦status¦tags (| list)¦aliases (| list)¦owner (- null)
+# SEC¦heading (- page-level)¦body
+PAGE¦1¦docs¦guides/deploy.md¦Deploy Guide¦sha256:1¦active¦deploy|ops¦howto-deploy¦platform
+SEC¦-¦Introduction to the knowledge base for operators who deploy services every day.
+SEC¦rollout¦Plan the rollout carefully. A rolling deploy replaces instances one at a time, so install kubectl before attempting a rolling deploy of the new release to the cluster, then watch the health checks until every replica reports ready and traffic has drained from the old pods.
+SEC¦cafe¦Le café du coin sert un résumé naïf de la façade; the cafe crowd reads the résumé twice.
+PAGE¦2¦docs¦guides/kubernetes.md¦Kubernetes¦sha256:2¦active¦-¦k8s¦-
+SEC¦-¦deploy everywhere: deploy with kubernetes, deploy on metal, deploy in the cloud.
+SEC¦clusters¦Kubernetes clusters schedule pods onto nodes; the scheduler weighs resource requests, affinity rules and taints before it binds a pod to a node. A second paragraph mentions kubectl apply and rolling updates.
+PAGE¦3¦docs¦notes/日本語ガイド.md¦日本語ガイド¦sha256:3¦active¦-¦-¦-
+SEC¦-¦これは日本語ガイドのページです。デプロイの手順を説明します。
+SEC¦手順¦デプロイ手順: まずビルドし、次にテストし、最後にリリースします。
+PAGE¦4¦docs¦notes/astral.md¦Astral Notes¦sha256:4¦active¦-¦-¦-
+SEC¦-¦🦑🦑 mark 𝕊𝕖𝕔𝕥𝕚𝕠𝕟 sentinel 🦑 mark 🦑𝄞 ending with more words after the ending so the window must choose a segment of text around the mark
+PAGE¦14¦docs¦long/beacon.md¦Long Body¦sha256:14¦active¦-¦-¦-
+SEC¦-¦One two three four beacon six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twentyone twentytwo twentythree twentyfour twentyfive twentysix twentyseven twentyeight twentynine beacon thirtyone thirtytwo thirtythree thirtyfour thirtyfive thirtysix thirtyseven thirtyeight thirtynine forty fortyone fortytwo fortythree fortyfour fortyfive fortysix fortyseven fortyeight fortynine fifty fiftyone fiftytwo fiftythree fiftyfour beacon fiftysix.
+SEC¦second¦Beacon beacon beacon: a heading section that repeats the beacon term four times.

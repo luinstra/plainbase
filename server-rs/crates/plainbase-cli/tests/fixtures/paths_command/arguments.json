@@ -1,0 +1,9 @@
+[
+  {"argv": [], "status": 2},
+  {"argv": ["--json", "--json"], "status": 2},
+  {"argv": ["--help", "--json"], "status": 2},
+  {"argv": ["--json", "--help"], "status": 2},
+  {"argv": ["--help", "--help"], "status": 2},
+  {"argv": ["--unknown"], "status": 2},
+  {"argv": ["--json", "/untrusted"], "status": 2}
+]

@@ -1,0 +1,5 @@
+[
+  ["unknown key", "{\"username\":\"attacker\",\"password\":\"knownPassword=\",\"extra\":true}"],
+  ["malformed JSON", "{"],
+  ["missing password", "{\"username\":\"attacker\"}"]
+]

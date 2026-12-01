@@ -1,0 +1,35 @@
+[package]
+name = "plainbase-fs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+plainbase-domain.workspace = true
+plainbase-lifecycle.workspace = true
+base16ct.workspace = true
+getrandom.workspace = true
+indexmap.workspace = true
+libc.workspace = true
+nix.workspace = true
+regex.workspace = true
+rustix.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+inotify.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+plainbase-fsevents.workspace = true
+
+[dev-dependencies]
+plainbase-domain = { workspace = true, features = ["test-mint"] }
+proptest.workspace = true

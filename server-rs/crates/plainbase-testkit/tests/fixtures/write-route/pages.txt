@@ -1,0 +1,66 @@
+---
+id: 0190aaaa-bbbb-7ccc-8ddd-000000000001
+title: BOM
+---
+
+# BOM
+
+body.
+===
+---
+id: 0190aaaa-bbbb-7ccc-8ddd-000000000002
+title: Bad
+desc: {bad bytes}
+---
+
+# Bad
+
+body.
+===
+---
+id: 0190aaaa-bbbb-7ccc-8ddd-000000000010
+title: Stable
+---
+
+# Stable
+
+body.
+===
+---
+id: "0190aaaa-bbbb-7ccc-8ddd-000000000030"
+title: Quoted
+---
+
+# Quoted
+
+body.
+===
+---
+id: 0190aaaa-bbbb-7ccc-8ddd-000000000040
+title: Owner
+---
+
+# Owner
+
+body.
+===
+---
+id: 0190aaaa-bbbb-7ccc-8ddd-000000000040
+title: Dup
+---
+
+# Dup
+
+body.
+===
+---
+id: 0190aaaa-bbbb-7ccc-8ddd-000000000020
+title: Slugged
+slug: original-slug
+redirect_from:
+  - old/path
+---
+
+# Slugged
+
+body.

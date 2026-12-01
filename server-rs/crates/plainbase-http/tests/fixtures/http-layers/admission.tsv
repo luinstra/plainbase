@@ -1,0 +1,2 @@
+starting	503	close	{"error":{"code":"server_starting","message":"Server is starting"}}
+shutting_down	503	close	{"error":{"code":"server_shutting_down","message":"Server is shutting down"}}

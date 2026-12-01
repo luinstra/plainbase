@@ -1,0 +1,10 @@
+# name	Markdown	section ids	section text	words	headings
+inline-emphasis	pre*mid*post\n	-	premidpost	premidpost	
+inline-strong	pre**mid**post\n	-	premidpost	premidpost	
+inline-strike	pre~~mid~~post\n	-	premidpost	premidpost	
+inline-link	pre[mid](resolved.md)post\n	-	premidpost	premidpost	
+inline-code	pre`mid`post\n	-	premidpost	premidpost	
+inline-image	pre![mid](resolved.png)post\n	-	premidpost	premidpost	
+image-children	pre![*a* **b** ~~c~~ [d](resolved.md) `e` ![f](resolved.png) g<span>h</span>i](resolved.png)post\n\n[^r1]: note\n	-	prea b c d e f ghipost\nnote	prea b c d e f ghipost note	
+inline-html	pre<span>mid</span>post\n	-	premidpost	premidpost	
+breaks	soft first\nsoft second  \nhard third\n	-	soft first\nsoft second\nhard third	soft first soft second hard third	

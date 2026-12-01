@@ -1,0 +1,474 @@
+//! Ports of the bundle DR ship tests over a real git and the hybrid object fixture, from
+//! `server/src/test/kotlin/com/plainbase/frameworks/git/GitBundleDrShipTest.kt` and `GitBundleDrShipLifecycleTest.kt`,
+//! with Rust-only tests for an ordinary transfer failure, a panicking ship, the per-save hook under `repo_write`, a
+//! reconcile against a tip file still on disk, and a stale bundle lock file.
+
+#[path = "../../plainbase-objectstore/tests/support/fake_object_store.rs"]
+pub mod fake_object_store;
+#[path = "support/git_dr.rs"]
+pub mod git_dr;
+#[path = "../../plainbase-git/tests/support/git_oracle.rs"]
+pub mod git_oracle;
+#[path = "../../plainbase-git/tests/support/git_repo.rs"]
+pub mod git_repo;
+#[path = "../../plainbase-objectstore/tests/support/hybrid_fixture.rs"]
+pub mod hybrid_fixture;
+#[path = "support/log_capture.rs"]
+pub mod log_capture;
+#[path = "../../plainbase-git/tests/support/provider.rs"]
+pub mod provider;
+
+use std::error::Error;
+use std::ffi::OsStr;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use plainbase_domain::service::Alarm;
+use plainbase_git::{
+    GitBundleDr, GitBundleDrPorts, GitExecutor, GitRepoLocks, SHIP_MAX_LATENCY_MILLIS,
+    ShipDispatcher, ShipJob, ShipRejected, ShipThread,
+};
+use plainbase_testkit::ManualAlarm;
+use tracing::Level;
+
+use fake_object_store::FakeObjectStore;
+use git_dr::{
+    bundle_dr_for, bundle_dr_ports, path, provider_for, raw_git_command, seed_commit, temp_dir,
+};
+use git_oracle::GitOracle;
+use git_repo::{DataDirHarness, executor_running, install_git, utf8};
+use hybrid_fixture::HybridFixture;
+use log_capture::{LogCapture, captured};
+
+/// Raw hermetic git in `root`, outside the executor under test, for what the oracle does not check: whether the
+/// repository or a bundle verifies. True when git exits 0.
+fn raw_git_succeeds(root: &Path, args: &[&OsStr]) -> bool {
+    raw_git_command(root, args)
+        .output()
+        .expect("git can be started")
+        .status
+        .success()
+}
+
+fn bundle_dr_with_alarm(
+    exec: GitExecutor,
+    hybrid: &HybridFixture,
+    harness: &DataDirHarness,
+    alarm: &Arc<ManualAlarm>,
+) -> Arc<GitBundleDr<FakeObjectStore>> {
+    Arc::new(
+        GitBundleDr::new(bundle_dr_ports(exec, hybrid, harness))
+            .unwrap()
+            .with_alarm(Arc::clone(alarm) as Arc<dyn Alarm>),
+    )
+}
+
+/// A ship worker that captures submitted jobs and never runs them and, once shut down, refuses every submit, counting
+/// the refused attempts, so a test can prove a reservation was released and tried again.
+#[derive(Default)]
+struct CapturingDispatcher {
+    captured: Mutex<Vec<ShipJob>>,
+    rejected_attempts: AtomicUsize,
+    down: AtomicBool,
+}
+
+impl CapturingDispatcher {
+    fn captured_count(&self) -> usize {
+        self.captured.lock().unwrap().len()
+    }
+
+    fn rejected_attempts(&self) -> usize {
+        self.rejected_attempts.load(Ordering::SeqCst)
+    }
+
+    fn take_captured(&self) -> Vec<ShipJob> {
+        std::mem::take(&mut *self.captured.lock().unwrap())
+    }
+}
+
+impl ShipDispatcher for CapturingDispatcher {
+    fn submit(&self, job: ShipJob) -> Result<(), ShipRejected> {
+        if self.down.load(Ordering::SeqCst) {
+            self.rejected_attempts.fetch_add(1, Ordering::SeqCst);
+            return Err(ShipRejected::new("captured executor is shut down"));
+        }
+        self.captured.lock().unwrap().push(job);
+        Ok(())
+    }
+
+    fn shutdown(&self) {
+        self.down.store(true, Ordering::SeqCst);
+    }
+
+    fn await_termination(&self, _: Duration) -> bool {
+        self.down.load(Ordering::SeqCst)
+    }
+
+    fn join(&self) -> Result<(), Box<dyn Error + Send + Sync>> {
+        Ok(())
+    }
+}
+
+/// A bundle DR over a fresh mirror with a capturing ship worker, so the reservation and dispatch logic can be asserted
+/// without a real git ship: no captured job runs, so no ship shells out. Afterwards the captured jobs are dropped,
+/// outside the worker's lock: each holds the DR, which holds the worker.
+fn with_lifecycle_harness(
+    block: impl FnOnce(&Arc<GitBundleDr<FakeObjectStore>>, &CapturingDispatcher),
+) {
+    let hybrid = HybridFixture::default();
+    let harness = DataDirHarness::new();
+    let exec = GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir);
+    let dispatcher = Arc::new(CapturingDispatcher::default());
+    let bundle_dr = Arc::new(
+        GitBundleDr::new(bundle_dr_ports(exec, &hybrid, &harness))
+            .unwrap()
+            .with_ship_dispatcher(Arc::clone(&dispatcher) as Arc<dyn ShipDispatcher>),
+    );
+    block(&bundle_dr, &dispatcher);
+    drop(dispatcher.take_captured());
+}
+
+const RACE_WAIT: Duration = Duration::from_secs(10);
+
+fn wait_for_race(mut reached: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + RACE_WAIT;
+    while !reached() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
+#[test]
+fn ship_vs_commit_exclusion_concurrent_commits_and_ships_sharing_one_git_repo_locks_never_corrupt_the_repo_real_git_fsck_not_a_mock()
+ {
+    let hybrid = HybridFixture::default();
+    let harness = DataDirHarness::new();
+    let exec = GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir);
+    let locks = GitRepoLocks::default();
+    seed_commit(&exec, &hybrid, &harness);
+
+    let stand_in = temp_dir("plainbase-ship-race-git");
+    let first_update_ref = stand_in.path().join("first-update-ref");
+    let commit_entered = first_update_ref.join("entered");
+    let release_commit = stand_in.path().join("release-commit");
+    let first_create = stand_in.path().join("first-create");
+    let bundle_written = first_create.join("written");
+    let release_bundle = stand_in.path().join("release");
+    let git_binary = install_git(
+        stand_in.path(),
+        "first-create-holds-git.sh",
+        include_str!("fixtures/git_bundle_dr_lifecycle/first-create-holds-git.sh"),
+        &[
+            ("groups", utf8(&stand_in.path().join("groups"))),
+            ("commit_hold", utf8(&first_update_ref)),
+            ("commit_release", utf8(&release_commit)),
+            ("hold", utf8(&first_create)),
+            ("release", utf8(&release_bundle)),
+        ],
+    );
+    let exec = executor_running(&hybrid.mirror_root, &harness.git_home_dir, git_binary);
+    let provider = provider_for(exec.clone(), &hybrid, &harness.git_home_dir)
+        .with_repo_write_lock(locks.clone());
+    let bundle_dr = GitBundleDr::new(GitBundleDrPorts {
+        locks: locks.clone(),
+        ..bundle_dr_ports(exec, &hybrid, &harness)
+    })
+    .unwrap();
+
+    thread::scope(|scope| {
+        let commit = scope.spawn(|| provider.commit(&path("race.md"), b"race", None, None));
+        let commit_held = wait_for_race(|| commit_entered.is_file());
+        let commit_owned_repo_write = locks.repo_write.try_lock().is_err();
+        let ships: Vec<_> = (0..4).map(|_| scope.spawn(|| bundle_dr.ship())).collect();
+
+        // A ship reaches its own lock while the provider still owns repo_write.
+        let ship_contended = wait_for_race(|| locks.ship.try_lock().is_err());
+        let bundle_created_while_commit_held = bundle_written.is_file();
+        fs::write(&release_commit, b"").unwrap();
+        commit.join().unwrap().unwrap();
+
+        // The first real bundle was written, but its Git invocation remains in flight.
+        let bundle_held = wait_for_race(|| bundle_written.is_file());
+        let ship_owned_repo_write = locks.repo_write.try_lock().is_err();
+        let ship_owned_ship = locks.ship.try_lock().is_err();
+        fs::write(&release_bundle, b"").unwrap();
+        for ship in ships {
+            ship.join().unwrap().unwrap();
+        }
+
+        assert!(commit_held, "update-ref did not reach its hold");
+        assert!(commit_owned_repo_write, "update-ref did not own repo_write");
+        assert!(
+            ship_contended,
+            "no ship reached the lock held by the commit"
+        );
+        assert!(
+            bundle_held,
+            "the first bundle create did not reach its hold"
+        );
+        assert!(!bundle_created_while_commit_held);
+        assert!(
+            ship_owned_repo_write,
+            "bundle create did not own repo_write"
+        );
+        assert!(ship_owned_ship, "bundle create did not own the ship lock");
+    });
+
+    assert!(raw_git_succeeds(
+        &hybrid.mirror_root,
+        &[OsStr::new("fsck"), OsStr::new("--no-progress")]
+    ));
+}
+
+#[test]
+fn r2_on_alarm_reserves_and_dispatches_atomically_a_second_on_alarm_while_one_is_reserved_dispatches_no_second_worker()
+ {
+    with_lifecycle_harness(|bundle_dr, dispatcher| {
+        // Nothing is reserved yet, so the first alarm reserves and dispatches exactly one worker, which stays captured.
+        bundle_dr.on_alarm();
+        assert_eq!(dispatcher.captured_count(), 1);
+
+        // A second alarm while the first is still reserved sees the reservation and dispatches NOTHING. Deciding to
+        // dispatch apart from setting the reservation would let a second alarm in between dispatch a duplicate.
+        bundle_dr.on_alarm();
+        assert_eq!(dispatcher.captured_count(), 1);
+    });
+}
+
+#[test]
+fn r2_a_rejected_dispatch_releases_the_reservation_so_the_cadence_cannot_wedge_with_ship_in_flight_stuck_true()
+ {
+    with_lifecycle_harness(|bundle_dr, dispatcher| {
+        // Every submit is refused from here on.
+        dispatcher.shutdown();
+
+        // Reserves, the dispatch is refused, and the reservation is released.
+        bundle_dr.on_alarm();
+        // Must reserve and attempt again; a reservation stuck in place would make this a silent no-op.
+        bundle_dr.on_alarm();
+
+        assert_eq!(dispatcher.rejected_attempts(), 2);
+    });
+}
+
+#[test]
+fn r1_close_drains_and_joins_the_owned_ship_executor_before_returning_no_worker_outlives_close() {
+    let hybrid = HybridFixture::default();
+    let harness = DataDirHarness::new();
+    let exec = GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir);
+    // The production worker, also held here, so a slow marker job can be submitted to it directly.
+    let ship_thread = Arc::new(ShipThread::new());
+    let bundle_dr = GitBundleDr::new(bundle_dr_ports(exec, &hybrid, &harness))
+        .unwrap()
+        .with_ship_dispatcher(Arc::clone(&ship_thread) as Arc<dyn ShipDispatcher>);
+    let (started, job_started) = mpsc::channel();
+    let finished = Arc::new(AtomicBool::new(false));
+    // A job already running when close is called. The mirror has no `.git`, so only the drain and join are observed.
+    assert!(!hybrid.mirror_root.join(".git").exists());
+    {
+        let finished = Arc::clone(&finished);
+        ship_thread
+            .submit(Box::new(move || {
+                started.send(()).unwrap();
+                thread::sleep(Duration::from_millis(200));
+                finished.store(true, Ordering::SeqCst);
+            }))
+            .unwrap();
+    }
+    job_started.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    bundle_dr.close().unwrap();
+
+    // Close waited for the running job to end.
+    assert!(finished.load(Ordering::SeqCst));
+    // The worker is shut down and has ended.
+    assert_eq!(
+        ship_thread.submit(Box::new(|| {})),
+        Err(ShipRejected::new("the bundle ship thread is shut down"))
+    );
+    assert!(ship_thread.await_termination(Duration::ZERO));
+}
+
+// Not in the Kotlin suite: an upload refused with an ordinary transport error schedules one retry and removes the tmp
+// bundle. The JVM suite observed the same after an injected out-of-memory error, which aborts a Rust process instead.
+#[test]
+fn an_ordinary_transfer_failure_re_arms_one_retry_and_deletes_the_tmp_bundle() {
+    let hybrid = HybridFixture::default();
+    let harness = DataDirHarness::new();
+    let exec = GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir);
+    seed_commit(&exec, &hybrid, &harness);
+    let alarm = Arc::new(ManualAlarm::default());
+    let bundle_dr = bundle_dr_with_alarm(exec, &hybrid, &harness, &alarm);
+    hybrid.fake.connect_refusal.store(true, Ordering::SeqCst);
+    let capture = LogCapture::new(Level::WARN, None);
+
+    tracing::subscriber::with_default(capture.clone(), || bundle_dr.ship_best_effort());
+
+    assert_eq!(alarm.delays(), [SHIP_MAX_LATENCY_MILLIS]);
+    assert!(!harness.tmp_dir.join("history.bundle").exists());
+    // The bundle was created and its upload refused.
+    assert_eq!(hybrid.fake.file_put_timeouts().len(), 1);
+    assert_eq!(
+        captured(&capture),
+        [(
+            "bundle ship failed (simulated connection refusal); the next commit or cadence tick retries"
+                .to_owned(),
+            "simulated connection refusal".to_owned()
+        )]
+    );
+}
+
+// Not in the Kotlin suite: a ship that panics is contained like a failing one. It logs its failure, schedules one
+// retry, removes the tmp bundle and releases the reservation.
+#[test]
+fn a_panicking_ship_releases_the_reservation_and_arms_one_retry() {
+    let hybrid = HybridFixture::default();
+    let harness = DataDirHarness::new();
+    let exec = GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir);
+    seed_commit(&exec, &hybrid, &harness);
+    let alarm = Arc::new(ManualAlarm::default());
+    let bundle_dr = bundle_dr_with_alarm(exec, &hybrid, &harness, &alarm);
+    hybrid
+        .fake
+        .set_on_network_op(|| panic!("simulated transport panic"));
+    let capture = LogCapture::new(Level::WARN, None);
+
+    tracing::subscriber::with_default(capture.clone(), || bundle_dr.ship_best_effort());
+
+    assert_eq!(
+        captured(&capture),
+        [(
+            "bundle ship failed (simulated transport panic); the next commit or cadence tick retries"
+                .to_owned(),
+            "simulated transport panic".to_owned()
+        )]
+    );
+    assert_eq!(alarm.delays(), [SHIP_MAX_LATENCY_MILLIS]);
+    assert!(!harness.tmp_dir.join("history.bundle").exists());
+    // The reservation is free: the first commit is due at once.
+    assert!(bundle_dr.record_commit());
+}
+
+// Not in the Kotlin suite: the per-save hook runs while the commit still holds `repo_write`, which the ship's
+// `bundle create` takes, and the lock is not re-entrant. The hook must hand the ship to the worker and return, never
+// wait for it.
+#[test]
+fn on_commit_async_returns_within_a_bound_while_repo_write_is_held() {
+    let hybrid = HybridFixture::default();
+    let harness = DataDirHarness::new();
+    let exec = GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir);
+    seed_commit(&exec, &hybrid, &harness);
+    let locks = GitRepoLocks::default();
+    let ship_thread = Arc::new(ShipThread::new());
+    let bundle_dr = Arc::new(
+        GitBundleDr::new(GitBundleDrPorts {
+            locks: locks.clone(),
+            ..bundle_dr_ports(exec, &hybrid, &harness)
+        })
+        .unwrap()
+        .with_ship_dispatcher(Arc::clone(&ship_thread) as Arc<dyn ShipDispatcher>),
+    );
+    let repo_write = locks.lock_repo_write();
+    let (returned, hook_returned) = mpsc::channel();
+    let committer = {
+        let bundle_dr = Arc::clone(&bundle_dr);
+        thread::spawn(move || {
+            bundle_dr.on_commit_async();
+            returned.send(()).unwrap();
+        })
+    };
+
+    hook_returned
+        .recv_timeout(Duration::from_secs(5))
+        .expect("on_commit_async returned while repo_write was held");
+
+    // The dispatched ship cannot reach its upload while the lock is held.
+    assert!(hybrid.fake.file_put_timeouts().is_empty());
+    drop(repo_write);
+    committer.join().unwrap();
+    // Joined through the worker itself, so the count holds whatever else close comes to do.
+    ship_thread.shutdown();
+    ship_thread.join().unwrap();
+    assert_eq!(hybrid.fake.file_put_timeouts().len(), 1);
+    bundle_dr.close().unwrap();
+}
+
+// Not in the Kotlin suite: the reconcile's remove set is the authority, never what is missing on disk. A tip file the
+// mirror still holds on disk, but that the authority leaves out (the content scan skips dot-prefixed entries), is
+// removed from the new tip, and the file itself is left alone.
+#[test]
+fn reconcile_removes_a_tip_file_present_on_disk_but_absent_from_the_authority() {
+    let hybrid = HybridFixture::default();
+    let harness = DataDirHarness::new();
+    let exec = GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir);
+    let provider = provider_for(exec.clone(), &hybrid, &harness.git_home_dir);
+    provider
+        .commit(&path("keep.md"), b"keep me", None, None)
+        .unwrap();
+    provider
+        .commit(&path(".hidden.md"), b"hidden", None, None)
+        .unwrap();
+    let oracle = GitOracle::open(&hybrid.mirror_root);
+    assert_eq!(
+        oracle.tree_paths(&oracle.commit("HEAD")),
+        [".hidden.md", "keep.md"]
+    );
+    hybrid.seed_existing(&path("keep.md"), b"keep me").unwrap();
+    let hidden = hybrid.mirror_root.join(".hidden.md");
+    fs::write(&hidden, b"hidden").unwrap();
+    // A complete .git with the sentinel present: the reconcile is owed against the current tip.
+    fs::write(&harness.sentinel_path, b"").unwrap();
+    let bundle_dr = bundle_dr_for(exec, &hybrid, &harness);
+    let restored = bundle_dr.restore().unwrap();
+    assert!(restored.is_restored());
+    hybrid.hydrate(true).unwrap();
+    assert!(hidden.exists());
+    let authority = hybrid.store.authoritative_mirror_paths().unwrap();
+    assert!(authority.contains(&path("keep.md")));
+    assert!(!authority.contains(&path(".hidden.md")));
+
+    bundle_dr.reconcile_boot_commit(&restored).unwrap();
+
+    let head = oracle.commit("HEAD");
+    assert_eq!(head.message, b"reconcile: bucket state at boot\n");
+    assert_eq!(oracle.tree_paths(&head), ["keep.md"]);
+    assert_eq!(fs::read(&hidden).unwrap(), b"hidden");
+}
+
+// Not in the Kotlin suite: a `bundle create` killed mid-run leaves git's lock file beside the tmp bundle, which makes
+// every later create refuse to start. The next ship deletes it and succeeds.
+#[test]
+fn a_stale_bundle_lock_is_deleted_and_the_ship_succeeds() {
+    let hybrid = HybridFixture::default();
+    let harness = DataDirHarness::new();
+    let exec = GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir);
+    seed_commit(&exec, &hybrid, &harness);
+    let bundle_dr = bundle_dr_for(exec, &hybrid, &harness);
+    fs::create_dir_all(&harness.tmp_dir).unwrap();
+    let stale_lock = harness.tmp_dir.join("history.bundle.lock");
+    fs::write(&stale_lock, b"").unwrap();
+
+    bundle_dr.ship().unwrap();
+
+    assert!(!stale_lock.exists());
+    assert!(!harness.tmp_dir.join("history.bundle").exists());
+    assert_eq!(hybrid.fake.file_put_timeouts().len(), 1);
+    let shipped = harness.tmp_dir.join("shipped.bundle");
+    assert!(hybrid.store.fetch_history_bundle_to(&shipped).unwrap());
+    assert!(raw_git_succeeds(
+        &hybrid.mirror_root,
+        &[
+            OsStr::new("bundle"),
+            OsStr::new("verify"),
+            shipped.as_os_str()
+        ]
+    ));
+}

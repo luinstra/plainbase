@@ -1,0 +1,1 @@
+Existing marker bytes must survive acquisition, contention and release.

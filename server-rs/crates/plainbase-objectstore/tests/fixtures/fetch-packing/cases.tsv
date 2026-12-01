@@ -1,0 +1,10 @@
+under_budget	1000	10	100,200,300	3
+close_by_bytes	1000	10	400,400,400	2,1
+oversized	1000	10	50,5000,50	1,1,1
+mixed_unknown	6400	10	50,?,50	3
+unknown_threshold	6400	256	?*70	64,6
+close_by_count	1000	2	1,1,1,1,1	2,2,1
+maximum_size	1000	10	9223372036854775807,300,300	1,2
+unknown_count_cap	1000	2	?,?,?,?,?	2,2,1
+no_lost_entries	1000	3	700,?,1,999,1000,3,?,250	3,1,1,3
+empty	1000	3	-	-

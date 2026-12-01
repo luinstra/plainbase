@@ -1,0 +1,2 @@
+accept	*/*
+user-agent	plainbase/<server-version>

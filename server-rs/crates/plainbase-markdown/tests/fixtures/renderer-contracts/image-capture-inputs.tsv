@@ -1,0 +1,28 @@
+# name	mode	class	markdown
+page-defined-ordinary	page	ordinary	![a [^1] b](resolved.png)\n\n[^1]: n
+page-defined-emphasis	page	emphasis	![a *[^1]* b](resolved.png)\n\n[^1]: n
+page-defined-links	page	links	![a [c](resolved.md) [^1] b](resolved.png)\n\n[^1]: n
+page-defined-nested-image	page	nested-image	![a ![c](logo.png) [^1] b](resolved.png)\n\n[^1]: n
+page-undefined-ordinary	page	ordinary	![a [^1] b](resolved.png)
+page-undefined-emphasis	page	emphasis	![a *[^1]* b](resolved.png)
+page-undefined-links	page	links	![a [c](resolved.md) [^1] b](resolved.png)
+page-undefined-nested-image	page	nested-image	![a ![c](logo.png) [^1] b](resolved.png)
+fragment-defined-ordinary	fragment	ordinary	![a [^1] b](resolved.png)\n\n[^1]: n
+fragment-defined-emphasis	fragment	emphasis	![a *[^1]* b](resolved.png)\n\n[^1]: n
+fragment-defined-links	fragment	links	![a [c](resolved.md) [^1] b](resolved.png)\n\n[^1]: n
+fragment-defined-nested-image	fragment	nested-image	![a ![c](logo.png) [^1] b](resolved.png)\n\n[^1]: n
+fragment-undefined-ordinary	fragment	ordinary	![a [^1] b](resolved.png)
+fragment-undefined-emphasis	fragment	emphasis	![a *[^1]* b](resolved.png)
+fragment-undefined-links	fragment	links	![a [c](resolved.md) [^1] b](resolved.png)
+fragment-undefined-nested-image	fragment	nested-image	![a ![c](logo.png) [^1] b](resolved.png)
+fragment-exact-witness	fragment	required-broken	![a [^1] b](x.png)\n\n[^1]: n
+fragment-outer-link	fragment	outer-link	[![a [^1] b](resolved.png)](resolved.md)\n\n[^1]: n
+page-outer-link	page	outer-link	[![a [^1] b](resolved.png)](resolved.md)
+fragment-neighbors	fragment	neighbors	[^1] before ![a [^1] b](resolved.png) after [^1]\n\n[^1]: n
+fragment-escaping	fragment	escaping	![a &amp; &lt; &quot; [^1] b](resolved.png "t &amp; &quot;")\n\n[^1]: n
+page-escaping	page	escaping	![a &amp; &lt; &quot; [^1] b](resolved.png "t &amp; &quot;")
+page-balance	page	balance	![a *b [c](resolved.md) ![d](logo.png)* e](resolved.png) tail [ok](resolved.md)
+fragment-balance	fragment	balance	![a *b [c](resolved.md) ![d](logo.png)* e](resolved.png) tail [ok](resolved.md)
+fragment-outside-defined	fragment	outside	a [^1] b\n\n[^1]: n
+fragment-outside-undefined	fragment	outside	a [^1] b
+fragment-outer-link-undefined	fragment	outer-link	[![a [^1] b](resolved.png)](resolved.md)
