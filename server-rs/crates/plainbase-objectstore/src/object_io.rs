@@ -107,7 +107,7 @@ pub enum ClientError {
     Cancelled,
 }
 
-/// Why Ktor's URL parser refused a port; the texts are the JVM exception messages operators saw.
+/// Why the URL parser refused a port, with the established operator diagnostics.
 #[derive(Debug, thiserror::Error)]
 pub enum UrlPortError {
     #[error("For input string: \"{0}\"")]
@@ -117,7 +117,7 @@ pub enum UrlPortError {
 }
 
 impl UrlPortError {
-    /// The JVM exception class Kotlin printed for this refusal.
+    /// The error class label used in `s3-smoke` diagnostics.
     #[must_use]
     pub fn jvm_class(&self) -> &'static str {
         match self {
@@ -630,18 +630,19 @@ fn default_port(uri: &Uri) -> u16 {
 }
 
 pub(crate) fn uri_port(uri: &Uri) -> Result<u16, ClientError> {
-    // http::Uri silently treats an out-of-range port as absent; Ktor refuses it and treats zero as unset.
+    // Validate the raw authority because http::Uri treats an out-of-range port as absent.
     let authority = uri
         .authority()
         .ok_or_else(|| ClientError::Protocol("object URL has no authority".into()))?;
-    let port =
-        ktor_port(authority.as_str()).map_err(|error| ClientError::Protocol(error.to_string()))?;
+    let port = parse_authority_port(authority.as_str())
+        .map_err(|error| ClientError::Protocol(error.to_string()))?;
     Ok(port.unwrap_or_else(|| default_port(uri)))
 }
 
-/// Ktor's port rule: the text after the host (a bracketed IPv6 literal, else everything up to the first colon) is
-/// parsed as a JVM `Int` and must lie in 0..=65535; zero, like an empty port, means unset.
-fn ktor_port(authority: &str) -> Result<Option<u16>, UrlPortError> {
+/// Parse the port after the host as a signed 32-bit integer, then require 0 through 65535.
+/// The host ends at `]` for bracketed IPv6 and at the first colon otherwise.
+/// A missing, empty, or zero port uses the scheme default.
+fn parse_authority_port(authority: &str) -> Result<Option<u16>, UrlPortError> {
     let host_port = authority.rsplit('@').next().unwrap_or_default();
     let after_host = if host_port.starts_with('[') {
         host_port.find(']').map_or("", |end| &host_port[end + 1..])
@@ -736,8 +737,8 @@ fn resolve_location(current: &Uri, location: &str) -> Result<Uri, ClientError> {
     } else if location.starts_with("//") {
         format!("{scheme}:{location}")
     } else {
-        // Ktor keeps literal dot segments, clears the old query, and resolves even a
-        // query-only or fragment-only reference against the containing directory.
+        // Preserve literal dot segments and clear the old query. Query-only and fragment-only
+        // references resolve against the containing directory. An empty reference keeps the path.
         let path = if location.starts_with('/') {
             location.to_owned()
         } else if reference_is_empty {
@@ -748,7 +749,7 @@ fn resolve_location(current: &Uri, location: &str) -> Result<Uri, ClientError> {
         };
         format!("{scheme}://{authority}{path}")
     };
-    // URLBuilder replaces only userinfo fields explicitly present in the reference.
+    // Inherit any username or password omitted by the reference.
     if let Some((old_userinfo, _)) = authority.as_str().rsplit_once('@')
         && let Some((next_scheme, rest)) = absolute.split_once("://")
     {
@@ -762,10 +763,10 @@ fn resolve_location(current: &Uri, location: &str) -> Result<Uri, ClientError> {
         };
         absolute = format!("{next_scheme}://{userinfo}@{host}{}", &rest[end..]);
     }
-    // Ktor parses the port before following, including ports http::Uri rejects outright (`h:1:2`, `h:80:`).
+    // Validate the port before parsing the URI so malformed ports get the port-specific diagnostic.
     if let Some((_, rest)) = absolute.split_once("://") {
         let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        ktor_port(&rest[..end]).map_err(|cause| ClientError::UrlParser {
+        parse_authority_port(&rest[..end]).map_err(|cause| ClientError::UrlParser {
             url: original.to_owned(),
             cause,
         })?;
@@ -1159,7 +1160,7 @@ mod tests {
     }
 
     #[test]
-    fn redirect_userinfo_inheritance_matches_ktor_locations() {
+    fn absolute_and_scheme_relative_redirects_inherit_omitted_userinfo() {
         let rows = include_str!("../tests/fixtures/object-io/userinfo.tsv");
         let mut cases = 0;
         for row in rows.lines() {
@@ -1259,8 +1260,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_location_ports_refuse_with_the_ktor_parser_failure_never_a_relative_follow() {
-        // Regenerate with `java -cp "<install>/lib/*" LocationOracle.java malformed-locations-input.tsv`.
+    fn malformed_redirect_ports_report_the_url_parser_error() {
         let rows = include_str!("../tests/fixtures/object-io/malformed-locations.tsv");
         assert_eq!(rows.lines().count(), 19);
         for row in rows.lines() {
@@ -1284,7 +1284,7 @@ mod tests {
     }
 
     #[test]
-    fn redirect_authorization_matches_the_ktor_authority_oracle() {
+    fn redirect_authority_comparison_matches_authorization_policy() {
         let rows = include_str!("../tests/fixtures/object-io/authority.tsv");
         assert_eq!(rows.lines().count(), 22);
         for row in rows.lines() {
@@ -1306,7 +1306,7 @@ mod tests {
     }
 
     #[test]
-    fn redirect_downgrades_match_the_ktor_authority_oracle() {
+    fn redirects_from_https_to_other_schemes_are_refused() {
         let rows = include_str!("../tests/fixtures/object-io/authority.tsv");
         assert_eq!(rows.lines().count(), 22);
         for row in rows.lines() {
@@ -1499,7 +1499,7 @@ mod tests {
     }
 
     #[test]
-    fn relative_redirects_match_the_ktor_oracle() {
+    fn redirect_resolution_preserves_literal_paths_and_replaces_queries() {
         let rows = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/object-io/redirects.tsv"
@@ -1752,7 +1752,7 @@ mod tests {
 
     #[test]
     fn a_connect_deadline_is_definitive_and_later_deadlines_are_ambiguous() {
-        // A connect that never completes sent nothing, as the JVM's ConnectTimeoutException (a ConnectException) said.
+        // A connection that never completes cannot have sent the request.
         assert!(deadline_failure(Phase::Connect).is_definitive_pre_send());
         for phase in [Phase::Tls, Phase::Exchange, Phase::Body] {
             assert!(!deadline_failure(phase).is_definitive_pre_send());

@@ -1,5 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/objectstore/ObjectContentStoreLifecycleTest.kt`.
-//! Also covers the matching native callback lifecycle test.
+//! Object watcher shutdown with pending poll callbacks and without pending work.
 
 pub mod support;
 

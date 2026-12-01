@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/objectstore/FakeObjectStore.kt`.
+//! In-memory object storage for tests with controllable faults and synchronization points.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -489,7 +489,7 @@ impl ObjectStoreClient for FakeObjectStore {
                     .collect::<Vec<_>>();
                 (keys, max_keys.or(state.page_size))
             };
-            // The original fake paginates over Kotlin String order, which counts UTF-16 units.
+            // Sort by UTF-16 code units before applying page offsets.
             keys.sort_by(|a, b| kt::cmp_utf16(a, b));
             let nonnegative = |count| {
                 usize::try_from(count).map_err(|_| {

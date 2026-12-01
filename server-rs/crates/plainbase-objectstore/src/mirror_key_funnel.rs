@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/objectstore/MirrorKeyFunnel.kt`.
+//! Checks whether bucket keys can be mapped safely into the local mirror.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -50,9 +50,8 @@ impl MirrorKeyFunnel {
                 && first.len_utf16() == 1
                 && chars.next() == Some(':')
             {
-                // The JVM indexes UTF-16 chars, so a supplementary letter cannot be a drive prefix.
-                // Compare the five letter categories through the pinned JVM Unicode tables;
-                // Rust's alphabetic predicate includes additional categories and newer characters.
+                // A drive prefix starts with a single UTF-16 unit from one of the five letter categories.
+                // Use the pinned Unicode tables to keep drive-prefix detection stable.
                 let category = kt::character_get_type(first);
                 if ['A', 'a', '\u{1c5}', '\u{2b0}', '中']
                     .into_iter()
@@ -81,8 +80,7 @@ impl MirrorKeyFunnel {
                 component => normalized.push(component.as_os_str()),
             }
         }
-        // Only the resolved target is normalized on the JVM. Keep dots in the supplied root
-        // instead of letting Path::starts_with silently discard them.
+        // Normalize only the resolved target. Compare against the supplied root with its dot segments intact.
         let root = mirror_root.as_os_str().as_encoded_bytes();
         let target = normalized.as_os_str().as_encoded_bytes();
         if root.is_empty() {
@@ -193,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn lexical_containment_and_utf16_drive_checks_match_the_jvm() {
+    fn lexical_containment_and_utf16_drive_checks_match_the_fixture() {
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/mirror-funnel/lexical.tsv"

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/objectstore/ObjectMirrorSupport.kt`.
+//! Applies content changes to the local mirror and cleans up obsolete paths.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -250,8 +250,8 @@ impl<'a> ObjectMirrorFiles<'a> {
             return;
         };
         for dir in dir.ancestors() {
-            // Delete a parent link itself if its referent is an empty directory, as on the JVM.
-            // Parent pruning is best effort, and must stop before reaching the mirror root.
+            // Delete a parent link itself if it points to an empty directory.
+            // Parent pruning is best effort and stops before the mirror root.
             if dir == self.root
                 || !dir.starts_with(self.root)
                 || !dir.is_dir()
@@ -513,7 +513,7 @@ fn remove_stale_nfc_siblings(target: &Path) -> io::Result<()> {
         {
             continue;
         }
-        // Compare display names as the JVM did, but look up and delete the original OS name.
+        // Compare decoded names for normalization, then delete using the original OS name.
         let candidate = kt::decode_to_string(entry.file_name().as_encoded_bytes());
         if Nfc::normalize(&candidate) == want_nfc {
             remove_sibling(&path, target, &candidate, &name)?;
@@ -561,7 +561,7 @@ fn delete_if_exists(path: &Path) -> io::Result<()> {
 }
 
 fn path_io(path: &Path, destination: Option<&Path>, error: io::Error) -> io::Error {
-    // Add JVM-style path diagnostics only to raw OS errors.
+    // Add path diagnostics only to raw OS errors.
     let Some(errno) = error.raw_os_error() else {
         return error;
     };
@@ -573,7 +573,7 @@ fn path_io(path: &Path, destination: Option<&Path>, error: io::Error) -> io::Err
             destination.as_os_str().as_encoded_bytes(),
         ));
     }
-    // EACCES translates to a path-only AccessDeniedException, while EPERM keeps its OS reason.
+    // EACCES shows only the path. EPERM keeps its OS reason.
     if errno != 13
         && !matches!(
             kind,

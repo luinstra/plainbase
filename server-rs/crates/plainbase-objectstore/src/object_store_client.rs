@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/objectstore/ObjectStoreClient.kt`.
+//! Defines the object storage client contract and its request outcomes.
 
 use std::error::Error;
 use std::future::Future;
@@ -113,7 +113,7 @@ pub struct ObjectStat {
     pub size: i64,
 }
 
-// Fetched objects use identity equality in the JVM server, so do not derive value equality here.
+// Fetched objects have no value-equality contract.
 #[derive(Debug)]
 pub struct FetchedObject {
     pub bytes: Vec<u8>,

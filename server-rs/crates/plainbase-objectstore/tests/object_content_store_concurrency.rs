@@ -1,5 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/objectstore/ObjectContentStoreConcurrencyTest.kt`.
-//! Also ports `server/src/test/kotlin/com/plainbase/frameworks/objectstore/ObjectContentStoreExoticFsTest.kt`.
+//! Object-store polling, concurrent writes, and mirror filesystem faults.
 
 pub mod support;
 
@@ -168,8 +167,7 @@ fn r11_a_racing_poll_apply_never_clobbers_a_just_in_flight_writes_etag_and_no_sp
 }
 
 #[test]
-fn poll_apply_failure_jvm_file_atomics_fault_injection_twin_one_keys_mirror_write_throws_is_skipped_entry_absent_and_the_batch_continues_for_the_other_key()
- {
+fn a_failed_mirror_write_leaves_the_key_unconfirmed_and_polling_applies_other_keys() {
     let hybrid = HybridFixture::default();
     let ok = path("poll-ok.md");
     let failing = path("poll-failing.md");

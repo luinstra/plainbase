@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/objectstore/S3WireKey.kt`.
+//! Decodes URL-encoded keys returned by S3 listings.
 
 use plainbase_domain::content::{DecodeResult, PercentCoding};
 
@@ -20,7 +20,7 @@ impl S3WireKey {
             DecodeResult::Success(value) => Ok(value),
             DecodeResult::Failure(error) => {
                 // Cap hostile response text so it cannot bloat logs.
-                // The JVM server's 80-unit cap counts UTF-16 units, not bytes or Unicode scalar values.
+                // The diagnostic cap counts 80 UTF-16 units.
                 // Rust text replaces a lone surrogate if this cap splits a supplementary character.
                 let prefix = String::from_utf16_lossy(
                     &encoded

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/objectstore/S3ObjectClient.kt`.
+//! Signs and sends S3 requests and bounds response buffering.
 
 use std::fmt;
 use std::fs::File;
@@ -327,7 +327,7 @@ impl S3ObjectClient {
             || SigV4Signer::sha256_hex(options.body.unwrap_or_default()),
             str::to_owned,
         );
-        // Keep insertion order through signing, including exact-name overrides, as in the JVM map.
+        // Keep insertion order through signing, including exact-name overrides.
         let mut headers = IndexMap::new();
         // Sign the exact host[:port] the wire carries, with the port only when it is not the scheme default.
         headers.insert(
@@ -346,8 +346,7 @@ impl S3ObjectClient {
         for &(name, value) in options.extra_headers {
             headers.insert(name.into(), value.into());
         }
-        // Retain the JVM signing seam's refusal for compatibility, even though Hyper itself is
-        // case-insensitive. This also prevents signing two case variants while sending only one.
+        // Require the canonical spelling of managed headers so signing and transport agree.
         for name in headers.keys() {
             for managed in [
                 "Content-Type",
@@ -358,7 +357,7 @@ impl S3ObjectClient {
             ] {
                 if name.eq_ignore_ascii_case(managed) && name != managed {
                     return Err(ClientError::Protocol(format!(
-                        "header '{name}' must be keyed by Ktor's exact-case constant '{managed}': Ktor's engine special-cases that name CASE-SENSITIVELY, and any other spelling ships it twice"
+                        "header '{name}' must use the exact-case name '{managed}' when signing"
                     )));
                 }
             }
@@ -443,7 +442,7 @@ impl S3ObjectClient {
         let length = body.len();
         let mut request = signed.request(Full::new(body))?;
         if matches!(request.method(), &Method::PUT | &Method::DELETE) {
-            // Match CIO framing without adding this engine-managed header to the signature.
+            // Frame PUT and DELETE with the actual body length, even at zero. Keep it unsigned.
             request
                 .headers_mut()
                 .insert(http::header::CONTENT_LENGTH, length.into());
@@ -823,7 +822,7 @@ fn etag_of<B>(response: &Response<B>, method: &str) -> Result<String, ClientErro
 }
 
 fn declared_length<B>(response: &Response<B>) -> Option<i64> {
-    // The JVM server accepts a leading plus and BMP decimal digits, not just ASCII digits.
+    // Declared lengths accept a leading plus and BMP decimal digits.
     response
         .headers()
         .get(http::header::CONTENT_LENGTH)
@@ -874,7 +873,7 @@ async fn read_body(
     target: &str,
     cap: i64,
 ) -> Result<Vec<u8>, ClientError> {
-    // Preserve the JVM array-size threshold; larger or unusable declarations take the bounded accumulator.
+    // Only lengths within the cap and i32 range use declared-size buffering.
     let declared =
         declared_length(&response).filter(|&v| (0..=cap.min(i64::from(i32::MAX))).contains(&v));
     let body = response.into_body().map_err(ClientError::from);
@@ -963,7 +962,7 @@ async fn unexpected(
     // Drop the unread remainder. Diagnostic bodies are truncated, whereas content bodies refuse.
     // A cap ending mid-codepoint must not append a spurious replacement character to an operator message.
     let text = kt::decode_to_string(&bytes[..complete_utf8_end(&bytes)]);
-    // Operator text is limited in UTF-16 units, as on the JVM. A split surrogate prints as '?' in UTF-8.
+    // Limit operator text to 500 UTF-16 units and replace a trailing split surrogate with '?'.
     let detail: String = char::decode_utf16(text.encode_utf16().take(500))
         .map(|c| c.unwrap_or('?'))
         .collect();
@@ -1476,7 +1475,7 @@ mod tests {
     }
 
     #[test]
-    fn authorization_matches_the_compiled_kotlin_signed_request_golden() {
+    fn signed_request_authorization_matches_the_golden_value() {
         let io = transport();
         let client = client(
             S3ClientConfig::new(
@@ -2666,7 +2665,7 @@ mod tests {
     }
 
     #[test]
-    fn bounded_error_details_match_the_jvm_utf8_and_utf16_oracle() {
+    fn error_details_respect_utf8_byte_and_utf16_unit_limits() {
         let rows = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/s3-client/error-detail.tsv"
@@ -2705,7 +2704,7 @@ mod tests {
     }
 
     #[test]
-    fn declared_lengths_keep_the_jvm_number_grammar() {
+    fn declared_lengths_follow_the_signed_bmp_decimal_grammar() {
         let rows = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/s3-client/lengths.tsv"

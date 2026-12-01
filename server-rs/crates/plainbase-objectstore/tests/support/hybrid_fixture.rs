@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/objectstore/HybridFixture.kt`.
+//! Test fixture combining an in-memory bucket with an on-disk mirror.
 
 use std::fmt;
 use std::fs;

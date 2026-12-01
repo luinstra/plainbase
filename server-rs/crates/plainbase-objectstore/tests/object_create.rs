@@ -1,4 +1,4 @@
-//! Exclusive create and unconditional write coverage from `ObjectContentStoreQ8Test.kt`.
+//! Exclusive create and unconditional write coverage.
 
 pub mod support;
 

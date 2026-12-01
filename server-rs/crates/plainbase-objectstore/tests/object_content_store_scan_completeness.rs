@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/objectstore/ObjectContentStoreScanCompletenessTest.kt`.
+//! Conditions under which an object mirror scan can vouch for the full listing.
 
 pub mod support;
 

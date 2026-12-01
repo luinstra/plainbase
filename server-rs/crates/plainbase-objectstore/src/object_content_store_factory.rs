@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/objectstore/ObjectContentStoreFactory.kt`.
+//! Assembles the object content store and cleans up after failed startup.
 
 use std::any::Any;
 use std::error::Error;
@@ -43,8 +43,7 @@ pub enum ObjectStoreBuildError {
     Assembly(#[from] ObjectStoreAssemblyError),
 }
 
-/// A failed store assembly. It reads as its primary failure, as the JVM server rethrew the original
-/// exception, and keeps any client close failure as a secondary in the order it happened.
+/// A failed store assembly displays the primary error and preserves cleanup errors in occurrence order.
 #[derive(Debug)]
 pub struct ObjectStoreAssemblyError {
     primary: BoxError,
@@ -185,8 +184,7 @@ impl ObjectContentStoreFactory {
         } else {
             format!("{}/", storage.prefix)
         };
-        // Decoding keeps the interval positive. A non-positive one polls without waiting, as the
-        // JVM server's timed wait returned at once.
+        // Decoding keeps the interval positive. A nonpositive interval polls without waiting.
         let poll_interval = Duration::from_secs(u64::try_from(storage.poll_seconds).unwrap_or(0));
         let mut options = ObjectContentStoreOptions::new(
             mirror_root,
@@ -235,8 +233,8 @@ impl ObjectContentStoreFactory {
     /// backend (a DNS or gateway swap). No string can see that.
     pub fn binding_of(config: &PlainbaseConfig) -> RootBinding {
         let storage = &config.storage;
-        // The value is stored and compared at the next start, so an absent setting keeps the JVM
-        // server's `null` spelling. Object mode refuses such a configuration before this runs.
+        // Startup compares the persisted binding, which spells absent settings `null`.
+        // Object mode rejects absent settings before constructing the binding.
         RootBinding::new(format!(
             "{}|{}|{}",
             storage.endpoint.as_deref().unwrap_or("null"),

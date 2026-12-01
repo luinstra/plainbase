@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/objectstore/ObjectOutageTest.kt`.
+//! Mirror reads, writes, and polling during a bucket outage.
 
 pub mod support;
 

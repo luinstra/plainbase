@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/objectstore/ListResponseParser.kt`.
+//! Extracts objects and continuation tokens from S3 ListObjectsV2 responses.
 
 use plainbase_domain::kt;
 use roxmltree::{Document, Node};
@@ -31,29 +31,23 @@ impl ListResponseParser {
     // The application handles hydrate failures by exiting with status 1.
     // Keep ObjectStoreException for callers, rather than panicking or erasing the capability error.
     pub fn parse(xml: &str) -> Result<Listing, ObjectStoreException> {
-        // The input is already decoded text. A literal BOM is content before the root for the
-        // StringReader oracle, and real provider responses do not need this form.
+        // The input is already decoded text, so a literal BOM counts as content before the root.
         if xml.starts_with('\u{FEFF}') {
             return Err(refuse("character data outside the root element"));
         }
         // XML normalizes literal CRLF and lone CR to LF before parsing, while a `&#xD;`
         // reference still decodes to CR. roxmltree leaves a literal CR raw next to a reference.
         let xml = xml.replace("\r\n", "\n").replace('\r', "\n");
-        // A real XML parser intentionally accepts valid comments, CDATA, processing
-        // instructions, attributes and Unicode names that the literal Kotlin extractor refused.
-        // It owns matching tags, one root, unique/quoted attributes, legal names and XML
-        // characters in every region, not only the extracted fields.
-        // It refuses some XML that is not namespace-well-formed (an unbound prefix, a name with
-        // two colons, misuse of the xmlns or xml prefix, an attribute duplicated after namespace
-        // resolution), which Kotlin accepted. That fails closed: S3 uses only the default namespace.
-        // An empty element prefix, which it accepts, is refused separately below, also failing
-        // closed where Kotlin accepted a matched `<:a>x</:a>`.
-        // It accepts unchecked `standalone` and `encoding` values such as `encoding="1"`, plus
-        // `encoding`-prefixed declaration attributes, which Kotlin refuses. It also accepts a PI with
-        // no space after its target, a reserved xml PI target outside the declaration, and a duplicate
-        // default xmlns. None of these cases changes a field value.
-        // DTDs stay disabled: response fields need no entity declarations or external resolution.
-        // XML names and hex digits follow XML grammar, without Unicode case folding.
+        // The parser accepts valid comments, CDATA, processing instructions, attributes and Unicode
+        // names. It validates matching tags, a single root, unique quoted attributes, and legal names
+        // and characters throughout the document. S3 uses only the default namespace, so reject
+        // unbound or empty prefixes, names with two colons, misuse of reserved prefixes, and duplicate
+        // expanded attribute names. The parser accepts unchecked `standalone` and `encoding` values,
+        // `encoding`-prefixed declaration attributes, processing instructions with no space after
+        // the target or a reserved `xml` target outside the declaration, and duplicate default
+        // namespace declarations. None of these forms changes extracted field values.
+        // DTDs stay disabled because listing fields need no declarations or external entity resolution.
+        // XML names and hex digits follow XML grammar without Unicode case folding.
         let document =
             Document::parse(&xml).map_err(|failure| refuse(cap(&failure.to_string())))?;
         require_xml_1_0(&xml)?;
@@ -99,7 +93,7 @@ impl ListResponseParser {
         };
         let next_continuation_token = optional_text(top_level(), "NextContinuationToken")?;
         // Without a nonblank token a paging loop would refetch page one forever.
-        // Blank tokens use the JVM server's Unicode whitespace set, which differs from Rust's.
+        // Blank tokens use the compatibility whitespace set, which includes U+001C through U+001F.
         if is_truncated && next_continuation_token.as_deref().is_none_or(kt::is_blank) {
             return Err(refuse("truncated page carries no continuation token"));
         }
@@ -112,9 +106,9 @@ impl ListResponseParser {
 }
 
 fn require_xml_1_0(xml: &str) -> Result<(), ObjectStoreException> {
-    // roxmltree validates declaration grammar but never the version, and reads `<?xml`
-    // followed by a tab or newline as a processing instruction. Kotlin accepts only version 1.0:
-    // 1.1 rules decode different text (U+0085 and U+2028 end lines there).
+    // Check for XML 1.0 explicitly because roxmltree leaves the version unchecked and reads
+    // `<?xml` followed by a tab or newline as a processing instruction. XML 1.1 treats U+0085
+    // and U+2028 as line endings, which would change the decoded text.
     let Some(rest) = xml.strip_prefix("<?xml") else {
         return Ok(());
     };
@@ -132,9 +126,8 @@ fn require_xml_1_0(xml: &str) -> Result<(), ObjectStoreException> {
 }
 
 fn require_scalar_references(document: &Document<'_>) -> Result<(), ObjectStoreException> {
-    // roxmltree replaces surrogate/out-of-range references with U+FFFD. Kotlin refuses those:
-    // accepting replacement text would read the wrong key. References in literal XML regions are
-    // not decoded, so skip comments, CDATA and processing instructions in the validated document.
+    // Refuse surrogate and out-of-range references because roxmltree would substitute U+FFFD
+    // and change the key. Comments, CDATA and processing instructions keep references literal.
     let xml = document.input_text();
     let mut from = 0;
     while let Some(offset) = xml[from..].find(['<', '&']) {
@@ -158,16 +151,14 @@ fn require_scalar_references(document: &Document<'_>) -> Result<(), ObjectStoreE
         }
         if let Some(reference) = rest.strip_prefix("&#") {
             // The parser validates references in text and attributes. Declaration pseudo-attributes
-            // are read raw, so a quoted `?>` there can expose an unvalidated `&#` to this scan. The JVM
-            // server refuses every declaration holding such a value.
+            // are read raw, so a quoted `?>` there can expose an unvalidated `&#` to this scan.
             let malformed_declaration = || refuse("malformed XML declaration");
             let end = reference.find(';').ok_or_else(malformed_declaration)?;
             let digits = &reference[..end];
             let (digits, radix) = digits
                 .strip_prefix('x')
                 .map_or((digits, 10), |hex| (hex, 16));
-            // In a validated reference, XML grammar admits only ASCII digits after an optional lowercase x;
-            // signs and Unicode digits accepted by Kotlin's general numeric parser are not XML.
+            // XML numeric references use ASCII decimal or hex digits. Hex requires a lowercase x.
             let code_point =
                 u32::from_str_radix(digits, radix).map_err(|_| malformed_declaration())?;
             if char::from_u32(code_point).is_none() {
@@ -181,10 +172,10 @@ fn require_scalar_references(document: &Document<'_>) -> Result<(), ObjectStoreE
 
 fn require_named_prefixes(document: &Document<'_>) -> Result<(), ObjectStoreException> {
     // roxmltree reads an empty prefix as no prefix, so it accepts `<:Contents>` closed by
-    // `</Contents>` (Kotlin refuses the mismatch) and the source-name match would silently leave
-    // that block out of the listing. Only element sources are inspected, because comments, CDATA
-    // and PIs may hold a raw `<:`. An element source ends with its own end tag, and neither
-    // attribute values nor a self-closing tag can contain `<`, so the last `</` is that end tag.
+    // `</Contents>` and the source-name match would silently leave that block out of the listing.
+    // Inspect only element sources because comments, CDATA and PIs may hold a raw `<:`.
+    // The last `</` in an element source belongs to its own end tag, since attributes and
+    // self-closing tags cannot contain `<`.
     let input = document.input_text();
     for element in document.descendants().filter(Node::is_element) {
         let source = &input[element.range()];
@@ -197,7 +188,7 @@ fn require_named_prefixes(document: &Document<'_>) -> Result<(), ObjectStoreExce
 }
 
 fn named(node: Node<'_, '_>, tag: &str) -> bool {
-    // Match the qualified name Kotlin scans, ignoring a default namespace but not a prefixed name.
+    // Match unprefixed names, including names in a default namespace.
     node.has_tag_name(tag)
         && node.document().input_text()[node.range()]
             .strip_prefix('<')
@@ -249,9 +240,7 @@ fn size_of(block: Node<'_, '_>) -> Option<i64> {
     // Retain the plain lexical form: decoded references or child text must not invent a size.
     let raw = &block.document().input_text()[node.range()];
     let digits = raw.strip_prefix("<Size>")?.strip_suffix("</Size>")?;
-    // The JVM server validates ASCII digits before numeric parsing; signs and Unicode digits
-    // refuse a size even though its general numeric parser accepts them.
-    // Checked conversion to i64 makes overflow advisory null, never wrap or panic.
+    // Require unsigned ASCII digits. An out-of-range i64 leaves the size unknown.
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
@@ -259,9 +248,7 @@ fn size_of(block: Node<'_, '_>) -> Option<i64> {
 }
 
 fn cap(value: &str) -> String {
-    // Bound hostile wire text in diagnostics. UTF-8 cannot represent half a surrogate pair, so
-    // retain only complete scalars within Kotlin's 80 UTF-16-unit limit.
-    // Count UTF-16 units rather than UTF-8 bytes when limiting a diagnostic.
+    // Bound hostile wire text to complete scalars within an 80 UTF-16-unit limit.
     if kt::utf16_len(value) <= 80 {
         return value.to_owned();
     }
@@ -380,13 +367,12 @@ mod tests {
     }
 
     #[test]
-    fn a_leading_utf_8_bom_is_refused_matching_the_string_reader_dom_oracle_p2() {
+    fn a_leading_bom_in_decoded_xml_is_refused() {
         assert_cases("bom", 1);
     }
 
     #[test]
     fn numeric_character_references_are_strict_ascii_char_refs_malformed_forms_refuse_p1() {
-        // Kotlin's general integer parser accepts signs and Unicode digits, but XML does not.
         assert_cases("strict_charrefs", 9);
     }
 
@@ -438,8 +424,7 @@ mod tests {
 
     #[test]
     fn a_non_ascii_named_element_refuses_the_ascii_xml_name_restriction_edition_independent() {
-        // The real parser replaces the conservative ASCII restriction. Of the Kotlin inputs,
-        // 中 is a valid XML name, while ª remains outside the XML NameStartChar production.
+        // 中 is a valid XML name. The XML NameStartChar production excludes ª.
         assert_cases("unicode_names", 2);
     }
 

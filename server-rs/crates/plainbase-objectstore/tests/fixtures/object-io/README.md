@@ -1,29 +1,16 @@
-`redirects.tsv` is the Ktor 3.5.2 URLBuilder oracle output for the 16 references in
-`redirect-input.tsv`. `RedirectOracle.java` documents regeneration without running Gradle.
-Literal dot segments, query-only references, and empty references have distinct outcomes.
-`redirect-wire.tsv` pins the method/status policy separately from URL resolution.
+`RedirectOracle.java` generated the checked-in `redirects.tsv` values from the 16 references in
+`redirect-input.tsv`. Literal dot segments, query-only references, and empty references have distinct
+outcomes. `redirect-wire.tsv` pins the method/status policy separately from URL resolution.
 
-`authority.tsv` records 22 per-hop Ktor 3.5.2 authorization and downgrade decisions from
-`AuthorityOracle.java`. Columns are the current URL,
-Location, resolved next URL, current authority, next authority, remove-Authorization flag,
-and downgrade-refused flag. Authority tests compare the built URLs, including inherited
-userinfo, directly; this corpus does not claim broader Location-resolution coverage.
+`AuthorityOracle.java` generated the 22 per-hop authorization and downgrade decisions in
+`authority.tsv`. Its columns are the current URL, Location, resolved next URL, current authority,
+next authority, remove-Authorization flag, and downgrade-refused flag. The tests use the fixture's
+resolved URLs directly when comparing authorities.
 
-`userinfo.tsv` records eight LocationOracle.java results for absolute and scheme-relative references onto URLs
-with userinfo. Both omitted fields inherit; supplying only a username preserves the current password.
-Tests resolve each Location before comparing the resulting URI and authority decision. Regenerate from the
-worktree root with the matching Ktor runtime jars in ORACLE_CP:
-
-```sh
-java -cp "$ORACLE_CP" server-rs/crates/plainbase-objectstore/tests/fixtures/object-io/LocationOracle.java server-rs/crates/plainbase-objectstore/tests/fixtures/object-io/userinfo-input.tsv > server-rs/crates/plainbase-objectstore/tests/fixtures/object-io/userinfo.tsv
-```
-
-Regenerate from the worktree root with the cached Ktor jars:
-
-```sh
-oracle_classpath=$(find "$HOME/.gradle/caches/modules-2/files-2.1" -name '*.jar' -print | paste -sd: -)
-java -cp "$oracle_classpath" server-rs/crates/plainbase-objectstore/tests/fixtures/object-io/AuthorityOracle.java > server-rs/crates/plainbase-objectstore/tests/fixtures/object-io/authority.tsv
-```
+`LocationOracle.java` generated `userinfo.tsv` and `malformed-locations.tsv`. `userinfo.tsv` records
+eight absolute and scheme-relative references onto URLs with userinfo. Omitted fields inherit, so
+an explicit username alone preserves the current password. `malformed-locations.tsv` records the
+diagnostics for 19 redirects with invalid ports.
 
 The localhost certificate and key are public test-only material. Regenerate both from the
 worktree root with OpenSSL:

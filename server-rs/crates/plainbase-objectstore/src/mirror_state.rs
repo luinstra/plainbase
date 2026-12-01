@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/objectstore/MirrorState.kt`.
+//! Loads and persists the local mirror's path-to-ETag map.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -103,7 +103,7 @@ impl<'de> Deserialize<'de> for Document {
                             );
                         }
                         "entries" => {
-                            // The JVM serializer keeps only the last map field, including its order.
+                            // The last entries field supplies the entire map in its original order.
                             // Decode every occurrence so an earlier invalid value cannot be hidden.
                             let StringEntries(values) = map.next_value()?;
                             decoded = values;
@@ -126,8 +126,8 @@ impl<'de> Deserialize<'de> for Document {
 }
 
 fn parse_version(token: &str) -> Option<i32> {
-    // The JVM integer serializer accepts quoted integers and integral exponent notation,
-    // but not decimal points, escaped digits, a leading plus or non-ASCII digits.
+    // Version tokens accept quotes and integral exponent notation. Mantissas use ASCII digits
+    // with an optional leading minus. Decimal points and escaped digits are invalid.
     let token = token
         .strip_prefix('"')
         .and_then(|text| text.strip_suffix('"'))
@@ -151,7 +151,7 @@ fn parse_version(token: &str) -> Option<i32> {
                     exponent = exponent.wrapping_mul(10).wrapping_add(digit);
                 } else {
                     // Accumulate negatively so the signed minimum remains representable.
-                    // The JVM arithmetic wraps before its overflow check, including in debug builds.
+                    // Wrap before the sign check to preserve the persisted integer grammar.
                     mantissa = mantissa.wrapping_mul(10).wrapping_sub(digit);
                     if mantissa > 0 {
                         return None;
@@ -254,7 +254,7 @@ impl MirrorState {
                 version: Self::VERSION,
                 entries: PersistedEntries(entries),
             };
-            // tempfile uses the same owner-only mode as the JVM's temporary sibling.
+            // The temporary sibling is created with owner-only permissions.
             let mut tmp = tempfile::Builder::new()
                 .prefix(".mirror-state.")
                 .suffix(".tmp")
@@ -296,7 +296,7 @@ impl MirrorState {
             return IndexMap::new();
         }
         let document = (|| -> Result<Document, Box<dyn std::error::Error>> {
-            // read_to_string refuses invalid UTF-8, as the JVM's Files.readString does.
+            // Reject invalid UTF-8 before decoding the JSON state.
             Ok(serde_json::from_str(&fs::read_to_string(file)?)?)
         })();
         let document = match document {
@@ -553,7 +553,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn version_tokens_keep_the_jvm_integer_acceptance_set() {
+    fn version_tokens_follow_the_persisted_integer_grammar() {
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/mirror-state/numbers.tsv"
@@ -673,7 +673,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn persist_warns_only_on_failure_with_the_kotlin_message() {
+    fn persist_logs_the_expected_warnings_for_move_and_copy_outcomes() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("mirror-state");
         for (atomics, fallback, error) in [

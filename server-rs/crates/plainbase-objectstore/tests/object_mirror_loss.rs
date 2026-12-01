@@ -1,5 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/objectstore/ObjectMirrorLossTest.kt`.
-//! Also ports `server/src/test/kotlin/com/plainbase/frameworks/objectstore/ObjectMirrorNfcSweepTest.kt`.
+//! Mirror recovery after file loss and cleanup of normalization-equivalent siblings.
 
 pub mod support;
 

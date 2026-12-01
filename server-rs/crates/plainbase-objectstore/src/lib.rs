@@ -1,4 +1,4 @@
-//! Port of `frameworks/objectstore`.
+//! S3-backed content storage with a local mirror.
 
 #![forbid(unsafe_code)]
 

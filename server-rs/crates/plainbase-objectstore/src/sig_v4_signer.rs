@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/objectstore/SigV4Signer.kt`.
+//! Canonicalizes and signs S3 requests with AWS Signature Version 4.
 
 use std::fmt;
 use std::fs::File;
@@ -45,7 +45,7 @@ pub struct Signed {
 impl SigV4Signer {
     const ALGORITHM: &str = "AWS4-HMAC-SHA256";
 
-    /// Pass `s3` for Kotlin's default service.
+    /// Pass `s3` to sign for S3.
     pub fn new(
         access_key_id: String,
         secret_access_key: String,
@@ -421,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn kotlin_trim_and_ascii_only_inner_whitespace_collapse_are_distinct() {
+    fn header_values_trim_edge_whitespace_and_only_collapse_ascii_whitespace_inside() {
         let signed = signer().sign(
             "GET",
             "/",

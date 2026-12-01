@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/objectstore/ObjectContentStore.kt`.
+//! Serves bucket content from a local mirror and keeps it in sync with the bucket.
 
 use std::error::Error;
 use std::future::{Future, poll_fn};
@@ -88,9 +88,8 @@ pub fn pack_for_fetch<K>(
     let mut bytes = 0_i64;
     for entry in entries {
         let declared = entry.1.declared_size.unwrap_or(unknown_share);
-        // Adding first could wrap after a giant object. A lone oversized entry must close on
-        // any follower. LIST emits nonnegative sizes; signed values from in-process callers
-        // still use the JVM's long arithmetic.
+        // Compare before adding so a lone oversized entry closes its chunk before any follower.
+        // LIST emits nonnegative sizes. In-process callers can supply signed sizes, so use wrapping i64 subtraction.
         let would_exceed = bytes > byte_budget || declared > byte_budget.wrapping_sub(bytes);
         if !chunk.is_empty() && (would_exceed || chunk.len() == count_cap) {
             chunks.push(std::mem::take(&mut chunk));
@@ -1696,8 +1695,8 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
 
 fn mirror_directory_failure(path: &Path, source: io::Error) -> ObjectHydrateError {
     let mut message = kt::decode_to_string(path.as_os_str().as_encoded_bytes());
-    // The JVM's common NIO refusals show the path alone. Other errors include the host's
-    // reason without Rust's numeric OS error suffix.
+    // Show just the path for permission denied (EACCES), already exists, and not found.
+    // Other errors include the host's reason with the numeric OS error suffix removed.
     let errno = source.raw_os_error();
     if errno != Some(13)
         && !matches!(
@@ -2396,8 +2395,7 @@ pub(crate) mod tests {
         assert_eq!(store.read_classified(&path).unwrap(), StoreRead::RootDown);
     }
 
-    // Not in the Kotlin suite. The warning's message already prints the failure, so `causes` leaves out a first
-    // cause that repeats it, and any cause that repeats its own parent.
+    // The warning already prints the failure. Omit causes that repeat their parent.
     #[test]
     fn poll_causes_leave_out_a_link_that_repeats_its_parent() {
         let repeated = ObjectStoreException::with_source(
