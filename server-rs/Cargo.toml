@@ -20,6 +20,11 @@ module_inception = "allow"
 [profile.dev]
 panic = "unwind"
 
+# Dependencies (Argon2, SQLite, the markdown parser, HTTP) run an order of magnitude slower unoptimized, and the test
+# suites lean on them. Workspace crates stay unoptimized so they compile fast and debug normally.
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 panic = "unwind"
 
