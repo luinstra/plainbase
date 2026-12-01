@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/AuthServices.kt`.
+//! Authentication services shared by HTTP request handlers.
 
 use std::{fmt, sync::Arc};
 

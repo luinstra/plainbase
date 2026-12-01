@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/protocol/DiscussionTransportFacade.kt`.
+//! Guarded discussion operations shared by REST and MCP adapters.
 
 use plainbase_domain::discussion::{CommentId, DiscussionId};
 use plainbase_domain::page::PageId;
@@ -10,8 +10,7 @@ use crate::{DiscussionDetailDto, DiscussionListDto, DiscussionPreviewDto};
 
 /// The guarded discussion surface shared by transport adapters.
 ///
-/// A read refusal is `ServiceError::DiscussionRefused`, where Kotlin throws the protocol type `DiscussionReadRefused`;
-/// the REST and MCP funnels answer it as Kotlin's catch arms do.
+/// A read refusal is `ServiceError::DiscussionRefused`. REST and MCP translate it into their public discussion error responses.
 pub trait DiscussionTransportFacade: DiscussionFacade {
     fn page_list(
         &self,
@@ -53,8 +52,7 @@ pub trait DiscussionTransportFacade: DiscussionFacade {
 mod tests {
     use super::*;
 
-    // Not in the Kotlin suite: transport adapters hold the facade as a trait object, so it must stay object-safe and
-    // shareable.
+    // Transport adapters share the facade as a trait object.
     #[test]
     fn the_facade_is_object_safe_and_shareable() {
         fn assert_shareable<T: ?Sized + Send + Sync>() {}

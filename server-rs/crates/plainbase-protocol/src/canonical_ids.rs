@@ -1,13 +1,12 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/protocol/CanonicalIds.kt`.
+//! Canonical hyphenated UUID grammar for page and proposal IDs at the wire boundary.
 
 /// Shared strict boundary shape for the two canonical hyphenated UUID consumers.
 #[derive(Debug)]
 pub struct CanonicalIdPattern;
 
 impl CanonicalIdPattern {
-    // Match the JVM boundary's whole-string check over ASCII hex ranges only.
-    // The domain UUID parser is more permissive than this boundary allows.
-    // Every accepted character is ASCII, so byte lengths and positions match JVM UTF-16 units.
+    // Check the whole string using ASCII hex ranges only. The domain UUID parser is more permissive.
+    // For accepted characters, byte lengths and positions agree with UTF-16 code units.
     pub fn matches(&self, raw: &str) -> bool {
         raw.len() == 36
             && raw.bytes().enumerate().all(|(index, byte)| {
@@ -22,7 +21,7 @@ impl CanonicalIdPattern {
 
 static CANONICAL_UUID: CanonicalIdPattern = CanonicalIdPattern;
 
-// Page and proposal identity checks share one pattern, as in the JVM server.
+// Page and proposal identity checks share one pattern.
 pub const CANONICAL_PAGE_ID: &CanonicalIdPattern = &CANONICAL_UUID;
 pub const CANONICAL_PROPOSAL_ID: &CanonicalIdPattern = &CANONICAL_UUID;
 
@@ -78,7 +77,7 @@ mod tests {
     }
 
     #[test]
-    fn canonical_ascii_mutations_match_the_jvm_regex() {
+    fn canonical_ascii_mutations_match_the_wire_grammar() {
         let valid = b"0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
         let mut accepted = 0;
         for index in 0..valid.len() {
@@ -103,7 +102,7 @@ mod tests {
                 accepted += usize::from(expected);
             }
         }
-        // The compiled Kotlin regex accepted these same 708 of 4,608 mutations.
+        // The published boundary accepted these same 708 of 4,608 mutations.
         assert_eq!(accepted, 708);
     }
 

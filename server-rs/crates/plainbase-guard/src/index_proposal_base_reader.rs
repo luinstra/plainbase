@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/IndexProposalBaseReader.kt`.
+//! Proposal base reads backed by the page index and content store.
 
 use std::{fmt, sync::Arc};
 

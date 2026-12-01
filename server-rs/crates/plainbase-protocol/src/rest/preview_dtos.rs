@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/dto/PreviewDtos.kt`.
+//! Wire shape for Markdown preview responses.
 
 use serde::Serialize;
 

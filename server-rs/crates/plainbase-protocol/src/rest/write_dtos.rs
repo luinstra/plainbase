@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/dto/WriteDtos.kt`.
+//! REST page creation and update requests, responses, and outcome mapping.
 
 use plainbase_domain::model::WriteOutcome;
 use serde::Serialize;
@@ -143,7 +143,8 @@ pub struct BodyTooLargeBody {
 /// Metadata for server-owned id minting, path/slug derivation and frontmatter composition.
 /// Root is required: an omission must never relocate a write or authorize it against another root.
 /// Folder does not imply a root. Non-null type selects stricter typed Unicode validation; omitted/null
-/// preserves legacy composition. UTF-16 survives decoding until that validation or JVM-compatible encoding.
+/// preserves legacy composition. UTF-16 survives decoding until validation or wire encoding, which renders unpaired
+/// surrogates as `?`.
 /// Title must be nonblank at validation; slug is author intent and body is Markdown without frontmatter.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CreatePageRequest {
@@ -610,7 +611,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn dto_encoding_and_put_mapping_match_the_jvm_bytes_and_errors() {
+    fn dto_encoding_and_put_mapping_match_frozen_bytes_and_errors() {
         let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/rest-dtos/cases.json"
@@ -717,7 +718,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn twelve_typed_shared_responses_match_the_jvm_bytes() {
+    fn twelve_typed_shared_responses_match_frozen_bytes() {
         let cases = crate::rest::shared_fixture::encoded_cases();
         assert_eq!(cases.len(), 12);
         for (key, actual) in cases {
@@ -799,7 +800,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_actual_create_request_matches_the_existing_jvm_decoder_corpus() {
+    fn the_create_request_matches_the_frozen_decoder_corpus() {
         use std::fmt::Write as _;
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -850,27 +851,11 @@ pub(crate) mod tests {
             "/../../../frontend/src/api/__fixtures__/wire-golden.json"
         )))
         .unwrap();
-        let jvm = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/test/kotlin/com/plainbase/frameworks/ktor/WireTypeGoldenTest.kt"
-        ));
-        let mut keys: std::collections::BTreeSet<_> = jvm
-            .lines()
-            .filter_map(|line| {
-                line.strip_prefix("        \"")?
-                    .split_once("\" to encoded(")
-                    .map(|(key, _)| key)
-            })
-            .collect();
+        let mut lines = include_str!("../../tests/fixtures/wire-golden-keys.txt").lines();
+        let mut keys: std::collections::BTreeSet<_> =
+            lines.by_ref().take_while(|line| !line.is_empty()).collect();
         assert_eq!(keys.len(), 29);
-        let requests = jvm
-            .lines()
-            .find_map(|line| {
-                line.trim()
-                    .strip_prefix("fixture.keys shouldBe responses.keys + setOf(")
-            })
-            .unwrap();
-        let requests: Vec<_> = requests.split('"').skip(1).step_by(2).collect();
+        let requests: Vec<_> = lines.collect();
         assert_eq!(requests.len(), 2);
         keys.extend(requests);
         assert_eq!(keys.len(), 31);

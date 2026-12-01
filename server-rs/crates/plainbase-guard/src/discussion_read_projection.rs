@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/DiscussionReadProjection.kt`.
+//! Projection of discussion reads into their REST and MCP wire shapes.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -534,7 +534,7 @@ fn range_dto(value: MatchRange) -> Result<DiscussionRangeDto, ServiceError> {
 }
 
 fn wire_int(value: usize) -> Result<i32, ServiceError> {
-    // Byte arrays and match counts in the JVM server fit the wire's signed 32-bit fields.
+    // Byte array lengths and match counts must fit the wire's signed 32-bit fields.
     i32::try_from(value).map_err(|failure| ServiceError::Internal(Box::new(failure)))
 }
 
@@ -1626,7 +1626,7 @@ mod tests {
     }
 
     #[test]
-    fn epoch_millis_match_the_jvm_utc_formatter() {
+    fn epoch_millis_match_the_wire_utc_format() {
         let cases = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/discussion_read_projection/epoch_millis.tsv"

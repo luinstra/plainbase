@@ -1,4 +1,4 @@
-//! The guarded facades from `frameworks/ktor`.
+//! Policy-checked service facades shared by REST and MCP.
 
 #![forbid(unsafe_code)]
 

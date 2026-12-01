@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/ShellSecurityHeaders.kt`.
+//! Security headers and bundled resources for the frontend shell.
 
 use std::sync::LazyLock;
 

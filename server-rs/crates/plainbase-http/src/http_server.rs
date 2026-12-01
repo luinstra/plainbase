@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/KtorServer.kt`.
+//! HTTP routing, connection handling, and server lifecycle.
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;

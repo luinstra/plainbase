@@ -1,10 +1,10 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/protocol/SearchDtos.kt`.
+//! Search response wire shapes and their domain mappings.
 
 use plainbase_domain::search::Highlight;
 use plainbase_domain::service::{SearchHitPayload, SearchPayload};
 use serde::Serialize;
 
-use crate::{CitationDto, serialize_kotlin_double};
+use crate::{CitationDto, serialize_wire_double};
 
 /// The frozen `GET /api/v1/search` wire shape.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -30,8 +30,8 @@ pub struct SearchHitDto {
     pub heading_path: Vec<String>,
     pub snippet: String,
     pub highlights: Vec<HighlightDto>,
-    // JDK double formatting is part of the wire contract; serde's formatter changes the bytes.
-    #[serde(serialize_with = "serialize_kotlin_double")]
+    // Scores use the wire double format to preserve exact bytes.
+    #[serde(serialize_with = "serialize_wire_double")]
     pub score: f64,
     pub citation: CitationDto,
 }
@@ -180,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn embedding_a_search_response_keeps_jvm_score_bytes() {
+    fn embedding_a_search_response_keeps_wire_score_bytes() {
         let cases = cases();
         assert_eq!(cases.len(), 22);
         let value = &cases.iter().find(|case| case["name"] == "golden").unwrap()["value"];
@@ -211,7 +211,7 @@ mod tests {
     }
 
     #[test]
-    fn search_responses_match_jvm_encode_to_string_bytes() {
+    fn search_responses_match_frozen_bytes() {
         let cases = cases();
         let rows: Vec<_> = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -227,7 +227,7 @@ mod tests {
             let response = SearchResponse::from(&payload(&case["value"]));
             let actual = serde_json::to_string(&response);
             if let Some(message) = expected.strip_prefix("error:") {
-                // The shared serializer omits the JVM diagnostic's final period and partial JSON suffix.
+                // The shared serializer omits the oracle diagnostic's final period and partial JSON suffix.
                 assert_eq!(
                     actual.unwrap_err().to_string(),
                     message.strip_suffix('.').unwrap(),

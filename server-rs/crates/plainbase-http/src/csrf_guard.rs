@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/CsrfGuard.kt`.
+//! Origin and CSRF token checks for browser requests.
 
 use std::{fmt, net::SocketAddr};
 
@@ -192,10 +192,10 @@ struct Origin<'a> {
     https: bool,
 }
 
-/// Project the Ktor URL builder's host, effective port and HTTPS flag. The equality check uses
-/// the host's original spelling, and a relative URL inherits the JVM builder's localhost origin.
+/// Extract the host, effective port and HTTPS flag for the origin check. Compare the host in its
+/// original spelling. Resolve relative URLs against the localhost origin.
 fn parse_origin(raw: &str) -> Option<Origin<'_>> {
-    // Ktor includes a query or fragment delimiter at character zero in the decoded path.
+    // At character zero, a query or fragment delimiter is part of the path for escape validation.
     if raw.starts_with(['?', '#']) && !valid_url_escapes(raw) {
         return None;
     }

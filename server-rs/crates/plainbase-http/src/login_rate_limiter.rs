@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/LoginRateLimiter.kt`.
+//! Rate limits for login attempts.
 
 use std::collections::VecDeque;
 use std::fmt;

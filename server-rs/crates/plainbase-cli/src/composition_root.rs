@@ -1,8 +1,4 @@
 //! Composition of service profiles and their resources.
-//! Port of `frameworks/koin/{Repository,Security,Index,Checkpoint,Search}Module.kt`.
-//! Port of `frameworks/koin/{Content,History}Module.kt`.
-//! Port of `frameworks/koin/DiscussionModule.kt`.
-//! Port of `frameworks/koin/RestModule.kt`.
 
 use std::error::Error;
 use std::fmt;

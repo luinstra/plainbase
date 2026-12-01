@@ -1,4 +1,4 @@
-//! The rest of `frameworks/ktor`, `ktor/routes` and `mcp`.
+//! The HTTP server and its REST and MCP adapters.
 
 #![forbid(unsafe_code)]
 
@@ -9,7 +9,7 @@ mod auth_services;
 mod csrf_guard;
 mod guarded_application_factory;
 mod http_call_admission;
-mod ktor_server;
+mod http_server;
 mod login_rate_limiter;
 mod managed_http_policy;
 mod principal_extraction;
@@ -23,7 +23,7 @@ pub use auth_services::*;
 pub use csrf_guard::*;
 pub use guarded_application_factory::*;
 pub use http_call_admission::*;
-pub use ktor_server::*;
+pub use http_server::*;
 pub use login_rate_limiter::*;
 pub use managed_http_policy::*;
 pub use principal_extraction::*;

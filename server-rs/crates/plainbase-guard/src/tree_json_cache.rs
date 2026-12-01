@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/TreeJsonCache.kt`.
+//! Cached tree JSON for the current page index.
 
 use std::fmt;
 use std::sync::Arc;

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/RouteContext.kt`.
+//! Shared services, request authentication, and route state.
 
 use std::{fmt, sync::Arc};
 

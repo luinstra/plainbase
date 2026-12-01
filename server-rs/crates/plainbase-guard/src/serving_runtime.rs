@@ -1,5 +1,4 @@
-//! `ObservedIndexRuntime` and `ServingRuntime` from
-//! `server/src/main/kotlin/com/plainbase/frameworks/runtime/IndexRuntimeFactory.kt`.
+//! Lifecycle and readiness for the serving and index runtimes.
 
 use std::fmt;
 use std::sync::Arc;

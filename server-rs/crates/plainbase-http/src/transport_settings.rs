@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/TransportSettings.kt`.
+//! HTTP listener and transport settings.
 
 use plainbase_config::{PlainbaseConfig, TransportSecurityPolicy};
 

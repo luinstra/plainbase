@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/GuardedMutatingFacade.kt`.
+//! Policy-checked page, asset, and index mutations.
 
 use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
@@ -664,7 +664,7 @@ impl MutatingFacade for GuardedMutatingFacade {
             return Ok(outcome);
         }
         // The route validates the filename segment. A failed composition from a direct caller
-        // carries the path error to the outer handler, just like the JVM argument error.
+        // carries the path error to the outer handler as an internal error.
         let asset_path = TreePath::child_of(page.path.parent().as_ref(), filename)
             .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
         let result = store.write_asset_exclusive(&grant, &asset_path, bytes, hasher)?;
@@ -722,7 +722,7 @@ fn gone_or_not_found(claims: Option<&ResolvedClaimants>) -> SaveResult {
 
 #[must_use]
 fn same_identity(submitted: Option<&str>, honored: Option<&str>) -> bool {
-    // The JVM compares accepted bare UUID forms canonically. Quoted or malformed values retain
+    // Compare accepted bare UUID forms canonically. Quoted or malformed values retain
     // their raw text, so distinct unparseable values do not become equal.
     match (submitted.and_then(PageId::of), honored.and_then(PageId::of)) {
         (Some(submitted), Some(honored)) => submitted == honored,

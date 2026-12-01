@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/GuardedDiscussionFacade.kt`.
+//! Policy-checked discussion reads and mutations.
 
 use std::any::Any;
 use std::fmt;
@@ -1175,7 +1175,7 @@ mod tests {
 
     type ClaimKey = (RootName, DiscussionId, Option<CommentId>);
 
-    /// MockK's strict `DiscussionReads`: answers only scripted claims and records every call.
+    /// Strict `DiscussionReads` stub that answers only scripted claims and records every call.
     #[derive(Default)]
     struct Claims {
         answers: Mutex<Vec<(ClaimKey, DiscussionClaim)>>,
@@ -1211,7 +1211,7 @@ mod tests {
         }
     }
 
-    /// MockK's strict `DiscussionWriter`: records every command and answers only when scripted.
+    /// Strict `DiscussionWriter` stub that records every command and answers only when scripted.
     #[derive(Default)]
     struct Writer {
         answer: Mutex<Option<DiscussionWriteOutcome>>,
@@ -1240,7 +1240,7 @@ mod tests {
         }
     }
 
-    /// MockK's strict `PageRootResolver`: only the scripted bare and pinned resolutions answer.
+    /// Strict `PageRootResolver` stub that answers only scripted bare and pinned resolutions.
     #[derive(Default)]
     struct Resolver {
         bare: Mutex<Vec<(PageId, IdResolution)>>,
@@ -1269,8 +1269,8 @@ mod tests {
         }
     }
 
-    /// MockK's strict `AbsenceClassifier`. Like the Kotlin stubs, it matches the snapshot and the store by identity:
-    /// the facade must check absence against the snapshot it reads the page from, and read the fixture's store.
+    /// Strict `AbsenceClassifier` stub that checks the snapshot and store by identity. The facade must check
+    /// absence against the snapshot it reads the page from and use the fixture's store.
     struct Absence {
         store: Arc<dyn ContentStore>,
         verified: Mutex<Vec<(RootName, PageId, Arc<PageIndex>)>>,
@@ -1332,7 +1332,7 @@ mod tests {
         }
     }
 
-    /// MockK's strict `IndexBuilder`: `current` answers only once scripted.
+    /// Strict `IndexBuilder` stub whose `current` answers only once scripted.
     #[derive(Default)]
     struct Snapshots(Mutex<Option<Arc<PageIndex>>>);
 
@@ -1352,7 +1352,7 @@ mod tests {
         }
     }
 
-    /// The Kotlin fixture's labeler mock, which answers every principal with the owner's label.
+    /// Labeler stub that answers every principal with the owner's label.
     struct Labels;
 
     impl AuthorLabels for Labels {
@@ -1415,7 +1415,7 @@ mod tests {
         }
     }
 
-    /// MockK's strict `ContentStore`: the absence stub answers every read, so the facade never calls the store.
+    /// Strict `ContentStore` stub. The absence stub answers every read, so the facade never calls the store.
     struct Unread;
 
     impl ContentStore for Unread {
@@ -1471,7 +1471,7 @@ mod tests {
         }
     }
 
-    /// The Kotlin role mock: only the fixture's human has a role.
+    /// Role stub that assigns a role only to the fixture's human.
     struct Roles(Role);
 
     impl RoleRepository for Roles {
@@ -1491,7 +1491,7 @@ mod tests {
         }
     }
 
-    /// The Kotlin token mock, which no human or anonymous decision consults.
+    /// Token stub that no human or anonymous decision consults.
     struct Tokens;
 
     impl ApiTokenRepository for Tokens {
@@ -1518,7 +1518,7 @@ mod tests {
         }
     }
 
-    /// Keeps every decision row in recording order, as the Kotlin audit mock does.
+    /// Keeps every decision row in recording order.
     #[derive(Default)]
     struct Audits(Mutex<Vec<AuditEntry>>);
 
@@ -1565,8 +1565,8 @@ mod tests {
         }
     }
 
-    /// The Kotlin fixture: a real enforced `PolicyService` whose topology predicates read the registry, real
-    /// availability, and strict stubs for the other collaborators. Kotlin defaults `role` to VIEWER.
+    /// Uses a real enforced `PolicyService` with registry-backed topology predicates, real availability, and
+    /// strict stubs for the other collaborators. Supply `Role::Viewer` for the default viewer scenario.
     fn fixture(roots: Vec<Root>, role: Role) -> Fixture {
         fixture_with(roots, role, None)
     }
@@ -1703,7 +1703,7 @@ mod tests {
         )
     }
 
-    /// Kotlin `DiscussionFacts.Known(state, null, status, null, null)`: no page id and no identity digests.
+    /// Known discussion facts with no page ID or identity digests.
     fn known(state: &str, status: Option<&str>) -> DiscussionFacts {
         DiscussionFacts::Known {
             state: state.to_owned(),
@@ -1826,7 +1826,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(preview.content_hash, hash);
-        // The page text is ASCII, so this byte offset equals the JVM test's UTF-16 index.
+        // The page text is ASCII, so the UTF-8 byte offset equals the UTF-16 index.
         let start = i64::try_from(source.find("stable").unwrap()).unwrap();
         assert_eq!(preview.byte_start, start);
         assert_eq!(preview.byte_end, preview.byte_start + 6);
@@ -2074,9 +2074,8 @@ mod tests {
         assert_eq!(count, 2);
     }
 
-    // Not in the Kotlin suite: no ported case sends a hash the page bytes no longer match. The request cites the
-    // revision the snapshot still indexes while the file has moved on, so only the hash of the bytes just read can
-    // refuse it.
+    // The request cites the revision the snapshot still indexes while the file has moved on, so only the hash
+    // of the bytes just read can refuse it.
     #[test]
     fn a_stale_content_hash_refuses_preview_and_start_with_page_changed() {
         let fixture = fixture(vec![local_root(root(), true)], Role::Viewer);
@@ -2140,7 +2139,7 @@ mod tests {
         }
     }
 
-    /// Kotlin `localRoot(root).copy(discussionsEnabled = false)`.
+    /// A local root with discussions disabled.
     fn disabled_root(root: RootName) -> Root {
         Root {
             discussions_enabled: false,

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/GuardedProposalFacade.kt`.
+//! Policy-checked proposal creation, review, and application.
 
 use std::{fmt, sync::Arc};
 

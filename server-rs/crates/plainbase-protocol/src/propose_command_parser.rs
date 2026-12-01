@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/protocol/ProposeCommandParser.kt`.
+//! Validation of edit and create proposal requests shared by REST and MCP.
 
 use indexmap::IndexSet;
 use plainbase_domain::content::TreePath;
@@ -9,7 +9,7 @@ use plainbase_domain::service::{Create, Edit, ProposeCommand};
 
 use crate::{
     ErrorCodes, JsonText, ProposalOperationWire, ProposeChangeRequest, ProposeCommandParse,
-    jvm_utf8,
+    wire_utf8,
 };
 
 /// Validates a decoded [`ProposeChangeRequest`] into a typed [`ProposeCommand`], or returns
@@ -24,30 +24,27 @@ use crate::{
 /// surfaces pass through. An edit's root is an optional disambiguation pin, grammar-checked only: omitted, the facade
 /// resolves it from the page id; named, the facade durably validates it after the authorization gate.
 ///
-/// Every field is first converted as Kotlin's `encodeToByteArray()` writes it (an unpaired surrogate becomes `?`). That
-/// is exactly Kotlin's bytes for `proposed_content` and for every message, and the same answer as Kotlin for every check
-/// here: an unpaired surrogate and `?` are both non-whitespace, both fail the slug, UUID, hash and operation grammars,
-/// and neither composes under NFC (the JVM corpus covers each field).
+/// Convert decoded text to UTF-8 for proposed content, messages, and grammar checks. An unpaired surrogate becomes
+/// `?`. Both are non-whitespace, fail the slug, UUID, hash and operation grammars, and neither composes under NFC.
 ///
-/// Recorded fail-closed deviation: a `target_path` holding an unpaired surrogate is refused as an invalid path, where
-/// Kotlin accepts it and fails later at the first filesystem use, because Rust must never write a path the client did
-/// not send (Rust would otherwise keep it as `a?.md`).
+/// Refuse a `target_path` containing an unpaired surrogate before conversion or filesystem use. Otherwise a request
+/// for a path containing that unit could write a different path such as `a?.md`.
 // The request keeps UTF-16 text; the conversion above is the one place it becomes Rust text.
 pub fn parse_propose_command(
     request: &ProposeChangeRequest,
     roots: &IndexSet<RootName>,
 ) -> ProposeCommandParse {
-    let proposed_content = jvm_utf8(&request.proposed_content);
-    let rationale = jvm_utf8(&request.rationale);
+    let proposed_content = wire_utf8(&request.proposed_content);
+    let rationale = wire_utf8(&request.rationale);
     // Shared field validation.
-    // Blank uses the JVM server's whitespace set (U+001C to U+001F count, U+0085 does not).
+    // The whitespace set for blank fields includes U+001C through U+001F and excludes U+0085.
     if kt::is_blank(&proposed_content) {
         return ProposeCommandParse::invalid("proposed_content must not be empty");
     }
     if kt::is_blank(&rationale) {
         return ProposeCommandParse::invalid("rationale must not be blank");
     }
-    match jvm_utf8(&request.operation).as_str() {
+    match wire_utf8(&request.operation).as_str() {
         ProposalOperationWire::EDIT => parse_edit_command(request, proposed_content, rationale),
         ProposalOperationWire::CREATE => {
             parse_create_command(request, roots, proposed_content, rationale)
@@ -61,18 +58,18 @@ fn parse_edit_command(
     proposed_content: String,
     rationale: String,
 ) -> ProposeCommandParse {
-    let raw_page_id = request.page_id.as_ref().map(jvm_utf8);
+    let raw_page_id = request.page_id.as_ref().map(wire_utf8);
     let page_id = raw_page_id.as_deref().and_then(PageId::of);
-    let base_hash = request.base_hash.as_ref().map(jvm_utf8);
+    let base_hash = request.base_hash.as_ref().map(wire_utf8);
     // The optional client target_path is non-authoritative; if present it must be a valid TreePath (a traversal is a
     // 400).
-    let raw_target_path = request.target_path.as_ref().map(jvm_utf8);
+    let raw_target_path = request.target_path.as_ref().map(wire_utf8);
     let client_target_path = request.target_path.as_ref().and_then(target_path_of);
     // The optional edit root pin is grammar only (`RootName::of`, not `RootName::registered`): an unregistered but
     // legal slug must not leak a root's existence before authorization. The facade durably validates it after the edit
     // check (a pin that holds no live binding answers StaleBase). A create's root stays required and registered: a
     // required authoritative field for a new page leaks nothing.
-    let raw_root = request.root.as_ref().map(jvm_utf8);
+    let raw_root = request.root.as_ref().map(wire_utf8);
     let edit_root = raw_root.as_deref().and_then(RootName::of);
     if raw_page_id.as_deref().is_none_or(kt::is_blank) {
         return ProposeCommandParse::invalid("an edit requires page_id");
@@ -128,7 +125,7 @@ fn parse_create_command(
     // A create says where, always. An omitted root used to mean the primary root, which made forgetting the field a
     // silent relocation into it, and a proposal judged against that root's editable bit and globs: an authorization
     // decision no client should be able to reach by leaving a field out.
-    let Some(raw_root) = request.root.as_ref().map(jvm_utf8) else {
+    let Some(raw_root) = request.root.as_ref().map(wire_utf8) else {
         return ProposeCommandParse::Invalid {
             message: "a create requires root".to_owned(),
             code: ErrorCodes::INVALID_ROOT,
@@ -142,7 +139,7 @@ fn parse_create_command(
             code: ErrorCodes::INVALID_ROOT,
         };
     };
-    let raw_target_path = request.target_path.as_ref().map(jvm_utf8);
+    let raw_target_path = request.target_path.as_ref().map(wire_utf8);
     let Some(raw_target_path) = raw_target_path.filter(|path| !kt::is_blank(path)) else {
         return ProposeCommandParse::invalid("a create requires target_path");
     };
@@ -159,18 +156,18 @@ fn parse_create_command(
             target_path,
             proposed_content: proposed_content.into_bytes(),
             rationale,
-            // The facade mints the id on this explicit-propose path (Kotlin's default null).
+            // Leave the ID unset so the facade mints it on this explicit-propose path.
             page_id: None,
         }),
     }
 }
 
-/// Checks the UTF-16 text: `jvm_utf8` would rewrite a lone unit to `?` and the rewritten path would pass.
+/// Checks the UTF-16 text: `wire_utf8` would rewrite a lone unit to `?` and the rewritten path would pass.
 fn target_path_of(raw: &JsonText) -> Option<TreePath> {
     if raw.has_unpaired_surrogate() {
         return None;
     }
-    TreePath::of(&jvm_utf8(raw))
+    TreePath::of(&wire_utf8(raw))
 }
 
 /// The `sha256:` plus 64 lowercase hex content-hash shape (the citation factory form); a malformed base_hash is a 400.
@@ -201,7 +198,7 @@ mod tests {
         Some(text(value))
     }
 
-    /// Kotlin's `req()` defaults: an edit pinned to `docs` with body and rationale.
+    /// Default test request: an edit pinned to `docs` with a body and rationale.
     fn req() -> ProposeChangeRequest {
         ProposeChangeRequest {
             operation: text("edit"),
@@ -645,8 +642,7 @@ mod tests {
     #[test]
     fn a_lone_surrogate_target_path_is_refused_on_edit_and_create_never_rewritten_to_a_question_mark()
      {
-        // Recorded fail-closed deviation: Kotlin keeps the unpaired surrogate in the path, Rust refuses it. The
-        // message shows `?` because that is the text Kotlin's response bytes carry for the same lone unit.
+        // Refuse the unpaired surrogate in the path. The diagnostic renders that unit as `?` in UTF-8.
         let refused = "target_path is not a valid content-relative path: 'a?.md'";
         let lone = decode_rest::<ProposeChangeRequest>(
             r##"{"operation":"create","root":"docs","target_path":"a\uD800.md","proposed_content":"# Body","rationale":"because"}"##,
@@ -727,11 +723,10 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite: Kotlin's whitespace set at every blank check, UUID and hash grammar edges, NFC and
-    // traversal target paths, root grammar and registration, and every field carrying unpaired surrogates (including
-    // the `?` bytes of proposed_content and the messages that quote a raw value), against the compiled Kotlin parser.
+    // The corpus covers blank checks, UUID and hash grammar, NFC and traversal paths, root grammar and registration,
+    // and unpaired surrogates in every field. Proposed content and quoted diagnostics encode those units as `?`.
     #[test]
-    fn the_jvm_propose_corpus_matches_parse_propose_command() {
+    fn the_propose_corpus_matches_parse_propose_command() {
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/request-decoding/propose.tsv"
@@ -739,14 +734,14 @@ mod tests {
         let mut count = 0;
         let mut deviated = 0;
         for row in corpus.lines().filter(|line| !line.starts_with('#')) {
-            let (input, jvm) = row.split_once('\t').expect("input and outcome");
+            let (input, frozen_outcome) = row.split_once('\t').expect("input and outcome");
             let text = unhex(input);
-            // Recorded deviation: a lone-surrogate target_path is refused, where the JVM writes it as `?`.
+            // Override the frozen outcome for a lone-surrogate target path. Refuse it instead of using the `?` spelling.
             let lone_surrogate_path = decode_rest::<ProposeChangeRequest>(&text)
                 .ok()
                 .and_then(|request| request.target_path)
                 .filter(JsonText::has_unpaired_surrogate)
-                .map(|path| jvm_utf8(&path));
+                .map(|path| wire_utf8(&path));
             let expected = match lone_surrogate_path {
                 Some(path) => {
                     deviated += 1;
@@ -758,7 +753,7 @@ mod tests {
                         wire(&message)
                     )
                 }
-                None => jvm.to_owned(),
+                None => frozen_outcome.to_owned(),
             };
             assert_eq!(propose_outcome(&text), expected, "{text:?}");
             count += 1;

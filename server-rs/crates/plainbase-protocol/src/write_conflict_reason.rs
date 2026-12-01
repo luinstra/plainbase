@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/protocol/WriteConflictReason.kt`.
+//! Ordered, deduplicated conflict reasons for write responses.
 
 use indexmap::IndexSet;
 use std::sync::LazyLock;
@@ -15,7 +15,7 @@ impl WriteConflictReason {
 
     /// Frozen reason set, pinned by the golden suite's reason-enum assertion.
     pub fn all() -> &'static IndexSet<&'static str> {
-        // Preserve the JVM reason set's insertion order and set equality.
+        // Preserve the published reason order and set equality.
         static ALL: LazyLock<IndexSet<&str>> = LazyLock::new(|| {
             IndexSet::from([
                 WriteConflictReason::CONTENT_CHANGED,
@@ -40,7 +40,7 @@ mod tests {
     }
 
     #[test]
-    fn reasons_keep_kotlin_insertion_order_without_duplicates() {
+    fn reasons_keep_insertion_order_without_duplicates() {
         assert_eq!(
             WriteConflictReason::all()
                 .iter()

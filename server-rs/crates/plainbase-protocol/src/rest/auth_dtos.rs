@@ -1,5 +1,3 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/dto/AuthDtos.kt`.
-//!
 //! The auth wire shapes (login, session, setup, reset, change, admin user CRUD, and the admin token, audit and role
 //! management shapes). Requests decode through the shared field-table decoder and responses encode through the
 //! `RestJson` convention, like every REST DTO, never through a framework's content negotiation. List and read
@@ -289,7 +287,7 @@ impl RequestDto for GrantRoleRequest {
 mod tests {
     use super::*;
     use crate::decode_rest;
-    use crate::rest_json::tests::{encoded_tree, jvm_response, wire_golden};
+    use crate::rest_json::tests::{encoded_tree, frozen_wire_bytes, wire_golden};
 
     fn text(value: &str) -> JsonText {
         JsonText::from(value)
@@ -299,11 +297,11 @@ mod tests {
         serde_json::to_string(value).unwrap()
     }
 
-    // Request DTOs have no encoder, so the Kotlin encode half is the JVM's encoding of the same value.
+    // Decode the frozen request bytes. Request DTOs are decode-only.
     #[test]
     fn login_request_round_trips_through_rest_json() {
         assert_eq!(
-            decode_rest::<LoginRequest>(jvm_response("request.login")).unwrap(),
+            decode_rest::<LoginRequest>(frozen_wire_bytes("request.login")).unwrap(),
             LoginRequest {
                 username: text("alice"),
                 password: text("pw"),
@@ -311,14 +309,14 @@ mod tests {
         );
     }
 
-    // Response DTOs have no decoder; the decode half is replaced by the JVM's exact bytes.
+    // Compare exact wire bytes for the encode-only response DTOs.
     #[test]
     fn login_response_session_response_use_snake_case_csrf_token_and_round_trip() {
         let response = encoded(&LoginResponse {
             csrf_token: "abc".to_owned(),
         });
         assert!(response.contains("csrf_token"));
-        assert_eq!(response, jvm_response("loginResponse"));
+        assert_eq!(response, frozen_wire_bytes("loginResponse"));
         let session = encoded(&SessionResponse {
             authenticated: true,
             username: Some("alice".to_owned()),
@@ -326,20 +324,20 @@ mod tests {
             auth_mode: "builtin".to_owned(),
         });
         assert!(session.contains("auth_mode"));
-        assert_eq!(session, jvm_response("sessionResponse.authenticated"));
+        assert_eq!(session, frozen_wire_bytes("sessionResponse.authenticated"));
     }
 
     #[test]
     fn the_setup_reset_change_admin_dtos_round_trip_with_their_snake_case_wire_fields() {
         assert_eq!(
-            decode_rest::<SetupConsumeRequest>(jvm_response("request.setup")).unwrap(),
+            decode_rest::<SetupConsumeRequest>(frozen_wire_bytes("request.setup")).unwrap(),
             SetupConsumeRequest {
                 token: text("tok"),
                 username: text("alice"),
                 password: text("pw"),
             }
         );
-        let reset = jvm_response("request.reset");
+        let reset = frozen_wire_bytes("request.reset");
         assert!(reset.contains("new_password"));
         assert_eq!(
             decode_rest::<ResetConsumeRequest>(reset).unwrap(),
@@ -348,7 +346,7 @@ mod tests {
                 new_password: text("new"),
             }
         );
-        let change = jvm_response("request.change");
+        let change = frozen_wire_bytes("request.change");
         assert!(change.contains("current_password") && change.contains("new_password"));
         assert_eq!(
             decode_rest::<ChangePasswordRequest>(change).unwrap(),
@@ -358,7 +356,7 @@ mod tests {
             }
         );
         assert_eq!(
-            decode_rest::<CreateUserRequest>(jvm_response("request.createUser")).unwrap(),
+            decode_rest::<CreateUserRequest>(frozen_wire_bytes("request.createUser")).unwrap(),
             CreateUserRequest {
                 username: text("bob"),
                 display_name: Some(text("Bob")),
@@ -375,7 +373,7 @@ mod tests {
             reset_token: "tok".to_owned(),
         });
         assert!(!(created.contains("password") || created.contains("hash")));
-        assert_eq!(created, jvm_response("createdUserResponse"));
+        assert_eq!(created, frozen_wire_bytes("createdUserResponse"));
         let list = encoded(&UserListResponse {
             users: vec![UserResponse {
                 id: "u1".to_owned(),
@@ -385,7 +383,7 @@ mod tests {
             }],
         });
         assert!(!(list.contains("password") || list.contains("hash")));
-        assert_eq!(list, jvm_response("userListResponse.one"));
+        assert_eq!(list, frozen_wire_bytes("userListResponse.one"));
     }
 
     #[test]

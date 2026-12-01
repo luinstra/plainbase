@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/dto/ProposalDtos.kt`.
+//! Apply and rebase responses for proposals.
 
 use serde::Serialize;
 
@@ -40,7 +40,7 @@ pub struct ConflictedResponse {
 }
 
 impl ConflictedResponse {
-    /// Kotlin's `ConflictedResponse(currentHash, currentPath)`, with the default `code`.
+    /// Build a conflict response with the default `conflicted` code.
     pub fn new(current_hash: Option<String>, current_path: Option<String>) -> Self {
         Self {
             code: "conflicted".to_owned(),
@@ -59,7 +59,7 @@ pub struct RebasedResponse {
 }
 
 impl RebasedResponse {
-    /// Kotlin's `RebasedResponse(newBaseHash, unifiedDiff)`, with the default `status`.
+    /// Build a rebase response with the default `PENDING` status.
     pub fn new(new_base_hash: String, unified_diff: String) -> Self {
         Self {
             new_base_hash,
@@ -75,7 +75,7 @@ mod tests {
 
     use super::*;
     use crate::decode_rest;
-    use crate::rest_json::tests::{encoded_tree, jvm_response, rest_golden, wire_golden};
+    use crate::rest_json::tests::{encoded_tree, frozen_wire_bytes, rest_golden, wire_golden};
 
     const CREATED_AT: &str = "2023-11-14T22:13:20Z";
     const HASH_D: &str = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
@@ -165,9 +165,8 @@ mod tests {
         );
     }
 
-    // The Kotlin test also proves the domain apply-decision core (`dispositionOf`) and the write DTO
-    // DegradedToProposalResponse; those are other units' subjects. Response DTOs have no decoder, so the round trip
-    // is the JVM's exact bytes for the same values.
+    // The domain apply decision and degraded write response are covered in their own modules. Check exact wire bytes
+    // for the encode-only apply and rebase responses here.
     #[test]
     fn the_p1b_apply_decision_core_apply_rebase_dtos_are_native_proven_disposition_of_reflection_free_round_trip()
      {
@@ -181,18 +180,18 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&applied).unwrap(),
-            jvm_response("native.applyResult")
+            frozen_wire_bytes("native.applyResult")
         );
         let conflicted =
             ConflictedResponse::new(Some(proposed.to_owned()), Some("a.md".to_owned()));
         assert_eq!(
             serde_json::to_string(&conflicted).unwrap(),
-            jvm_response("native.conflicted")
+            frozen_wire_bytes("native.conflicted")
         );
         let rebased = RebasedResponse::new(proposed.to_owned(), diff.to_owned());
         assert_eq!(
             serde_json::to_string(&rebased).unwrap(),
-            jvm_response("native.rebased")
+            frozen_wire_bytes("native.rebased")
         );
     }
 }

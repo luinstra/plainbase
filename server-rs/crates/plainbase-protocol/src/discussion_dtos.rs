@@ -1,5 +1,3 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/protocol/DiscussionDtos.kt`.
-//!
 //! The discussion read and write wire shapes. Each struct's declaration order is its wire key order, and `None`
 //! encodes as a present `null` (the `RestJson` convention).
 
@@ -40,7 +38,7 @@ pub struct DiscussionPlacementDto {
     pub line: Option<i64>,
 }
 
-/// One discussion in a list. Kotlin defaults `range_content_hash` to null; every construction states it.
+/// One discussion in a list. Callers supply `range_content_hash` explicitly, using `None` for the wire default `null`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct DiscussionItemDto {
     pub id: String,
@@ -78,12 +76,12 @@ pub struct DiscussionCommentDto {
     pub markdown: String,
 }
 
-/// One discussion's detail. `discussion` is Kotlin's free-form `JsonObject`: the encoded list item plus the anchor and
+/// One discussion's detail. `discussion` is a free-form JSON object containing the encoded list item, the anchor and
 /// other detail-only keys.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiscussionDetailDto {
     // Order matters: clients see the keys in insertion order, which the `preserve_order` feature keeps.
-    // The projection holds only strings, integers, booleans and nulls; a double would need `kotlin_double_text`.
+    // The projection holds only strings, integers, booleans and nulls; a double would need `wire_double_text`.
     pub discussion: Option<Map<String, Value>>,
     pub comments: Vec<DiscussionCommentDto>,
     pub next: Option<String>,

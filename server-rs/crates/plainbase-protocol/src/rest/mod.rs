@@ -1,6 +1,4 @@
-//! Kotlin package `com.plainbase.frameworks.ktor.dto`.
-//!
-//! One private module per Kotlin file, re-exported flat so `crate::rest::Name` mirrors the Kotlin package.
+//! REST request and response types, re-exported under `crate::rest`.
 
 mod auth_dtos;
 mod history_dtos;

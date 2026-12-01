@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/protocol/ProposeCommandParse.kt`.
+//! Parsed commands and refusals from proposal request validation.
 
 use plainbase_domain::service::ProposeCommand;
 
@@ -22,7 +22,7 @@ pub enum ProposeCommandParse {
 }
 
 impl ProposeCommandParse {
-    /// Kotlin's `Invalid(message)`, with the default code.
+    /// A refusal using the default invalid-proposal error code.
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::Invalid {
             message: message.into(),

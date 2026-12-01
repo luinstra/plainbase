@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/dto/RestDtos.kt`.
+//! REST wire shapes for the content tree, page HTML, and index operations.
 
 use plainbase_domain::service::{
     Diagram as DomainDiagram, Folder as DomainFolder, Page as DomainPage, PageHtmlPayload, TreeNode,
@@ -220,7 +220,7 @@ mod tests {
     use crate::rest_json::tests::{encoded_tree, wire_golden};
 
     #[test]
-    fn folder_page_count_keeps_the_signed_kotlin_int_range_on_the_wire() {
+    fn folder_page_count_keeps_the_signed_32_bit_range_on_the_wire() {
         let cases = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/rest-dtos/page-count.tsv"
@@ -353,7 +353,7 @@ mod tests {
         root.discussions_enabled = false;
         let disabled = encoded_tree(&root);
         assert_eq!(disabled["discussionsEnabled"], false);
-        // Response DTOs are emit-only; the differential corpus checks these encodings against the JVM.
+        // Response DTOs are emit-only. The corpus checks these encodings against frozen wire bytes.
     }
 
     #[test]

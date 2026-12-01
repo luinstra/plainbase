@@ -1,5 +1,3 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/dto/HistoryDtos.kt`.
-//!
 //! The history and diff read shapes. Plain server-as-authority DTOs, explicitly not a frozen contract (no golden pins
 //! them): the history route owns their evolution, and the `git_enabled` flag lets a client tell "Git off" (empty and
 //! false) apart from "Git on, no commits yet" (empty and true). Commit timestamps are emitted as ISO-8601 text; the
@@ -8,7 +6,7 @@
 use plainbase_domain::history::{Commit, FileDiff};
 use serde::Serialize;
 
-use crate::kotlin_instant_text;
+use crate::wire_instant_text;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct CommitDto {
@@ -41,24 +39,23 @@ pub struct DiffResponse {
     pub unified_diff: String,
 }
 
-/// Kotlin `Commit.toDto()`.
 impl From<&Commit> for CommitDto {
     fn from(commit: &Commit) -> Self {
         Self {
             sha: commit.sha.clone(),
             author_name: commit.author.name.clone(),
             author_email: commit.author.email.clone(),
-            author_time: kotlin_instant_text(commit.author_time),
+            author_time: wire_instant_text(commit.author_time),
             committer_name: commit.committer.name.clone(),
             committer_email: commit.committer.email.clone(),
-            committer_time: kotlin_instant_text(commit.committer_time),
+            committer_time: wire_instant_text(commit.committer_time),
             message: commit.message.clone(),
         }
     }
 }
 
 impl DiffResponse {
-    /// Kotlin `FileDiff.toDto(gitEnabled)`.
+    /// Map the diff alongside the caller's Git-enabled flag.
     pub fn from_file_diff(diff: &FileDiff, git_enabled: bool) -> Self {
         Self {
             git_enabled,
@@ -77,7 +74,7 @@ mod tests {
     use time::OffsetDateTime;
 
     use super::*;
-    use crate::rest_json::tests::{encoded_tree, jvm_response, wire_golden};
+    use crate::rest_json::tests::{encoded_tree, frozen_wire_bytes, wire_golden};
 
     const COMMIT_1: &str = "1111111111111111111111111111111111111111";
     const COMMIT_2: &str = "2222222222222222222222222222222222222222";
@@ -120,10 +117,9 @@ mod tests {
         assert_eq!(encoded_tree(&value), wire_golden("diffResponse"));
     }
 
-    // Not in the Kotlin suite: the commit mapping renders each instant as Kotlin's Instant.toString (no fraction for
-    // whole seconds, millisecond groups otherwise, a pre-epoch second), against the JVM mapping's own output.
+    // Check exact bytes for a pre-epoch whole second without a fraction and for a timestamp with milliseconds.
     #[test]
-    fn the_commit_and_diff_mappings_match_the_jvm_mapping_bytes() {
+    fn the_commit_and_diff_mappings_match_frozen_bytes() {
         let commit = Commit {
             sha: "1111".to_owned(),
             author: CommitIdentity {
@@ -140,7 +136,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&CommitDto::from(&commit)).unwrap(),
-            jvm_response("map.commit")
+            frozen_wire_bytes("map.commit")
         );
         let diff = FileDiff {
             from: "1111".to_owned(),
@@ -151,7 +147,7 @@ mod tests {
         for (git_enabled, case) in [(true, "map.diff.on"), (false, "map.diff.off")] {
             assert_eq!(
                 serde_json::to_string(&DiffResponse::from_file_diff(&diff, git_enabled)).unwrap(),
-                jvm_response(case)
+                frozen_wire_bytes(case)
             );
         }
     }

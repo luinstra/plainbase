@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/GuardedAdminFacade.kt`.
+//! Policy-checked administration of users, roles, sessions, and tokens.
 
 use std::sync::Arc;
 
@@ -22,8 +22,7 @@ pub struct GuardedAdminFacade {
     ports: GuardedAdminFacadePorts,
 }
 
-/// What [`GuardedAdminFacade::new`] wires together. Kotlin's named constructor arguments become fields here, because
-/// that many positional parameters fail the `too_many_arguments` lint.
+/// Named dependencies for [`GuardedAdminFacade::new`], grouped to keep them out of a long positional parameter list.
 ///
 /// `users` and `roles` are the bare repositories, used outside a transaction; the create and disable transactions write
 /// through the repositories their unit of work hands out instead.
@@ -48,7 +47,7 @@ impl GuardedAdminFacade {
 
     /// A throwaway high-entropy passphrase for a not-yet-activated user, never conveyed and never usable to log in.
     fn unusable_password(&self) -> Vec<u16> {
-        // Passwords use the id text's UTF-16 code units, as the JVM server does.
+        // Passwords use the id text's UTF-16 code units.
         self.ports
             .id_provider
             .next()
@@ -59,7 +58,7 @@ impl GuardedAdminFacade {
 }
 
 // Store failures leave the facade as `ServiceError::Internal` through `From<StoreError>`;
-// the HTTP layer answers them with a 500 `internal_error`, as the JVM server does.
+// the HTTP layer answers them with a 500 `internal_error`.
 impl AdminFacade for GuardedAdminFacade {
     fn create_user(
         &self,
@@ -80,8 +79,8 @@ impl AdminFacade for GuardedAdminFacade {
         // response conveys that token ONCE and the new user logs in by consuming it. The hash runs before the
         // transaction opens: the write lock is taken at BEGIN, and an argon2 hash inside it would hold the lock.
         let password_hash = self.ports.password_hasher.hash(&self.unusable_password())?;
-        // Use `uow`'s users and roles to share the transaction, as the JVM server's thread-local connection does;
-        // the held repositories would be refused inside the body.
+        // Use the unit of work's users and roles so both writes share one transaction.
+        // The store refuses calls to the held repositories inside the transaction body.
         let inserted = self.ports.transactions.in_transaction(|uow| {
             let id = self.ports.id_provider.next().value();
             let now = self.ports.clock.now();
@@ -98,7 +97,7 @@ impl AdminFacade for GuardedAdminFacade {
                 .upsert(SessionService::BUILTIN_ISSUER, &id, role, now)?;
             Ok(id)
         });
-        // Handle only duplicate usernames after the whole transaction has rolled back, as the JVM server does.
+        // Handle only duplicate usernames after the whole transaction has rolled back.
         // Any other failure, a failed rollback included, escapes as the store error.
         let user_id = match inserted {
             Ok(id) => id,
@@ -109,8 +108,8 @@ impl AdminFacade for GuardedAdminFacade {
         };
         // `mint_reset_token` issues a RESET token and revokes sessions (none yet): the new user has no usable password
         // until they consume it.
-        // A store failure or a missing user here escapes after the create committed, as in the JVM server: the user
-        // exists without a conveyed token and the caller sees the 500.
+        // A store failure or a missing user here occurs after create commits. The user exists without a conveyed
+        // token and the caller sees the 500.
         let reset_token = self
             .ports
             .setup
@@ -140,7 +139,7 @@ impl AdminFacade for GuardedAdminFacade {
         // session-row touch), so revocation is what kills a disabled user's live sessions. A crash between the two
         // writes would leave the user disabled with live sessions, so they MUST commit together (all or nothing): the
         // revoke's failure leaves the body as `Err`, which rolls the flag back.
-        // Use `uow`'s users and sessions to share the transaction, as the JVM server's thread-local connection does.
+        // Use the unit of work's users and sessions so both writes share one transaction.
         self.ports.transactions.in_transaction(|uow| {
             uow.users()
                 .set_disabled(user_id, true, self.ports.clock.now())?;
@@ -196,7 +195,7 @@ impl AdminFacade for GuardedAdminFacade {
         mode: AgentMode,
     ) -> Result<CreatedApiToken, ServiceError> {
         self.ports.policy.check_manage(principal)?;
-        // Kotlin leaves `ttl` at its default, no expiry.
+        // Omit the TTL so the token has no expiry.
         let minted = self.ports.tokens.mint(label, mode, None)?;
         Ok(CreatedApiToken {
             id: minted.id,
@@ -268,7 +267,7 @@ mod tests {
 
     /// One repository view over [`Db`]. A bare view (what services hold) refuses while a transaction is open, as the
     /// store's same-thread guard does, so a body that writes through a held repository fails instead of passing. The
-    /// faults apply to the transaction's view only, as Kotlin's injection reaches only the in-transaction write.
+    /// faults apply only to writes through the transaction's view.
     struct View {
         db: Arc<Db>,
         bare: bool,
@@ -543,8 +542,7 @@ mod tests {
             transactions: transactions.clone(),
             clock: clock.clone(),
         }));
-        // Kotlin mocks `checkManage` to return a test grant. `PolicyService` is a concrete service here, so a policy in
-        // the requested mode runs the real gate over the fake's role lookups and audit rows.
+        // Run the real policy gate in the requested mode over the fake's role lookups and audit rows.
         let policy = Arc::new(PolicyService::new(
             bare.clone(),
             bare.clone(),
@@ -651,8 +649,7 @@ mod tests {
         assert_eq!(recording.inside_calls.load(Ordering::SeqCst), 0);
     }
 
-    // Not in the Kotlin suite: the facade half of DisableUserAtomicTest's success row, over the fake. Both writes go
-    // through the transaction's views (a held view would refuse inside the body) and commit once.
+    // Both facade writes go through the transaction's views and commit once. A held view would refuse inside the body.
     #[test]
     fn disable_user_sets_the_flag_and_revokes_the_sessions_in_one_committed_transaction() {
         let db = Arc::new(Db::default());
@@ -666,8 +663,8 @@ mod tests {
         assert_eq!(*db.decisions.lock().unwrap(), [true]);
     }
 
-    // Not in the Kotlin suite: the facade half of DisableUserAtomicTest's rollback row, over the fake. The revoke's
-    // failure must leave the body as `Err`, so the runner rolls the disabled flag back and the caller sees the failure.
+    // The revoke's failure must leave the transaction body as `Err` so the runner rolls the disabled flag back and
+    // the caller sees the failure.
     #[test]
     fn disable_user_returns_the_revoke_failure_so_the_transaction_rolls_back() {
         let db = Arc::new(Db {
@@ -686,8 +683,7 @@ mod tests {
         assert!(db.revoked_for.lock().unwrap().is_empty());
     }
 
-    // The pre-check answers before the store is involved, so the fake stands in for Kotlin's in-memory SQLite. The
-    // begin count asserts what the Kotlin test only states in its name.
+    // The fake's begin count proves that the missing-user pre-check returns before opening a transaction.
     #[test]
     fn a_non_existent_user_id_returns_false_without_opening_a_transaction() {
         let db = Arc::new(Db::default());
@@ -836,12 +832,12 @@ mod tests {
         )
     }
 
-    /// Kotlin's fast test parameters (m=256 KiB, t=1); the rest are the production defaults.
+    /// The fast test parameters are m=256 KiB and t=1. The other parameters use the production defaults.
     fn fast_argon2() -> Arc<dyn PasswordHasher> {
         Arc::new(Argon2PasswordHasher::with_params(256, 1, 1, 16, 32).unwrap())
     }
 
-    /// Kotlin's `setupServiceFixture`: the real setup service over the store.
+    /// The real setup service over the store.
     fn setup_service_fixture(db: &Arc<AppDb>) -> Arc<SetupService> {
         let transactions: Arc<dyn TransactionRunner> = db.clone();
         Arc::new(SetupService::new(SetupServicePorts {
@@ -857,8 +853,7 @@ mod tests {
         }))
     }
 
-    /// Kotlin's `facade(db, sessionService)` over the real store. Kotlin mocks the policy, roles, tokens and audit; here an
-    /// auth-off policy runs the real gate over the store's role, token and audit repositories.
+    /// The real facade over the store, with an auth-off policy using its role, token and audit repositories.
     fn sqlite_facade(
         db: &Arc<AppDb>,
         sessions: Arc<SessionService>,
@@ -925,7 +920,7 @@ mod tests {
         Ok(())
     }
 
-    /// Creates `alice` through the bootstrap token, as Kotlin's tests do, and returns her id.
+    /// Creates `alice` through the bootstrap token and returns her id.
     fn bootstrap_alice(db: &Arc<AppDb>) -> String {
         let setup = setup_service_fixture(db);
         let token = setup.mint_bootstrap_token().unwrap();
@@ -941,9 +936,8 @@ mod tests {
 
     /// Runs each body in the store's real transaction, handing it a [`ThrowingRevokeRepo`] over that transaction's unit of
     /// work.
-    // The JVM server injects this failure through a held repository on its thread-local transaction connection.
-    // Here the facade revokes through the unit of work's sessions, so inject the fault into the runner's scope;
-    // a decorated held repository would never be called.
+    // The facade revokes through the unit of work's sessions, so inject the fault into the runner's scope.
+    // A decorated held repository would never be called.
     struct ThrowingRevokeRunner(Arc<AppDb>);
 
     impl TransactionRunner for ThrowingRevokeRunner {
@@ -952,8 +946,8 @@ mod tests {
         }
     }
 
-    /// Kotlin's `ThrowingRevokeRepo`: sessions whose `revoke_all_for_user` fails, the failure-after-`set_disabled`
-    /// injection point. Everything else delegates to the transaction's own repositories.
+    /// Injects a failure in `revoke_all_for_user` after `set_disabled`. Everything else delegates to the
+    /// transaction's own repositories.
     struct ThrowingRevokeRepo<'a>(&'a dyn UnitOfWork);
 
     impl UnitOfWork for ThrowingRevokeRepo<'_> {

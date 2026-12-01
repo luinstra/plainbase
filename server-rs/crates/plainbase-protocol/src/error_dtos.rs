@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/protocol/ErrorDtos.kt`.
+//! HTTP error codes and the shared error envelope.
 
 use serde::{Deserialize, Serialize};
 
@@ -139,9 +139,8 @@ impl ErrorCodes {
 }
 
 /// Frozen uniform error envelope: {"error":{"code":...,"message":...}}.
-// Serde derives match the JVM serializers' keys, order and unknown-key refusal.
-// A duplicate key (last wins) and a lone-surrogate escape
-// decode in Kotlin and fail here; production only encodes this type.
+// The derives preserve the wire keys, key order, and unknown-key refusal. The decoder is used by tests and
+// rejects duplicate keys and lone-surrogate escapes. Production only encodes this envelope.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ErrorEnvelope {
@@ -151,7 +150,7 @@ pub struct ErrorEnvelope {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ErrorBody {
-    // Declaration order is the wire key order: code before message, as in the Kotlin data class.
+    // Declaration order is the wire key order: code before message.
     pub code: String,
     pub message: String,
 }
@@ -171,11 +170,7 @@ mod tests {
     }
 
     fn golden_matches(fixture: &str, code: &str, message: &str) {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../server/src/test/resources/golden/rest")
-            .join(fixture);
-        let expected: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let expected = crate::rest_json::tests::rest_golden(fixture, &[]);
         let encoded = serde_json::to_string(&envelope(code, message)).unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&encoded).unwrap(),
@@ -289,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn all_error_codes_match_the_kotlin_vocabulary() {
+    fn all_error_codes_match_the_frozen_vocabulary() {
         let rust_only = [
             ("LOCAL_PROTOCOL_INVALID", "local_protocol_invalid"),
             ("LOCAL_CAPABILITY_REFUSED", "local_capability_refused"),
@@ -330,16 +325,9 @@ mod tests {
                     .any(|(rust_only_name, _)| name == rust_only_name)
             });
 
-        let kotlin_source = include_str!(
-            "../../../../server/src/main/kotlin/com/plainbase/frameworks/protocol/ErrorDtos.kt"
-        );
-        let expected_shared: Vec<_> = kotlin_source
+        let expected_shared: Vec<_> = include_str!("../tests/fixtures/error-codes.tsv")
             .lines()
-            .filter_map(|line| {
-                let declaration = line.trim().strip_prefix("const val ")?;
-                let (name, value) = declaration.split_once(": String = \"")?;
-                Some((name, value.strip_suffix('"').unwrap()))
-            })
+            .map(|line| line.split_once('\t').expect("error-code name and value"))
             .collect();
         assert_eq!(actual_shared, expected_shared);
         assert_eq!(actual_rust_only, rust_only);
@@ -366,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn error_encoding_matches_jvm_bytes_for_order_and_escaping() {
+    fn error_encoding_keeps_wire_key_order_and_escaping() {
         let controls: String = (0_u8..32).map(char::from).collect();
         let messages = [
             "",
@@ -375,7 +363,7 @@ mod tests {
             "<>&=' / café 編集 😀 \u{7f}\u{85}\u{2028}\u{2029}",
             &controls,
         ];
-        // Byte expectations from the compiled Kotlin ErrorEnvelope serializer and RestJson 1.11.0.
+        // Frozen bytes for the error envelope, including escaping and key order.
         let expected = [
             r##"{"error":{"code":"code\"\\\n","message":""}}"##,
             r##"{"error":{"code":"code\"\\\n","message":"quote\" backslash\\ slash/"}}"##,

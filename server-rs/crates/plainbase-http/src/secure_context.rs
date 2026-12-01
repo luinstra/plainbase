@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/SecureContext.kt`.
+//! Transport security checks for direct requests and trusted proxies.
 
 use plainbase_config::net::RemoteAddress;
 

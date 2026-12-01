@@ -1,28 +1,21 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/protocol/RestJson.kt`.
+//! Wire JSON encoding and table-driven request decoding.
 //!
-//! Kotlin's `RestJson` sets `explicitNulls` and `encodeDefaults`: a nullable field stays present as `null` and a
-//! defaulted field is always written. Response DTOs therefore derive only `Serialize`, with no `skip_serializing_if`,
-//! their declaration order as the wire key order, and each Kotlin default either filled by a constructor or stated at
-//! every construction; serde_json's compact writer already matches kotlinx's bytes for strings, integers and booleans.
-//! No response DTO derives `Deserialize`: production only encodes them.
+//! A nullable response field stays present as `null`, a defaulted field is always written, and declaration order
+//! is wire key order. Response DTOs derive only `Serialize` without skipping fields. Constructors or callers
+//! supply defaults explicitly. The compact JSON writer preserves the wire bytes for strings, integers and booleans.
 //!
-//! Requests are decoded by the one table-driven decoder below, not by serde, because kotlinx's acceptance differs from
-//! serde's in ways that reach stored bytes. Each request DTO is a [`RequestField`] table, and every decoded value is a
-//! [`JsonText`] (UTF-16), so an unpaired surrogate survives decoding and each route decides how Kotlin's later use of
-//! that field treats it. There are two entry points with different acceptance, as in Kotlin:
-//! - [`decode_rest`], `RestJson.decodeFromString`: a streaming reader over the body text;
-//! - [`decode_mcp`], `RestJson.decodeFromJsonElement`: a walk over an already-built tree.
+//! Each request DTO supplies a [`RequestField`] table. Decoded values retain UTF-16 as [`JsonText`], so an unpaired
+//! surrogate survives decoding until the route validates or converts the field. The two decoders accept different
+//! inputs. [`decode_rest`] streams the body text. [`decode_mcp`] walks an already-built tree, where duplicate keys
+//! have already collapsed. The table-driven decoders preserve request acceptance rules that affect stored bytes.
 //!
-//! Only string fields are built, because no request DTO has another kind. The rules for other kinds, for the day a
-//! request DTO gains one:
-//! - A nullable field with no Kotlin default refuses when absent (`MissingFieldException`), unlike `String? = null`.
-//!   Observed with kotlinx 1.11.0.
-//! - Int, Long and Boolean fields accept a quoted value (`"0"`, `"true"`) although `isLenient` is false. Observed with
-//!   kotlinx 1.11.0 for numbers.
-//! - Not run against the JVM, reported by reading the 1.11.0 bytecode, so a corpus must settle them before they are
-//!   built: booleans match case-insensitively; integral exponent forms decode; `1e` and integers past `u64` decode to
-//!   wrong values instead of refusing; an enum needs its exact quoted serial name; a list or nested class decodes
-//!   recursively under these same rules, a nested class refusing unknown keys too.
+//! Current request DTOs contain only string fields. The published decoder also required a nullable field with no
+//! default to be present. A field with a null default could be omitted. Quoted 32-bit integers, 64-bit integers,
+//! and booleans were accepted even in strict mode, with quoted integers confirmed by execution.
+//! The following rules came from inspection and need corpus tests before implementing other field kinds. Booleans
+//! appear to match case-insensitively, integral exponent forms decode, and `1e` and integers past `u64` appear to
+//! yield incorrect values rather than refusals. Enums need their exact quoted wire name. Lists and nested objects
+//! decode recursively under the same rules, with unknown keys refused in nested objects too.
 
 use crate::json_tree::{Reader, is_delimiter};
 use crate::{JsonText, JsonTree};
@@ -35,7 +28,7 @@ const OPEN_BRACE: u16 = 0x7b;
 const CLOSE_BRACE: u16 = 0x7d;
 const NULL: [u16; 4] = [0x6e, 0x75, 0x6c, 0x6c];
 
-/// How a request DTO's string field decodes: Kotlin `String`, `String? = null`, or `String = ""`.
+/// Presence and default rules for a request DTO's string field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FieldKind {
     /// Must be present as a quoted string.
@@ -76,11 +69,11 @@ impl RequestField {
     }
 }
 
-/// A request DTO the decoder can build: Kotlin's generated `serializer()` for a request class.
+/// A request DTO the decoder can build from its wire field table.
 ///
 /// Implementations are limited to the DTOs whose field tables and reads are tested in this crate.
 pub trait RequestDto: sealed::Sealed + Sized {
-    /// The fields in Kotlin declaration order.
+    /// The fields in wire declaration order.
     const FIELDS: &'static [RequestField];
 
     fn from_fields(fields: DecodedFields) -> Self;
@@ -137,8 +130,7 @@ impl DecodedFields {
     }
 }
 
-/// Why a request body did not decode. Every route answers any of these with one fixed public code and message, so
-/// the text need not match kotlinx's.
+/// Why a request body did not decode. Each route maps these diagnostics to its fixed public code and message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RequestDecodeError {
     #[error("Invalid JSON at UTF-16 offset {0}")]
@@ -153,7 +145,7 @@ pub enum RequestDecodeError {
     NotAnObject,
 }
 
-/// `RestJson.decodeFromString(T.serializer(), text)` for a request DTO.
+/// Decode a REST request DTO directly from the body text.
 ///
 /// The text is the body after the route's strict UTF-8 decode, so a lone surrogate can only arrive as a `\u` escape.
 // Callers answer a decode error with a 400 (invalid_auth_request, invalid_propose_request, invalid_create_request);
@@ -166,7 +158,7 @@ pub fn decode_rest<T: RequestDto>(text: &str) -> Result<T, RequestDecodeError> {
     if reader.peek() == Some(COMMA) {
         return Err(RequestDecodeError::Syntax(reader.at));
     }
-    // Lenient like kotlinx's streaming decoder: a comma between members is optional, so
+    // A comma between members is optional in the streaming decoder, so
     // `{"a":"x" "b":"y"}` decodes; a leading or trailing comma refuses. Strings keep raw control characters and
     // unpaired surrogate escapes, as the shared lexer does for the tree reader.
     loop {
@@ -186,7 +178,7 @@ pub fn decode_rest<T: RequestDto>(text: &str) -> Result<T, RequestDecodeError> {
         let index = T::FIELDS
             .iter()
             .position(|field| key == JsonText::from(field.name))
-            .ok_or_else(|| RequestDecodeError::UnknownKey(jvm_utf8(&key)))?;
+            .ok_or_else(|| RequestDecodeError::UnknownKey(wire_utf8(&key)))?;
         let field = T::FIELDS[index];
         let value = if field.kind == FieldKind::NullableDefaultNull && consume_null(&mut reader) {
             None
@@ -209,8 +201,7 @@ pub fn decode_rest<T: RequestDto>(text: &str) -> Result<T, RequestDecodeError> {
     finish::<T>(seen)
 }
 
-/// `RestJson.decodeFromJsonElement(T.serializer(), arguments)` for a request DTO, over the tree the MCP transport
-/// parsed from a tool call's arguments.
+/// Decode a request DTO from the tree the MCP transport parsed from a tool call's arguments.
 ///
 /// The tree has already kept only the last of duplicate keys, so an invalid earlier occurrence is never seen, unlike
 /// [`decode_rest`]. A value must be a quoted string (an unquoted literal such as `true` or `5` refuses), `null` is
@@ -225,7 +216,7 @@ pub fn decode_mcp<T: RequestDto>(arguments: &JsonTree) -> Result<T, RequestDecod
             .iter()
             .any(|field| **key == JsonText::from(field.name))
     }) {
-        return Err(RequestDecodeError::UnknownKey(jvm_utf8(key)));
+        return Err(RequestDecodeError::UnknownKey(wire_utf8(key)));
     }
     let seen = T::FIELDS
         .iter()
@@ -243,8 +234,8 @@ pub fn decode_mcp<T: RequestDto>(arguments: &JsonTree) -> Result<T, RequestDecod
     finish::<T>(seen)
 }
 
-/// The text as Kotlin's `encodeToByteArray()` writes a `String` on the JVM: each unpaired surrogate becomes `?`.
-pub fn jvm_utf8(text: &JsonText) -> String {
+/// Encode text as UTF-8 for the wire, replacing each unpaired surrogate with `?`.
+pub fn wire_utf8(text: &JsonText) -> String {
     char::decode_utf16(text.0.iter().copied())
         .map(|unit| unit.unwrap_or('?'))
         .collect()
@@ -286,7 +277,7 @@ fn consume(reader: &mut Reader<'_>, unit: u16) -> bool {
     found
 }
 
-// kotlinx's tryConsumeNull: `null` counts only when the next unit cannot continue a literal, so `nullx` is not null
+// `null` counts only when the next unit cannot continue a literal, so `nullx` is not null
 // (and then refuses, as a non-string).
 fn consume_null(reader: &mut Reader<'_>) -> bool {
     reader.peek();
@@ -310,11 +301,11 @@ pub(crate) mod tests {
     };
     use serde::{Deserialize, Serialize};
 
-    /// The JVM `RestJson.encodeToString` bytes for a case of `tests/fixtures/response-encoding/responses.tsv`.
-    pub(crate) fn jvm_response(case: &str) -> &'static str {
+    /// Exact wire bytes for a case in `tests/fixtures/response-encoding/responses.tsv`.
+    pub(crate) fn frozen_wire_bytes(case: &str) -> &'static str {
         response_corpus()
             .find(|(name, _)| *name == case)
-            .unwrap_or_else(|| panic!("no JVM response case {case}"))
+            .unwrap_or_else(|| panic!("no frozen wire case {case}"))
             .1
     }
 
@@ -338,7 +329,7 @@ pub(crate) mod tests {
         fixture[key].clone()
     }
 
-    /// A frozen REST golden with `{{key}}` placeholders replaced inside string values, as Kotlin's `RestGolden.load`.
+    /// A frozen REST golden with `{{key}}` placeholders replaced inside string values.
     pub(crate) fn rest_golden(file: &str, substitutions: &[(&str, &str)]) -> serde_json::Value {
         fn substitute(value: &mut serde_json::Value, substitutions: &[(&str, &str)]) {
             match value {
@@ -357,14 +348,14 @@ pub(crate) mod tests {
             }
         }
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../server/src/test/resources/golden/rest")
+            .join("tests/fixtures/rest-golden")
             .join(file);
         let mut golden = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         substitute(&mut golden, substitutions);
         golden
     }
 
-    /// The parsed tree of a DTO's RestJson encoding (the Kotlin goldens compare parsed trees, not bytes).
+    /// Parse a DTO's encoding for REST golden comparisons by JSON value.
     pub(crate) fn encoded_tree(value: &impl Serialize) -> serde_json::Value {
         serde_json::from_str(&serde_json::to_string(value).unwrap()).unwrap()
     }
@@ -385,7 +376,7 @@ pub(crate) mod tests {
             #[serde(default)]
             comment: Option<String>,
         }
-        // JVM RestJson decodes an omitted nullable default and re-encodes it as a present null.
+        // An omitted nullable field with a null default re-encodes as an explicit null.
         let nullable_default: NullableDefault = serde_json::from_str("{}").unwrap();
         assert_eq!(
             serde_json::to_string(&nullable_default).unwrap(),
@@ -410,7 +401,7 @@ pub(crate) mod tests {
         assert!(serde_json::from_str::<Defaults>(r#"{"unknown":false}"#).is_err());
     }
 
-    /// `CreatePageRequest` (a write DTO ported elsewhere) is the one request class with all three field kinds, so the
+    /// `CreatePageRequest` is the one request class with all three field kinds, so the
     /// corpora use its table as the synthetic one-field-per-kind class.
     struct CreatePageTable {
         root: JsonText,
@@ -620,11 +611,10 @@ pub(crate) mod tests {
         count
     }
 
-    // Not in the Kotlin suite: kotlinx's streaming acceptance (comma forms, whitespace classes, null boundaries, raw
-    // controls, escapes, duplicates type-checked per occurrence, top-level shapes, trailing text) for every REST request
-    // DTO, against the JVM.
+    // Check the frozen streaming outcomes for every REST request DTO: comma forms, whitespace, null boundaries, raw
+    // controls, escapes, duplicate fields checked per occurrence, top-level shapes, and trailing text.
     #[test]
-    fn the_jvm_rest_corpus_matches_decode_from_string_for_every_request_dto() {
+    fn the_rest_corpus_matches_streaming_decode_for_every_request_dto() {
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/request-decoding/rest.tsv"
@@ -632,10 +622,9 @@ pub(crate) mod tests {
         assert_eq!(check_corpus(corpus, rest_outcome), 725);
     }
 
-    // Not in the Kotlin suite: the MCP propose_change entry decodes a parsed tree, so collapsed duplicates and the
-    // tree reader's own refusals differ from REST, against the JVM.
+    // MCP `propose_change` decodes a parsed tree. The corpus pins collapsed duplicate keys and the tree reader's refusals.
     #[test]
-    fn the_jvm_mcp_corpus_matches_decode_from_json_element() {
+    fn the_mcp_corpus_matches_decoded_tree_acceptance() {
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/request-decoding/mcp.tsv"
@@ -1129,11 +1118,10 @@ pub(crate) mod tests {
         }
     }
 
-    // Not in the Kotlin suite: the exact RestJson bytes of every response DTO (key order, present nulls, encoded
-    // defaults taken from Kotlin's own default constructors, Int and Long edges, escaping, nested objects), against the
-    // JVM. The `native.`, `request.` and `map.` rows are checked by the tests that port or extend them in each DTO file.
+    // Check exact response bytes for key order, present nulls, encoded constructor defaults, 32-bit and 64-bit integer
+    // edges, escaping, and nested objects. The DTO tests check the `native.`, `request.`, and `map.` cases separately.
     #[test]
-    fn the_jvm_response_corpus_matches_rest_json_bytes() {
+    fn the_frozen_response_corpus_matches_rest_json_bytes() {
         let mut general = 0;
         let mut prefixed = [("native.", 0), ("request.", 0), ("map.", 0)];
         for (case, expected) in response_corpus() {
@@ -1157,8 +1145,8 @@ pub(crate) mod tests {
             decode_rest::<RejectChangeRequest>(r#"{"comment":"a\uD800b\uDC00"}"#).unwrap();
         let comment = request.comment.unwrap();
         assert_eq!(comment.0, [0x61, 0xd800, 0x62, 0xdc00]);
-        assert_eq!(jvm_utf8(&comment), "a?b?");
-        assert_eq!(jvm_utf8(&JsonText::from("é😀")), "é😀");
+        assert_eq!(wire_utf8(&comment), "a?b?");
+        assert_eq!(wire_utf8(&JsonText::from("é😀")), "é😀");
     }
 
     #[test]

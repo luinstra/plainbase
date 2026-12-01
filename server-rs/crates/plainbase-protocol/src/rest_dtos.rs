@@ -1,5 +1,3 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/protocol/RestDtos.kt`.
-//!
 //! The domain-to-DTO mappings here are the only place the page domain types meet the wire shapes.
 
 use plainbase_domain::page::{Citation, Frontmatter, FrontmatterValue, Heading};
@@ -44,7 +42,6 @@ pub struct HeadingDto {
     pub text: String,
 }
 
-/// Kotlin `PagePayload.toDto()`.
 impl From<&PagePayload> for PageResponse {
     fn from(payload: &PagePayload) -> Self {
         let page = &payload.page;
@@ -66,7 +63,6 @@ impl From<&PagePayload> for PageResponse {
     }
 }
 
-/// Kotlin `Citation.toDto()`.
 impl From<&Citation> for CitationDto {
     fn from(citation: &Citation) -> Self {
         Self {
@@ -80,7 +76,6 @@ impl From<&Citation> for CitationDto {
     }
 }
 
-/// Kotlin `Heading.toDto()`.
 impl From<&Heading> for HeadingDto {
     fn from(heading: &Heading) -> Self {
         Self {
@@ -91,8 +86,8 @@ impl From<&Heading> for HeadingDto {
     }
 }
 
-/// Kotlin `Frontmatter.toJsonObject(idMaterialized)`: a scalar becomes a JSON string and a list a JSON array of
-/// strings. An `id` key is left out unless the id is materialized in the file.
+/// A scalar becomes a JSON string and a list becomes an array of strings. Emit `id` only when it is materialized
+/// in the file.
 // Order matters: the IndexMap iteration and the `preserve_order` Map keep the frontmatter's order on the wire.
 pub fn to_json_object(frontmatter: &Frontmatter, id_materialized: bool) -> Map<String, Value> {
     frontmatter
@@ -117,7 +112,7 @@ mod tests {
     use plainbase_domain::page::{Scalar, StringList};
 
     use super::*;
-    use crate::rest_json::tests::{encoded_tree, jvm_response, wire_golden};
+    use crate::rest_json::tests::{encoded_tree, frozen_wire_bytes, wire_golden};
 
     const PAGE_1: &str = "01970000-0000-7000-8000-000000000001";
     const HASH_A: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -151,10 +146,9 @@ mod tests {
         assert_eq!(encoded_tree(&value), wire_golden("pageResponse"));
     }
 
-    // Not in the Kotlin suite: the frontmatter object keeps key order and drops an unmaterialized `id`, against the
-    // JVM mapping's own output.
+    // Check exact frontmatter bytes, including key order and omission of an unmaterialized `id`.
     #[test]
-    fn the_frontmatter_object_matches_the_jvm_mapping_bytes() {
+    fn the_frontmatter_object_matches_frozen_mapping_bytes() {
         let esc = "q\"b\\s/\u{8}\u{c}\n\r\t\0\u{1f} é 編 😀 \u{7f}\u{2028}";
         let scalar = |value: &str| {
             FrontmatterValue::Scalar(Scalar {
@@ -183,7 +177,7 @@ mod tests {
         ] {
             assert_eq!(
                 serde_json::to_string(&to_json_object(&frontmatter, materialized)).unwrap(),
-                jvm_response(case)
+                frozen_wire_bytes(case)
             );
         }
     }

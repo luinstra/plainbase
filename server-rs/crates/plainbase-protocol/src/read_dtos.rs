@@ -1,5 +1,3 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/protocol/ReadDtos.kt`.
-//!
 //! The frozen agent-read wire shapes for `validate_links` (`GET /api/v1/pages/{id}/validate-links`) and
 //! `get_page_metadata` (`GET /api/v1/pages/{id}/metadata`). `read_file` adds no shape here: it is an operation name for
 //! the existing `read_page` operation (`GET /api/v1/pages/{id}`, whose `PageResponse.markdown` is the verbatim on-disk
@@ -41,7 +39,6 @@ pub struct PageMetadataResponse {
     pub headings: Vec<HeadingDto>,
 }
 
-/// Kotlin `LinkReport.toDto()`.
 impl From<&LinkReport> for ValidateLinksResponse {
     fn from(report: &LinkReport) -> Self {
         Self {
@@ -50,8 +47,7 @@ impl From<&LinkReport> for ValidateLinksResponse {
     }
 }
 
-/// Kotlin `BrokenLink.toDto()`: the bare page path, so links from the same relative path in two roots keep the
-/// frozen shape.
+/// Use the bare page path, even when broken links come from the same relative path in two roots.
 impl From<&BrokenLink> for BrokenLinkDto {
     fn from(link: &BrokenLink) -> Self {
         Self {
@@ -63,7 +59,6 @@ impl From<&BrokenLink> for BrokenLinkDto {
     }
 }
 
-/// Kotlin `IndexedPage.toMetadataDto()`.
 impl From<&IndexedPage> for PageMetadataResponse {
     fn from(page: &IndexedPage) -> Self {
         Self {
@@ -88,7 +83,7 @@ mod tests {
     use plainbase_domain::service::BrokenLinkReason;
 
     use super::*;
-    use crate::rest_json::tests::jvm_response;
+    use crate::rest_json::tests::frozen_wire_bytes;
 
     const PAGE: &str = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
     const ZERO_HASH: &str =
@@ -102,8 +97,7 @@ mod tests {
         }
     }
 
-    // The Kotlin test also round-trips through the decoder; response DTOs are encode-only, so it compares the JVM's
-    // exact bytes for the same values.
+    // Check the exact wire bytes for the encode-only response DTOs.
     #[test]
     fn the_pb_read_2_response_dtos_encode_decode_round_trip_through_rest_json_natively() {
         let validate_links = ValidateLinksResponse {
@@ -124,7 +118,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&validate_links).unwrap(),
-            jvm_response("native.validateLinks")
+            frozen_wire_bytes("native.validateLinks")
         );
         let metadata = PageMetadataResponse {
             id: PAGE.to_owned(),
@@ -139,12 +133,12 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&metadata).unwrap(),
-            jvm_response("native.pageMetadata")
+            frozen_wire_bytes("native.pageMetadata")
         );
     }
 
-    // Not in the Kotlin suite: the two mappings, including the rooted permalink, the percent-encoded url, a collision
-    // loser's null url, and the bare page path of a broken link.
+    // The mappings cover the rooted permalink, the percent-encoded URL, a collision loser's null URL, and the bare
+    // page path of a broken link.
     #[test]
     fn the_metadata_and_link_report_mappings_project_the_domain_fields() {
         let path = TreePath::require("guides/a.md").unwrap();

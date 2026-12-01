@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/ManagedHttpPolicy.kt`.
+//! Host and Origin checks for managed HTTP deployments.
 
 use std::sync::OnceLock;
 
@@ -41,7 +41,7 @@ impl HostOriginPolicy {
         }) {
             return Some(ManagedHttpPolicyRefusal::Host);
         }
-        // Kotlin requires exactly the one bound Origin on an unsafe method; an absent Origin is refused too.
+        // An unsafe method requires exactly one Origin matching the bound origin. An absent Origin is refused.
         if !matches!(method, "GET" | "HEAD" | "OPTIONS") {
             let [origin] = origins else {
                 return Some(ManagedHttpPolicyRefusal::Origin);
@@ -255,7 +255,7 @@ mod tests {
                 policy.refusal("POST", &[&bound.authority], &[&bound.origin]),
                 None
             );
-            // An unsafe method needs exactly the bound Origin; none at all is refused, as in Kotlin.
+            // An unsafe method with no Origin is refused.
             assert_eq!(
                 policy.refusal("POST", &[&bound.authority], &[]),
                 Some(ManagedHttpPolicyRefusal::Origin)

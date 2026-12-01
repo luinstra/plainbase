@@ -1,11 +1,11 @@
-//! Kotlin-compatible JSON tree reading and compact writing.
+//! UTF-16 JSON tree reading and compact writing for the wire protocol.
 
 use std::fmt;
 
 use indexmap::IndexMap;
 use plainbase_domain::kt;
 
-/// A JVM string, including unpaired surrogate units that request validation must refuse later.
+/// UTF-16 text that preserves unpaired surrogate units for later request validation.
 // Neither decoding nor writing replaces lone UTF-16 surrogates.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct JsonText(pub Vec<u16>);
@@ -255,7 +255,7 @@ impl JsonTree {
         Reader { raw, at: 0 }.read()
     }
 
-    /// Exact JVM string output, including unpaired surrogates, for `encodeToString(JsonElement)`.
+    /// Compact wire JSON as UTF-16, preserving unpaired surrogate units.
     // Non-finite doubles return an encoding error for the caller to handle.
     pub fn compact_utf16(&self) -> Result<Vec<u16>, JsonTreeError> {
         self.write(encode_literal)
@@ -325,7 +325,7 @@ impl JsonTree {
 }
 
 /// The UTF-16 lexer shared by the tree reader and the streaming request decoder in `rest_json`, which reads keys,
-/// strings and whitespace exactly as kotlinx's string lexer does for both entry points.
+/// strings and whitespace using the same lexer rules for both entry points.
 pub(crate) struct Reader<'a> {
     pub(crate) raw: &'a [u16],
     pub(crate) at: usize,
@@ -337,7 +337,7 @@ enum Container {
 }
 
 impl Reader<'_> {
-    // The JVM reader accepts unquoted literals, raw controls and lone-surrogate escapes.
+    // The tree reader accepts unquoted literals, raw controls in strings, and lone-surrogate escapes.
     fn read(&mut self) -> Result<JsonTree, JsonTreeError> {
         let mut stack = Vec::new();
         loop {
@@ -407,7 +407,7 @@ impl Reader<'_> {
                     }
                     Some(unit) if unit == close => {
                         self.at += 1;
-                        // The JVM reader accepts [1]2] as [1,2] when another value can start after ']'.
+                        // The tree reader accepts [1]2] as [1,2] when another value can start after ']'.
                         if close == 0x5d
                             && self
                                 .peek()
@@ -427,7 +427,7 @@ impl Reader<'_> {
     }
 
     pub(crate) fn peek(&mut self) -> Option<u16> {
-        // JSON whitespace is exactly SP, TAB, CR and LF, not Kotlin's trim set or Rust's whitespace.
+        // The only JSON whitespace here is SP, TAB, CR and LF.
         while self.raw.get(self.at).is_some_and(|c| is_json_space(*c)) {
             self.at += 1;
         }
@@ -491,7 +491,7 @@ fn is_json_space(unit: u16) -> bool {
     matches!(unit, 9 | 10 | 13 | 32)
 }
 
-/// kotlinx's token classes other than `TC_OTHER`: a literal such as `null` ends at one of these.
+/// A unit that ends an unquoted literal such as `null`.
 pub(crate) fn is_delimiter(unit: u16) -> bool {
     unit <= 32 || matches!(unit, 0x22 | 0x5c | 0x2c | 0x3a | 0x7b | 0x7d | 0x5b | 0x5d)
 }
@@ -525,8 +525,8 @@ fn encode_literal(text: &JsonText, out: &mut Vec<u16>) -> Result<(), JsonTreeErr
         quote(text, out);
         return Ok(());
     };
-    // toLongOrNull accepts a sign and BMP decimal digits.
-    // JsonLiteralSerializer 1.11.0 bytecode: Long, ULong, Double, strict boolean, then string fallback.
+    // Try signed 64-bit integers first, allowing a sign and BMP decimal digits. Then try unsigned 64-bit integers,
+    // doubles, strict booleans, and finally a quoted string.
     let encoded = if let Some(number) = kt::to_long_or_null(&content) {
         number.to_string()
     } else if let Some(number) = to_ulong(&content) {
@@ -535,7 +535,7 @@ fn encode_literal(text: &JsonText, out: &mut Vec<u16>) -> Result<(), JsonTreeErr
         if !number.is_finite() {
             return Err(JsonTreeError::NonFiniteNumber);
         }
-        crate::kotlin_text::kotlin_double_text(number)
+        crate::wire_text::wire_double_text(number)
     } else if content == "true" || content == "false" {
         content
     } else {
@@ -560,7 +560,7 @@ fn to_ulong(text: &str) -> Option<u64> {
 }
 
 fn parse_double(text: &str) -> Option<f64> {
-    // JDK FloatingDecimal's trim is U+0000..U+0020, and its numeric grammar is ASCII only.
+    // The double grammar trims U+0000 through U+0020 and accepts only ASCII numeric syntax.
     let text = text.trim_matches(|c| c <= '\u{20}');
     let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
     if matches!(unsigned, "NaN" | "Infinity") {
@@ -656,7 +656,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn json_doubles_match_the_jdk_on_tie_rounding_cases() {
+    fn json_doubles_match_wire_tie_rounding() {
         for expected in [
             "-1.9920933001155662E14",
             "2.1953520313732322E15",
@@ -763,12 +763,12 @@ mod tests {
     }
 
     #[test]
-    fn the_jvm_oracle_corpus_matches_parse_outcomes_and_encoded_output() {
+    fn the_oracle_corpus_matches_parse_outcomes_and_encoded_output() {
         check_corpus("oracle.tsv", 1_262);
     }
 
     #[test]
-    fn the_jvm_numeric_supplement_matches_including_unsigned_and_hexadecimal_doubles() {
+    fn the_numeric_corpus_matches_unsigned_and_hexadecimal_doubles() {
         check_corpus("numbers.tsv", 1_060);
     }
 
@@ -858,7 +858,7 @@ mod tests {
     }
 
     #[test]
-    fn numeric_serializer_order_and_jvm_double_layout() {
+    fn numeric_serializer_order_and_wire_double_layout() {
         for (source, expected) in [
             ("-0", "0"),
             ("-0.0", "-0.0"),

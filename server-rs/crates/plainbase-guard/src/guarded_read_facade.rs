@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/GuardedReadFacade.kt`.
+//! Policy-checked reads of content and derived indexes.
 
 use std::fmt;
 use std::sync::Arc;

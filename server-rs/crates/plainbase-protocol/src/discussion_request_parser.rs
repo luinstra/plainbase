@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/protocol/DiscussionRequestParser.kt`.
+//! Grammar, size limits, and validation for REST and MCP discussion requests.
 
 use std::collections::HashMap;
 
@@ -40,9 +40,8 @@ pub enum McpPreflightError {
     #[error(transparent)]
     Invalid(#[from] DiscussionRequestInvalid),
     /// The tree has no compact encoding: a non-finite number literal, or a literal that is not valid UTF-16.
-    // The JVM server treats non-finite number encoding and unpaired-surrogate UTF-8 encoding
-    // failures as internal errors, not DiscussionRequestInvalid refusals. Preserve the MCP
-    // discussion error handler's "internal" failure result for both.
+    // Non-finite number and unpaired-surrogate encoding failures reach the MCP discussion
+    // error handler as the "internal" result.
     #[error(transparent)]
     Unencodable(JsonTreeError),
 }
@@ -126,8 +125,8 @@ impl DiscussionRequestParser {
         let mut depth = 0;
         let mut quoted = false;
         let mut escaped = false;
-        // Only ASCII characters affect nesting. Skipping an escaped char matches the JVM's
-        // UTF-16 scan: any remaining low surrogate matches none of the structural characters.
+        // Only ASCII characters affect nesting. Skipping an escaped scalar has the same effect as
+        // skipping one UTF-16 unit because a remaining low surrogate has no structural meaning.
         for character in raw.chars() {
             if quoted {
                 if escaped {
@@ -263,7 +262,7 @@ impl DiscussionRequestParser {
     }
 
     pub fn parse_limit(token: &str, maximum: i32) -> Result<i32, DiscussionRequestInvalid> {
-        // Match the JVM boundary's whole-string grammar of one or more ASCII digits.
+        // The entire limit must be one or more ASCII digits.
         if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(invalid(
                 400,
@@ -295,8 +294,7 @@ impl DiscussionRequestParser {
         let value = element.unwrap_or_else(|| JsonTree::Object(IndexMap::new()));
         Self::valid_unicode(&value)?;
         let cap = max_write_body_bytes.min(DISCUSSION_JSON_ENVELOPE_CAP);
-        // Match the JVM server's re-encoded size, not the request text: numbers use the tree
-        // writer's spelling (`1e2` as `100.0`, `-0` as `0`).
+        // Measure the tree's compact encoding, where `1e2` becomes `100.0` and `-0` becomes `0`.
         let encoded = value.compact().map_err(McpPreflightError::Unencodable)?;
         if i64::try_from(strict_utf8(&encoded).len()).unwrap_or(i64::MAX) > cap {
             return Err(invalid(
@@ -436,8 +434,7 @@ impl DiscussionRequestParser {
     }
 }
 
-/// `start` without its field check. Kotlin's `mcpStart` rebuilds a two-key object for `start`, whose field check then
-/// always passes, so this takes the two values directly.
+/// Decode the two fields after the caller checks the envelope. MCP supplies them directly.
 fn start_fields(
     anchor_value: &JsonTree,
     body_value: &JsonTree,
@@ -597,8 +594,7 @@ fn quote_fields(
             ));
         }
     };
-    // Kotlin builds the selection before this byte check, but nothing between the two can fail, so the order in
-    // which refusals win is the same.
+    // Check the quote's bytes after validating the offsets.
     let selected = utf8(selected)?;
     if strict_utf8(&selected).len() > AnchorLimits::MAX_QUOTE_BYTES {
         return Err(invalid(
@@ -623,7 +619,7 @@ fn quote_fields(
     })
 }
 
-// Match the JVM boundary's whole-string grammar: sha256: followed by 64 lowercase ASCII hex digits.
+// A content hash is exactly `sha256:` followed by 64 lowercase ASCII hex digits.
 fn is_content_hash(value: &str) -> bool {
     value.strip_prefix("sha256:").is_some_and(|hex| {
         hex.len() == 64
@@ -651,7 +647,7 @@ fn offset(element: &JsonTree) -> Result<i64, DiscussionRequestInvalid> {
         .fold(0, |value, digit| value * 10 + i64::from(digit - b'0')))
 }
 
-// Match the JVM boundary's whole-string grammar: zero or one to ten ASCII digits without leading zeros.
+// The entire offset is `0` or one to ten ASCII digits without a leading zero.
 fn is_offset(value: &str) -> bool {
     value == "0"
         || (matches!(value.as_bytes().first(), Some(b'1'..=b'9'))
@@ -662,7 +658,7 @@ fn is_offset(value: &str) -> bool {
 fn comment_body(value: &JsonText) -> Result<String, DiscussionRequestInvalid> {
     let value = utf8(value)?;
     let size = strict_utf8(&value).len();
-    // Blank uses the JVM server's whitespace set: U+001C to U+001F count, U+0085 does not.
+    // The whitespace set for blank comments includes U+001C through U+001F and excludes U+0085.
     if kt::is_blank(&value) {
         return Err(invalid(
             422,
@@ -708,7 +704,7 @@ fn field<'a>(fields: &'a IndexMap<JsonText, JsonTree>, name: &str) -> Option<&'a
     fields.get(&JsonText::from(name))
 }
 
-/// Kotlin `getValue` on a key the preceding field check required.
+/// Read a key guaranteed by the preceding field check.
 fn required<'a>(fields: &'a IndexMap<JsonText, JsonTree>, name: &str) -> &'a JsonTree {
     field(fields, name).unwrap_or_else(|| panic!("Key {name} is missing in the map."))
 }
@@ -724,8 +720,8 @@ fn string(element: &JsonTree) -> Result<&JsonText, DiscussionRequestInvalid> {
     }
 }
 
-/// Kotlin `JsonPrimitive`'s `isString` and `content`, or `None` for a container. JsonNull is a non-string primitive
-/// whose content is `null`, and a literal's content is its source lexeme.
+/// Return a primitive's string flag and text, or `None` for a container. JSON null is a non-string primitive with
+/// text `null`, and a literal's text is its source lexeme.
 fn primitive(element: &JsonTree) -> Option<(bool, String)> {
     match element {
         JsonTree::Null => Some((false, "null".to_owned())),
@@ -743,9 +739,8 @@ fn grammar_text(value: &JsonText) -> String {
     String::from_utf16_lossy(&value.0)
 }
 
-/// Kotlin `utf8Bytes`: strict UTF-8, refusing an unpaired surrogate as Kotlin's strictUtf8 does.
-// JSON `\uD800` escapes decode to UTF-16 units, so enforce the JVM's strict UTF-8 refusal here;
-// the domain `strict_utf8` takes a `&str` and cannot see a lone surrogate.
+/// Convert to strict UTF-8, refusing an unpaired surrogate.
+// JSON `\uD800` escapes carry UTF-16 units. Check them here because the domain `strict_utf8` takes a `&str`.
 fn utf8(value: &JsonText) -> Result<String, DiscussionRequestInvalid> {
     value.to_utf8().map_err(|_| {
         invalid(
@@ -767,7 +762,7 @@ fn check_duplicates(values: &HashMap<String, Vec<String>>) -> Result<(), Discuss
     Ok(())
 }
 
-/// Kotlin `values[key]?.singleOrNull()`.
+/// Read a query parameter only when it has exactly one value.
 fn single_or_null<'a>(values: &'a HashMap<String, Vec<String>>, key: &str) -> Option<&'a str> {
     match values.get(key).map(Vec::as_slice) {
         Some([only]) => Some(only),
@@ -1423,7 +1418,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite: MCP arguments skip the raw-text nesting check, so the decoded tree can be any depth.
+    // MCP arguments skip the raw-text nesting check, so the decoded tree can be any depth.
     #[test]
     fn mcp_preflight_refuses_a_tree_nested_100_000_levels_without_overflowing_the_stack() {
         let depth = 100_000;
@@ -1442,7 +1437,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite: the envelope cap measures RestJson's re-encoding, so `1e2` counts as `100.0`.
+    // The envelope cap measures the compact re-encoding, so `1e2` counts as `100.0`.
     #[test]
     fn a_1e2_request_at_the_413_cap_is_measured_by_its_compact_encoding() {
         let head = r#"{"limit":1e2,"body":""#;
@@ -1471,7 +1466,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite: a non-finite literal has no encoding, which Kotlin's MCP funnel answers as "internal".
+    // A non-finite literal has no compact encoding. The MCP error handler answers with "internal".
     #[test]
     fn a_non_finite_literal_is_an_encoding_failure_not_a_request_refusal() {
         assert!(matches!(
@@ -1486,7 +1481,7 @@ mod tests {
         value.map_or_else(|| "null".to_owned(), |it| it.to_string())
     }
 
-    /// Kotlin data-class `toString`, the rendering the JVM oracle records.
+    /// Render a parsed anchor in the format recorded by the oracle.
     fn anchor_text(anchor: &DiscussionAnchorRequest) -> String {
         match anchor {
             DiscussionAnchorRequest::Page { content_hash } => {
@@ -1611,10 +1606,10 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite: number spellings at every numeric site, the size cap on both sides of each spelling's
-    // encoded length and at the real envelope cap, and refusal order around unpaired surrogates, against the JVM.
+    // The frozen oracle covers every numeric field, both sides of each spelling's encoded length, the real envelope
+    // cap, and refusal order around unpaired surrogates.
     #[test]
-    fn the_jvm_oracle_corpus_matches_number_spellings_refusal_order_and_the_size_cap() {
+    fn the_oracle_corpus_matches_number_spellings_refusal_order_and_the_size_cap() {
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/discussion-request-parser/oracle.tsv"

@@ -1,5 +1,3 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/protocol/ProposalDtos.kt`.
-//!
 //! The frozen agent-facing proposal wire shapes for `POST/GET /api/v1/changes` (and `.../{id}` and `.../{id}/reject`).
 //! Instants are rendered as ISO-8601 strings, never as the instant type. Fields are append-only: never remove or retype
 //! them. The status and operation vocabularies and the error codes only grow.
@@ -9,7 +7,7 @@ use plainbase_domain::repository::{ProposalOperation, ProposalStatus};
 use plainbase_domain::service::{ProposalSummaryView, ProposalView};
 use serde::Serialize;
 
-use crate::{DecodedFields, JsonText, RequestDto, RequestField, kotlin_instant_text};
+use crate::{DecodedFields, JsonText, RequestDto, RequestField, wire_instant_text};
 
 /// `POST /api/v1/changes` request. `operation` is the lowercase discriminator `edit` or `create`, mapped explicitly to
 /// the domain enum (not by its name). For an `edit`, `page_id` is authoritative (the server resolves the path from
@@ -22,7 +20,7 @@ use crate::{DecodedFields, JsonText, RequestDto, RequestField, kotlin_instant_te
 /// write to the primary root; an unknown name is a 400 `invalid_root`. On an edit an omitted `root` resolves id map
 /// first, and a supplied pin is grammar-checked by the shared parser, then durably validated after authorization.
 ///
-/// Each value is the decoded UTF-16 text; `parse_propose_command` converts it as Kotlin's later uses do.
+/// Each value retains decoded UTF-16 until `parse_propose_command` validates and converts it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ProposeChangeRequest {
     pub operation: JsonText,
@@ -113,7 +111,7 @@ pub struct ChangeDetail {
     pub decided_at: Option<String>,
     pub applied_commit: Option<String>,
     /// The detail-only failure or conflict reason, or apply warning; null while pending and serialized even when null.
-    /// Kotlin defaults it to null; every construction states it.
+    /// Its wire default is `null`, supplied explicitly by each constructor.
     pub status_reason: Option<String>,
 }
 
@@ -139,7 +137,7 @@ impl ProposalStatusWire {
         Self::FAILED,
     ];
 
-    /// Kotlin `ProposalStatus.toWire()`: the wire form of a domain status, mapped explicitly to the frozen constants.
+    /// Map the domain status explicitly to the frozen wire constants.
     pub fn of(status: ProposalStatus) -> &'static str {
         match status {
             ProposalStatus::Pending => Self::PENDING,
@@ -163,7 +161,7 @@ impl ProposalOperationWire {
     // Order matters: clients see the values in this order.
     pub const ALL: [&str; 2] = [Self::EDIT, Self::CREATE];
 
-    /// Kotlin `ProposalOperation.toWire()`: the lowercase wire form of a domain operation (explicit, never its name).
+    /// Map the domain operation explicitly to its lowercase wire spelling.
     pub fn of(operation: ProposalOperation) -> &'static str {
         match operation {
             ProposalOperation::Edit => Self::EDIT,
@@ -172,7 +170,7 @@ impl ProposalOperationWire {
     }
 }
 
-/// Kotlin `ProposalSummaryView.toDto()`. These mappings are the only place the proposal domain views meet the wire
+/// Map the domain summary to the wire. These mappings are the only place the proposal domain views meet the wire
 /// shapes.
 impl From<&ProposalSummaryView> for ChangeSummary {
     fn from(view: &ProposalSummaryView) -> Self {
@@ -186,13 +184,13 @@ impl From<&ProposalSummaryView> for ChangeSummary {
             page_id: row.page_id.map(PageId::value),
             base_drifted: view.base_drifted,
             author_label: row.author_label.clone(),
-            created_at: kotlin_instant_text(row.created_at),
+            created_at: wire_instant_text(row.created_at),
             rationale: row.rationale.clone(),
         }
     }
 }
 
-/// Kotlin `ProposalView.toDto()`.
+/// Map the domain proposal detail to its wire representation.
 impl From<&ProposalView> for ChangeDetail {
     fn from(view: &ProposalView) -> Self {
         let row = &view.row;
@@ -208,13 +206,13 @@ impl From<&ProposalView> for ChangeDetail {
             author_label: row.author_label.clone(),
             author_issuer: row.author_issuer.clone(),
             author_external_id: row.author_external_id.clone(),
-            created_at: kotlin_instant_text(row.created_at),
+            created_at: wire_instant_text(row.created_at),
             rationale: row.rationale.clone(),
             unified_diff: row.diff_artifact.clone(),
             approver_issuer: row.approver_issuer.clone(),
             approver_external_id: row.approver_external_id.clone(),
             decision_comment: row.decision_comment.clone(),
-            decided_at: row.decided_at.map(kotlin_instant_text),
+            decided_at: row.decided_at.map(wire_instant_text),
             applied_commit: row.applied_commit.clone(),
             status_reason: row.status_reason.clone(),
         }
@@ -233,7 +231,7 @@ mod tests {
     use super::*;
     use crate::decode_rest;
     use crate::rest::RejectChangeRequest;
-    use crate::rest_json::tests::{encoded_tree, jvm_response, rest_golden, wire_golden};
+    use crate::rest_json::tests::{encoded_tree, frozen_wire_bytes, rest_golden, wire_golden};
 
     const PROPOSAL_1: &str = "01900000-0000-7000-9000-000000000001";
     const PROPOSAL_2: &str = "01900000-0000-7000-9000-000000000002";
@@ -445,7 +443,7 @@ mod tests {
         assert_eq!(reject.comment, Some(JsonText::from("no")));
     }
 
-    // Response DTOs have no decoder, so the Kotlin round trip is the JVM's exact bytes for the same values.
+    // Response DTOs are encode-only. Check the exact bytes for the same values.
     #[test]
     fn the_pb_propose_1_response_dtos_encode_decode_round_trip_through_rest_json_natively() {
         let diff = "@@ -0,0 +1,1 @@\n+x\n";
@@ -456,7 +454,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&response).unwrap(),
-            jvm_response("native.proposeChangeResponse")
+            frozen_wire_bytes("native.proposeChangeResponse")
         );
         let detail = ChangeDetail {
             id: PROPOSAL_1.to_owned(),
@@ -482,7 +480,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&detail).unwrap(),
-            jvm_response("native.changeDetail")
+            frozen_wire_bytes("native.changeDetail")
         );
         let list = ListChangesResponse {
             proposals: vec![ChangeSummary {
@@ -500,7 +498,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&list).unwrap(),
-            jvm_response("native.listChanges")
+            frozen_wire_bytes("native.listChanges")
         );
     }
 
@@ -569,25 +567,24 @@ mod tests {
         serde_json::to_string(value).unwrap()
     }
 
-    // Not in the Kotlin suite (its goldens build DTOs from literal strings): the mappings render each instant as
-    // Kotlin's Instant.toString, so a whole second has no fraction and a fraction keeps 3, 6 or 9 digits, and map every
-    // status and operation to the wire, against the JVM mapping's own output.
+    // Exercise the mappings with instants and domain enum values. Whole seconds have no fraction, other instants keep
+    // 3, 6 or 9 fractional digits, and each status and operation uses its frozen wire spelling.
     #[test]
-    fn the_summary_and_detail_mappings_match_the_jvm_mapping_bytes() {
+    fn the_summary_and_detail_mappings_match_frozen_bytes() {
         let whole = at(1_700_000_000, 0);
         assert_eq!(
             encoded(&ChangeSummary::from(&ProposalSummaryView {
                 row: summary_row(whole, None),
                 base_drifted: false,
             })),
-            jvm_response("map.summary.wholeSecond")
+            frozen_wire_bytes("map.summary.wholeSecond")
         );
         assert_eq!(
             encoded(&ChangeSummary::from(&ProposalSummaryView {
                 row: summary_row(at(1_700_000_000, 123_456_000), Some(PAGE)),
                 base_drifted: true,
             })),
-            jvm_response("map.summary.micros")
+            frozen_wire_bytes("map.summary.micros")
         );
         assert_eq!(
             encoded(&ChangeDetail::from(&ProposalView {
@@ -600,7 +597,7 @@ mod tests {
                 ),
                 base_drifted: false,
             })),
-            jvm_response("map.detail.pending")
+            frozen_wire_bytes("map.detail.pending")
         );
         assert_eq!(
             encoded(&ChangeDetail::from(&ProposalView {
@@ -613,7 +610,7 @@ mod tests {
                 ),
                 base_drifted: true,
             })),
-            jvm_response("map.detail.decided")
+            frozen_wire_bytes("map.detail.decided")
         );
         for status in ProposalStatus::ENTRIES {
             assert_eq!(
@@ -627,7 +624,7 @@ mod tests {
                     ),
                     base_drifted: false,
                 })),
-                jvm_response(&format!("map.detail.status.{}", status.name())),
+                frozen_wire_bytes(&format!("map.detail.status.{}", status.name())),
                 "{status:?}"
             );
         }

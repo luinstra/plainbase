@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/GuardedApplicationFactory.kt`.
+//! Assembly of the guarded HTTP application from its runtime and route inputs.
 
 use std::sync::{Arc, OnceLock, Weak};
 

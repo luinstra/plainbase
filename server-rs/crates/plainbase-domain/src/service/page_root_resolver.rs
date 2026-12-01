@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/PageRootResolver.kt`.
+//! Root resolution for bare and root-pinned page identities.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -80,7 +80,7 @@ impl PageRootResolver {
     /// surface reads.
     pub fn claimants(&self, id: PageId) -> Result<ResolvedClaimants, ServiceError> {
         let state = self.id_map.claimant_state(id)?;
-        // Compare numeric registry rank, then root name by UTF-16 units, matching the JVM server.
+        // Compare numeric registry rank, then root name by UTF-16 code units.
         // A missing rank sorts first, but both lists are registered-filtered before sorting, so it cannot decide.
         // Root names are ASCII slugs, for which byte and UTF-16 order agree.
         let registry = Arc::clone(&self.registry);
@@ -247,7 +247,7 @@ pub enum RootStatus {
     Detached,
 }
 
-/// Kotlin `toString`, which for an enum is its name; the APPLYING-row recovery logs it.
+/// Format the status by its uppercase name for the APPLYING-row recovery log.
 impl fmt::Display for RootStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -265,7 +265,6 @@ type RootRank = Box<dyn Fn(&RootName, &RootName) -> Ordering + Send + Sync>;
 /// [`PageRootResolver::claimants`]. `rank` is that same comparator, threaded in so the type needs no registry of its own
 /// and the two lists cannot drift out of order. [`ResolvedClaimants::resolution`] folds the two lists into an
 /// [`IdResolution`]: the ONE fail-closed rule every bare surface shares.
-// A plain class in Kotlin, so nothing is derived.
 pub struct ResolvedClaimants {
     pub live: Vec<RootName>,
     pub retired: Vec<RetiredBinding>,
@@ -347,11 +346,10 @@ impl ResolvedClaimants {
 
 #[cfg(test)]
 mod tests {
-    //! PageRootResolverResolveTest.kt: `resolve` selects id_map-FIRST, so an `IdResolution::One` ALWAYS names a durable
-    //! claimant (`resolve(One).root in roots_holding_id(id)`), and the claimant COUNT is unconditional (a
-    //! snapshot-present id with two durable claimants is still Ambiguous - the resolver never consults a snapshot). The
-    //! fake supplies claimants allowed by the real `UNIQUE(id, root)` schema. None of these hold if `resolve`
-    //! reverted to snapshot-first.
+    //! Resolution uses the durable ID map first. `IdResolution::One` always names a durable claimant, and an ID
+    //! present in a snapshot is still ambiguous with two durable claimants. The resolver never consults the snapshot.
+    //! The fake supplies claimants allowed by the real `UNIQUE(id, root)` schema. A snapshot-first resolver would
+    //! fail these checks.
 
     use std::path::PathBuf;
 
@@ -401,10 +399,8 @@ mod tests {
         }
     }
 
-    /// AmbiguousIdMap.kt (`frameworks/ktor`): an id map that, for ONE `ambiguous_id`, reports a chosen set of live and
-    /// retired roots and delegates EVERYTHING else to `real`. The real adapter also permits the same id in different
-    /// roots (`UNIQUE(id, root)` and root-scoped bind). `real` here is the in-memory id map; the Kotlin test wraps an
-    /// empty in-memory SQLite one.
+    /// Reports scripted live and retired roots for one `ambiguous_id` and delegates every other ID to the in-memory
+    /// map. The SQLite adapter also permits one ID in multiple roots through `UNIQUE(id, root)` and root-scoped binds.
     struct AmbiguousIdMap {
         real: MemIdMap,
         ambiguous_id: PageId,
@@ -452,7 +448,7 @@ mod tests {
             self.real.retired_at(root, id)
         }
 
-        /// Kotlin `liveRoots.singleOrNull { it == root }`: a root listed twice binds nothing.
+        /// Bind only a single matching live root. A root listed twice binds nothing.
         fn binding_in_root(
             &self,
             root: &RootName,
@@ -657,9 +653,8 @@ mod tests {
         );
     }
 
-    // There used to be a Kotlin test posing an UNAVAILABLE snapshot and asserting the pin still resolved One. It is
-    // gone because `resolve_pinned` no longer TAKES a snapshot: "UNAVAILABLE is not the pin's business" is a fact about
-    // the signature rather than a behavior a test has to defend, and the caller's own gate still owns the 503.
+    // `resolve_pinned` takes no availability snapshot, so a pinned binding still resolves for an UNAVAILABLE root.
+    // The caller's availability gate owns the 503.
 
     // ---- Rust-only ----
 

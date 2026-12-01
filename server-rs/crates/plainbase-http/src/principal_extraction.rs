@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/PrincipalExtraction.kt`.
+//! Principal extraction from HTTP credentials and trusted proxy headers.
 
 use std::fmt;
 use std::sync::LazyLock;
@@ -131,7 +131,7 @@ pub fn decide_principal_extraction(
         )));
     }
 
-    // Decode every proto value as on the JVM. A replacement character cannot match HTTPS.
+    // Decode every proto value as UTF-8 with replacement. A replacement character cannot match HTTPS.
     let forwarded_proto_values: Vec<_> = input
         .forwarded_proto_values
         .iter()
@@ -241,7 +241,7 @@ fn resolve_proxy_identity(
     if value.chars().any(char::is_control) {
         return reject(ControlChars);
     }
-    // The role-key limit counts UTF-16 units on the JVM. A supplementary character counts twice.
+    // The role-key limit counts UTF-16 code units, so a supplementary character counts twice.
     if value.encode_utf16().count() > MAX_PROXY_IDENTITY_LENGTH {
         return reject(Oversized);
     }
@@ -354,11 +354,11 @@ pub fn bearer_token(headers: &HeaderMap) -> Option<String> {
     (prefix.eq_ignore_ascii_case(BEARER_PREFIX) && !token.is_empty()).then(|| token.to_owned())
 }
 
-/// Ktor's raw client-cookie read uses the last matching name across all Cookie fields.
+/// Read the raw client cookie using the last matching name across all Cookie fields.
 #[must_use]
 pub fn request_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     static COOKIE_PAIR: LazyLock<Regex> = LazyLock::new(|| {
-        // Java's cookie recognizer uses ASCII whitespace and allows semicolons inside quotes.
+        // The cookie grammar uses ASCII whitespace and allows semicolons inside quotes.
         Regex::new(r#"(^|;)[\x09-\x0d ]*([^;={}\x09-\x0d ]+)[\x09-\x0d ]*(=[\x09-\x0d ]*("[^"]*"|[^;]*))?"#)
             .expect("static client-cookie pattern")
     });

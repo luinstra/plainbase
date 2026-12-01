@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/SecurityAssembly.kt`.
+//! Assembly of HTTP authentication and authorization services.
 
 use std::{fmt, sync::Arc};
 
