@@ -1,4 +1,4 @@
-//! Port of `ManagedAdmissionTest.kt`.
+//! Managed HTTP admission refuses invalid requests before they reach application services.
 
 use std::fs::{self, File};
 use std::io::Write;

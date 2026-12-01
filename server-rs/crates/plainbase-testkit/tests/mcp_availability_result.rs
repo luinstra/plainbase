@@ -1,4 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/mcp/McpAvailabilityResultTest.kt`.
 //! Agents keep their citations when a page is temporarily unreadable.
 
 pub mod support;

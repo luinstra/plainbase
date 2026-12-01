@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ObjectHybridRouteParityTest.kt`.
-//!
 //! Run the frozen local write contracts over the same REST harness with a real object store
 //! backed by a fake bucket. Its starting bytes match the local fixture.
 

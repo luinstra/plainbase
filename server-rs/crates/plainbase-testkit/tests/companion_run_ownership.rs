@@ -1,4 +1,4 @@
-//! Port of `CompanionRunOwnershipTest.kt`.
+//! The serving owner finishes cleanup before returning the original readiness callback error.
 
 use std::fs;
 use std::panic;

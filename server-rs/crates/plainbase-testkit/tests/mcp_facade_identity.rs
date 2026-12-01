@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/mcp/McpFacadeIdentityTest.kt`.
+//! The MCP event-stream mount retains the supplied guarded facades and resolved agent.
 
 pub mod support;
 

@@ -1,13 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/BootGateTest.kt`,
-//! `server/src/test/kotlin/com/plainbase/frameworks/config/BindGuardTest.kt`,
-//! `server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ResolvedStatePathsNativeTest.kt`,
-//! `server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ConfigBootInspectorFreshnessTest.kt`,
-//! `server/src/test/kotlin/com/plainbase/frameworks/config/ConfigInputProvenanceTest.kt`,
-//! `server/src/test/kotlin/com/plainbase/ConfigInputCatalogArchitectureTest.kt`,
-//! `server/src/test/kotlin/com/plainbase/frameworks/cli/LocalProvisionTransactionTest.kt`,
-//! `server/src/test/kotlin/com/plainbase/frameworks/ktor/RemoteAddressNoDnsTest.kt` and
-//! `server/src/nativeTest/kotlin/com/plainbase/frameworks/net/RemoteAddressNativeTest.kt`,
-//! each over the real configuration loader.
+//! The configuration loader feeds boot refusals, resolved state paths, input provenance and address policy.
 
 use std::error::Error;
 use std::fs;
@@ -61,7 +52,7 @@ fn roots_document(roots: &[(&str, &Path)]) -> String {
         .collect()
 }
 
-/// The JVM loader defaulted both the legacy probe and the invocation directory to the process directory.
+/// Use the process directory for both the legacy probe and the invocation directory.
 fn from_env_and_file(
     env: &IndexMap<String, String>,
 ) -> Result<PlainbaseConfig, Box<dyn Error + Send + Sync>> {
@@ -353,7 +344,7 @@ fn config_test_env(overrides: &[(&str, &str)]) -> IndexMap<String, String> {
         .collect()
 }
 
-/// The JVM loader decoded relative to the process directory.
+/// Decode relative paths against the process directory.
 fn from_env(
     env: &IndexMap<String, String>,
 ) -> io::Result<Result<PlainbaseConfig, DecoderInputError>> {
@@ -472,7 +463,7 @@ fn selection_and_observation_keep_invocation_base_independent_of_legacy_probe() 
         ConfigLoader::observe_state_paths(&env, &cwd, &probe)?.data_dir,
         cwd.join("relative")
     );
-    // The JVM call took the invocation directory from the process, never from the legacy probe.
+    // Relative DATA_DIR paths resolve against the invocation directory independently of the legacy probe.
     let process_cwd = std::env::current_dir()?;
     assert_eq!(
         ConfigLoader::data_dir_from(&env, &probe, &process_cwd)?,
@@ -804,7 +795,7 @@ const OBJECT_ENVIRONMENT: &[(&str, &str)] = &[
     ("PLAINBASE_S3_SECRET_ACCESS_KEY", "unique-secret-sentinel"),
 ];
 
-/// The JVM loader used the process directory as both the invocation directory and the legacy probe.
+/// Use the supplied working directory for both the invocation directory and the legacy probe.
 fn observe(
     env: &IndexMap<String, String>,
     cwd: &Path,
@@ -1405,7 +1396,6 @@ fn root_leaf_policy_theme_families_preserve_normalized_values_source_categories_
         }
     );
     assert!(!format!("{decoded:?}").contains("REJECTED_SECRET_VALUE"));
-    // TOML has no null, so the JVM's null theme parent has no counterpart here.
     for parent in ["[]", "17", "\"secret-parent\""] {
         fs::write(&operator, format!("theme = {parent}\n"))?;
         let decoded = observe_candidate(None, &base, &cwd)?;
@@ -1748,10 +1738,8 @@ fn config_lane_verdict(data: &Path, content: &Path, input: &str, cwd: &Path) -> 
 }
 
 #[test]
-fn six_isolated_jvm_lanes_reject_hostname_resolution_and_preserve_address_policy() -> TestResult {
-    // The JVM ran each lane in a child process whose installed resolver counted lookups. Rust has no
-    // process-wide resolver hook to install, and the address code calls no resolver at all, so the verdicts
-    // for host-shaped inputs are what remains observable.
+fn six_address_policy_paths_match_their_fixture_verdicts() -> TestResult {
+    // The fixtures pin how each path classifies literals and host-shaped inputs.
     let cwd = std::env::current_dir()?;
     let base = tempfile::tempdir()?;
     let data = create_dir(base.path().join("data"))?;

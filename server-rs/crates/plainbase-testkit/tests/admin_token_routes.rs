@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/AdminTokenRoutesTest.kt`.
-//!
 //! Fixed principals have no ambient credential, so the same route slice can exercise manage
 //! policy in builtin and proxy mode. The proxy CSRF suite uses actual proxy credentials.
 

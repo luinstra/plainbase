@@ -1,6 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/HistoryCitationTest.kt`.
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/HistoryRoutesTest.kt`.
-//!
 //! Git mode uses a real repository over the content tree indexed by the REST harness.
 //! Git off uses the harness's no-op history so clients can distinguish a disabled
 //! history from an enabled repository with no commits.

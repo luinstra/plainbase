@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/AssetUploadRouteTest.kt`.
-//!
 //! The write harness copies the demo tree before seeding the deploy guide. The route checks the
 //! filename, and the store uses the shared scan exclusions and atomic no-clobber publication.
 //! The page supplies an existing parent, so missing parents and scan-skipped leaves also need

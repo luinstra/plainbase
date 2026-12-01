@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/cli/GrantRoleCommandTest.kt`.
+//! The offline role command validates its arguments and upserts builtin and proxy roles.
 
 use std::{ffi::OsString, sync::Arc};
 

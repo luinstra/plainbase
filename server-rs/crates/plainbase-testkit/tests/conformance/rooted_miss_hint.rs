@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/RootedMissHintTest.kt`.
-//!
 //! A rooted tombstone stays gone even when another registered root holds the same page ID.
 
 use std::fs;

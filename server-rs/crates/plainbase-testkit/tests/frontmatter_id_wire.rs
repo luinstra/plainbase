@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/FrontmatterIdWireTest.kt`.
-//!
 //! Agents can trust `frontmatter.id` only when the indexer accepts the in-file claim. The
 //! Markdown still exposes the verbatim frontmatter, including a refused claim.
 

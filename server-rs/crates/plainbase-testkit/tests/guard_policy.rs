@@ -1,6 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ProposalContentPolicyTest.kt` and
-//! `server/src/test/kotlin/com/plainbase/frameworks/ktor/ProposalApplyRootPinTest.kt`.
-//!
 //! The guarded facades are assembled here as the server assembles them, over a real index harness. Each guarded
 //! context takes its own content policies. The harness keeps allow-all policies, so content a context hides is still
 //! indexed and still written by the shared pipeline: only the guarded surface hides it.

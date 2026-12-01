@@ -1,5 +1,4 @@
-//! Port of the `GuardedDiscussionFacadeTest.kt` cases that drive the guarded discussion facade over the real
-//! discussion store, reads and writer of `DiscussionWorld`.
+//! The guarded discussion facade uses the real store, read service and writer.
 
 use std::error::Error;
 use std::fs::{self, File};

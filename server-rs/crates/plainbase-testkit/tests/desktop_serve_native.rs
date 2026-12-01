@@ -1,5 +1,3 @@
-//! Port of `DesktopServeNativeTest.kt`.
-//!
 //! These fixtures exercise the desktop command in process. The process suite owns the child proof.
 
 use std::error::Error;
@@ -970,8 +968,7 @@ fn assert_existing_config_refusal(result: Result<PlainbaseConfig, CommandFixture
 }
 
 #[test]
-fn unicode_root_identity_follows_actual_jdk_realpath_bytes_for_nfd_and_nfc()
--> Result<(), CommandFixtureError> {
+fn unicode_roots_use_canonical_paths_for_nfd_and_nfc() -> Result<(), CommandFixtureError> {
     const NAMES: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/desktop_serve_native/canonical-root-names.txt"

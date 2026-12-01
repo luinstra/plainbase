@@ -1,12 +1,8 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/config/RootsConfigTest.kt`.
-//!
 //! The `[roots]` parse layer through the real disk loader: the table grammar, document-order ranking,
 //! every parse-time refusal (each naming the offending entry), the roots warnings, and the synthesis that
 //! keeps a configuration without a roots table serving from CONTENT_DIR.
 //!
-//! Also ports the configuration cases of
-//! `server/src/test/kotlin/com/plainbase/frameworks/config/RootRankStabilityTest.kt`: root rank across the
-//! operator and managed files.
+//! Root ranks also stay stable across the operator and managed files.
 
 use std::error::Error;
 use std::fs;
@@ -140,7 +136,7 @@ notes   = { path = "/roots/notes", editable = true }
 }
 
 #[test]
-fn entries_parse_in_origin_line_order_not_hocon_iteration_order_d7() -> TestResult {
+fn root_entries_parse_in_document_order() -> TestResult {
     let config = load(
         r#"
 [roots]
@@ -725,8 +721,7 @@ fn discussion_configuration_is_default_on_and_independent_for_each_root() -> Tes
         assert_eq!(extra.discussions_enabled, expected, "{value}");
         assert_eq!(extra.supports_discussions(), expected, "{value}");
     }
-    // A file value must be a TOML boolean, so the numeric and quoted spellings the JVM server accepted are
-    // type refusals naming the full key.
+    // File values must be TOML booleans. Numbers and quoted strings are refused with the full key.
     for (value, found) in [
         ("1", "INTEGER"),
         ("0", "INTEGER"),
@@ -825,11 +820,10 @@ const ZETA_THEN_DOCS: &str =
     "[roots]\nzeta = { path = \"/roots/z\" }\ndocs = { path = \"/roots/m\" }\n";
 
 #[test]
-fn a_main_keeps_its_declared_rank_when_roots_conf_extras_merge_it_is_never_hoisted_to_0()
--> TestResult {
+fn merging_managed_extras_preserves_the_primary_roots_declared_rank() -> TestResult {
     // The assertion this rule exists for. Putting the primary ahead of the extras would give
     // [docs, zeta, alpha] and rank 0. The single-file order pin in this file,
-    // `entries_parse_in_origin_line_order_not_hocon_iteration_order_d7`, fails under that hoist too.
+    // `root_entries_parse_in_document_order`, fails under that hoist too.
     let config = load_files(
         Some(ZETA_THEN_DOCS),
         Some("[roots.alpha]\npath = \"/roots/a\"\n"),
@@ -916,8 +910,7 @@ fn c2_removing_a_root_preserves_the_survivors_relative_order() -> TestResult {
 }
 
 #[test]
-fn a_roots_conf_only_topology_ranks_the_synthesized_main_first_by_arithmetic_not_by_policy()
--> TestResult {
+fn the_synthesized_primary_precedes_managed_extras() -> TestResult {
     // With no operator roots table, the synthesized docs is the only operator-side entry, so it ranks first because
     // it is the only thing there: the legacy behavior, and the only order that list could have.
     let config = load_files(None, Some("[roots.notes]\npath = \"/roots/n\"\n"))?;

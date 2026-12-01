@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/discussion/DiscussionWatchFreshnessTest.kt`.
+//! Discussion filesystem changes converge through watcher notifications and rescans.
 
 pub mod support;
 
@@ -695,7 +695,7 @@ fn comment_files(directory: &Path) -> io::Result<Vec<PathBuf>> {
             files.push(entry.path());
         }
     }
-    // The generated comment names are ASCII UUIDs, so path order also gives the JVM's filename order.
+    // The generated comment names are ASCII UUIDs, so filename order is preserved when sorting paths.
     files.sort_unstable();
     Ok(files)
 }

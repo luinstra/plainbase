@@ -1,5 +1,3 @@
-//! Port of server/src/test/kotlin/com/plainbase/frameworks/ktor/RootPolicyAuthzMatrixTest.kt.
-//!
 //! Enforced requests exercise two orderings: authentication comes before topology so an
 //! anonymous caller learns nothing about a root, and the write gate comes before availability
 //! so an ineligible write is not reported as a retryable outage. The editable flag is also

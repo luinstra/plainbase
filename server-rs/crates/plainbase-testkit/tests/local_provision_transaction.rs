@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/cli/LocalProvisionTransactionTest.kt`.
+//! Local provisioning creates setup tokens with independent single-use and expiration behavior.
 
 use std::fs;
 use std::path::Path;

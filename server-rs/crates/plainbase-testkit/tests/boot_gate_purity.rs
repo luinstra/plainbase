@@ -1,4 +1,4 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/BootGatePurityTest.kt`.
+//! Boot inspection leaves the filesystem, repositories and application database untouched.
 
 #[path = "../../plainbase-git/tests/support/git_repo.rs"]
 pub mod git_repo;

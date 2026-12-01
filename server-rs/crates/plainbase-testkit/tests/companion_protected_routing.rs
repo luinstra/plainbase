@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/local/CompanionProtectedRoutingTest.kt`.
-//!
 //! The ordinary server fixture preserves the HTTP auth assertions over loopback TCP.
 
 use std::fs::File;

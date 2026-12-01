@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/AmbiguousPageIdWireTest.kt`.
-//!
 //! The durable database makes IDs unique. A fake identity map supplies multiple live or retired
 //! roots for one ID so the real REST and permalink routes can exercise their ambiguity answers.
 

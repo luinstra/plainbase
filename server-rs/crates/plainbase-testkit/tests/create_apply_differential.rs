@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/CreateApplyDifferentialTest.kt`.
-//!
 //! Direct creation and approval of a create proposal must write the same composed document.
 //! Each flow needs its own empty root and the same initial ID so the created path is free and
 //! the minted ID cannot account for a difference. The explicit type takes the stricter

@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/AuthDtoContentNegotiationNativeTest.kt`.
-//!
 //! Exercise the production auth routes and their request and response DTOs through the full module.
 
 use std::collections::BTreeMap;

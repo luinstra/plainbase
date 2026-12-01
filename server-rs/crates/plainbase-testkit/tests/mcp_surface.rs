@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/mcp/McpSurfaceTest.kt`.
-//!
 //! The original tools share guarded facades and response DTOs with REST. The six read/list/get tools
 //! must match REST bytes, and proposal creation must match REST status and unified diff.
 

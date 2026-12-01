@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/cli/MintTokenCommandNativeTest.kt`.
-//!
 //! Exercise the offline CLI with real OS entropy, SHA-256 and SQLite schema creation. A fresh
 //! driver must recognize the printed token using the hash persisted by the command.
 

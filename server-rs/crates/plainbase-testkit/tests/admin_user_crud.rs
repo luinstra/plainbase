@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/AdminUserCrudTest.kt`.
-//!
 //! Cookie sessions carry CSRF proof on each mutation, so the user routes reach the
 //! guarded admin facade's manage decision with the logged-in user's actual role.
 

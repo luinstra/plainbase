@@ -1,4 +1,4 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/HealthRouteTest.kt`.
+//! Health, redirects and route registrations are exercised across auth modes.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
@@ -306,7 +306,7 @@ fn registered_api_methods(
             "missing {anchor} in {routes:?}"
         );
     }
-    // Kotlin's PUT save coexists with the GET read on the id path; losing either merge must fail here.
+    // The ID path serves both PUT saves and GET reads, so verify both handlers survive route composition.
     let page_methods = &routes["/api/v1/pages/{id}"];
     for method in [Method::GET, Method::PUT] {
         assert!(

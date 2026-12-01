@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/AuthMatrixTest.kt`.
+//! The REST authorization matrix covers anonymous clients, human roles and agent tokens.
 
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};

@@ -1,5 +1,3 @@
-//! Port of `frameworks/koin/KoinResourceInstallerTest.kt`.
-//!
 //! Exercises ownership of real resources opened by the ordinary factories.
 
 use std::error::Error;
@@ -160,7 +158,7 @@ fn open_real_factories(
 }
 
 #[test]
-fn ordinary_owner_aware_factories_transfer_real_driver_and_search_db_exactly_once() {
+fn resource_factories_transfer_the_opened_driver_and_search_db_once() {
     let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     let config = test_config(temp.path(), true);
     let closes = Arc::new(CloseEvents::default());
@@ -183,7 +181,7 @@ fn ordinary_owner_aware_factories_transfer_real_driver_and_search_db_exactly_onc
 }
 
 #[test]
-fn standalone_app_close_drains_ordinary_real_factories_in_owner_order() {
+fn owner_shutdown_closes_search_before_the_database_driver() {
     let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     let config = test_config(temp.path(), false);
     let closes = Arc::new(CloseEvents::default());
@@ -203,9 +201,9 @@ fn select_one(database: &AppDb) -> Result<i64, StoreError> {
 }
 
 #[test]
-fn cached_real_sql_dependency_remains_usable_while_a_later_admitted_provider_fails() {
+fn open_driver_remains_usable_when_search_construction_fails() {
     with_cleanup_watchdog(
-        "cached_real_sql_dependency_remains_usable_while_a_later_admitted_provider_fails",
+        "open_driver_remains_usable_when_search_construction_fails",
         || {
             let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
             let config = test_config(temp.path(), false);
@@ -289,9 +287,9 @@ fn cached_real_sql_dependency_remains_usable_while_a_later_admitted_provider_fai
 }
 
 #[test]
-fn effectful_proxy_csrf_admission_waits_for_held_app_meta_work_before_service_drain() {
+fn proxy_csrf_initialization_persists_its_key_before_owner_shutdown() {
     with_cleanup_watchdog(
-        "effectful_proxy_csrf_admission_waits_for_held_app_meta_work_before_service_drain",
+        "proxy_csrf_initialization_persists_its_key_before_owner_shutdown",
         || {
             let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
             let config = test_config(temp.path(), false);
@@ -345,7 +343,7 @@ fn effectful_proxy_csrf_admission_waits_for_held_app_meta_work_before_service_dr
 }
 
 #[test]
-fn borrowed_graph_inputs_are_not_entered_into_the_owners_service_drain() {
+fn owner_shutdown_leaves_borrowed_graph_inputs_open() {
     let closes = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&closes);
     let mut borrowed = DatabaseFactory::create_in_memory_driver().unwrap();

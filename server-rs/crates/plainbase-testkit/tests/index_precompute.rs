@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/domain/service/AnchorPrecomputeTest.kt`.
+//! Index publication and targeted reindexing schedule discussion anchor precomputation.
 
 use std::error::Error;
 use std::io;

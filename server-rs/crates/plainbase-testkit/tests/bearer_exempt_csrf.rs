@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/BearerExemptCsrfTest.kt`.
-//!
 //! The same mutation exercises an explicit bearer and an ambient session cookie.
 
 use axum::body::{Body, to_bytes};

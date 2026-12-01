@@ -1,5 +1,3 @@
-//! Port of `ConfigSeparationArchitectureTest.kt`.
-//!
 //! The scans guard known source patterns at the config and network boundaries. Dependency call
 //! traces still matter when a new operation is hidden behind a helper.
 
@@ -268,7 +266,7 @@ fn each_value_policy_loader_decoder_and_address_owner_has_one_nonempty_home() {
 }
 
 #[test]
-fn config_and_net_production_code_do_not_depend_on_ktor_or_http() {
+fn config_and_net_production_code_do_not_depend_on_http() {
     let http = Regex::new(concat!(
         r"\b(?:plainbase_http|axum|http|hyper|hyper_util|http_body|http_body_util|tower|tower_http)\s*::",
         r"|\b(?:use|extern\s+crate)\s+(?:plainbase_http|axum|http|hyper|hyper_util|http_body|http_body_util|tower|tower_http)\b",
@@ -509,7 +507,7 @@ fn pure_config_owners_stay_free_of_parsing_filesystem_logging_and_wiring_effects
 }
 
 #[test]
-fn hocon_parsing_and_config_sources_have_one_loader_decoder_ownership_path() {
+fn toml_parsing_and_config_sources_have_one_loader_decoder_ownership_path() {
     for file in VALUE_FILES {
         let references = forbidden_tokens(config(file), TOML_TYPES.iter().copied());
         assert!(references.is_empty(), "{file}: {references:?}");

@@ -1,5 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/config/ThemeSelectionConfigTest.kt`.
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/config/DirectCommitGlobConfigTest.kt`.
+//! Configuration decoding validates theme stylesheet selections and direct-commit globs.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -92,8 +91,7 @@ fn assert_theme(
     );
 }
 
-/// TOML has no unquoted strings and no null, so a line the JVM server read as a theme value is a whole-file
-/// syntax error that names the file, line and column without quoting the line.
+/// A TOML syntax error names the file, line and column without quoting the offending content.
 fn assert_syntax_error(operator: &str, line: usize, column: usize) {
     let data = DataDir::new(Some(operator));
     let Err(error) = data.load() else {
@@ -129,8 +127,7 @@ fn selection(light: Option<&str>, dark: Option<&str>) -> ThemeSelection {
     }
 }
 
-/// Quotes `raw` as a TOML basic string. These are the escapes the JVM test's HOCON quoting used, and TOML reads them
-/// the same way.
+/// Quotes `raw` as a TOML basic string, escaping backslashes, double quotes and newlines.
 fn toml_string(raw: &str) -> String {
     format!(
         "\"{}\"",
@@ -204,8 +201,8 @@ fn dark_alone_leaves_light_bundled() {
 }
 
 #[test]
-fn an_unquoted_leaf_parses_as_a_string_and_selects_light() {
-    // The JVM server read the bare leaf as a string. TOML refuses it, so the whole file is refused.
+fn an_unquoted_stylesheet_name_is_a_toml_syntax_error() {
+    // An unquoted stylesheet name is a TOML syntax error for the entire file.
     assert_syntax_error("theme.light = paper.css", 1, 15);
 }
 
@@ -258,8 +255,8 @@ fn an_unknown_theme_sibling_is_silently_ignored() {
 }
 
 #[test]
-fn null_mode_is_rejected_without_affecting_the_other_mode() {
-    // The JVM server rejected only the null key. TOML has no null, so the whole file is refused.
+fn a_null_stylesheet_value_is_a_toml_syntax_error() {
+    // TOML has no null value, so the entire file is refused.
     for mode in ["light", "dark"] {
         let operator = format!("theme.{mode} = null");
         assert_syntax_error(&operator, 1, operator.len() - "null".len() + 1);
@@ -268,7 +265,7 @@ fn null_mode_is_rejected_without_affecting_the_other_mode() {
 
 #[test]
 fn type_light_is_rejected_without_string_coercion() {
-    // TOML names a number INTEGER where the JVM server said NUMBER, and the list and table members must be quoted.
+    // The type diagnostic names an integer INTEGER. Quoted members keep the list and table valid TOML.
     for (value_type, value) in [
         ("INTEGER", "5"),
         ("BOOLEAN", "true"),
@@ -425,8 +422,8 @@ fn data_dir_owned_names_cannot_select_a_theme_at_either_allowed_location() {
 }
 
 #[test]
-fn a_null_parent_rejects_the_block_once() {
-    // The JVM server rejected the null block with one warning. TOML has no null, so the whole file is refused.
+fn a_null_theme_parent_is_a_toml_syntax_error() {
+    // TOML has no null value, so the entire file is refused.
     assert_syntax_error("theme = null", 1, 9);
 }
 

@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/cli/LocalLaunchConfigCommandTest.kt`.
+//! Serving reports a bind failure when the configured listener port is already in use.
 
 use std::fs::{self, File};
 use std::io::Write;

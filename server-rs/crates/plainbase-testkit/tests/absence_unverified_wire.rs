@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/AbsenceUnverifiedWireTest.kt`.
-//!
 //! A root probe can succeed after a mount is replaced, even while the real corpus is missing.
 //! The composed routes use the durable index to distinguish an unknown ID from an unreadable
 //! binding, a root outage, and an absence that was proven.

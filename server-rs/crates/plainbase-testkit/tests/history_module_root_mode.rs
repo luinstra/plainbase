@@ -1,5 +1,3 @@
-//! Port of `frameworks/koin/HistoryModuleRootModeTest.kt`.
-//!
 //! Main's declared history mode governs both selection and the serving write hook, even inside an existing repo.
 
 #[path = "../../plainbase-git/tests/support/git_oracle.rs"]

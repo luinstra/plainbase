@@ -1,5 +1,4 @@
-//! Ports of `IndexBuilderRescanTest.kt` and `IndexSourceReaderIssueBufferingTest.kt`
-//! from `server/src/test/kotlin/com/plainbase/domain/service/`.
+//! Index rescans reconcile paths, page identity, redirects and buffered source issues.
 
 use std::cell::RefCell;
 use std::error::Error;

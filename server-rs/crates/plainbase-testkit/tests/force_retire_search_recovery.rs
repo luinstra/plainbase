@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/cli/ForceRetireSearchRecoveryTest.kt`.
-//!
 //! Offline force-retire uses the same durable app and search databases as the two-root graph.
 //! Close the graph's stores before running the command so its drivers have exclusive ownership.
 

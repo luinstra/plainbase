@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/acceptance/ForeverApiGoldenSuite.kt`.
-//!
 //! The named gate re-executes the standalone corpora. Their execution floors only rise as
 //! cases are added. The heading-ID, link-resolution, frontmatter-patch, proposal and diff
 //! corpora keep their own tests.
@@ -88,7 +86,7 @@ fn local_selection(selection: &str, filter: &str) -> Result<usize, BoxError> {
 
 #[test]
 fn pb_rest_1_the_rest_snapshot_corpus_8_frozen_shape_tests() -> Result<(), BoxError> {
-    let selection = "RestGoldenTest";
+    let selection = "rest_golden";
     check_floor(selection, local_selection(selection, "rest_golden::")?, 8);
     Ok(())
 }
@@ -96,7 +94,7 @@ fn pb_rest_1_the_rest_snapshot_corpus_8_frozen_shape_tests() -> Result<(), BoxEr
 #[test]
 fn pb_search_1_the_search_snapshot_corpus_5_frozen_shape_tests_score_normalized()
 -> Result<(), BoxError> {
-    let selection = "SearchGoldenTest";
+    let selection = "search_golden";
     let mut command = cargo_suite("plainbase-testkit", &["--test", "search_golden"]);
     check_floor(selection, run_selection(selection, &mut command)?, 5);
     Ok(())
@@ -105,7 +103,7 @@ fn pb_search_1_the_search_snapshot_corpus_5_frozen_shape_tests_score_normalized(
 #[test]
 fn pb_write_1_the_write_snapshot_corpus_13_tests_raw_round_trip_409_422_split_present_null_commit_201_create_id_url_url_divergence_unindexed_create_url_null_loser_permalink_fallback_p5_put_degrade_202_dto_c1_create_degrade_202_dto()
 -> Result<(), BoxError> {
-    let selection = "WriteGoldenTest";
+    let selection = "write_golden";
     let mut protocol = cargo_suite("plainbase-protocol", &["--lib"]);
     protocol.args([
         "--exact",
@@ -126,7 +124,7 @@ fn pb_write_1_the_write_snapshot_corpus_13_tests_raw_round_trip_409_422_split_pr
 #[test]
 fn pb_read_2_validate_links_broken_clean_get_page_metadata_wire_shapes_are_frozen_3_cases()
 -> Result<(), BoxError> {
-    let selection = "ReadGoldenTest";
+    let selection = "read_golden";
     check_floor(selection, local_selection(selection, "read_golden::")?, 3);
     Ok(())
 }

@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/mcp/McpRootPinTest.kt`.
-//!
 //! MCP authenticates each request before tool dispatch. Root names are public and reads
 //! make no write audit, so an unregistered or malformed read pin returns `invalid_root`.
 //! A pin to a registered root that holds the ID succeeds. REST defers the requested

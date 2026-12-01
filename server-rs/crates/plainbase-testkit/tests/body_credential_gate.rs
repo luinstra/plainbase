@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/BodyCredentialGateTest.kt`.
+//! Auth routes accept loopback transport for well-formed bodies and refuse malformed credential requests.
 
 use std::{
     sync::{

@@ -1,4 +1,4 @@
-//! Port of `frameworks/koin/DiscussionModuleTest.kt`.
+//! Discussion composition shares guarded services, listeners, indexes and read limits across consumers.
 
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};

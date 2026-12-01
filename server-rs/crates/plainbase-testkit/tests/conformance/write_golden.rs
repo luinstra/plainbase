@@ -1,5 +1,3 @@
-//! Port of `WriteGoldenTest.kt`.
-//!
 //! The frozen write envelopes are compared as parsed JSON with hashes recomputed over the
 //! fixture bytes. The writable tree is a private copy, and raw fidelity is checked on disk.
 

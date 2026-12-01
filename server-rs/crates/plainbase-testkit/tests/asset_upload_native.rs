@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/AssetUploadNativeTest.kt`.
-//!
 //! The seeded page gives the upload a real target directory. Serving the response URL exercises
 //! the exclusive write, rebuild, response serialization and asset lookup together.
 

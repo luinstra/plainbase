@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/VerbatimMarkdownTest.kt`.
-//!
 //! Proposals hash the same raw bytes the agent reads, including frontmatter, BOM and CRLF.
 
 use http::{Method, StatusCode};

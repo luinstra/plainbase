@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/mcp/McpErrorContainmentTest.kt`.
+//! MCP checks revocation before repository access and recovers from a transient repository failure.
 
 pub mod support;
 

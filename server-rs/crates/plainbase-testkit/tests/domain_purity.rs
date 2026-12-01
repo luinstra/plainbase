@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/DomainPurityTest.kt`.
-//!
 //! Scan the source so an unused import still breaks the domain's dependency boundary.
 //! Rendering stays in the adapter. The section splitter consumes snapshot data.
 

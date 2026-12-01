@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/AssetRouteTest.kt`.
-//!
 //! Bundle assets precede content lookup so the shell can always load its own resources.
 //! Live content assets still require read access, and their served media type controls sandboxing.
 
@@ -132,7 +130,7 @@ fn assert_content_type_without_parameters(response: &Response, expected: &str) {
         .split(';')
         .next()
         .unwrap_or_default();
-    // Ktor trims type and subtype separately, so `IMAGE / SVG+XML` is `image/svg+xml`.
+    // The media type parser trims type and subtype separately, so `IMAGE / SVG+XML` is `image/svg+xml`.
     fn parts(media: &str) -> Option<(&str, &str)> {
         media
             .split_once('/')

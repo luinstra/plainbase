@@ -1,4 +1,4 @@
-//! Port of the guarded pipeline cases in `FacadeGuardTest.kt`, `ProposalApplyAuthzRouteTest.kt` and `RestRoutingTest.kt`.
+//! Guarded writes and rescans enforce roles, audit denials and preserve proposal-application origin.
 
 use std::error::Error;
 use std::fs;

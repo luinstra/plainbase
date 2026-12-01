@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/CookieRefusal421Test.kt`.
-//!
 //! A transport refusal must use credential-generic wording because session cookies and
 //! bearers share the gate. The extractor seam supplies the refusal without a routable peer.
 

@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/AssetUploadNoHistoryTest.kt`.
-//!
 //! Assets are unversioned. Their exclusive write bypasses the write-history hook used for pages.
 
 use std::path::Path;

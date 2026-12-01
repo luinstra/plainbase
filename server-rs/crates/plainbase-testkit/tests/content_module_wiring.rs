@@ -1,5 +1,3 @@
-//! Port of `frameworks/koin/ContentModuleWiringTest.kt`.
-//!
 //! Uses the real composition functions so a missing store alias or an eager history path is visible here.
 //! Preparing the wiring leaves the database unopened. Only tests that need it open it explicitly.
 
@@ -266,7 +264,7 @@ fn the_production_module_set_resolves_content_store_to_local_content_store_in_lo
 }
 
 #[test]
-fn prepared_local_store_history_and_availability_retain_identity_after_koin_registration() {
+fn prepared_local_store_history_and_availability_retain_identity_after_composition() {
     with_temp_data_dir(|data_dir| {
         let config = local_config(data_dir, None);
         let modules = prepared_modules(&config, ServerOpeners::default());

@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/CliBootGateArchitectureTest.kt`.
-//!
 //! A hand-written list of server boot checks drifted repeatedly, missing native-history
 //! validation for other roots, the Git version floor, binary availability and repository
 //! access. The CLI must validate its candidate with the server's loader and boot gate.

@@ -1,6 +1,4 @@
-//! Port of the `RootStoreFactory` case of
-//! `server/src/test/kotlin/com/plainbase/frameworks/filesystem/LocalContentPolicyTest.kt`: the production policy and the
-//! production local store built from the same configuration.
+//! The production content policy and local store use the same configuration.
 
 use std::error::Error;
 use std::fs;

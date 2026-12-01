@@ -1,5 +1,3 @@
-//! Port of server/src/test/kotlin/com/plainbase/frameworks/ktor/RootPinRestTest.kt.
-//!
 //! An injected identity map models a cross-root move window the real uniqueness constraint
 //! prevents the fixture from creating. Bare reads consult durable claims first, pinned reads
 //! can serve a coherent snapshot hit, and pinned writes validate the durable owner after policy.

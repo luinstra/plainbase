@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/SnapshotCoherenceTest.kt`.
-//!
 //! Page payloads and their citations come from one published snapshot. Mixing a fresh disk
 //! hash with HTML from an older snapshot would identify content the reader never received. Assets stay live.
 

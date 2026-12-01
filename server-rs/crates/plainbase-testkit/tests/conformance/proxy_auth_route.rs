@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ProxyAuthRouteTest.kt`.
-//!
 //! The loopback peer meets the proxy transport requirement. A malformed identity with the
 //! trusted secret signals misconfiguration with 400. An untrusted claim leaves the caller anonymous.
 
@@ -63,8 +61,7 @@ fn secret_header() -> (&'static str, &'static str) {
 #[test]
 fn a_control_char_identity_400_invalid_proxy_identity() -> Result<(), BoxError> {
     with_proxy(SECRET, async |client, _| {
-        // The embedded Kotlin client coalesces duplicate header lines. The extraction tests
-        // cover the multiple-value verdict, while an embedded tab reaches the route intact.
+        // An embedded tab reaches the route intact. The extraction tests cover multiple values.
         let (header, value) = secret_header();
         let response = request(
             &client,

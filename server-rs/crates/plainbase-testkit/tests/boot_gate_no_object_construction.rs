@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/BootGateNoObjectConstructionTest.kt`.
+//! Inspecting local boot configuration leaves object storage clients and stores unopened.
 
 use std::fs;
 use std::sync::atomic::Ordering;

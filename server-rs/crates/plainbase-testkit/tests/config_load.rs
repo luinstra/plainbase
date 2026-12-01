@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/config/PlainbaseConfigTest.kt`.
+//! Configuration values resolve from environment, operator files and defaults.
 
 use std::error::Error;
 use std::fs;
@@ -69,7 +69,7 @@ fn text(path: &Path) -> Result<String, Box<dyn Error>> {
     Ok(path.to_str().ok_or("temporary paths are UTF-8")?.to_owned())
 }
 
-/// The JVM loader resolves relative inputs and the legacy probe against the process directory by default.
+/// Use the process directory as the base for relative inputs and the legacy probe.
 fn cwd() -> PathBuf {
     std::env::current_dir().expect("the test process has a working directory")
 }
@@ -106,7 +106,7 @@ fn decode_error(error: ConfigLoadError) -> Result<DecoderInputError, Box<dyn Err
 }
 
 #[test]
-fn from_env_and_file_reads_a_value_from_plainbase_conf() -> TestResult {
+fn from_env_and_file_reads_a_value_from_the_operator_file() -> TestResult {
     let data = with_data_dir(Some("[auth]\nmode = \"builtin\"\n"))?;
     assert_eq!(from_env_and_file(&data.env)?.auth.mode, AuthMode::Builtin);
     Ok(())
@@ -222,8 +222,7 @@ fn proxy_secret_falls_back_to_the_file_and_env_overrides_it() -> TestResult {
 }
 
 #[test]
-fn a_missing_plainbase_conf_is_a_clean_no_op_from_env_and_file_equals_from_env_field_for_field()
--> TestResult {
+fn loading_without_an_operator_file_matches_environment_only_loading() -> TestResult {
     let data = with_data_dir(None)?;
     assert_eq!(from_env_and_file(&data.env)?, from_env(&data.env)?);
     Ok(())
@@ -602,7 +601,7 @@ fn a_malformed_cidr_in_the_file_also_fails_fast_at_load() -> TestResult {
 // A file boolean of the wrong type refuses, as a malformed environment boolean does; it is never swallowed.
 
 #[test]
-fn a_typod_bool_in_plainbase_conf_fails_fast_parity_with_the_env_bool_strict() -> TestResult {
+fn a_malformed_operator_file_boolean_is_refused() -> TestResult {
     let data = with_data_dir(Some("[auth]\ninsecureHttp = \"yes\"\n"))?;
     let failure = decode_error(
         from_env_and_file(&data.env)
@@ -666,8 +665,7 @@ const OBJECT_STORAGE_TOML: &str = "[storage]\nbackend = \"object\"\n\n[storage.o
      endpoint = \"https://acct.r2.cloudflarestorage.com\"\nbucket = \"docs\"\n";
 
 #[test]
-fn storage_backend_object_set_only_in_plainbase_conf_resolves_through_from_env_and_file_the_loader_the_data_dir_sharing_clis_adopt_reindex_now_share_with_serve_the_env_only_fast_path_would_read_it_as_local_b1()
--> TestResult {
+fn object_backend_in_the_operator_file_requires_loading_the_file() -> TestResult {
     let data = with_data_dir(Some(OBJECT_STORAGE_TOML))?;
     // Credentials stay env-only and never live in the file; backend, endpoint and bucket come from the file.
     let creds = with(
@@ -746,8 +744,7 @@ fn object_mode_without_env_credentials_fails_with_the_combined_env_only_message_
 }
 
 #[test]
-fn credentials_are_env_only_endpoint_bucket_from_plainbase_conf_still_demand_the_env_credentials()
--> TestResult {
+fn file_backed_object_storage_still_requires_environment_credentials() -> TestResult {
     let data = with_data_dir(Some(OBJECT_STORAGE_TOML))?;
     let failure = decode_error(
         from_env_and_file(&data.env)
@@ -771,8 +768,7 @@ fn credentials_are_env_only_endpoint_bucket_from_plainbase_conf_still_demand_the
 }
 
 #[test]
-fn load_for_command_funnels_a_bad_object_mode_config_iae_into_a_clean_cmd_message_null_never_a_stack_trace_r2_2()
--> TestResult {
+fn load_for_command_reports_an_object_storage_decoder_refusal() -> TestResult {
     let mut errors = Vec::new();
     let result = ConfigLoader::load_for_command(
         "serve",
@@ -796,8 +792,7 @@ fn load_for_command_funnels_a_bad_object_mode_config_iae_into_a_clean_cmd_messag
 }
 
 #[test]
-fn load_for_command_also_funnels_a_malformed_plainbase_conf_hocon_config_exception_not_just_iae_r2_2()
--> TestResult {
+fn load_for_command_reports_a_toml_syntax_error_as_a_config_refusal() -> TestResult {
     // An unclosed block is a syntax error from the parser.
     let data = with_data_dir(Some("storage { backend = "))?;
     let failure = from_env_and_file(&data.env)
@@ -970,7 +965,7 @@ fn credentials_present_in_local_mode_are_ignored_silently_never_named_no_warning
 }
 
 #[test]
-fn file_side_storage_object_keys_in_local_mode_are_tracked_by_their_hocon_path() -> TestResult {
+fn local_mode_tracks_ignored_object_settings_by_their_toml_key_path() -> TestResult {
     let data = with_data_dir(Some("[storage.object]\nbucket = \"docs\"\n"))?;
     assert_eq!(
         from_env_and_file(&data.env)?.storage.ignored_object_keys,

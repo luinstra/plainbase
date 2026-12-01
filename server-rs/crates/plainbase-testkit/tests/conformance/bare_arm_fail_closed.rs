@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/BareArmFailClosedTest.kt`.
+//! Bare page IDs fail closed when live and retired root claims cannot be resolved uniquely.
 
 use std::collections::BTreeMap;
 use std::fs;

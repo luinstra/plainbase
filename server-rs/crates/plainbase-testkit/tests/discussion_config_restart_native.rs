@@ -1,4 +1,4 @@
-//! Port of `frameworks/discussion/DiscussionConfigRestartNativeTest.kt`.
+//! Disabling discussions preserves files and history so re-enabling can reparse and write them.
 
 #[path = "../../plainbase-git/tests/support/git_oracle.rs"]
 pub mod git_oracle;

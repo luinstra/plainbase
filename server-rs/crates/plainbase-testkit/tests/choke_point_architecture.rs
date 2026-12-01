@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/ChokePointArchitectureTest.kt`.
+//! Route-facing code reaches mutations only through the guarded boundaries.
 
 #[path = "support/command.rs"]
 pub mod command;

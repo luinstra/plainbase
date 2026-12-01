@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/domain/service/DiscussionUnsyncedTest.kt`.
+//! An unsynced discussion index triggers file fallback for lists and details and refuses page counts.
 
 use std::error::Error;
 use std::fs::{self, File};

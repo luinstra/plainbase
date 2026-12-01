@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ProxyRoleDenyByDefaultTest.kt`.
-//!
 //! A trusted proxy header supplies a human identity. The guarded route reads its role from the
 //! same repository used for grants, so a missing role denies the authenticated caller.
 

@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/acceptance/Phase2AcceptanceTest.kt`.
-//!
 //! The acceptance gate selects existing cases with an executed-test floor and keeps its
 //! new watcher scenario inline. Embedded indexing, snapshot coherence, latency,
 //! reindex equivalence, rebuild atomicity and scheduler behavior have standalone cases.
@@ -21,7 +19,7 @@ use crate::support::{rest::BoxError, rest_watching::watching_rest_test};
 #[test]
 fn the_reindex_endpoint_produces_a_freshly_generation_swapped_index_409s_a_concurrent_call_and_releases_the_flag_on_failure()
 -> Result<(), BoxError> {
-    let selection = "AdminRouteTest";
+    let selection = "admin_route";
     let mut command = cargo_suite("plainbase-testkit", &["--test", "admin_route"]);
     check_floor(selection, run_selection(selection, &mut command)?, 3);
     Ok(())
@@ -30,16 +28,14 @@ fn the_reindex_endpoint_produces_a_freshly_generation_swapped_index_409s_a_concu
 #[test]
 fn the_plainbase_reindex_cli_exits_0_2_prints_the_exact_summary_and_refuses_to_run_under_a_server_s_data_dir_lock_criterion_14()
 -> Result<(), BoxError> {
-    let selection = "ReindexCommandTest";
+    let selection = "reindex_command";
     let mut command = cargo_suite("plainbase-testkit", &["--test", "reindex_command"]);
-    // The additional Rust argument and failure controls run independently of this selection.
+    // The controls below run independently of this selection.
     command.args([
         "--skip",
         "data_dir_lock_probe_child",
         "--skip",
         "reindex_propagates_a_failed_usage_write",
-        "--skip",
-        "reindex_argument_acceptance_matches_kotlin",
         "--skip",
         "reindex_contains_a_search_open_error",
         "--skip",

@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/cli/EnrolledRootCommandTest.kt`.
+//! Managed root commands persist additions and removals while preserving operator-owned configuration.
 
 use std::error::Error;
 use std::ffi::OsString;

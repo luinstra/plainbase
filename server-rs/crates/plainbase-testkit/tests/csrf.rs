@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/CsrfTest.kt`.
-//!
 //! Logout binds the synchronizer token to the current cookie session and rejects a foreign
 //! Origin when one is supplied. A client can also send a valid token without Origin.
 

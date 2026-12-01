@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/mcp/McpDiscussionTest.kt`.
+//! MCP discussion tools share REST read results and enforce root policy and agent modes.
 
 pub mod support;
 

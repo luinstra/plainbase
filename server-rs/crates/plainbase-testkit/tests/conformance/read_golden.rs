@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ReadGoldenTest.kt`.
-//!
 //! The read goldens pin parsed JSON trees shared by REST and MCP. The blocked-scheme fixture
 //! lives in its own root so renderer goldens for the demo corpus stay independent.
 

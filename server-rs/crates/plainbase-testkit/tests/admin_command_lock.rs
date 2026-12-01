@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/cli/AdminCommandLockTest.kt`.
+//! Admin commands validate their arguments and respect the data-directory lock.
 
 use std::ffi::OsString;
 use std::path::Path;

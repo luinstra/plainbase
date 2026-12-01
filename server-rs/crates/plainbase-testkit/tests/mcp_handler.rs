@@ -71,7 +71,7 @@ fn request(message: ClientJsonRpcMessage) -> JsonRpcRequest<ClientRequest> {
 }
 
 #[test]
-fn unsupported_method_errors_match_the_four_kotlin_captures() {
+fn unsupported_method_errors_match_the_four_wire_fixtures() {
     with_server(async |server, peer, _| {
         let fixture =
             include_str!("../../plainbase-http/tests/fixtures/mcp/unsupported-methods.tsv");

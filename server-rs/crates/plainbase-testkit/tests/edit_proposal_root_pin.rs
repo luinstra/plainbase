@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/EditProposalRootPinTest.kt`.
+//! Edit proposals resolve page identity through explicit root pins or durable bare-ID claims.
 
 pub mod support;
 

@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ProposalContentPolicyTest.kt`.
+//! Read routes return 404 for excluded pages and assets before and after retirement.
 
 mod rust_only {
     use std::collections::HashSet;

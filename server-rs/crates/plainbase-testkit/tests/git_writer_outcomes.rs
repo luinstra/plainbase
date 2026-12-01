@@ -1,8 +1,7 @@
-//! Ports of the discussion writer's commit outcome tests over a real git repository, from
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/DiscussionWriterGitTest.kt`: an uncertain commit, a read-back
-//! that fails after the ref landed, a failed or misread HEAD read during a purge, a landed first commit on an unborn HEAD
-//! whose re-read finds nothing, and external commits that move the branch after the ref update. Git stand-ins in front
-//! of the real `git` inject each failure; stored refs are read back through the raw-git oracle.
+//! Discussion writes recover commit outcomes using Git ref read-back under injected failures.
+//!
+//! Git stand-ins inject uncertain commits, failed read-back after a ref update, failed or misread HEAD reads during a purge,
+//! missing read-back after a first commit, and external branch advances. The stored refs are checked with raw Git.
 
 #[path = "../../plainbase-git/tests/support/git_oracle.rs"]
 pub mod git_oracle;
@@ -49,7 +48,7 @@ use provider::provider_over;
 
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
 
-// The git crate's discussion commit suites hold these four stand-ins with the same bytes as the JVM suite's inline scripts.
+// Reuse the four Git stand-ins shared with the discussion commit suites.
 const SHOW_FAILS_GIT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../plainbase-git/tests/fixtures/discussion_commit_outcomes/show-fails.sh"
@@ -178,7 +177,7 @@ fn unknown_commit_outcome_keeps_the_discussion_files() -> TestResult {
 fn writer_keeps_files_when_post_update_ref_hydration_fails() -> TestResult {
     let env = GitWriterHarness::new(1)?;
     let failing = shim_provider(&env, SHOW_FAILS_GIT);
-    // The provider's own logger, as the JVM test attaches to its class logger.
+    // Capture advisory output from the provider's own logger.
     let capture = LogCapture::new(Level::WARN, Some("git_cli_history_provider"));
 
     let outcome = tracing::subscriber::with_default(capture.clone(), || {
@@ -229,7 +228,7 @@ fn a_failed_born_head_read_refuses_purge_and_restores_its_tombstone() -> TestRes
     ));
     let original_head = head(env.root());
     let update_ref_tally = env.root().join("unexpected-update-ref");
-    // The stand-in keeps both of its marker files in the work tree, as the JVM test's does.
+    // The Git stand-in keeps both marker files in the work tree.
     let behavior = format!(
         "failedHead=\"$repo/failed-combined-head-read\"\nupdateRefTally=\"$repo/unexpected-update-ref\"\n{FAILED_COMBINED_HEAD_READ_GIT}"
     );

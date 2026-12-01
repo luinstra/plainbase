@@ -1,5 +1,3 @@
-//! Port of server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/RestApiNativeTest.kt.
-//!
 //! The compiled REST module exercises the page and tree serializers and the frontmatter date
 //! parser on real index data. Using a single router request exposes the original redirect.
 

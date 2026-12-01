@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/AgentDirectCommitAuthzRouteTest.kt`.
-//!
 //! The fixture defaults to enforced policy and resolves a real agent or a role-backed human.
 //! Both edits use the same request shape so the route can demonstrate direct writes and proposals
 //! based on token mode and path, including which decision was audited. Proposal application must

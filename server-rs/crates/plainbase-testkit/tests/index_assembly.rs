@@ -1,9 +1,4 @@
-//! Ports of these tests in `server/src/test/kotlin/com/plainbase/domain/service/`:
-//! - `TreeBuilderTest.kt`
-//! - `IndexSnapshotAssemblerTest.kt`
-//! - `IndexIdentityAssignmentsTest.kt`
-//! - `IndexPublicationStateTest.kt`
-//! - `IndexContentPolicyTest.kt`
+//! Index assembly builds tree, identity and publication snapshots from the current content.
 
 use std::collections::HashSet;
 use std::error::Error;
@@ -204,7 +199,7 @@ fn shape_dump(node: &TreeNode, indent: &str) -> String {
                 .iter()
                 .map(|child| shape_dump(child, &child_indent))
                 .collect();
-            // The shape golden deliberately ignores child ordering by sorting with the JVM's UTF-16 order.
+            // For the shape golden, sort by UTF-16 code units independently of the returned child order.
             // The separate navigation ordering test can be updated with review when collation changes.
             children.sort_by(|left, right| kt::cmp_utf16(left, right));
             std::iter::once(line)

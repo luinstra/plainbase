@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/GuardedApplicationFactoryTest.kt`.
+//! Guarded application composition retains supplied dependencies and enforces the selected auth context.
 
 pub mod support;
 

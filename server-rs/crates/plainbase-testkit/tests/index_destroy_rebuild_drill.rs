@@ -1,6 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/cli/IndexDestroyRebuildDrillTest.kt`.
-//! Port of `server/src/test/kotlin/com/plainbase/search/ReindexEquivalence.kt`.
-//!
 //! Rehearse the operator runbook through the offline command and its data-directory lock.
 //! The file-backed app database preserves page identities across loss of the search index,
 //! so deterministic scoring and tiebreaks let us compare complete ordered answers.

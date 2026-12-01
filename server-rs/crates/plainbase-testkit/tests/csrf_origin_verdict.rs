@@ -112,7 +112,7 @@ fn a_direct_request_with_a_mismatched_host_is_rejected_cross_origin() {
     check("direct_wrong_host");
 }
 
-fn for_each_cio_origin_case(mut check: impl FnMut(&str, OriginRequest<'_>, CsrfOutcome)) {
+fn for_each_origin_wire_case(mut check: impl FnMut(&str, OriginRequest<'_>, CsrfOutcome)) {
     let fixture = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/csrf-origin/wire.tsv"
@@ -122,7 +122,7 @@ fn for_each_cio_origin_case(mut check: impl FnMut(&str, OriginRequest<'_>, CsrfO
     for row in fixture.lines() {
         let fields: Vec<_> = row.split('\t').collect();
         let [case, origin, referer, forwarded_host, expected] = fields.as_slice() else {
-            panic!("invalid CIO fixture row {row}");
+            panic!("invalid origin fixture row {row}");
         };
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
@@ -155,15 +155,15 @@ fn for_each_cio_origin_case(mut check: impl FnMut(&str, OriginRequest<'_>, CsrfO
 }
 
 #[test]
-fn origin_and_referer_verdicts_match_the_captured_cio_requests() {
-    for_each_cio_origin_case(|case, request, expected| {
+fn origin_and_referer_verdicts_match_the_wire_fixture() {
+    for_each_origin_wire_case(|case, request, expected| {
         assert_eq!(CsrfGuard::validate_origin(&request), expected, "{case}");
     });
 }
 
 #[test]
 fn rust_synchronizer_token_is_checked_before_origin() {
-    for_each_cio_origin_case(|case, request, expected| {
+    for_each_origin_wire_case(|case, request, expected| {
         let mut headers = request.headers.clone();
         headers.insert(
             "x-csrf-token",

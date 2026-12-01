@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/FrontendBundleTest.kt`.
-//!
 //! Inventory the selected bundle whose shell is actually embedded. A top-level name that can
 //! parse as a root must pass the full reservation predicate, including shape and prefix rules.
 //! The module's registration inventory covers auth-dependent mounts in each mode.
@@ -179,7 +177,7 @@ fn the_app_stylesheets_carry_no_palette_declarations() -> Result<(), BoxError> {
         .filter(|(name, _)| name.ends_with(".css"))
         .collect();
     assert!(!sheets.is_empty());
-    // The original regex uses ASCII word characters and whitespace. Value trimming follows Kotlin.
+    // The regex matches ASCII word characters and whitespace. Values use the shared whitespace rules.
     let declaration = Regex::new(
         r"(?:^|[;{])[ \t\n\x0B\f\r]*(--pb-[A-Za-z0-9_-]+)[ \t\n\x0B\f\r]*:[ \t\n\x0B\f\r]*([^;{}]*)",
     )?;

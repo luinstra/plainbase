@@ -1,4 +1,4 @@
-//! Rust-only wire half of `server/src/test/kotlin/com/plainbase/domain/service/IndexBuilderCheckpointTest.kt`.
+//! An offline move uses the saved index checkpoint to redirect the old URL.
 
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};

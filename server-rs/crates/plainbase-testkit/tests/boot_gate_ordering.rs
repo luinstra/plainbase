@@ -1,4 +1,4 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/BootGateOrderingTest.kt`.
+//! Boot retains earlier topology warnings when later roots or Git checks refuse startup.
 
 use std::fs;
 use std::io::Write as _;

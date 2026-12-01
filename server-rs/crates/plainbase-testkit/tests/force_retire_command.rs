@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/cli/ForceRetireCommandTest.kt`.
-//!
 //! The offline command exercises a real app database. Malformed arguments are checked after
 //! taking the data lock. Refusal for an unregistered root also proves that the command reached
 //! its handler, since an unknown subcommand exits at the earlier usage gate. Retrying a

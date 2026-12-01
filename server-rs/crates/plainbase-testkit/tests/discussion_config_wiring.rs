@@ -1,4 +1,4 @@
-//! Port of `frameworks/koin/DiscussionConfigWiringTest.kt`.
+//! The production discussion facade and restart honor the configured policy for each root.
 
 #[path = "support/discussion_seed.rs"]
 mod discussion_seed;

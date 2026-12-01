@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/filesystem/LocalThemeStylesheetsTest.kt`.
+//! The bundled light and dark theme stylesheets are complete and checked individually.
 
 use plainbase_http::routes::{EmbeddedFrontend, bundle_resource_bytes, embedded_theme_builtins};
 

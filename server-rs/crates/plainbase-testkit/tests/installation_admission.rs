@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/cli/InstallationAdmissionTest.kt`.
+//! Installation admission guards state-directory authority across startup and offline commands.
 
 use std::collections::BTreeMap;
 use std::error::Error;

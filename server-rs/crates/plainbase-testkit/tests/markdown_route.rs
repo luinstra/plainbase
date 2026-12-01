@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/MarkdownRouteTest.kt`.
+//! REST and reader URLs serve negotiated Markdown while preserving redirects and structured errors.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::{fs, path::Path};

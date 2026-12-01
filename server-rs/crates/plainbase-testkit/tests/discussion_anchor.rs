@@ -1,4 +1,4 @@
-//! Port of the real-adapter cases in DiscussionAnchorMatchesTest and DiscussionPageResolverTest.
+//! Discussion anchors cache and recompute matches against the actual page bytes.
 
 use std::collections::HashSet;
 use std::io;
@@ -73,7 +73,7 @@ fn anchor_world(number: u32) -> (DiscussionWorld, DiscussionRecord) {
         anchor: Anchor::Quote(Quote {
             content_hash: CitationFactory.content_hash(RAW.as_bytes()),
             commit: None,
-            // The fixture is ASCII, so the JVM's string indices are also UTF-8 byte offsets.
+            // The ASCII fixture's character offsets are also UTF-8 byte offsets.
             capture: QuoteCapture::at(RAW.as_bytes(), 2, 7, &[], AnchorSelection::Narrowed)
                 .unwrap(),
         }),

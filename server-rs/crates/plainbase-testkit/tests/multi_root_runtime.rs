@@ -1,5 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/MultiRootRuntimeTest.kt`, the tests that drive the index
-//! directly or go through the composed HTTP module.
+//! Exercise multi-root failure and recovery through the index and composed HTTP routes.
 //!
 //! A root that is not serving never destroys durable state on the way: a vanished, unmounted or detached root keeps its
 //! bindings, checkpoints, search rows and recovery records. Only an unbroken observation of a tree can prove one of its

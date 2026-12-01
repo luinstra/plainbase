@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/cli/AdoptCommandNativeTest.kt`.
-//!
 //! Exercise the real adopt entry with a fresh file-backed database and ordinary content files,
 //! so the test covers schema creation, the local store, the patcher, and durable identity rows.
 

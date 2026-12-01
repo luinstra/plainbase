@@ -1,4 +1,4 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/MarkdownNativeTest.kt`.
+//! The Markdown route preserves UTF-8 bytes and uses the JSON route's replacement decoding for invalid bytes.
 
 use axum::{
     Router,

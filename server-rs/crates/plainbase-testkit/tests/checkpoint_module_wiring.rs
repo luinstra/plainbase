@@ -1,5 +1,3 @@
-//! Port of `frameworks/koin/CheckpointModuleWiringTest.kt`.
-//!
 //! The production graph must register the search and checkpoint listeners. A rebuild without the
 //! checkpoint listener looks successful but loses the URL history used to alias moves made while stopped.
 

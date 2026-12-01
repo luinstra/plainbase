@@ -1,10 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/domain/service/GitAbsenceConvergenceTest.kt`.
-//! Also ports `server/src/test/kotlin/com/plainbase/domain/service/OnlineMoveIdentityTest.kt`,
-//! `server/src/test/kotlin/com/plainbase/domain/service/ObservationEpochConvergenceTest.kt`,
-//! `server/src/test/kotlin/com/plainbase/domain/service/AbsenceInterleavingHarnessTest.kt`,
-//! `server/src/test/kotlin/com/plainbase/domain/service/EpochMintRestoreRaceTest.kt` and the symlink test of
-//! `server/src/nativeTest/kotlin/com/plainbase/frameworks/filesystem/FileAtomicsRealNativeTest.kt`.
-//!
 //! Offline delete convergence, end to end. An unbroken observation epoch witnesses an online delete go; a delete an
 //! operator commits while the server is down has one oracle that survives a shutdown, recorded human intent: a commit
 //! range that deleted the path, on a HEAD that descends from the recorded checkpoint, confirmed by a complete scan.
@@ -1141,7 +1134,7 @@ fn a_restores_re_bind_in_the_scan_end_stamp_window_does_not_reap_the_re_created_
 
 /// The guard every containment check relies on: a symlink's resolved real path is not inside the root's real path.
 #[test]
-fn a_symlinks_real_path_escapes_the_content_root_under_native_image() -> TestResult {
+fn an_outside_symlink_resolves_beyond_the_canonical_content_root() -> TestResult {
     let root = tempfile::tempdir()?;
     let outside = tempfile::tempdir()?;
     let escape = root.path().join("escape");

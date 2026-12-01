@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/HistoryWriteCommitTest.kt`.
-//!
 //! The response reports the commit created by the save. The Git oracle reads HEAD
 //! independently because the repository owns the exact SHA.
 

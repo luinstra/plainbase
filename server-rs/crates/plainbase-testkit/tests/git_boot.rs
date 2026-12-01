@@ -1,8 +1,6 @@
-//! Ports of the discussion boot tests that run over a real Git repository, from
-//! `server/src/test/kotlin/com/plainbase/frameworks/discussion/DiscussionBootTest.kt`, and of the Git attribution tests
-//! in `server/src/test/kotlin/com/plainbase/frameworks/ktor/ProposalApplyAuthzRouteTest.kt`, which drive the guarded
-//! facades over the real index and provider with no HTTP. A Rust-only test boots over a provider whose repo path
-//! resolver is not armed yet.
+//! Real Git repositories exercise discussion startup and proposal attribution through the guarded facades.
+//!
+//! The guarded facades use the real index and history provider. One startup case leaves the repository path resolver unarmed.
 
 #[path = "../../plainbase-git/tests/support/git_oracle.rs"]
 pub mod git_oracle;
@@ -75,7 +73,7 @@ impl Clock for BootClock {
 }
 
 /// Boots discussions once over the repository's work tree as the primary root, with the derived database in its
-/// git-home, as the JVM fixture's world at a content path does. Returns the root's sync state and its indexed rows.
+/// git-home. Returns the root's sync state and its indexed rows.
 fn boot(
     repo: &GitRepo,
     store: Arc<LocalDiscussionStore>,
@@ -535,7 +533,7 @@ fn an_unarmed_resolver_restores_no_tombstone_and_reconciles_no_batch() {
     );
 }
 
-/// Commits a write pipeline save through the history provider, as the JVM fixtures' write history hook does.
+/// Commits a write pipeline save through the history provider.
 struct ProviderHook(Arc<dyn HistoryProvider>);
 
 impl WriteHistoryHook for ProviderHook {

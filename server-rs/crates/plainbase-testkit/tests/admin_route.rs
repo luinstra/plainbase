@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/AdminRouteTest.kt`.
-//!
 //! Reindex swaps the search generation in loopback development mode. The manage gate and
 //! single-flight belong to the guarded facade, which must release the flag on search failure.
 

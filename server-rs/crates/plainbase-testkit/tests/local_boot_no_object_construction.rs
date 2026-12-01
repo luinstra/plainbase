@@ -1,4 +1,4 @@
-//! Port of `frameworks/koin/LocalBootNoObjectConstructionTest.kt`.
+//! Boot resolves content and history without opening stores for the unselected backend.
 
 use std::fs;
 use std::path::Path;
@@ -118,7 +118,7 @@ fn object_boot_resolves_content_store_history_provider_without_constructing_the_
         let (key, value) = line.split_once('\t').unwrap();
         (key.to_owned(), value.to_owned())
     }));
-    // The Kotlin fixture copies only storage onto an environment-loaded LOCAL topology.
+    // Keep the environment-loaded topology and change only the storage configuration.
     config.storage = ConfigLoader::from_env(&object_env, base.path())
         .unwrap()
         .storage;

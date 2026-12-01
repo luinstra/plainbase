@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/cli/AdoptCommandTest.kt`.
+//! The offline adoption command previews, records and materializes page IDs.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;

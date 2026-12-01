@@ -1,4 +1,4 @@
-//! Ports DiscussionPageSupplierCacheTest and DiscussionWireGoldenTest over the real discussion store.
+//! Discussion projections cache page suppliers and match the list and detail wire goldens.
 
 pub mod support;
 

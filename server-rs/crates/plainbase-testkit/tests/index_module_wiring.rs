@@ -1,5 +1,3 @@
-//! Port of `frameworks/koin/IndexModuleWiringTest.kt`.
-//!
 //! Verifies index-only resolution and the serving projection's shared runtime provenance.
 
 #[path = "support/ids.rs"]

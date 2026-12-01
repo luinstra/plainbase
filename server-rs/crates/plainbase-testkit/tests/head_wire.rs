@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/HeadWireTest.kt`.
+//! HEAD returns GET metadata without body bytes on the same HTTP connection.
 
 pub mod support;
 

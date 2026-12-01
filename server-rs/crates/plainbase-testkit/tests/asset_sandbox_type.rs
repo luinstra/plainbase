@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/AssetSandboxTypeTest.kt`.
-//!
 //! The served media type selects the per-asset sandbox. Types outside the inert allowlist need
 //! the sandbox, including new scriptable types before anyone adds an extension mapping.
 

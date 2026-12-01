@@ -1,7 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/domain/service/AdoptionPassTest.kt`, and of
-//! `server/src/test/kotlin/com/plainbase/domain/service/RequireDistinctIdsTest.kt`'s cases over real adapters and
-//! `server/src/test/kotlin/com/plainbase/domain/service/RootDeleteAuthorityTest.kt`.
-//!
 //! AdoptionPass acceptance at component level: the zero-write proof, dry-run exactness, materialization and
 //! idempotence with the single-insertion byte diff, the pre-write intent log and its mid-batch-abort reconstruction,
 //! the copied-file duplicate policy end to end, and binary-at-rest over the adoption-seeded id_map.
@@ -1824,7 +1820,7 @@ impl Harness {
         sources.extend(options.extras);
         Ok(AdoptionPass::new(
             sources,
-            // An unregistered root ranks -1, as the JVM registry answers, and the pass refuses it.
+            // An unregistered root ranks -1 and the pass refuses it.
             &|name| registry.rank(name).map_or(-1, |rank| rank as i32),
             AdoptionPassPorts {
                 id_map: options.id_map.unwrap_or_else(|| self.id_map.clone()),

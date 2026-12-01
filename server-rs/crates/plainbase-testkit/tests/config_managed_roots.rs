@@ -1,6 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/config/ManagedRootsConfigTest.kt`.
-//! Also the port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ManagedRootsFileNativeTest.kt`.
-//!
 //! The two-source roots merge: the operator's `[roots]` table in `plainbase.toml` and the machine-managed
 //! `DATA_DIR/roots.toml` that `plainbase root` owns. Rank order and filesystem rules have their own suites.
 //!
@@ -196,7 +193,7 @@ fn damaged_managed_roots_qualify_legacy_and_enrolled_remedies_through_actual_loa
         let fault = match (kind, source) {
             ("empty", None) => "it carries no [roots] table (empty, or truncated)".to_owned(),
             ("malformed", Some(source)) => {
-                // The parser failure is the refusal's cause, as the HOCON exception was on the JVM.
+                // The refusal keeps the parser failure as its cause.
                 assert!(
                     matches!(source, TomlParseError::Syntax { path, .. } if *path == target),
                     "{kind}: {source:?}"
@@ -223,8 +220,7 @@ fn damaged_managed_roots_qualify_legacy_and_enrolled_remedies_through_actual_loa
 }
 
 #[test]
-fn roots_conf_alone_yields_a_synthesized_main_from_content_dir_plus_the_managed_extras_origin_explicit()
--> TestResult {
+fn managed_extras_synthesize_the_primary_and_keep_explicit_origin() -> TestResult {
     let install = Install::new(
         None,
         Some("[roots.notes]\npath = \"/roots/notes\"\neditable = true\nhistory = \"off\"\n"),
@@ -243,8 +239,7 @@ fn roots_conf_alone_yields_a_synthesized_main_from_content_dir_plus_the_managed_
 }
 
 #[test]
-fn an_absent_roots_conf_and_an_absent_block_stay_synthesized_byte_identical_legacy_behavior()
--> TestResult {
+fn absent_managed_file_and_operator_roots_table_keep_synthesized_topology() -> TestResult {
     let install = Install::new(None, None)?;
     let config = install.load(&[("CONTENT_DIR", "/roots/docs")])?;
     assert_eq!(config.roots.origin, RootsOrigin::Synthesized);
@@ -296,7 +291,7 @@ fn t_cfg_2_a_root_declared_in_both_files_is_a_boot_error_naming_both_files_and_t
 }
 
 #[test]
-fn t_cfg_3_roots_conf_declaring_docs_is_a_boot_error_naming_the_file() -> TestResult {
+fn a_managed_primary_refusal_names_roots_toml() -> TestResult {
     let install = Install::new(None, Some("[roots.docs]\npath = \"/roots/m\"\n"))?;
     let failure = install.refusal(&[])?;
     assert!(
@@ -318,7 +313,7 @@ fn t_cfg_3_roots_conf_declaring_docs_is_a_boot_error_naming_the_file() -> TestRe
 // Presence of the roots table decides the topology, never its emptiness.
 
 #[test]
-fn a_an_empty_block_in_plainbase_conf_still_refuses_with_the_required_main_message() -> TestResult {
+fn an_empty_operator_roots_table_reports_the_missing_primary_root() -> TestResult {
     // A test of emptiness cannot tell an absent table from an empty one, so it would route this into the
     // synthesized arm and silently revert the install to legacy CONTENT_DIR mode, dropping this refusal.
     let install = Install::new(Some("[roots]\n"), None)?;
@@ -447,8 +442,7 @@ fn t_cfg_6_one_managed_root_flips_a_legacy_install_to_explicit_and_the_strict_ma
 // The "CONTENT_DIR is ignored" warning must not become a lie.
 
 #[test]
-fn a_roots_conf_only_topology_does_not_warn_content_dir_is_exactly_where_mains_path_comes_from()
--> TestResult {
+fn a_managed_only_topology_uses_content_dir_without_a_warning() -> TestResult {
     // Gating this on the explicit origin rather than on a hand-declared docs root would tell a docker or
     // systemd operator their CONTENT_DIR is ignored while it is still authoritative, and the natural remedy
     // (deleting the "ignored" variable) would silently repoint docs at ./content.

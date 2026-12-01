@@ -1,7 +1,4 @@
-//! Ports eight Kotlin suites: `IndexBuilderCheckpointTest`, `IndexBuilderConcurrencyTest`,
-//! `IndexBuilderFixtureTest`, `IndexBuilderHistoryBatchTest`, `IndexBuilderListenerTest`,
-//! `IndexBuilderNativeTest`, `IndexBuilderReindexConcurrencyTest`, and
-//! `IndexBuilderReindexTargetedTest`.
+//! Index builds and targeted reindexes exercise listeners, history, concurrency and publication over real fixtures.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -427,8 +424,8 @@ fn a_full_rebuild_does_write_the_checkpoint_once_proving_the_reindex_asymmetry()
 }
 
 #[test]
-fn reindex_throws_illegal_state_exception_on_a_vanished_save_path_page_never_a_silent_no_op()
--> TestResult {
+fn reindex_returns_an_internal_error_when_the_save_path_is_absent_from_the_snapshot() -> TestResult
+{
     let h = ReindexHarness::new(2, Vec::new())?;
     h.builder.rebuild()?;
 
@@ -453,7 +450,7 @@ fn a_page_save_precomputes_that_page_with_watcher_events_disabled() -> TestResul
     let target = &before.pages()[0];
     let original = fs::read(h.root.path().join(target.path.value()))?;
     let quote = "body 0.";
-    // The fixture is ASCII, so the JVM string offset is also the raw byte offset.
+    // The ASCII fixture's character offset is also the raw byte offset.
     let start = std::str::from_utf8(&original)?.find(quote).unwrap();
     let id = DiscussionId::require("01900000-0000-7000-8000-000000000151")?;
     let marker = DiscussionRecord::new(DiscussionRecordFields {

@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/BearerExtractionTest.kt`.
-//!
 //! Control the peer and forwarding inputs at the decision seam, then use a loopback request
 //! to exercise the real header accessor with the same SQLite, SHA-256 and OS-randomness path.
 
@@ -217,7 +215,7 @@ async fn whoami(
 }
 
 #[test]
-fn the_real_ktor_extraction_path_resolves_a_minted_bearer_over_loopback() -> Result<(), BoxError> {
+fn the_http_extractor_resolves_a_minted_bearer_over_loopback() -> Result<(), BoxError> {
     with_service(|service| {
         let minted = service.mint("ci-bot", AgentMode::ReadOnly, None)?;
         let app = rest_client(

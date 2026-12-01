@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/DirectClientHeaderSpoofTest.kt`.
-//!
 //! Use the pure decision seam to control the actual socket peer independently of forwarded
 //! fields. A claimed admin still needs both a trusted transport and the configured secret.
 

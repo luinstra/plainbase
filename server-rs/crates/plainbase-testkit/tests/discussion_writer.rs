@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/domain/service/DiscussionWriterTest.kt`.
+//! Discussion writes enforce author and state rules and account for persistence and history outcomes.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;

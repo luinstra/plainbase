@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/MoveFileIntegrationTest.kt`.
+//! A rescan preserves a materialized page ID when its file moves.
 
 #[path = "browser_support/move_file_case.rs"]
 mod move_file_case;

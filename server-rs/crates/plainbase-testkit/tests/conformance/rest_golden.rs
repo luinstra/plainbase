@@ -1,5 +1,3 @@
-//! Port of server/src/test/kotlin/com/plainbase/frameworks/ktor/RestGoldenTest.kt.
-//!
 //! The demo pages are the frozen inputs. Seed their IDs before rebuilding the real index and
 //! recompute the hashes from disk so the snapshots pin the wire contract independently.
 
@@ -353,11 +351,10 @@ fn tree_child_ordering_matches_the_documented_not_frozen_collation_updatable_wit
 }
 
 #[test]
-fn error_envelopes_match_the_frozen_goldens_a4_codes_regex_decides_400_vs_404_never_jdk_leniency()
--> Result<(), BoxError> {
+fn malformed_and_missing_addresses_match_the_frozen_error_envelopes() -> Result<(), BoxError> {
     golden_test(async |client, _| {
         let cases = [
-            // The short UUID fails canonical shape even though the JDK accepted it.
+            // The short UUID fails the canonical shape check before lookup.
             (
                 "/api/v1/pages/1-1-1-1-1",
                 StatusCode::BAD_REQUEST,

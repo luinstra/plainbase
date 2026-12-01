@@ -1,6 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/discussion/DiscussionReadsTest.kt` and
-//! `server/src/test/kotlin/com/plainbase/frameworks/discussion/DiscussionReadPermitLifetimeTest.kt`.
-//! Also ports `server/src/test/kotlin/com/plainbase/frameworks/discussion/DiscussionHeapProbeTest.kt`.
+//! Discussion reads bound raw-file access and preserve coherent results across indexed and fallback paths.
 
 use std::fmt::Write as _;
 use std::fs::{self, File};

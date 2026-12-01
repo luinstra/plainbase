@@ -1,4 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/mcp/McpServerEnforcedTest.kt`.
 //! Exercise the production mount with an enforced fixture so token and root policy are active.
 
 pub mod support;
@@ -1173,12 +1172,12 @@ mod rust_only {
         }
 
         #[test]
-        fn malformed_json_returns_the_kotlin_parse_refusal() -> Result<(), BoxError> {
+        fn malformed_json_returns_the_wire_parse_error() -> Result<(), BoxError> {
             replay_body("malformed-json")
         }
 
         #[test]
-        fn a_json_rpc_batch_returns_the_kotlin_array_refusal() -> Result<(), BoxError> {
+        fn a_json_rpc_batch_is_rejected_as_an_array() -> Result<(), BoxError> {
             replay_body("batch")
         }
 

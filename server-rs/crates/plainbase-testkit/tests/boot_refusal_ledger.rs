@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/BootRefusalLedgerTest.kt`.
+//! The boot refusal ledger accounts for emitted refusals and assigns each kind to one serving stage.
 
 #[path = "support/source_scan.rs"]
 pub mod source_scan;

@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/AgentDirectCommitNativeTest.kt`.
-//!
 //! The native route smoke covers bearer extraction, the persisted agent mode lookup and the
 //! in-glob direct PUT in one request sequence.
 

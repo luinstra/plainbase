@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/cli/ForceRetireCommandNativeTest.kt`.
-//!
 //! Force-retire is the operator's way to clear a wedged id. Exercise the reap transaction on
 //! the real SQLite adapter and reopen the same database so a fresh resolver sees the outcome.
 

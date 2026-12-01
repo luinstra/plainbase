@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/discussion/DiscussionReparseInterleavingTest.kt`.
+//! Discussion reparses isolate unreadable entries and coordinate with concurrent writes.
 
 use std::error::Error;
 use std::fs::{self, File, FileTimes};

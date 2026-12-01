@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/domain/service/IndexBuilderMultiRootTest.kt`.
-//!
 //! Root rank decides source precedence only and never takes an ID from either root.
 //! The would-be contests seat extra ahead of main to show that order never decides identity.
 

@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/routes/MarkdownNegotiationTest.kt`.
+//! Markdown response negotiation respects media-range specificity, parameters and quality values.
 
 use plainbase_http::routes::{PageRepresentation, select_page_representation};
 

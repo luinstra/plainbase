@@ -1,5 +1,3 @@
-//! Port of `LoginFlowTest.kt`.
-//!
 //! Login issues an HttpOnly, SameSite=Lax cookie carrying the opaque session token and returns
 //! a CSRF token. The loopback cookie omits Secure, and the next request resolves the human session.
 //! Wrong or disabled credentials receive the same 401 without a session cookie.
@@ -127,7 +125,8 @@ fn login_refuses_label_before_password_work_or_session_creation() -> Result<(), 
 }
 
 #[test]
-fn raw_cio_login_refuses_label_without_authentication_work() -> Result<(), BoxError> {
+fn raw_http_login_refuses_invalid_media_types_without_authentication_work() -> Result<(), BoxError>
+{
     let form_body = form_body()?;
     for (label, media) in rejected_wire_media()? {
         let hasher = Arc::new(CountingLoginPasswordHasher::new()?);

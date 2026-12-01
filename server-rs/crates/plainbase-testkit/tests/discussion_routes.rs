@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/DiscussionRoutesTest.kt`.
+//! Discussion HTTP routes exercise authorization, list and detail reads, and the discussion write lifecycle.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -1325,7 +1325,7 @@ fn post_extraction_and_preflight_refuse_before_gate_or_file_access() -> Result<(
             assert_eq!(error_code(&csrf)?, "csrf_failed");
             *extraction.lock().unwrap() =
                 PrincipalExtraction::Resolved(Resolved::without_source(viewer));
-            // Ktor's client sends a string body as text/plain.
+            // Send the string body as text/plain to exercise the unsupported-media-type response.
             let (_, media) = send_request(
                 &router,
                 Method::POST,
