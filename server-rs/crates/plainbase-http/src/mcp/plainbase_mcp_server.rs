@@ -19,7 +19,7 @@ use plainbase_protocol::{
     ErrorCodes, ErrorEnvelope, JsonText, JsonTree, ListChangesResponse, McpPreflightError,
     PageMetadataResponse, PageResponse, ProposalStatusWire, ProposeChangeRequest,
     ProposeChangeResponse, ProposeCommandParse, SearchResponse, ValidateLinksResponse, decode_mcp,
-    jvm_utf8, parse_propose_command,
+    parse_propose_command, wire_utf8,
 };
 use rmcp::ServerHandler;
 use rmcp::model::{
@@ -547,7 +547,7 @@ fn string_arg(args: Option<&JsonTree>, name: &'static str) -> Result<Option<Stri
     };
     match args.get(&JsonText::from(name)) {
         // The primitive's content includes literals such as numbers and booleans, with their original spelling.
-        Some(JsonTree::String(value) | JsonTree::Literal(value)) => Ok(Some(jvm_utf8(value))),
+        Some(JsonTree::String(value) | JsonTree::Literal(value)) => Ok(Some(wire_utf8(value))),
         None | Some(JsonTree::Null) => Ok(None),
         Some(JsonTree::Array(_)) => Err(ToolFailure::NonPrimitiveArgument("JsonArray")),
         Some(JsonTree::Object(_)) => Err(ToolFailure::NonPrimitiveArgument("JsonObject")),

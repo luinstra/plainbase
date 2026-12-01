@@ -34,8 +34,3 @@ pub use rest_json::*;
 pub use search_dtos::*;
 pub use wire_text::*;
 pub use write_conflict_reason::*;
-
-// Existing CLI and HTTP callers import these names from the crate root.
-pub use rest_json::wire_utf8 as jvm_utf8;
-pub use wire_text::wire_double_text as kotlin_double_text;
-pub use wire_text::wire_instant_text as kotlin_instant_text;

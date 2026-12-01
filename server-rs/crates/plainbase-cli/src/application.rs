@@ -37,7 +37,7 @@ use plainbase_lifecycle::{
     CleanupDomain, CleanupReport, Closer, LifecycleFailure, Phase, ServerResources, StopLatch,
 };
 use plainbase_objectstore::ObjectStoreBuildError;
-use plainbase_protocol::kotlin_double_text;
+use plainbase_protocol::wire_double_text;
 
 use crate::cli::{CommandOutput, CommandOutputError};
 use crate::lifecycle::{GitMaintenanceTasks, ServerRunControl, own_maintenance};
@@ -619,7 +619,7 @@ pub fn serve_route_parts(
                     let seconds = application_start.elapsed().as_millis() as f64 / 1000.0;
                     tracing::info!(
                         "Application started in {} seconds.",
-                        kotlin_double_text(seconds)
+                        wire_double_text(seconds)
                     );
                     resolve_bind_address(config)
                 },
@@ -1858,7 +1858,7 @@ mod rust_only {
             .ok_or("expected the application startup line")?;
         let seconds: f64 = time.parse()?;
         assert!(seconds.is_finite() && seconds >= 0.0);
-        assert_eq!(time, kotlin_double_text(seconds));
+        assert_eq!(time, wire_double_text(seconds));
         Ok(())
     }
 

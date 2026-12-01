@@ -24,7 +24,7 @@ use plainbase_domain::service::{
     ApiTokenService, SessionService, SetupService, SetupServicePorts, UuidV7IdProvider,
 };
 use plainbase_fs::{DataDirLock, Marker};
-use plainbase_protocol::kotlin_instant_text;
+use plainbase_protocol::wire_instant_text;
 use plainbase_security::{
     ApiTokenMinter, Argon2PasswordHasher, SessionTokenMinter, SetupTokenMinter, TokenHasher,
 };
@@ -425,7 +425,7 @@ fn describe_token(row: &ApiTokenMeta) -> String {
         row.id,
         row.agent_label,
         row.mode.name().to_ascii_lowercase(),
-        kotlin_instant_text(row.created_at)
+        wire_instant_text(row.created_at)
     );
     for (label, at) in [
         (" lastUsed=", row.last_used_at),
@@ -434,7 +434,7 @@ fn describe_token(row: &ApiTokenMeta) -> String {
     ] {
         if let Some(at) = at {
             description.push_str(label);
-            description.push_str(&kotlin_instant_text(at));
+            description.push_str(&wire_instant_text(at));
         }
     }
     description
