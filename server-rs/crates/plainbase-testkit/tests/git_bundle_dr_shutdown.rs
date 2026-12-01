@@ -2,10 +2,10 @@
 //! inside the resource owner's teardown, over a real git, the real S3 client and a loopback bucket endpoint, with no
 //! server run around it.
 //!
-//! The JVM suite shortened the DR's two shutdown graces to 100 ms through a test seam the port drops, so a case that
-//! needs them waits the real 30 s each and observes the warning that ends each grace. Nothing in the Rust server
-//! interrupts threads: where the JVM test interrupted a worker or the closing thread, the port either requests the
-//! ship's stop through close's own grace, as production does, or has no counterpart.
+//! The held worker shortens the real termination waits that must expire, while recording the bounds requested by the
+//! DR and observing the warning that ends each grace. Nothing in the Rust server interrupts threads: where the JVM
+//! test interrupted a worker or the closing thread, the port either requests the ship's stop through close's own grace,
+//! as production does, or has no counterpart.
 //!
 //! Rust-only cases: a scheduled upload whose body the endpoint stops reading, and one whose response headers it
 //! withholds, are each cancelled by the stop after the grace and the final flush still uploads; close's failure keeps
@@ -72,8 +72,8 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 const ALARM_TEST_GRACE_MILLIS: i64 = 100;
 const PARENT_WATCHDOG: Duration = Duration::from_secs(180);
 const INTERRUPT_WATCHDOG: Duration = Duration::from_secs(45);
-/// The DR's own shutdown grace, which the port cannot shorten.
 const DR_GRACE: Duration = Duration::from_secs(30);
+const SHORT_GRACE: Duration = Duration::from_millis(250);
 const HISTORY_BUNDLE_KEY: &str = ".plainbase/history.bundle";
 const HISTORY_BUNDLE_SUFFIX: &str = "/.plainbase/history.bundle";
 
@@ -392,17 +392,19 @@ struct HeldShipWorker {
     shutdown_entered: Gate,
     allow_termination: Arc<Gate>,
     task_completed: Arc<Gate>,
-    /// Each termination wait's bound, when it returned, and whether the worker had ended.
+    short_graces: usize,
+    /// Each requested bound, when the wait returned, and whether the worker had ended.
     waits: Mutex<Vec<(Duration, Instant, bool)>>,
 }
 
 impl HeldShipWorker {
-    fn new() -> Self {
+    fn new(short_graces: usize) -> Self {
         Self {
             inner: ShipThread::new(),
             shutdown_entered: Gate::default(),
             allow_termination: Arc::default(),
             task_completed: Arc::default(),
+            short_graces,
             waits: Mutex::default(),
         }
     }
@@ -440,7 +442,12 @@ impl ShipDispatcher for HeldShipWorker {
     }
 
     fn await_termination(&self, timeout: Duration) -> bool {
-        let ended = self.inner.await_termination(timeout);
+        let wait = if lock(&self.waits).len() < self.short_graces {
+            SHORT_GRACE.min(timeout)
+        } else {
+            timeout
+        };
+        let ended = self.inner.await_termination(wait);
         lock(&self.waits).push((timeout, Instant::now(), ended));
         ended
     }
@@ -712,6 +719,7 @@ struct GraphOptions {
     watchdog: Duration,
     alarm: Option<Arc<dyn Alarm>>,
     hold_first_put: bool,
+    short_ship_graces: usize,
     stall: Option<Stall>,
     /// The S3 client's socket gap and default request bound.
     request_timeout_millis: Option<u64>,
@@ -723,6 +731,7 @@ impl Default for GraphOptions {
             watchdog: PARENT_WATCHDOG,
             alarm: None,
             hold_first_put: false,
+            short_ship_graces: 0,
             stall: None,
             request_timeout_millis: None,
         }
@@ -806,7 +815,7 @@ impl Graph {
             }),
         );
 
-        let worker = Arc::new(HeldShipWorker::new());
+        let worker = Arc::new(HeldShipWorker::new(options.short_ship_graces));
         let config = object_config(content.path(), &data_dir, &endpoint.url);
         let real_client_slot = Arc::<Mutex<Option<Arc<S3ObjectClient>>>>::default();
         let client_slot = Arc::<Mutex<Option<Arc<HistoryBundleClient>>>>::default();
@@ -1069,8 +1078,8 @@ fn raw_git(root: &Path, args: &[&str], target: &Path) -> String {
     kt::decode_to_string(&output.stdout)
 }
 
-// The admitted scheduled ship's upload is held inside the client. With no grace seam, close waits the real 30 s, warns
-// and requests the stop, which cancels the held upload where the JVM interrupt left it running; the injected worker
+// The admitted scheduled ship's upload is held inside the client. Close waits the worker's shortened grace, warns
+// and requests the stop, which cancels the held upload where the JVM interrupt left it running. The injected worker
 // then stays alive after its job, so the second grace also runs out and close warns again and keeps waiting while the
 // transport and the DATA_DIR lock are still owned. Once the worker may end, the final flush uploads before the
 // transport closes. Partial: the cancelled upload never reaches the endpoint, so one receipt arrives where the JVM
@@ -1079,6 +1088,7 @@ fn raw_git(root: &Path, args: &[&str], target: &Path) -> String {
 fn w3_a_real_ship_is_joined_before_the_final_put_and_before_transport_close() {
     let mut graph = Graph::new(GraphOptions {
         hold_first_put: true,
+        short_ship_graces: 2,
         ..GraphOptions::default()
     });
     let expected_head = graph.commit("w3-ship.md", b"ship\n");
@@ -1098,14 +1108,14 @@ fn w3_a_real_ship_is_joined_before_the_final_put_and_before_transport_close() {
     let shutdown_at = graph.worker.shutdown_entered.opened_at().unwrap();
     deadline.await_condition(
         "the second grace warning",
-        2 * DR_GRACE + Duration::from_secs(15),
+        2 * SHORT_GRACE + Duration::from_secs(15),
         || graph.warnings(SECOND_GRACE_WARNING) == 1,
     );
     let missed = graph.worker.missed_graces();
     assert_eq!(missed.len(), 2, "both graces ran out: {missed:?}");
     assert!(missed.iter().all(|&(bound, _)| bound == DR_GRACE));
     assert!(
-        missed[1].1 - shutdown_at >= 2 * DR_GRACE,
+        missed[1].1 - shutdown_at >= 2 * SHORT_GRACE,
         "the second grace warning came before both graces elapsed"
     );
     assert_eq!(graph.warnings(FIRST_GRACE_WARNING), 1);
@@ -1123,6 +1133,11 @@ fn w3_a_real_ship_is_joined_before_the_final_put_and_before_transport_close() {
     }
     assert_eq!(graph.probe(), "HELD");
     // The stop cancelled the held upload before it delegated, so the scheduled ship failed and its job ended.
+    deadline.await_gate(
+        &graph.worker.task_completed,
+        "the cancelled ship job's completion",
+        CANCEL_LATENCY,
+    );
     assert!(graph.client.first_put_dropped.load(Ordering::SeqCst));
     assert!(!graph.client.first_delegate_completed.is_open());
     assert!(graph.worker.task_completed.is_open());
@@ -1436,6 +1451,7 @@ fn a_stalled_scheduled_upload_is_cancelled_after_the_grace_and_the_final_flush_u
 ) -> (usize, usize) {
     let mut graph = Graph::new(GraphOptions {
         stall: Some(stall),
+        short_ship_graces: 1,
         request_timeout_millis: Some(STALLED_SOCKET_GAP_MILLIS),
         ..GraphOptions::default()
     });

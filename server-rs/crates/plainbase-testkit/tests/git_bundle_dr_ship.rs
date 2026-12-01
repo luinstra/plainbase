@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use plainbase_domain::service::Alarm;
 use plainbase_git::{
@@ -37,9 +37,11 @@ use plainbase_testkit::ManualAlarm;
 use tracing::Level;
 
 use fake_object_store::FakeObjectStore;
-use git_dr::{bundle_dr_for, bundle_dr_ports, path, provider_for, raw_git_command, seed_commit};
+use git_dr::{
+    bundle_dr_for, bundle_dr_ports, path, provider_for, raw_git_command, seed_commit, temp_dir,
+};
 use git_oracle::GitOracle;
-use git_repo::DataDirHarness;
+use git_repo::{DataDirHarness, executor_running, install_git, utf8};
 use hybrid_fixture::HybridFixture;
 use log_capture::{LogCapture, captured};
 
@@ -131,6 +133,19 @@ fn with_lifecycle_harness(
     drop(dispatcher.take_captured());
 }
 
+const RACE_WAIT: Duration = Duration::from_secs(10);
+
+fn wait_for_race(mut reached: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + RACE_WAIT;
+    while !reached() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
 #[test]
 fn ship_vs_commit_exclusion_concurrent_commits_and_ships_sharing_one_git_repo_locks_never_corrupt_the_repo_real_git_fsck_not_a_mock()
  {
@@ -138,6 +153,28 @@ fn ship_vs_commit_exclusion_concurrent_commits_and_ships_sharing_one_git_repo_lo
     let harness = DataDirHarness::new();
     let exec = GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir);
     let locks = GitRepoLocks::default();
+    seed_commit(&exec, &hybrid, &harness);
+
+    let stand_in = temp_dir("plainbase-ship-race-git");
+    let first_update_ref = stand_in.path().join("first-update-ref");
+    let commit_entered = first_update_ref.join("entered");
+    let release_commit = stand_in.path().join("release-commit");
+    let first_create = stand_in.path().join("first-create");
+    let bundle_written = first_create.join("written");
+    let release_bundle = stand_in.path().join("release");
+    let git_binary = install_git(
+        stand_in.path(),
+        "first-create-holds-git.sh",
+        include_str!("fixtures/git_bundle_dr_lifecycle/first-create-holds-git.sh"),
+        &[
+            ("groups", utf8(&stand_in.path().join("groups"))),
+            ("commit_hold", utf8(&first_update_ref)),
+            ("commit_release", utf8(&release_commit)),
+            ("hold", utf8(&first_create)),
+            ("release", utf8(&release_bundle)),
+        ],
+    );
+    let exec = executor_running(&hybrid.mirror_root, &harness.git_home_dir, git_binary);
     let provider = provider_for(exec.clone(), &hybrid, &harness.git_home_dir)
         .with_repo_write_lock(locks.clone());
     let bundle_dr = GitBundleDr::new(GitBundleDrPorts {
@@ -145,30 +182,44 @@ fn ship_vs_commit_exclusion_concurrent_commits_and_ships_sharing_one_git_repo_lo
         ..bundle_dr_ports(exec, &hybrid, &harness)
     })
     .unwrap();
-    // An unborn repo cannot `bundle create`.
-    provider
-        .commit(&path("seed.md"), b"seed", None, None)
-        .unwrap();
 
-    // Every commit and ship outcome is ignored: only the repository's integrity afterwards is the assertion.
     thread::scope(|scope| {
-        scope.spawn(|| {
-            for i in 0..20 {
-                let _ = provider.commit(
-                    &path(&format!("race{i}.md")),
-                    format!("v{i}").as_bytes(),
-                    None,
-                    None,
-                );
-            }
-        });
-        for _ in 0..4 {
-            scope.spawn(|| {
-                for _ in 0..5 {
-                    let _ = bundle_dr.ship();
-                }
-            });
+        let commit = scope.spawn(|| provider.commit(&path("race.md"), b"race", None, None));
+        let commit_held = wait_for_race(|| commit_entered.is_file());
+        let commit_owned_repo_write = locks.repo_write.try_lock().is_err();
+        let ships: Vec<_> = (0..4).map(|_| scope.spawn(|| bundle_dr.ship())).collect();
+
+        // A ship reaches its own lock while the provider still owns repo_write.
+        let ship_contended = wait_for_race(|| locks.ship.try_lock().is_err());
+        let bundle_created_while_commit_held = bundle_written.is_file();
+        fs::write(&release_commit, b"").unwrap();
+        commit.join().unwrap().unwrap();
+
+        // The first real bundle was written, but its Git invocation remains in flight.
+        let bundle_held = wait_for_race(|| bundle_written.is_file());
+        let ship_owned_repo_write = locks.repo_write.try_lock().is_err();
+        let ship_owned_ship = locks.ship.try_lock().is_err();
+        fs::write(&release_bundle, b"").unwrap();
+        for ship in ships {
+            ship.join().unwrap().unwrap();
         }
+
+        assert!(commit_held, "update-ref did not reach its hold");
+        assert!(commit_owned_repo_write, "update-ref did not own repo_write");
+        assert!(
+            ship_contended,
+            "no ship reached the lock held by the commit"
+        );
+        assert!(
+            bundle_held,
+            "the first bundle create did not reach its hold"
+        );
+        assert!(!bundle_created_while_commit_held);
+        assert!(
+            ship_owned_repo_write,
+            "bundle create did not own repo_write"
+        );
+        assert!(ship_owned_ship, "bundle create did not own the ship lock");
     });
 
     assert!(raw_git_succeeds(

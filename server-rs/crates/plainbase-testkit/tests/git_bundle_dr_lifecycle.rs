@@ -4,7 +4,7 @@
 //!
 //! The JVM suite interrupted a direct ship and held its executor's helper observer. Nothing in the Rust server
 //! interrupts threads, so here a scheduled ship runs through a git stand-in whose first `bundle create` writes the
-//! bundle and then sleeps; the DR's real close stops it once its 30 s grace runs out (the port has no grace seam), and
+//! bundle and then sleeps; the DR's real close stops it once the worker's shortened first grace runs out, and
 //! a test subscriber holds the ship where the executor logs its completion-pending warning, after the kill and before
 //! reaping returns.
 
@@ -55,8 +55,8 @@ use log_capture::{LogCapture, LogEvent, captured};
 
 type BoxError = Box<dyn Error + Send + Sync>;
 
-/// The DR's own shutdown grace, which the port cannot shorten.
 const DR_GRACE: Duration = Duration::from_secs(30);
+const SHORT_GRACE: Duration = Duration::from_millis(250);
 /// How long the ship stays held at its completion-pending warning before the held state is checked.
 const MINIMUM_WARNING_HOLD: Duration = Duration::from_millis(1_200);
 /// Every other wait: a fixture step, the released ship's end, close's return once the ship worker ended.
@@ -304,7 +304,7 @@ fn start_close(
 
 // The JVM test interrupted a caller running the ship directly and held the executor's stdout drain helper after it
 // completed. Here the per-save hook dispatches the scheduled ship, the stand-in's first `bundle create` writes the
-// bundle and sleeps, and the real close requests the stop after its 30 s grace; the executor kills the group and logs
+// bundle and sleeps, and the real close requests the stop after the shortened grace; the executor kills the group and logs
 // the completion-pending warning before reaping, where the test subscriber holds the ship thread. Beyond the JVM test,
 // close's final flush then ships once through the stand-in's second `bundle create`. The restored interrupt flag has no
 // counterpart, and the executor drains its pipes on the calling thread, so there are no helper threads to observe.
@@ -353,7 +353,8 @@ fn g4_interrupted_real_ship_retains_both_shared_locks_and_history_bundle_until_h
             locks: locks.clone(),
             ..bundle_dr_ports(stand_in.executor(&hybrid, &harness), &hybrid, &harness)
         })
-        .unwrap(),
+        .unwrap()
+        .with_ship_dispatcher(Arc::new(HeldWorker::new(None))),
     );
     let bundle_path = harness.tmp_dir.join("history.bundle");
 
@@ -398,14 +399,14 @@ fn g4_interrupted_real_ship_retains_both_shared_locks_and_history_bundle_until_h
     let close_started = Instant::now();
     let (close_thread, closed) = start_close(&dr, &capture);
     assert!(
-        pending_seen.wait(DR_GRACE + FIXTURE_WAIT),
+        pending_seen.wait(SHORT_GRACE + FIXTURE_WAIT),
         "the ship thread's completion-pending warning was not observed"
     );
     let seen_at = Instant::now();
     thread::sleep(MINIMUM_WARNING_HOLD);
 
     // Close requested the stop only after its grace ran out.
-    assert!(seen_at.duration_since(close_started) >= DR_GRACE);
+    assert!(seen_at.duration_since(close_started) >= SHORT_GRACE);
     assert!(
         !close_thread.is_finished(),
         "close returned while the ship was held"
@@ -498,18 +499,33 @@ impl Alarm for FailingCloseAlarm {
     }
 }
 
-/// The production ship thread, kept alive after each job until `release` opens, without taking any lock the DR uses.
+/// Shortens the first real wait, with an optional hold after each job.
 struct HeldWorker {
     inner: ShipThread,
-    release: Arc<Latch>,
+    release: Option<Arc<Latch>>,
+    first_wait_started: AtomicBool,
+    first_wait_expired: AtomicBool,
+}
+
+impl HeldWorker {
+    fn new(release: Option<Arc<Latch>>) -> Self {
+        Self {
+            inner: ShipThread::new(),
+            release,
+            first_wait_started: AtomicBool::new(false),
+            first_wait_expired: AtomicBool::new(false),
+        }
+    }
 }
 
 impl ShipDispatcher for HeldWorker {
     fn submit(&self, job: ShipJob) -> Result<(), ShipRejected> {
-        let release = Arc::clone(&self.release);
+        let release = self.release.clone();
         self.inner.submit(Box::new(move || {
             job();
-            let _ = release.wait(HOLD_BOUND);
+            if let Some(release) = release {
+                let _ = release.wait(HOLD_BOUND);
+            }
         }))
     }
 
@@ -518,7 +534,13 @@ impl ShipDispatcher for HeldWorker {
     }
 
     fn await_termination(&self, timeout: Duration) -> bool {
-        self.inner.await_termination(timeout)
+        if self.first_wait_started.swap(true, Ordering::SeqCst) {
+            return self.inner.await_termination(timeout);
+        }
+        assert_eq!(timeout, DR_GRACE);
+        let ended = self.inner.await_termination(SHORT_GRACE);
+        self.first_wait_expired.store(!ended, Ordering::SeqCst);
+        ended
     }
 
     fn join(&self) -> Result<(), BoxError> {
@@ -560,10 +582,7 @@ fn g4_final_ship_error_retains_a_distinct_alarm_failure_without_self_suppression
         hold: None,
     }]);
     let _default = capture.install();
-    let worker = Arc::new(HeldWorker {
-        inner: ShipThread::new(),
-        release: Arc::clone(&worker_release),
-    });
+    let worker = Arc::new(HeldWorker::new(Some(Arc::clone(&worker_release))));
     let (ran, job_ran) = mpsc::channel();
     worker
         .submit(Box::new(move || ran.send(()).unwrap()))
@@ -621,12 +640,13 @@ fn g4_final_ship_error_retains_a_distinct_alarm_failure_without_self_suppression
 
     let (close_thread, closed) = start_close(&dr, &capture);
     let failure = closed
-        .recv_timeout(DR_GRACE + FIXTURE_WAIT)
+        .recv_timeout(SHORT_GRACE + FIXTURE_WAIT)
         .expect("close returned once the ship worker ended")
         .unwrap_err();
     close_thread.join().unwrap();
 
     assert_eq!(alarm.closes.load(Ordering::SeqCst), 1);
+    assert!(worker.first_wait_expired.load(Ordering::SeqCst));
     assert_eq!(upload_entries.load(Ordering::SeqCst), 1);
     assert!(bundle_present_at_upload.load(Ordering::SeqCst));
     assert_eq!(
