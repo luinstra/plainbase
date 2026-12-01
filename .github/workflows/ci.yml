@@ -42,6 +42,11 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-${{ runner.arch }}-
 
+      # The release-graph test runs an offline `cargo tree --target all`, which needs every platform's crates.
+      - name: Fetch Cargo dependencies for every target
+        working-directory: server-rs
+        run: cargo fetch --locked
+
       - name: Build and run frontend and Rust checks
         run: ./gradlew :frontend:build :server-rs:cargoCheck --console=plain
 
