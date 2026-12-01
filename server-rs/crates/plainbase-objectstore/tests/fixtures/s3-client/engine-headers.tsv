@@ -1,2 +1,2 @@
 accept	*/*
-user-agent	ktor-client
+user-agent	plainbase/<server-version>

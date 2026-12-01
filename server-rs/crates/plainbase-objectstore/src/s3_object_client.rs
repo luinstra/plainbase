@@ -16,6 +16,7 @@ use http::{Method, Request, Response, Uri};
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Body, Frame, Incoming, SizeHint};
 use indexmap::IndexMap;
+use plainbase_config::PlainbaseConfig;
 use plainbase_domain::content::PercentCoding;
 use plainbase_domain::kt;
 use plainbase_fs::close_file;
@@ -180,9 +181,12 @@ impl SignedRequest {
         headers
             .entry(http::header::ACCEPT)
             .or_insert(http::HeaderValue::from_static("*/*"));
-        headers
-            .entry(http::header::USER_AGENT)
-            .or_insert(http::HeaderValue::from_static("ktor-client"));
+        if let http::header::Entry::Vacant(user_agent) = headers.entry(http::header::USER_AGENT) {
+            user_agent.insert(
+                http::HeaderValue::try_from(format!("plainbase/{}", PlainbaseConfig::VERSION))
+                    .map_err(|error| ClientError::Protocol(error.to_string()))?,
+            );
+        }
         builder
             .body(body)
             .map_err(|e| ClientError::Protocol(e.to_string()))
@@ -2868,6 +2872,41 @@ mod tests {
     }
 
     #[test]
+    fn requests_use_the_server_version_unless_user_agent_is_supplied() {
+        let io = transport();
+        let client = client(
+            S3ClientConfig::new(
+                "https://s3.example.test".into(),
+                "auto".into(),
+                "scratch".into(),
+                "AKIDTEST".into(),
+                "SECRETTEST".into(),
+            ),
+            &io,
+        );
+        let signed = client
+            .signed_request(Method::GET, Some("a.md"), SigningOptions::default())
+            .unwrap();
+        let request = signed.request(Full::new(Bytes::new())).unwrap();
+        let expected = format!("plainbase/{}", PlainbaseConfig::VERSION);
+        assert_eq!(request.headers()[http::header::USER_AGENT], expected);
+        assert!(!signed.authorization.contains("user-agent"));
+
+        let signed = client
+            .signed_request(
+                Method::GET,
+                Some("a.md"),
+                SigningOptions {
+                    extra_headers: &[("User-Agent", "custom-client")],
+                    ..SigningOptions::default()
+                },
+            )
+            .unwrap();
+        let request = signed.request(Full::new(Bytes::new())).unwrap();
+        assert_eq!(request.headers()[http::header::USER_AGENT], "custom-client");
+    }
+
+    #[test]
     fn engine_headers_are_unsigned_on_every_request_shape() {
         let peer = WireServer::start(|_| response(200, &[("ETag", "\"ok\"")], b""));
         let io = transport();
@@ -2895,7 +2934,9 @@ mod tests {
             .unwrap();
         let requests = peer.requests.lock().unwrap();
         assert_eq!(requests.len(), 5);
-        let expected: Vec<_> = include_str!("../tests/fixtures/s3-client/engine-headers.tsv")
+        let fixture = include_str!("../tests/fixtures/s3-client/engine-headers.tsv")
+            .replace("<server-version>", PlainbaseConfig::VERSION);
+        let expected: Vec<_> = fixture
             .lines()
             .map(|line| line.split_once('\t').unwrap())
             .collect();
