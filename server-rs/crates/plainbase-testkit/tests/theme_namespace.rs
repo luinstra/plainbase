@@ -79,6 +79,7 @@ pub struct ThemeNamespaceBytes {
     pub paper: &'static [u8],
 }
 
+// Read-only cases can use the same router and index within one auth mode.
 pub fn theme_namespace_test(
     mode: AuthMode,
     block: impl AsyncFnOnce(Router, ThemeNamespaceBytes) -> Result<(), BoxError>,
@@ -310,31 +311,31 @@ pub fn icon_paths() -> [&'static str; 3] {
 fn method_path_is_fail_closed() -> Result<(), BoxError> {
     let paths = namespace_paths();
     assert_eq!(AUTH_MODES.len() * NAMESPACE_METHODS.len() * paths.len(), 60);
-    let cases = AUTH_MODES.into_iter().flat_map(|mode| {
-        NAMESPACE_METHODS
-            .iter()
-            .flat_map(move |method| paths.into_iter().map(move |path| (mode, method, path)))
-    });
-    for (mode, method, path) in cases {
+    for mode in AUTH_MODES {
         theme_namespace_test(mode, async |client, fixture| {
-            let request = Request::builder()
-                .method(method)
-                .uri(path)
-                .body(Body::empty())?;
-            let mut response = client.oneshot(request).await?;
-            let bytes = to_bytes(std::mem::take(response.body_mut()), usize::MAX).await?;
-            assert_no_fallback_leak(&response, &bytes, &fixture.needles);
-            assert_eq!(response.status(), StatusCode::NOT_FOUND);
-            assert_eq!(
-                header_values(&response, header::CACHE_CONTROL),
-                ["no-store"]
-            );
-            assert_eq!(
-                header_values(&response, X_CONTENT_TYPE_OPTIONS),
-                ["nosniff"]
-            );
-            if method != Method::HEAD {
-                assert_json_family(&response, &bytes, StatusCode::NOT_FOUND, "not_found");
+            let cases = NAMESPACE_METHODS
+                .iter()
+                .flat_map(|method| paths.into_iter().map(move |path| (method, path)));
+            for (method, path) in cases {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .body(Body::empty())?;
+                let mut response = client.clone().oneshot(request).await?;
+                let bytes = to_bytes(std::mem::take(response.body_mut()), usize::MAX).await?;
+                assert_no_fallback_leak(&response, &bytes, &fixture.needles);
+                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+                assert_eq!(
+                    header_values(&response, header::CACHE_CONTROL),
+                    ["no-store"]
+                );
+                assert_eq!(
+                    header_values(&response, X_CONTENT_TYPE_OPTIONS),
+                    ["nosniff"]
+                );
+                if method != Method::HEAD {
+                    assert_json_family(&response, &bytes, StatusCode::NOT_FOUND, "not_found");
+                }
             }
             Ok(())
         })?;
@@ -346,18 +347,16 @@ fn method_path_is_fail_closed() -> Result<(), BoxError> {
 fn path_cannot_expose_fallback_bytes() -> Result<(), BoxError> {
     let probes = probes();
     assert_eq!(AUTH_MODES.len() * probes.len(), 42);
-    let cases = AUTH_MODES.into_iter().flat_map(|mode| {
-        probes
-            .into_iter()
-            .map(move |(path, family)| (mode, path, family))
-    });
-    for (mode, path, family) in cases {
+    for mode in AUTH_MODES {
         theme_namespace_test(mode, async |client, fixture| {
-            let request = Request::get(path).body(Body::empty())?;
-            let mut response = client.oneshot(request).await?;
-            let bytes = to_bytes(std::mem::take(response.body_mut()), usize::MAX).await?;
-            assert_no_fallback_leak(&response, &bytes, &fixture.needles);
-            assert_theme_family(&response, &bytes, family)
+            for (path, family) in probes {
+                let request = Request::get(path).body(Body::empty())?;
+                let mut response = client.clone().oneshot(request).await?;
+                let bytes = to_bytes(std::mem::take(response.body_mut()), usize::MAX).await?;
+                assert_no_fallback_leak(&response, &bytes, &fixture.needles);
+                assert_theme_family(&response, &bytes, family)?;
+            }
+            Ok(())
         })?;
     }
     Ok(())
@@ -367,31 +366,31 @@ fn path_cannot_expose_fallback_bytes() -> Result<(), BoxError> {
 fn method_path_is_a_namespace_neighbour() -> Result<(), BoxError> {
     let neighbours = neighbours();
     assert_eq!(AUTH_MODES.len() * ALL_METHODS.len() * neighbours.len(), 168);
-    let cases = AUTH_MODES.into_iter().flat_map(|mode| {
-        ALL_METHODS
-            .iter()
-            .flat_map(move |method| neighbours.into_iter().map(move |path| (mode, method, path)))
-    });
-    for (mode, method, path) in cases {
+    for mode in AUTH_MODES {
         theme_namespace_test(mode, async |client, fixture| {
-            let request = Request::builder()
-                .method(method)
-                .uri(path)
-                .body(Body::empty())?;
-            let mut response = client.oneshot(request).await?;
-            let bytes = to_bytes(std::mem::take(response.body_mut()), usize::MAX).await?;
-            assert_no_fallback_leak(&response, &bytes, &fixture.needles);
-            assert_eq!(response.status(), StatusCode::NOT_FOUND);
-            assert_eq!(
-                header_values(&response, header::CACHE_CONTROL),
-                ["no-store"]
-            );
-            assert_eq!(
-                header_values(&response, X_CONTENT_TYPE_OPTIONS),
-                ["nosniff"]
-            );
-            if method != Method::HEAD {
-                assert_json_family(&response, &bytes, StatusCode::NOT_FOUND, "not_found");
+            let cases = ALL_METHODS
+                .iter()
+                .flat_map(|method| neighbours.into_iter().map(move |path| (method, path)));
+            for (method, path) in cases {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .body(Body::empty())?;
+                let mut response = client.clone().oneshot(request).await?;
+                let bytes = to_bytes(std::mem::take(response.body_mut()), usize::MAX).await?;
+                assert_no_fallback_leak(&response, &bytes, &fixture.needles);
+                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+                assert_eq!(
+                    header_values(&response, header::CACHE_CONTROL),
+                    ["no-store"]
+                );
+                assert_eq!(
+                    header_values(&response, X_CONTENT_TYPE_OPTIONS),
+                    ["nosniff"]
+                );
+                if method != Method::HEAD {
+                    assert_json_family(&response, &bytes, StatusCode::NOT_FOUND, "not_found");
+                }
             }
             Ok(())
         })?;
@@ -403,26 +402,26 @@ fn method_path_is_a_namespace_neighbour() -> Result<(), BoxError> {
 fn method_path_has_its_observed_encoded_routing_family() -> Result<(), BoxError> {
     let paths = encoded_paths();
     assert_eq!(AUTH_MODES.len() * ALL_METHODS.len() * paths.len(), 63);
-    let cases = AUTH_MODES.into_iter().flat_map(|mode| {
-        ALL_METHODS
-            .iter()
-            .flat_map(move |method| paths.into_iter().map(move |path| (mode, method, path)))
-    });
-    for (mode, method, path) in cases {
+    for mode in AUTH_MODES {
         theme_namespace_test(mode, async |client, fixture| {
-            let request = Request::builder()
-                .method(method)
-                .uri(path)
-                .body(Body::empty())?;
-            let mut response = client.oneshot(request).await?;
-            let bytes = to_bytes(std::mem::take(response.body_mut()), usize::MAX).await?;
-            assert_encoded_theme_family(
-                &response,
-                &bytes,
-                method,
-                encoded_family(path, method),
-                fixture.paper,
-            );
+            let cases = ALL_METHODS
+                .iter()
+                .flat_map(|method| paths.into_iter().map(move |path| (method, path)));
+            for (method, path) in cases {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .body(Body::empty())?;
+                let mut response = client.clone().oneshot(request).await?;
+                let bytes = to_bytes(std::mem::take(response.body_mut()), usize::MAX).await?;
+                assert_encoded_theme_family(
+                    &response,
+                    &bytes,
+                    method,
+                    encoded_family(path, method),
+                    fixture.paper,
+                );
+            }
             Ok(())
         })?;
     }
@@ -464,9 +463,10 @@ fn path_keeps_cache_control_absent() -> Result<(), BoxError> {
     let paths = icon_paths();
     assert_eq!(AUTH_MODES.len() * paths.len(), 9);
     for mode in AUTH_MODES {
-        for path in paths {
-            theme_namespace_test(mode, async |client, _| {
+        theme_namespace_test(mode, async |client, _| {
+            for path in paths {
                 let response = client
+                    .clone()
                     .oneshot(Request::get(path).body(Body::empty())?)
                     .await?;
                 assert_eq!(response.status(), StatusCode::OK, "{mode:?} GET {path}");
@@ -474,9 +474,9 @@ fn path_keeps_cache_control_absent() -> Result<(), BoxError> {
                     !response.headers().contains_key(header::CACHE_CONTROL),
                     "{mode:?} GET {path}"
                 );
-                Ok(())
-            })?;
-        }
+            }
+            Ok(())
+        })?;
     }
     Ok(())
 }
