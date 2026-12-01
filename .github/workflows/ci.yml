@@ -31,11 +31,13 @@ jobs:
           channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*(#.*)?$/\1/p' rust-toolchain.toml)
           rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
 
-      # Caches the registry and compiled dependencies per job, keyed on the toolchain and lockfile.
+      # Caches the registry and compiled dependencies per job, keyed on the toolchain and lockfile. The action does not
+      # hash the workspace root manifest, which holds the build profiles, so it is added to the key.
       - name: Cache Cargo downloads and build output
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server-rs -> target
+          key: ${{ hashFiles('server-rs/Cargo.toml') }}
 
       # The release-graph test runs an offline `cargo tree --target all`, which needs every platform's crates.
       - name: Fetch Cargo dependencies for every target
@@ -67,11 +69,13 @@ jobs:
           channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*(#.*)?$/\1/p' rust-toolchain.toml)
           rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
 
-      # Caches the registry and compiled dependencies per job, keyed on the toolchain and lockfile.
+      # Caches the registry and compiled dependencies per job, keyed on the toolchain and lockfile. The action does not
+      # hash the workspace root manifest, which holds the build profiles, so it is added to the key.
       - name: Cache Cargo downloads and build output
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server-rs -> target
+          key: ${{ hashFiles('server-rs/Cargo.toml') }}
 
       - name: Build and verify the Rust release distribution
         run: ./gradlew :server-rs:productionDistCheck --console=plain
