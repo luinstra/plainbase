@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/SetupRoutes.kt`.
+//! HTTP endpoints for account setup, password reset, and password changes.
 
 use axum::{Router, extract::State, response::Response, routing::any};
 use http::{Method, StatusCode};

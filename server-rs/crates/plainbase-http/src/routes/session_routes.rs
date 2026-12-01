@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/SessionRoutes.kt`.
+//! HTTP endpoint for reporting the current session.
 
 use axum::{Router, extract::State, response::Response, routing::any};
 use http::{HeaderValue, Method, StatusCode, header};

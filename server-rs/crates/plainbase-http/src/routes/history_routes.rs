@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/HistoryRoutes.kt`.
+//! HTTP endpoints for page commit history and diffs.
 
 use std::borrow::Cow;
 use std::error::Error;

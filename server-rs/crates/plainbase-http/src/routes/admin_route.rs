@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/AdminRoute.kt`.
+//! Administrative endpoints for root rescans and reindexing.
 
 use std::borrow::Cow;
 

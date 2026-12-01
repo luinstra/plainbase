@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/RouteBoundarySupport.kt`.
+//! Shared HTTP boundary helpers for request decoding and browser responses.
 
 use std::{borrow::Cow, error::Error, io};
 
@@ -208,7 +208,7 @@ pub fn malformed_query_message(raw_query: &str) -> String {
 }
 
 /// Take the still-encoded tail, bypassing route parameters that may already have been decoded.
-/// Kotlin matches the raw request target, so a URI with a scheme or authority cannot match.
+/// Match the raw request target only when it has no scheme or authority.
 /// A bare mount leaves no candidate path, so callers can name the expected form in their refusal.
 #[must_use]
 pub fn raw_path_after<'a>(uri: &'a Uri, prefix: &str) -> Option<&'a str> {

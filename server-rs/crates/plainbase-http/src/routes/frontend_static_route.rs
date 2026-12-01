@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/FrontendStaticRoute.kt`.
+//! Serves static resources from the embedded frontend bundle.
 
 use std::{borrow::Cow, net::IpAddr};
 

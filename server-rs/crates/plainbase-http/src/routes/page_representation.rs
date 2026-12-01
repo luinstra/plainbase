@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/PageRepresentation.kt`.
+//! Media types and parameters for the supported page representations.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageRepresentation {
@@ -23,7 +23,7 @@ impl PageRepresentation {
         }
     }
 
-    // Preserve the JVM server's stable parameter iteration order with a slice.
+    // Keep media-type parameters in a stable iteration order.
     pub fn parameters(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Json => &[],

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/CreateDocumentValidation.kt`.
+//! Validates metadata and body text for typed page creation.
 
 use plainbase_domain::kt;
 
@@ -13,7 +13,7 @@ pub fn invalid_typed_create_field(
     r#type: &[u16],
     body: Option<&[u16]>,
 ) -> Option<&'static str> {
-    // Blank uses the JVM server's whitespace set: U+001C to U+001F count, U+0085 does not.
+    // The blank check treats U+001C through U+001F as whitespace and excludes U+0085.
     if r#type
         .iter()
         .all(|&unit| char::from_u32(u32::from(unit)).is_some_and(kt::is_whitespace))
@@ -39,6 +39,5 @@ fn has_invalid_header_unicode(value: &[u16]) -> bool {
 }
 
 fn has_unpaired_surrogate(value: &[u16]) -> bool {
-    // Decode the UTF-16 units the JVM server indexes to reject every unpaired surrogate.
     char::decode_utf16(value.iter().copied()).any(|decoded| decoded.is_err())
 }

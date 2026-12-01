@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/DiscussionRoutes.kt`.
+//! HTTP endpoints for reading and changing discussions.
 
 use std::collections::HashMap;
 use std::net::IpAddr;

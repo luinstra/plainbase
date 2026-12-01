@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/ProposalRoutes.kt`.
+//! HTTP endpoints for submitting, reading, and deciding change proposals.
 
 use std::net::IpAddr;
 
@@ -20,7 +20,7 @@ use plainbase_protocol::rest::{
 use plainbase_protocol::{
     CANONICAL_PROPOSAL_ID, ChangeDetail, ChangeSummary, ErrorCodes, ListChangesResponse,
     ProposalStatusWire, ProposeChangeRequest, ProposeChangeResponse, ProposeCommandParse,
-    RequestDto, decode_rest, jvm_utf8, kotlin_instant_text, parse_propose_command,
+    RequestDto, decode_rest, parse_propose_command, wire_instant_text, wire_utf8,
 };
 use serde::Serialize;
 
@@ -415,7 +415,7 @@ fn reject(
     let Some(request) = parse_request::<RejectChangeRequest>(bytes) else {
         return invalid_propose_request(method, "Request body must be JSON: {comment?}");
     };
-    let comment = request.comment.as_ref().map(jvm_utf8);
+    let comment = request.comment.as_ref().map(wire_utf8);
     match proposals.reject(principal, id, comment.as_deref()) {
         Ok(RejectOutcome::Rejected { view }) => encode(
             method,
@@ -465,7 +465,7 @@ fn approve(
                 &ApplyResultResponse {
                     new_hash,
                     commit_sha: commit,
-                    applied_at: kotlin_instant_text(decided_at),
+                    applied_at: wire_instant_text(decided_at),
                     warnings: reindex_deferred.then(|| vec!["reindex_deferred".to_owned()]),
                 },
             )

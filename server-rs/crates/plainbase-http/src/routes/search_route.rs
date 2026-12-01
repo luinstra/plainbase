@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/SearchRoute.kt`.
+//! HTTP endpoint for searching indexed content.
 
 use std::net::IpAddr;
 

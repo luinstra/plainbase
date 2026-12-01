@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/RootContentRoute.kt`.
+//! Serves root browser paths and negotiates Markdown document responses.
 
 use axum::{extract::Request, response::Response};
 use http::{Method, StatusCode, request::Parts};

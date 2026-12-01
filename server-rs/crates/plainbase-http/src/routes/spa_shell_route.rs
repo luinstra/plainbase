@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/SpaShellRoute.kt`.
+//! Serves the frontend application shell for browser routes.
 
 use std::net::IpAddr;
 

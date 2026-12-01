@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/PageRoutes.kt`.
+//! HTTP endpoints for reading pages by ID or path.
 
 use std::net::IpAddr;
 use std::sync::LazyLock;

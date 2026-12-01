@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/PageWriteRoutes.kt`.
+//! HTTP endpoints for saving pages and uploading assets.
 
 use std::net::IpAddr;
 

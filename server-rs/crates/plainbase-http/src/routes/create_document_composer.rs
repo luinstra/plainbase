@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/CreateDocumentComposer.kt`.
+//! Composes document frontmatter and body bytes for page creation.
 
 use std::fmt::Write;
 
@@ -50,7 +50,7 @@ pub fn compose_document(
 }
 
 fn append_utf8(out: &mut String, value: &[u16]) {
-    // Match the JVM UTF-8 encoder: replace each malformed UTF-16 unit with ASCII '?', not U+FFFD.
+    // Preserve existing document bytes by replacing each unpaired surrogate with ASCII '?'.
     out.extend(char::decode_utf16(value.iter().copied()).map(|decoded| decoded.unwrap_or('?')));
 }
 
@@ -58,8 +58,8 @@ fn append_utf8(out: &mut String, value: &[u16]) {
 /// Escaping every other C0 control keeps one valid flow line even if upstream validation is bypassed.
 fn yaml_double_quoted(out: &mut String, value: &[u16]) {
     out.push('"');
-    // The JVM server scans UTF-16 units and transforms only ASCII controls and quotes. Decoding intact
-    // surrogate pairs together preserves astral UTF-8 while legacy unpaired units become '?'.
+    // Escape C0 controls, double quotes, and backslashes. Decode surrogate pairs together
+    // to preserve supplementary characters. Each unpaired surrogate becomes ASCII '?'.
     for decoded in char::decode_utf16(value.iter().copied()) {
         match decoded.unwrap_or('?') {
             '\\' => out.push_str("\\\\"),
@@ -168,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn composer_and_validator_match_the_jvm_oracle() {
+    fn composer_and_validator_match_the_frozen_corpus() {
         for case in corpus() {
             assert_case(&case);
         }
@@ -194,7 +194,7 @@ mod tests {
             .find(|case| case.name == "legacy-native")
             .unwrap();
         assert!(case.kind.is_none());
-        // Rust has explicit arguments, so both Kotlin's omitted and explicit null type are None.
+        // An omitted type and an explicit null both reach the composer as None.
         assert_case(&case);
     }
 }

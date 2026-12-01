@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/AdminUserRoutes.kt`.
+//! Administrative endpoints for managing users and their sessions.
 
 use axum::{Router, extract::State, middleware, response::Response, routing::any};
 use http::{Method, StatusCode, Uri};

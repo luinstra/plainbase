@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/PreviewRoute.kt`.
+//! HTTP endpoint for rendering unsaved Markdown.
 
 use std::{borrow::Cow, net::IpAddr};
 

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/BrowseRedirectRoute.kt`.
+//! Redirects file paths to reader URLs and serves the shell for standalone diagrams.
 
 use std::sync::LazyLock;
 

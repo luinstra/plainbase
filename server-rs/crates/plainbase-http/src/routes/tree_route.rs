@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/TreeRoute.kt`.
+//! HTTP endpoint for reading the content tree.
 
 use std::net::IpAddr;
 

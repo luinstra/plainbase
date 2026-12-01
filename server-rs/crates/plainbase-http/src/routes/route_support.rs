@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/RouteSupport.kt`.
+//! Shared route helpers for authorization, request validation, and responses.
 
 use std::{borrow::Cow, error::Error, future::ready};
 

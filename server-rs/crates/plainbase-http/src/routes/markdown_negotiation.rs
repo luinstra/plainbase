@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/MarkdownNegotiation.kt`.
+//! Negotiates page representations and serves Markdown responses.
 
 use std::borrow::Cow;
 

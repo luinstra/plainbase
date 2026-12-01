@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/PageCreateRoutes.kt`.
+//! HTTP endpoint for creating pages directly or through a proposal.
 
 use std::net::IpAddr;
 use std::sync::{Arc, LazyLock};
@@ -21,7 +21,7 @@ use plainbase_protocol::rest::{
     CreatePageRequest, CreatedButUnindexedResponse, CreatedResponse, DegradedToProposalResponse,
     PageExistsBody, PageExistsEnvelope, WriteWarning, WriteWarningCode,
 };
-use plainbase_protocol::{ErrorCodes, ProposalStatusWire, decode_rest, jvm_utf8};
+use plainbase_protocol::{ErrorCodes, ProposalStatusWire, decode_rest, wire_utf8};
 use regex::bytes::Regex;
 use serde::Serialize;
 
@@ -78,7 +78,8 @@ fn create_match_uri(uri: &Uri) -> Option<Uri> {
     {
         return None;
     }
-    // Ktor decodes literals after splitting, skips interior empty segments and keeps a trailing slash.
+    // To match existing URLs, split at literal slashes before decoding and skip empty interior
+    // segments. A trailing slash remains significant.
     let mut segments = path.split('/').filter(|segment| !segment.is_empty());
     for expected in [ServerTopLevel::API, "v1", "pages"] {
         if decode_query_component(segments.next()?, false).ok()? != expected {
@@ -266,7 +267,7 @@ fn finish_create(
 
     // Unknown names are malformed input. Resolve the declared root before the guarded write,
     // where the editability check would otherwise report an unknown root as read-only.
-    let raw_root = jvm_utf8(&request.root);
+    let raw_root = wire_utf8(&request.root);
     let Some(root) = RootName::of(&raw_root).filter(|root| inputs.registry.by_name(root).is_some())
     else {
         return respond_error(
@@ -277,7 +278,7 @@ fn finish_create(
         );
     };
     let invalid_folder = || {
-        let raw = jvm_utf8(&request.folder);
+        let raw = wire_utf8(&request.folder);
         invalid(&format!(
             "folder is not a valid content-relative path: '{raw}'"
         ))
@@ -285,7 +286,7 @@ fn finish_create(
     let folder_units = request.folder.0.as_slice();
     let top_level = folder_units.is_empty();
     let dot = u16::from(b'.');
-    // Kotlin's path syntax check works on UTF-16. NUL was rejected by the folder control check.
+    // Check path syntax on the original UTF-16 units. The folder control check already rejected NUL.
     if !top_level
         && folder_units
             .split(|unit| *unit == u16::from(b'/'))
@@ -296,7 +297,7 @@ fn finish_create(
 
     // A legacy lone surrogate is a separator discarded by the slugger. Keep the original
     // units for composition, where the UTF-8 encoder emits '?'.
-    let slug_intent = jvm_utf8(request.slug.as_ref().unwrap_or(&request.title));
+    let slug_intent = wire_utf8(request.slug.as_ref().unwrap_or(&request.title));
     let filename = format!(
         "{}.md",
         HeadingSlugger::slugify(&slug_intent, HeadingSlugger::PAGE_FALLBACK)

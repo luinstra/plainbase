@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/AdminTokenRoutes.kt`.
+//! Administrative endpoints for API tokens, role grants, and audit records.
 
 use axum::{Router, extract::State, middleware, response::Response, routing::any};
 use http::{Method, StatusCode, Uri};
@@ -9,7 +9,7 @@ use plainbase_protocol::rest::{
     AuditEntryResponse, AuditListResponse, CreatedTokenResponse, GrantRoleRequest,
     MintTokenRequest, RoleListResponse, RoleResponse, TokenListResponse, TokenMetaResponse,
 };
-use plainbase_protocol::{ErrorCodes, JsonText, kotlin_instant_text};
+use plainbase_protocol::{ErrorCodes, JsonText, wire_instant_text};
 
 use super::admin_route::{
     admin_id, guarded_admin, invalid_admin_query, mutation_principal, restore_admin_uri,
@@ -240,17 +240,17 @@ fn token_dto(row: ApiTokenMeta) -> TokenMetaResponse {
         id: row.id,
         label: row.agent_label,
         mode: row.mode.name().to_ascii_lowercase(),
-        created_at: kotlin_instant_text(row.created_at),
-        last_used_at: row.last_used_at.map(kotlin_instant_text),
-        expires_at: row.expires_at.map(kotlin_instant_text),
-        revoked_at: row.revoked_at.map(kotlin_instant_text),
+        created_at: wire_instant_text(row.created_at),
+        last_used_at: row.last_used_at.map(wire_instant_text),
+        expires_at: row.expires_at.map(wire_instant_text),
+        revoked_at: row.revoked_at.map(wire_instant_text),
     }
 }
 
 fn audit_dto(row: AuditEntry) -> AuditEntryResponse {
     AuditEntryResponse {
         id: row.id,
-        ts: kotlin_instant_text(row.ts),
+        ts: wire_instant_text(row.ts),
         principal_kind: row.principal_kind,
         issuer: row.issuer,
         external_id: row.external_id,
@@ -265,7 +265,7 @@ fn role_dto(row: SubjectRoleRow) -> RoleResponse {
         issuer: row.issuer,
         external_id: row.external_id,
         role: row.role.name().to_ascii_lowercase(),
-        created_at: kotlin_instant_text(row.created_at),
+        created_at: wire_instant_text(row.created_at),
     }
 }
 

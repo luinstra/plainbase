@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/HealthRoute.kt`.
+//! Reports server and content-root health.
 
 use std::borrow::Cow;
 

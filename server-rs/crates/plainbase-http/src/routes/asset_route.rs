@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/AssetRoute.kt`.
+//! Serves content assets from configured roots.
 
 use std::{net::IpAddr, sync::LazyLock};
 

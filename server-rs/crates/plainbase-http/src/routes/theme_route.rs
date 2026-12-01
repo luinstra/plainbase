@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/ThemeRoute.kt`.
+//! Serves theme stylesheets and handles theme route errors.
 
 use axum::body::Bytes;
 use axum::extract::Request;

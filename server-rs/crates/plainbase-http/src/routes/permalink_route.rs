@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/PermalinkRoute.kt`.
+//! Resolves page permalinks and redirects to canonical reader URLs when available.
 
 use std::sync::LazyLock;
 

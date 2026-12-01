@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/ApiFallbackRoute.kt`.
+//! Structured not-found responses for unmatched API requests.
 
 use axum::Router;
 use axum::extract::Request;

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/ktor/routes/AuthRoutes.kt`.
+//! Login and logout endpoints and shared authentication request handling.
 
 use std::{fmt::Write as _, net::IpAddr, time::Duration};
 
@@ -53,7 +53,7 @@ async fn login(State(state): State<RouteState>, mut call: AuthCall) -> AuthResul
     let outcome = call
         .run(&state, move |services| {
             require_non_blank(&[("username", &username.0), ("password", &password)])?;
-            // Four hex digits per code unit preserve every JVM username in the limiter key.
+            // Four hex digits per code unit preserve the exact UTF-16 username in the limiter key.
             let mut username_key = String::with_capacity(username.0.len() * 4);
             for unit in &username.0 {
                 write!(username_key, "{unit:04x}")?;
@@ -211,8 +211,8 @@ fn session_set_cookie(value: Option<&str>, secure: bool) -> Result<HeaderValue, 
     Ok(value)
 }
 
-/// Convert JVM text at UTF-8 service boundaries. The JVM UTF-8 encoder uses a question mark
-/// for lone surrogates when binding a username to SQLite or hashing a setup token.
+/// Convert UTF-16 to UTF-8, replacing each unpaired surrogate with an ASCII question mark
+/// when binding a username to SQLite or hashing a setup token.
 pub(super) fn credential_text(value: &[u16]) -> String {
     char::decode_utf16(value.iter().copied())
         .map(|unit| unit.unwrap_or('?'))
