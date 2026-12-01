@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::error::Error;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -39,7 +39,9 @@ use plainbase_git::{GitCliHistoryProvider, GitExecutor};
 use plainbase_testkit::{IndexHarness, IndexHarnessOptions, write_page};
 use time::{Date, Month, OffsetDateTime};
 
-use super::git_repo::{GitRepo, install_script, test_identity};
+use super::git_repo::{
+    FIXED_EPOCH_SECONDS, GitRepo, git_ok, git_ok_with, install_script, test_identity,
+};
 use super::provider::provider_over;
 
 type BoxError = Box<dyn Error + Send + Sync>;
@@ -171,17 +173,69 @@ impl GitWriterHarness {
         for index in 0..page_count {
             write_page(repo.root(), &page_path(index).value(), &page_text(index))?;
         }
-        let exec = repo.executor();
+        let exec = repo.executor().with_fast_process_observation_for_tests();
         let provider = Arc::new(provider_over(exec.clone(), repo.root(), repo.home()));
-        for index in 0..page_count {
-            let path = page_path(index);
-            let bytes = fs::read(repo.root().join(path.value()))?;
-            provider.commit(
-                &path,
-                &bytes,
-                Some(&test_identity()),
-                Some(&test_identity()),
-            )?;
+        // The concurrency test starts counting commits after its fixture is seeded.
+        if page_count > 1 {
+            git_ok(&exec, &["init", "--template="]);
+            let identity = test_identity();
+            let date = format!("@{FIXED_EPOCH_SECONDS} +0000");
+            let no_system_attributes = ("GIT_ATTR_NOSYSTEM", "1");
+            git_ok_with(&exec, &["add", "--all", "--", "."], &[no_system_attributes]);
+            git_ok_with(
+                &exec,
+                &["commit", "-m", "seed pages"],
+                &[
+                    no_system_attributes,
+                    ("GIT_AUTHOR_NAME", &identity.name),
+                    ("GIT_AUTHOR_EMAIL", &identity.email),
+                    ("GIT_AUTHOR_DATE", &date),
+                    ("GIT_COMMITTER_NAME", &identity.name),
+                    ("GIT_COMMITTER_EMAIL", &identity.email),
+                    ("GIT_COMMITTER_DATE", &date),
+                ],
+            );
+            let mut paths: Vec<_> = (0..page_count)
+                .map(|index| page_path(index).value())
+                .collect();
+            paths.sort_unstable();
+            let tree = raw_git(repo.root(), &["ls-tree", "-r", "--name-only", "HEAD"]);
+            assert!(tree.status.success(), "git ls-tree HEAD failed: {tree:?}");
+            assert_eq!(
+                kt::decode_to_string(&tree.stdout),
+                paths.join("\n") + "\n",
+                "the seed commit must contain every fixture page"
+            );
+            let mut requests = String::new();
+            let mut expected = String::new();
+            for index in 0..page_count {
+                writeln!(requests, "HEAD:{}", page_path(index).value())?;
+                let content = page_text(index);
+                writeln!(expected, "{}\n{content}", content.len())?;
+            }
+            let blobs = exec.run(
+                &["cat-file", "--batch=%(objectsize)"],
+                &[],
+                Some(requests.as_bytes()),
+                None,
+            );
+            assert!(blobs.ok(), "reading seed blobs failed: {blobs:?}");
+            assert_eq!(
+                blobs.stdout,
+                expected.as_bytes(),
+                "the seed commit must contain the fixture bytes"
+            );
+        } else {
+            for index in 0..page_count {
+                let path = page_path(index);
+                let bytes = fs::read(repo.root().join(path.value()))?;
+                provider.commit(
+                    &path,
+                    &bytes,
+                    Some(&test_identity()),
+                    Some(&test_identity()),
+                )?;
+            }
         }
         let history: Arc<dyn HistoryProvider> = provider.clone();
         let harness = IndexHarness::with_options(
@@ -311,6 +365,7 @@ impl GitWriterHarness {
             GitExecutor::DEFAULT_MAX_STDOUT_BYTES,
             GitExecutor::DEFAULT_MAX_STDERR_BYTES,
         )
+        .with_fast_process_observation_for_tests()
     }
 
     /// Closes the harness databases, reporting a failed close.

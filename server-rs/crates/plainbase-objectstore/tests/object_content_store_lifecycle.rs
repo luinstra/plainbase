@@ -16,7 +16,7 @@ const TEN_SECONDS: Duration = Duration::from_secs(10);
 #[test]
 fn w2_closing_an_object_watcher_waits_for_its_in_flight_real_poll_callback() {
     let hybrid = HybridFixture::with_options(HybridFixtureOptions {
-        poll_interval: Duration::from_secs(1),
+        poll_interval: Duration::from_millis(10),
         ..HybridFixtureOptions::default()
     });
     assert_close_joins_held_callback(
@@ -53,7 +53,7 @@ fn w2_a_healthy_object_watcher_closes_without_pending_poll_work() {
 fn native_object_close_joins_a_held_real_poll_callback() {
     let hybrid = HybridFixture::with_options(HybridFixtureOptions {
         binding: RootBinding::new("https://native.example|docs|"),
-        poll_interval: Duration::from_secs(1),
+        poll_interval: Duration::from_millis(10),
         ..HybridFixtureOptions::default()
     });
     assert_close_joins_held_callback(&hybrid, "held.md", b"# held\n", Duration::from_millis(500));

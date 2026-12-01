@@ -686,7 +686,8 @@ fn two_pages_saved_through_the_monitor_both_commit_no_index_lock_two_one_file_co
     write_page(repo.root(), page_a, seed_a)?;
     write_page(repo.root(), page_b, seed_b)?;
 
-    let provider = Arc::new(provider_over(repo.executor(), repo.root(), repo.home()));
+    let exec = repo.executor().with_fast_process_observation_for_tests();
+    let provider = Arc::new(provider_over(exec, repo.root(), repo.home()));
     let harness = IndexHarness::new(repo.root())?;
     harness.builder.rebuild()?;
     let page_id = |path: &str| {
@@ -774,7 +775,8 @@ fn after_a_save_the_published_page_snapshots_commit_matches_its_content_hash_epo
     let v1 = "---\ntitle: Page\n---\n\n# Page\n\nversion one.\n";
     write_page(repo.root(), page_path, v1)?;
 
-    let provider = Arc::new(provider_over(repo.executor(), repo.root(), repo.home()));
+    let exec = repo.executor().with_fast_process_observation_for_tests();
+    let provider = Arc::new(provider_over(exec, repo.root(), repo.home()));
     let tree = TreePath::require(page_path)?;
     // The initial committed version.
     provider.commit(&tree, v1.as_bytes(), None, None)?;

@@ -225,6 +225,7 @@ pub struct GitExecutor {
     git_binary: OsString,
     max_stdout_bytes: i64,
     max_stderr_bytes: i64,
+    process_observation_cadence: Duration,
 }
 
 impl GitExecutor {
@@ -259,7 +260,17 @@ impl GitExecutor {
             git_binary: git_binary.into(),
             max_stdout_bytes,
             max_stderr_bytes,
+            process_observation_cadence: Duration::from_millis(
+                Self::PROCESS_OBSERVATION_CADENCE_MILLIS,
+            ),
         }
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_fast_process_observation_for_tests(mut self) -> Self {
+        self.process_observation_cadence = Duration::from_millis(1);
+        self
     }
 
     pub fn run(
@@ -498,11 +509,12 @@ impl GitExecutor {
             if let Some(pipe) = &input {
                 fds.push(PollFd::new(pipe, PollFlags::OUT));
             }
-            let cadence = Duration::from_millis(Self::PROCESS_OBSERVATION_CADENCE_MILLIS);
             let slice = if causes.cause().is_some() {
-                cadence
+                // Faster exit observation in tests must keep the normal kill and reap pacing.
+                Duration::from_millis(Self::PROCESS_OBSERVATION_CADENCE_MILLIS)
             } else {
-                cadence.min(budget.saturating_sub(started.elapsed()))
+                self.process_observation_cadence
+                    .min(budget.saturating_sub(started.elapsed()))
             };
             let timeout = Timespec {
                 tv_sec: 0,
