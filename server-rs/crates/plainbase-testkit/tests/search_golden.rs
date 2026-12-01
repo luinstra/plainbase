@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/SearchGoldenTest.kt`.
-//!
 //! Compare the frozen parsed JSON shapes against the real index, using a seeded page ID
 //! and a hash derived from the fixture bytes. Scores must be finite JSON numbers, but the
 //! ranking engine can change their values. Use a sentinel independent of CJK tokenization.

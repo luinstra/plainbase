@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/local/CompanionReadinessTest.kt`.
+//! Ordinary server startup publishes a bound TCP listener and opens call admission.
 
 use plainbase_config::AuthMode;
 use plainbase_http::{EngineFailureOwner, HttpServerControl};

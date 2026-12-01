@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/cli/ReindexCommandTest.kt`.
-//!
 //! Temp content and state directories drive the real offline command. The suite reopens the
 //! rebuilt search database independently and uses the cross-process lock probe for lock assertions.
 
@@ -1137,7 +1135,7 @@ fn reindex_retains_the_data_dir_lock_through_raw_object_search_and_driver_close(
 }
 
 #[test]
-fn fixture_records_an_observer_failure_after_closing_every_retained_jdbc_delegate()
+fn fixture_records_an_observer_failure_after_closing_every_retained_connection()
 -> Result<(), CommandFixtureError> {
     let data = tempfile::Builder::new()
         .prefix("pb-fixture-observer-data")
@@ -1223,7 +1221,7 @@ fn reindex_closes_the_raw_object_store_when_the_list_endpoint_refuses_hydration(
 }
 
 #[test]
-fn a_raw_object_close_failure_returns_status_1_and_logs_the_same_throwable()
+fn a_raw_object_close_failure_returns_status_1_and_logs_the_close_error()
 -> Result<(), CommandFixtureError> {
     with_reindex_tree(|config| {
         with_empty_list_endpoint(|endpoint| {

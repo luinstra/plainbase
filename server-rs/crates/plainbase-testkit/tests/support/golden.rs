@@ -1,4 +1,4 @@
-//! Port of `RestGolden.kt`.
+//! Load, normalize, and compare frozen REST response fixtures.
 
 use std::collections::HashSet;
 use std::error::Error;
@@ -169,7 +169,7 @@ fn normalize_node(
                         .into_iter()
                         .map(|node| Ok((child_sort_key(&node)?, node)))
                         .collect::<Result<Vec<_>, _>>()?;
-                    // The full type:path key has JVM string ordering. Keep ties in their input order.
+                    // Sort the full type:path key by UTF-16 code units, keeping ties in input order.
                     keyed.sort_by(|left, right| left.0.cmp(&right.0));
                     values.extend(keyed.into_iter().map(|(_, node)| node));
                 }

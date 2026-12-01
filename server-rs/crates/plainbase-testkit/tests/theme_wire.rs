@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ThemeWireTest.kt`.
+//! Theme namespace responses and their boundaries on a shared HTTP connection.
 
 pub mod support;
 

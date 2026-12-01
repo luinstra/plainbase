@@ -1,5 +1,3 @@
-//! Port of `WriteRouteCreateTest.kt`.
-//!
 //! The write harness copies the fixture tree, and a fresh deterministic provider makes the
 //! created page addressable by a known ID. The response, disk bytes and read-back pin the
 //! server-owned path and slug, actual YAML escaping, content hash and ETag. Adversarial titles

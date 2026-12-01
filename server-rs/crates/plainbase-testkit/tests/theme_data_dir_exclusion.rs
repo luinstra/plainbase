@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/koin/ThemeDataDirExclusionTest.kt`.
+//! Theme data is served by theme routes and protected from content operations.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;

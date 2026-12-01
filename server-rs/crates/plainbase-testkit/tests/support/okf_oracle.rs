@@ -1,5 +1,3 @@
-//! Port of `OkfHeaderOracle.kt`.
-//!
 //! Test-only YAML representation oracle for the exact OKF frontmatter header.
 
 use std::borrow::Cow;
@@ -17,7 +15,7 @@ const YAML_TAG_PREFIX: &str = "tag:yaml.org,2002:";
 const STRING_TAG: &str = "tag:yaml.org,2002:str";
 
 static EXACT_HEADER: LazyLock<Regex> = LazyLock::new(|| {
-    // The final alternative keeps the JVM regex's end-of-input match before a final line terminator.
+    // The final alternative accepts end of input after the fence, with an optional CR, NEL, LS or PS.
     Regex::new(r"(?s)\A\u{FEFF}?---\r?\n(.*?)\r?\n---(?:\r?\n|[\r\u{85}\u{2028}\u{2029}]?\z)")
         .expect("literal frontmatter expression")
 });

@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ShellSecurityHeadersTest.kt`.
-//!
 //! The shell header layer gates on the HTML media type, covering prefix-collision documents and
 //! leaving conditional asset responses alone. Its script directive pins the bundled inline bytes,
 //! and extraction fails closed unless there is exactly one executable inline script.
@@ -32,7 +30,7 @@ pub static EXPECTED_HASH: LazyLock<String> = LazyLock::new(|| {
     inline_script_hash(&shell).expect("the shell has exactly one executable inline script")
 });
 
-// Kotlin's case-insensitive pattern folds dotted and dotless i. Its whitespace is ASCII.
+// The case-insensitive pattern accepts dotted and dotless i and uses ASCII whitespace.
 pub static STYLESHEET_TAG: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?i)<l[iİı]nk(?-u:\b)[^>]*[\x09-\x0D ]rel[\x09-\x0D ]*=[\x09-\x0D ]*["']stylesheet["'][^>]*>"#,

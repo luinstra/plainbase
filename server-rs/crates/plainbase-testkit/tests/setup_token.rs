@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/SetupTokenTest.kt`.
-//!
 //! Bootstrap secrets come from the harness's explicit mint. A successful body consume creates
 //! the first admin and sets a login cookie. Replay and query-only submissions are refused.
 

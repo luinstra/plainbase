@@ -1,6 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/OkfDocumentInteropTest.kt`.
-//!
-//! The original interoperability fixtures exercise reader admission and raw save alongside an
+//! The interoperability fixtures exercise reader admission and raw save alongside an
 //! independent YAML oracle. Format validity is distinct from reader projection, reserved roles,
 //! link health, and whole-directory certification. The negative oracle fixtures exercise
 //! acceptance of author-owned source. Producer validation is a separate contract.

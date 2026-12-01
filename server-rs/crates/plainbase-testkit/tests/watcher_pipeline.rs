@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/filesystem/WatcherPipelineTest.kt`.
+//! Filesystem edits and bursts converge through the real watcher and index.
 
 use std::error::Error;
 use std::io;

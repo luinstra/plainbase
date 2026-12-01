@@ -1,4 +1,4 @@
-//! Port of `SetupMediaAdmissionTest.kt`.
+//! Setup rejects unsupported request media types before consuming the bootstrap token.
 
 use std::io;
 use std::net::Ipv4Addr;

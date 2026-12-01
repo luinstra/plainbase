@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/objectstore/ObjectBindingLatchTest.kt`.
+//! Binding trust controls when object scans may retire existing pages.
 
 use std::collections::HashSet;
 use std::error::Error;

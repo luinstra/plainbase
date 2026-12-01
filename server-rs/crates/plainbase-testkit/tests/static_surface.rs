@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/StaticSurfaceTest.kt`.
+//! The HTTP surface for the bundled frontend, SPA shell, and guarded asset paths.
 
 use std::{fs, path::Path};
 

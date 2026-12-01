@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/acceptance/Phase1AcceptanceTest.kt`.
-//!
 //! Select this acceptance target by Cargo test binary name. It also runs in the ordinary suite.
 //! The move-file case is shared with its standalone target and must report at least one success.
 //! The exact ordered broken-link manifest and the fixture-wide renderer check run in

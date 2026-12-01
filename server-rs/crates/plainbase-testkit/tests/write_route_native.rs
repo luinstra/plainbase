@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/WriteRouteNativeTest.kt`.
-//!
 //! Exercise the streaming request body and write-response serialization together through the
 //! composed module. The conditional PUT covers both the saved response and stale-content error.
 

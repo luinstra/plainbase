@@ -1,4 +1,3 @@
-//! Port of `ServerRunTest.kt`.
 //! In-process coverage of serving gates, resource ownership, cleanup, and primary failures.
 
 use std::collections::BTreeSet;
@@ -1080,14 +1079,12 @@ fn disabled_ordinary_serve_never_constructs_a_companion_worker_after_real_readin
 }
 
 #[test]
-fn real_cio_readiness_constructs_one_companion_worker_before_stop_for_unknown() -> FixtureResult<()>
-{
+fn ordinary_serve_releases_its_ephemeral_tcp_port_on_return() -> FixtureResult<()> {
     ordinary_serve_releases_bound_port()
 }
 
 #[test]
-fn real_cio_readiness_constructs_one_companion_worker_before_stop_for_requested()
--> FixtureResult<()> {
+fn ordinary_serve_allows_rebinding_its_tcp_port_after_stop() -> FixtureResult<()> {
     ordinary_serve_releases_bound_port()
 }
 
@@ -1645,13 +1642,13 @@ const FAR_BODY_SIZE: usize = 4 * 1024 * 1024;
 const FAR_CHUNK_SIZE: usize = 64 * 1024;
 
 #[test]
-fn real_cio_over_cap_held_chunked_put_returns_prompt_413_then_drains_before_next_request_without_mutation()
+fn over_cap_held_chunked_put_returns_prompt_413_then_drains_before_next_request_without_mutation()
 -> FixtureResult<()> {
     over_cap_put("0199aaaa-bbbb-7ccc-8ddd-0000000000a3", true, false)
 }
 
 #[test]
-fn real_cio_far_over_cap_framing_put_returns_prompt_413_then_drains_a_multi_mib_remainder_before_the_next_request()
+fn far_over_cap_put_framings_return_prompt_413_then_drain_a_multi_mib_remainder_before_the_next_request()
 -> FixtureResult<()> {
     for framing in OVER_CAP_BODY_FRAMINGS {
         over_cap_put(
@@ -3056,6 +3053,7 @@ fn a_migration_refusal_escapes_as_the_original_failure_and_does_not_become_an_en
 }
 
 // Other cases open real object stores, so sample the process-wide counter in isolation.
+// The current test thread name supplies the exact filter for each child relaunch.
 fn reexecute_current_test(marker: &str) -> FixtureResult<bool> {
     if std::env::var_os(marker).is_some() {
         return Ok(false);
@@ -3156,7 +3154,7 @@ fn an_object_run_defers_resource_construction_and_refuses_a_held_data_dir_lock_w
 }
 
 #[test]
-fn an_opener_exception_crosses_koin_without_losing_its_original_identity() -> FixtureResult<()> {
+fn an_opener_error_reaches_the_run_owner_with_its_type_and_message() -> FixtureResult<()> {
     const FAILURE: &str = "sentinel driver opener failure";
 
     with_local_fixture(|content, data, workers| {

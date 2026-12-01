@@ -1,4 +1,3 @@
-//! Port of `ServerRunNativeTest.kt`.
 //! The server's real run owner starts and tears down in process.
 
 use std::fs;
@@ -39,8 +38,7 @@ const MIRROR_SENTINEL: &str = include_str!(concat!(
 ));
 
 #[test]
-fn a_local_server_run_can_return_naturally_from_the_native_image() -> Result<(), CommandFixtureError>
-{
+fn a_local_run_returns_cleanly_and_releases_its_resources() -> Result<(), CommandFixtureError> {
     with_fixture(|content, data, stop| {
         let closes = Arc::new(NativeResourceCounts::default());
         let armed = Arc::new(AtomicBool::new(false));

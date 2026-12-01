@@ -1,4 +1,4 @@
-//! Port of `frameworks/koin/ObjectBootNoTransportBeforeLockTest.kt`.
+//! Object history selection and boot gating run before transport construction.
 
 use std::path::Path;
 use std::sync::Arc;

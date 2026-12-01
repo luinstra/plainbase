@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/PrincipalExtractionNativeTest.kt`.
-//!
 //! Exercise the credential-free seam through a request and keep the composed health route open.
 
 use axum::Router;

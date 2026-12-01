@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/SessionLoginNativeTest.kt`.
-//!
 //! The composed module must verify the seeded password, mint an opaque session with OS
 //! randomness, and accept it when the client sends the response cookie on its next request.
 

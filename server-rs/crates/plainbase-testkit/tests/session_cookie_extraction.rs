@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/SessionCookieExtractionTest.kt`.
-//!
 //! Cookies use the same extraction gate as bearers. A secure, valid cookie resolves to a human,
 //! a revoked or absent cookie leaves the request anonymous, and insecure transport refuses a
 //! cookie before authentication can touch its secret. A bearer takes precedence over a cookie.

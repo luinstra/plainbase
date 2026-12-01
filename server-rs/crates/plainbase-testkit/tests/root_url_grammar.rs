@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/RootUrlGrammarTest.kt`.
-//!
 //! Every root-scoped route uses the first segment to select a registered root. A known root scopes
 //! the rest of the path. A tail without a known root is a miss, with the browser shell or error
 //! envelope appropriate to the route. Falling back to the primary root would give that same URL

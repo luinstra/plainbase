@@ -1,6 +1,4 @@
 //! Request harness for REST integration tests.
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/RestHarness.kt`.
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/NativeRestWiring.kt`.
 
 use std::error::Error;
 use std::fmt;

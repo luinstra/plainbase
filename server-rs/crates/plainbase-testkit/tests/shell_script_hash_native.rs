@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/ShellScriptHashNativeTest.kt`.
-//!
 //! Exercise the charset boundary between the embedded bytes and the inline bootstrap hash.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};

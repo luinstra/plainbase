@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/PreviewNativeTest.kt`.
-//!
 //! Exercise both the renderer and response serialization through the composed route.
 
 use axum::body::{Body, to_bytes};

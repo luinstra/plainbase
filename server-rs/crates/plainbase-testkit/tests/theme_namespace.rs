@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ThemeNamespaceTest.kt`.
+//! Routing, headers and bytes for the theme stylesheet namespace in every auth mode.
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -429,8 +429,7 @@ fn method_path_has_its_observed_encoded_routing_family() -> Result<(), BoxError>
 }
 
 #[test]
-fn the_generic_sheet_has_exact_cache_policy_and_canonical_classpath_bytes() -> Result<(), BoxError>
-{
+fn the_generic_sheet_has_exact_cache_policy_and_embedded_bytes() -> Result<(), BoxError> {
     for mode in AUTH_MODES {
         theme_namespace_test(mode, async |client, _| {
             let request = Request::get("/plainbase-theme-generic.css").body(Body::empty())?;

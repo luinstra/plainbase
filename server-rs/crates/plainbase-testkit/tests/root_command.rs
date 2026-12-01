@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/cli/RootCommandTest.kt`.
-//!
 //! Exercise the operator-facing command with real files, including whether it preserves the
 //! operator's bytes and how it reports fresh refusals and inherited boot faults.
 

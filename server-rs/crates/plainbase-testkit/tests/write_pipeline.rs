@@ -1,9 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/domain/service/WritePipelineTest.kt`.
-//! Also ports `WritePipelineReconcileTest.kt`, `WritePipelineConcurrencyTest.kt`,
-//! `WritePipelineCreateRebuildRaceTest.kt`, `WritePipelineCrossRootReindexTest.kt` and
-//! `WritePipelineLockOrderingTest.kt` from the same directory, and
-//! `server/src/nativeTest/kotlin/com/plainbase/domain/service/WritePipelineNativeTest.kt`.
-//!
 //! The serialized write pipeline's per-save behavior, its write-ahead dirty journal and startup reconciliation, its
 //! concurrency with saves and watcher rebuilds, and its root pinning, over the real index harness: a real
 //! `LocalContentStore`, the real renderer and the SQLite repositories. The harness and the pipeline share one content

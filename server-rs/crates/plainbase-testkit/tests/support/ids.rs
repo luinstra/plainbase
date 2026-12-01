@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/domain/service/TestIdProvider.kt`.
+//! Deterministic page IDs for integration test fixtures.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -27,7 +27,7 @@ impl Default for TestIdProvider {
 impl IdProvider for TestIdProvider {
     fn next(&self) -> PageId {
         let counter = self.counter.fetch_add(1, Ordering::Relaxed);
-        // Keep decimal digits in the UUID suffix so known fixture IDs agree with the Kotlin fake.
+        // Decimal digits in the UUID suffix keep the generated IDs aligned with the fixture IDs.
         PageId::require(&format!("01900000-0000-7000-8000-{counter:012}"))
             .expect("every u32 fits the 12-digit UUID suffix")
     }

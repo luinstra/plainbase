@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/RuntimeCompositionArchitectureTest.kt`.
-//!
 //! Verifies shared content and index ownership and the guarded serving projection.
 
 #[path = "support/source_scan.rs"]

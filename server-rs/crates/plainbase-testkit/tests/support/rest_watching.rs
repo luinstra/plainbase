@@ -1,4 +1,4 @@
-//! Port of `WatchingRestHarness.kt`.
+//! REST harness with a real content watcher and observable rebuilds.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};

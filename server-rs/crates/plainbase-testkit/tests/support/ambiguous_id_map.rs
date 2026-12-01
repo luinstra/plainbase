@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/AmbiguousIdMap.kt`.
+//! ID map fixture for ambiguous live bindings and tombstones.
 
 use std::fmt;
 use std::sync::{
@@ -15,7 +15,6 @@ use plainbase_domain::repository::{
 };
 use plainbase_domain::root::{RetiredBinding, RootName, RootedPageId, RootedPath};
 
-// Kotlin interface delegation forwards every operation the fixture does not override.
 macro_rules! delegate_to_real {
     ($($name:ident($($arg:ident: $ty:ty),*) -> $output:ty;)*) => {
         $(fn $name(&self, $($arg: $ty),*) -> Result<$output, StoreError> {

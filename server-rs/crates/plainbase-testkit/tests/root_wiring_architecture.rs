@@ -1,6 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/RootWiringArchitectureTest.kt`, and of the source scan in
-//! `server/src/test/kotlin/com/plainbase/frameworks/objectstore/ObjectGitDisabledWarnTest.kt`.
-//!
 //! **Primary is chosen by the ROOT MODEL and never re-derived by its consumers.** No production source may ask whether
 //! a `Root` is primary by comparing names, except in the boundary files that define or parse it: `root_registry.rs`
 //! derives the model, `config_boot_inspector.rs` performs the filesystem inspection, `roots_config.rs` owns the typed
@@ -66,9 +63,8 @@ static REGISTRY_PRIMARY_COMPARISONS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
     ]
 });
 
-// The model's own `is_primary` body compares against the registry's primary by name so that nobody else has to. The
-// JVM definition escaped the Tier-1 patterns by being unqualified; this one reads `self.primary()`, so it is cut from
-// the model file instead.
+// The model owns the primary-name comparison. Cut its `is_primary` body from the scan because the comparison
+// uses `self.primary()`, which the scan would otherwise count.
 const MODEL: &str = "plainbase-domain/src/root/root_registry.rs";
 static IS_PRIMARY_BODY: LazyLock<Regex> = LazyLock::new(|| regex(r"^(\s*)pub fn is_primary\("));
 
@@ -312,8 +308,7 @@ fn every_primary_and_roots_consumer_uses_the_shared_operations_exactly_once() {
 
 #[test]
 fn the_known_local_constructor_ledger_has_only_the_shared_and_low_level_owners() {
-    // The low-level owner constructs through `Self::`, which the pattern does not match, so unlike a JVM class header
-    // its declaration needs no subtraction; it is still pinned present, once.
+    // The low-level owner's `Self::` construction falls outside the constructor scan. Check its declaration here.
     let declaration = regex(r"\bstruct\s+LocalContentStore\b");
     let local = production_file("plainbase-fs/src/local_content_store.rs");
     assert_eq!(declaration.find_iter(&code(&local.text)).count(), 1);
@@ -330,7 +325,7 @@ fn the_known_local_constructor_ledger_has_only_the_shared_and_low_level_owners()
 }
 
 #[test]
-fn root_stores_and_history_providers_have_one_runtime_declaration_and_none_in_koin() {
+fn root_stores_and_history_providers_each_have_one_production_declaration() {
     let declarations: BTreeMap<&str, BTreeMap<String, usize>> = ["RootStores", "HistoryProviders"]
         .into_iter()
         .map(|name| {
@@ -452,8 +447,6 @@ fn every_root_name_primary_comparison_lives_in_a_ledgered_boundary_file_at_exact
     );
 }
 
-/// Port of the source scan in `server/src/test/kotlin/com/plainbase/frameworks/objectstore/ObjectGitDisabledWarnTest.kt`.
-///
 /// Object mode with git enabled keeps history and the bundle DR over the mirror; with git disabled it warns the operator
 /// to keep their own backups. No snapshot or manifest writer and no `storage.object.snapshot.*` keys exist: that
 /// alternative was removed outright, and this pins both absences.

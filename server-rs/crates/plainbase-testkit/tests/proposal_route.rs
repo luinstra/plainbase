@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ProposalRouteTest.kt`.
-//!
 //! Exercises the real guarded proposal facade, proposal service, and index-backed base reader.
 //! Covers the propose/list/get/reject round trip, reject request handling, target path resolution,
 //! frozen diffs, live base drift, stale bases, and enforced refusal of a read-only agent.

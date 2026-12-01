@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/protocol/ProtocolDependencyTest.kt`.
+//! Source guards for protocol dependencies and the MCP HTTP mount boundary.
 
 #[path = "support/source_scan.rs"]
 pub mod source_scan;
@@ -11,7 +11,6 @@ pub const PROTOCOL_IMPORT_PREFIXES: &[&str] = &[
     "alloc::",
     "serde::",
     "serde_json::",
-    // Collection, date and error types replace the corresponding Kotlin library types.
     "indexmap::",
     "time::",
     "thiserror::",

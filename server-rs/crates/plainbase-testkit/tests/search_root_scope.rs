@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/SearchRootScopeTest.kt`.
+//! Search scopes results before pagination and authorizes before root disclosure.
 
 use std::{
     fs,

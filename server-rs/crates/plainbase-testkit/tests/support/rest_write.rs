@@ -1,4 +1,4 @@
-//! Port of `WriteRestHarness.kt`.
+//! REST harness for mutation requests with controllable history hooks.
 
 use std::fmt;
 use std::fs;

@@ -1055,7 +1055,7 @@ impl ProbeOutput {
             let text = kt::decode_to_string(&chunk);
             let mut lines = kt::lines(&text).peekable();
             while let Some(line) = lines.next() {
-                // The JVM reader treats CR, LF and CRLF alike and yields no empty line after a final separator.
+                // CR, LF and CRLF terminate lines. A trailing separator adds no empty line.
                 if line.is_empty() && lines.peek().is_none() && text.ends_with(['\r', '\n']) {
                     break;
                 }

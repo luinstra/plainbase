@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ThemeEndpointTest.kt`.
+//! Theme stylesheet responses, exact CSS bytes, and request method handling.
 
 use std::fs::{self, File};
 use std::io::Write;

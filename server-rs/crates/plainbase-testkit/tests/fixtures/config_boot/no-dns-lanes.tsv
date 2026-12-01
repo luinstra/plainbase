@@ -1,7 +1,6 @@
-# The cases of the six no-DNS lanes in server/src/test/kotlin/com/plainbase/frameworks/ktor/RemoteAddressResolverProvider.kt,
-# copied in order; host-shaped inputs must classify without any name lookup. Columns, tab separated: lane, case id, input (may carry leading or trailing
-# spaces), expected verdict, auxiliary address or CIDR or -. The config lane's verdicts are "loaded" or the refusal
-# naming PLAINBASE_TRUSTED_PROXY.
+# These six lanes classify host-shaped inputs without any name lookup.
+# Tab-separated columns are lane, case id, input (including leading or trailing spaces), expected verdict,
+# and auxiliary address, CIDR, or -. The config lane expects "loaded" or a refusal naming PLAINBASE_TRUSTED_PROXY.
 bind	B-01	127.0.0.1	false	-
 bind	B-02	127.255.255.255	false	-
 bind	B-03	::1	false	-

@@ -1,4 +1,3 @@
-//! Port of `ServerRunOwnershipTest.kt`.
 //! Exercises acquisition and partial-startup ownership in the production serving composition.
 
 use std::error::Error;

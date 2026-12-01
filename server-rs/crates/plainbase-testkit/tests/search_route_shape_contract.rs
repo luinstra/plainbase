@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/SearchRouteShapeContract.kt`.
-//!
 //! Every enabled engine runs the same wire-shape assertions through its own server wiring.
 //! The embedded engine's exact values are covered by its goldens.
 

@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/config/RootRankStabilityTest.kt`.
+//! Identical frontmatter IDs remain independently owned by their roots.
 
 use std::error::Error;
 use std::sync::Arc;

@@ -1,4 +1,4 @@
-//! Port of server/src/test/kotlin/com/plainbase/frameworks/ktor/TypedPageCreateTest.kt.
+//! Typed and legacy page creation through the REST route.
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};

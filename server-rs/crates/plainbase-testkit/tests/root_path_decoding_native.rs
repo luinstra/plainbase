@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/RootPathDecodingNativeTest.kt`.
-//!
 //! Keep the raw request target and inspect the first response so redirects cannot hide a decoding
 //! change. The encoded-slash cases distinguish a rejected address from a reachable page.
 

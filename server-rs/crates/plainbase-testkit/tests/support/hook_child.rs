@@ -1,4 +1,4 @@
-//! Port of `ServerLifecycleLauncher.kt`.
+//! Launch and supervise child processes for server shutdown tests.
 
 use std::collections::BTreeMap;
 use std::env;

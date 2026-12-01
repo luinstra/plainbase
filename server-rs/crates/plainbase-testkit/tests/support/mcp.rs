@@ -1,6 +1,4 @@
 //! MCP request harness and discussion fixtures.
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/mcp/McpHarness.kt`.
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/mcp/McpDiscussionFixture.kt`.
 
 use std::fmt;
 use std::fs;

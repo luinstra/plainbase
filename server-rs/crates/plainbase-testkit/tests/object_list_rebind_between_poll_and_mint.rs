@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/objectstore/ObjectListRebindBetweenPollAndMintTest.kt`.
+//! Object listings support retirement only for the binding epoch they observed.
 
 use std::collections::HashSet;
 use std::error::Error;

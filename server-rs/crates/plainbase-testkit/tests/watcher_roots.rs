@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/WatcherRootsTest.kt`.
+//! Content and discussion watch registration across local roots.
 
 use std::path::Path;
 use std::sync::Arc;

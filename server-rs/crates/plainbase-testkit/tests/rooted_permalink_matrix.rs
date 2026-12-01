@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/RootedPermalinkMatrixTest.kt`.
-//!
 //! A sole tombstone under a detached root is missing from the public permalink view.
 //! A tombstone under a registered root stays retired even when that root goes down.
 

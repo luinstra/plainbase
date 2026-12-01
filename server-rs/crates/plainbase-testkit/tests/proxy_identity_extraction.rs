@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ProxyIdentityExtractionTest.kt`.
+//! Proxy identity extraction across transport, secret, and header validation.
 
 #[path = "support/log_capture.rs"]
 pub mod log_capture;

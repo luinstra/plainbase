@@ -1,5 +1,3 @@
-//! Port of `WriteRouteTest.kt`.
-//!
 //! Check the GET validator against the raw bytes, including a BOM and invalid UTF-8. A stale
 //! validator must protect another editor's changes while letting an identical retry succeed.
 //! A missing file can look like a detached root. Only proof-backed retirement permits the

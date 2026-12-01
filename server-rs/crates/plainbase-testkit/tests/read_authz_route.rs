@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ReadAuthzRouteTest.kt`.
-//!
 //! The default auth-off smoke path permits every read. These cases use the real enforced
 //! facade policy so a denial can demonstrate that the route does not disclose existence.
 //! Once authorized, metadata and link validation share the bare page route's invalid-ID and

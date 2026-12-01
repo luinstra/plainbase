@@ -62,7 +62,7 @@ type Fallible<T> = Result<T, Box<dyn Error + Send + Sync>>;
 type TestResult = Fallible<()>;
 
 const RENDER_FAILURE: &str = "renderer unavailable for RED oracle at docs-anchor.md";
-/// The JVM fixtures wait up to ten seconds for every latch, gate and worker join.
+/// Upper bound for fixture synchronization and worker joins.
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a worker must stay unfinished to count as waiting on the builder monitor.
 const PARK_PROBE: Duration = Duration::from_millis(200);
@@ -1590,7 +1590,7 @@ fn sequential_retirement_exclusion_refusal_reclaim_and_targeted_upsert_use_real_
     assert_eq!(graph.provider.search(&query("nativeanchor"))?.total, 1);
     assert_eq!(fs::read(&graph.victim_path)?, old_bytes);
 
-    // The JVM refusal is an IllegalStateException; here it is the indexer's typed retired-or-unbound refusal.
+    // Direct reindex reports a typed refusal for the retired or unbound page.
     let refusal = builder
         .reindex(&victim_md()?)
         .err()
@@ -1851,7 +1851,7 @@ fn a_lost_data_dir_boots_clean_fresh_migrated_db_materialized_id_survives_fresh_
 }
 
 #[test]
-fn search_cleanup_observes_every_retained_jdbc_connection() -> TestResult {
+fn search_cleanup_observes_every_retained_connection() -> TestResult {
     let data = tempfile::Builder::new()
         .prefix("plainbase-ownership")
         .tempdir()?;
@@ -1881,8 +1881,7 @@ fn search_cleanup_preserves_a_retained_reader_omission_after_safe_fallback() -> 
     let search = capture.open_search(&data.path().join("search.db"))?;
     let normal_observed_before_fallback = Mutex::new(None);
 
-    // The database owns its connections, so the omitting close hook cannot close the writer alone as the JVM
-    // hook did: it returns success and leaves every retained connection open.
+    // The database owns its connections. This close hook returns success and leaves every connection open.
     capture.close_search(search, |_| {
         *normal_observed_before_fallback
             .lock()
@@ -2265,7 +2264,7 @@ impl Latch {
     }
 }
 
-/// A history hook that signals entry, then parks until released, as the JVM fixtures' latch hooks do.
+/// A history hook that signals entry, then parks until released.
 #[derive(Debug)]
 struct ParkedHistory {
     entered: Latch,
@@ -2956,7 +2955,7 @@ struct HitFacet {
 
 /// Each answer as its total and score tiers in descending order, each tier the unordered set of id-free facets.
 // Only page ids are fresh after the loss and the engine breaks score ties by page id, so only the order inside
-// a tie may differ. Scores group by exact bits, as boxed-double equality does on the JVM.
+// a tie may differ. A tier groups scores with identical bit patterns.
 fn projected(answers: &[QueryAnswer], snapshot: &PageIndex) -> Fallible<Vec<ProjectedAnswer>> {
     answers
         .iter()
@@ -3119,9 +3118,6 @@ impl SearchCloseCapture {
 }
 
 /// The ownership fixture's completion check over its registered handles.
-// The JVM fixture also runs the block on a watchdog thread and retries incomplete handles on cleanup workers. Neither
-// test reaches them: the run is synchronous, and a retried close is a no-op once the capture's close has run.
-// Nothing in the Rust server interrupts threads, so the fixture's interrupt handling has no counterpart.
 struct OwnershipRecord<'capture> {
     handles: Vec<(&'static str, &'capture SearchCloseCapture)>,
 }

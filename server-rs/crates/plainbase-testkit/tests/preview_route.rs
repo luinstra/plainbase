@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/PreviewRouteTest.kt`.
-//!
 //! Preview renders a submitted buffer against a private copy of the content tree, using the same
 //! write-route harness as asset upload. Preview stays outside the forever wire contract.
 //! The live buffer and the indexed page share a renderer. Their output can be compared byte for
@@ -352,6 +350,8 @@ fn a_preview_without_text_markdown_is_415_unsupported_media_type() -> Result<(),
 #[test]
 fn no_preview_golden_exists_in_the_forever_suite_preview_is_private_non_contractual()
 -> Result<(), BoxError> {
+    // The shared REST corpus covers more cases than the Rust fixture directory.
+    // The scan is skipped in checkouts without the shared corpus.
     let golden_dir = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../server/src/test/resources/golden/rest"

@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ProposalAuthzRouteTest.kt`.
-//!
 //! The propose and reject fixtures use enforced policy so the tests exercise the actual gates.
 //! The anonymous fixture separately exercises the auth-off author snapshot.
 

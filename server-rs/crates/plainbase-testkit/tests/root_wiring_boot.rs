@@ -1,5 +1,3 @@
-//! Port of the preparation-boundary scan in `server/src/test/kotlin/com/plainbase/RootWiringArchitectureTest.kt`.
-//!
 //! Boot opens every local root through one opener, and the production opener builds it with the shared local factory,
 //! which owns the one `LocalContentStore` construction. The scan reads production code only, with test modules cut
 //! and `//` comments stripped, so a test or a comment naming a call cannot stand in for it.

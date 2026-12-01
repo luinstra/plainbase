@@ -1,4 +1,4 @@
-//! Port of `MultiRootRestHarness.kt`.
+//! REST harness for requests across multiple configured roots.
 
 use std::any::Any;
 use std::error::Error;

@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/PublicAllowlistLetsLoginThroughTest.kt`.
-//!
 //! The enforced policy denies anonymous content access. Public login, setup and session routes
 //! must reach their own handlers so clients can authenticate without granting access to content.
 //! Proxy mode keeps the public session probe for CSRF bootstrap and leaves builtin login, setup

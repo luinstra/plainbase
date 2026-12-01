@@ -1,4 +1,4 @@
-//! Port of `ServerRunHookTest.kt`.
+//! Child-process coverage of server readiness, shutdown, and draining active requests.
 
 use std::env;
 use std::ffi::{OsStr, OsString};

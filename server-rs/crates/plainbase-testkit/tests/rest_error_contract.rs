@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/RestErrorContractTest.kt`.
-//!
 //! Malformed targets must be refused at the boundary, unknown API paths must stay in the
 //! API envelope, and bare mounts should tell callers what form is expected.
 

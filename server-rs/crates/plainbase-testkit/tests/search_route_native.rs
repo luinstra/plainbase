@@ -1,4 +1,4 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/SearchRouteNativeTest.kt`.
+//! The composed search route serves assembled hits and invalid-query errors.
 
 use axum::{
     Router,

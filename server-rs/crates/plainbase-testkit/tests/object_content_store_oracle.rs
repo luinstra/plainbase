@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/objectstore/ObjectContentStoreOracleTest.kt`.
+//! Compare object-backed adoption with local adoption and check recovery from a failed mirror write.
 
 use std::error::Error;
 use std::sync::Arc;

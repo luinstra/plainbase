@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/cli/SearchRetirementLifecycleNativeTest.kt`.
-//!
 //! Restore the older search image after successful cleanup so the second real command proves
 //! recovery from stale derived state.
 

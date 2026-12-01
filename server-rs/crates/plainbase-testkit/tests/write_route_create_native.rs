@@ -1,5 +1,3 @@
-//! Port of server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/WriteRouteCreateNativeTest.kt.
-//!
 //! The compiled HTTP module exercises create-request decoding, response encoding and YAML
 //! composition together. The native REST fixture shares one identity map between create and read.
 
@@ -31,7 +29,7 @@ fn requests() -> [&'static str; 3] {
 
 fn with_client(block: impl AsyncFnOnce(Router) -> Result<(), BoxError>) -> Result<(), BoxError> {
     with_rest_services(NativeRestOptions::default(), |parts| {
-        // A single Router request exposes redirects directly, as the original client does.
+        // A single router request exposes redirects directly.
         let client = rest_module_client(parts)?;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -63,7 +61,7 @@ fn post_creates_a_page_and_the_created_page_reads_back_natively() -> Result<(), 
         let post = post_create(&client, legacy).await?;
         assert_eq!(post.status(), StatusCode::CREATED);
         let body = response_text(post).await?;
-        // Kotlin JsonPrimitive.content is present even for a JSON null.
+        // Check that the field exists as a JSON primitive, which may be null.
         primitive_content(body.as_bytes(), &[], "content_hash")?;
 
         // Immediate read-back at the canonical path proves the create published the index.

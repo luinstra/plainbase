@@ -1,4 +1,4 @@
-//! Port of `RawHttpTestSupport.kt`.
+//! Send raw HTTP requests through the desktop wire fixture.
 
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};

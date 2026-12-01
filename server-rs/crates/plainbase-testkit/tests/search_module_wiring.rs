@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/koin/SearchModuleWiringTest.kt`.
-//!
 //! The production index collects the search publication listener so a rebuild synchronizes
 //! the search engine without the caller invoking the indexer separately.
 

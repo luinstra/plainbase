@@ -1,6 +1,4 @@
 //! Child process ownership and cleanup for server tests.
-//! Port of the shared helpers from `LocalLaunchConfigCommandTest.kt`, `ServerBoundPortMarker.kt`,
-//! `ServerLifecycleLauncher.kt`, `ServerRunOwnershipTest.kt` and `ServerRunTest.kt`.
 
 use std::any::Any;
 use std::ffi::OsString;

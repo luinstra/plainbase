@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/discussion/DiscussionTransportSeed.kt`.
+//! Seed authoritative discussion files for transport tests.
 
 use std::error::Error;
 use std::fs::{self, File};

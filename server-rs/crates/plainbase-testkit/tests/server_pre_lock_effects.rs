@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/ServerPreLockEffectsTest.kt`.
-//!
 //! Exercises the production seams for effects that must remain on the lock-owned side of startup.
 
 use std::error::Error;

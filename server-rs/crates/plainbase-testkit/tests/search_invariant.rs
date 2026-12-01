@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/SearchInvariantTest.kt`.
-//!
 //! Every enabled engine owes these wire invariants. The citation, title, and URL agree with
 //! other reads over the same published index.
 

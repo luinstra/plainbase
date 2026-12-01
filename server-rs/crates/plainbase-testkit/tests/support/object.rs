@@ -28,7 +28,7 @@ impl Default for TestIds {
 
 impl IdProvider for TestIds {
     fn next(&self) -> PageId {
-        // The JVM fixture zero-pads a decimal counter into the UUID's final hex group.
+        // Format the counter as zero-padded decimal digits to preserve the fixture IDs.
         let counter = self.0.fetch_add(1, Ordering::Relaxed);
         PageId::require(&format!("01900000-0000-7000-8000-{counter:012}"))
             .expect("the fixed UUID template and a u32 counter always produce a valid ID")

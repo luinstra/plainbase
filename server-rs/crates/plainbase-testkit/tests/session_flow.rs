@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/SessionFlowTest.kt`.
-//!
 //! The HTTP flows check that successful login replaces any inbound session identifier,
 //! and that logout or a password change leaves the next request anonymous.
 

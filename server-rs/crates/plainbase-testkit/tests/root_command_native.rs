@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/cli/RootCommandNativeTest.kt`.
-//!
 //! The root command round trip crosses the Git process boundary and exercises atomic publication,
 //! removal, and configuration parsing from both a candidate string and an installed file.
 
@@ -234,8 +232,7 @@ fn removing_the_last_managed_root_with_a_regular_backup_refuses_and_preserves_bo
 }
 
 #[test]
-fn the_operators_plainbase_conf_is_never_opened_for_writing_asserted_on_the_bytes_under_the_native_image()
--> Result<(), Box<dyn Error>> {
+fn root_add_and_remove_preserve_the_operator_config_bytes() -> Result<(), Box<dyn Error>> {
     let base = tempfile::Builder::new()
         .prefix("pb-root-native-untouched")
         .tempdir()?;

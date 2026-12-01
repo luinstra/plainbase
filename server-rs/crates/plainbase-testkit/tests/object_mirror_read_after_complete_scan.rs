@@ -1,5 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/objectstore/ObjectMirrorReadAfterCompleteScanTest.kt`.
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/objectstore/ObjectMirrorReadAfterCompleteScanNativeTest.kt`.
+//! Complete object scans distinguish missing mirror bytes from bucket deletions.
 
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -33,7 +32,7 @@ type Checkpoints = IndexMap<RootedPageId, Option<TreePath>>;
 #[test]
 fn should_retain_the_materialized_binding_when_the_mirror_loses_the_renamed_page_after_a_complete_scan()
 -> TestResult {
-    let (world, fixture, initial) = prepare_jvm()?;
+    let (world, fixture, initial) = prepare_object_world()?;
     fixture.rename_victim();
     let store = world.store()?;
     store.poll_once(|_| Ok(()))?;
@@ -59,7 +58,7 @@ fn should_retain_the_materialized_binding_when_the_mirror_loses_the_renamed_page
 
 #[test]
 fn should_preserve_the_renamed_page_when_its_mirror_bytes_remain_readable() -> TestResult {
-    let (world, fixture, initial) = prepare_jvm()?;
+    let (world, fixture, initial) = prepare_object_world()?;
     fixture.rename_victim();
     let store = world.store()?;
     store.poll_once(|_| Ok(()))?;
@@ -82,7 +81,7 @@ fn should_preserve_the_renamed_page_when_its_mirror_bytes_remain_readable() -> T
 
 #[test]
 fn should_retire_the_old_binding_when_the_bucket_genuinely_deletes_the_page() -> TestResult {
-    let (world, fixture, initial) = prepare_jvm()?;
+    let (world, fixture, initial) = prepare_object_world()?;
     fixture.bucket.remove(&fixture.a.value());
     let store = world.store()?;
     store.poll_once(|_| Ok(()))?;
@@ -103,7 +102,7 @@ fn should_retire_the_old_binding_when_the_bucket_genuinely_deletes_the_page() ->
     world.close()
 }
 
-fn prepare_jvm() -> TestResult<(ObjectAbsenceWorld, Fixture, Checkpoints)> {
+fn prepare_object_world() -> TestResult<(ObjectAbsenceWorld, Fixture, Checkpoints)> {
     let mut world = ObjectAbsenceWorld::new()?;
     let ids = TestIds::default();
     let fixture = Fixture::new(

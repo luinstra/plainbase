@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/WriteAuthzOrderAndAuditOnceTest.kt`.
-//!
 //! In enforced mode an invalid root slug can be refused during parsing. Registration and page
 //! ownership are resolved after authorization so a denial cannot reveal either.
 

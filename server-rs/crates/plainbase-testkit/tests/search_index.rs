@@ -1779,7 +1779,7 @@ fn render_p95(snapshot: &PageIndex) -> TestResult<f64> {
         .map(|(root, view)| (root.clone(), PulldownRenderer::new(view.as_ref())))
         .collect();
     let mut pages: Vec<&IndexedPage> = snapshot.pages().iter().map(Arc::as_ref).collect();
-    // The generated paths are ASCII, so their byte order is the JVM server's UTF-16 order.
+    // For these ASCII paths, byte order agrees with UTF-16 code-unit order.
     pages.sort_by_cached_key(|page| page.path.value());
     let window: Vec<&IndexedPage> = (0..RENDER_SAMPLES)
         .map(|i| pages[i * pages.len() / RENDER_SAMPLES])

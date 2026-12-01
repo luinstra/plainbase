@@ -1,4 +1,4 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/KtorNeverStartedNativeTest.kt`.
+//! HTTP engine start and stop ordering, bind failures, and admission draining.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};

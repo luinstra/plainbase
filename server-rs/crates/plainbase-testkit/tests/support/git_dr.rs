@@ -1,6 +1,4 @@
-//! Port of the bundle DR harness in `server/src/test/kotlin/com/plainbase/frameworks/git/GitBundleDrShipTest.kt`:
-//! `providerFor`, `bundleDrFor` and `huskDirs`. Its `withHarness` is `git_repo::DataDirHarness`. It also holds the
-//! helpers more than one bundle DR test binary needs, since one binary cannot call another's private functions.
+//! Shared fixtures for Git bundle disaster recovery tests.
 //!
 //! Declare each of these once at the test crate root with `#[path]`, then this file beside them as `git_dr`:
 //! `fake_object_store` and `hybrid_fixture` from `plainbase-objectstore/tests/support/`, and `git_repo` and `provider`
@@ -59,8 +57,7 @@ pub fn mirror_repo_path(hybrid: &HybridFixture) -> RepoPathResolver {
 }
 
 /// A provider whose work tree is the hybrid mirror, with the harness identities, fixed clock and no-op maintenance and
-/// the mirror's resolver. It sets no object mode and no write lock; chain `with_repo_path` or `with_repo_write_lock`
-/// where the JVM helper took a named argument.
+/// the mirror's resolver. Use `with_repo_path` or `with_repo_write_lock` to supply different fixture wiring.
 pub fn provider_for(
     exec: GitExecutor,
     hybrid: &HybridFixture,
@@ -80,8 +77,8 @@ pub fn seed_commit(exec: &GitExecutor, hybrid: &HybridFixture, harness: &DataDir
         .unwrap();
 }
 
-/// Commits `files` in order in a fresh source repository, bundles every ref and puts the bundle in the bucket. The
-/// source provider's work tree is the mirror and its resolver the path's own value, as the JVM helper call builds it.
+/// Commits `files` in order in a fresh source repository, bundles every ref and puts the bundle in the bucket.
+/// The source provider uses the mirror as its work tree and resolves the supplied path as written.
 pub fn put_source_bundle(hybrid: &HybridFixture, files: &[(&str, &[u8])]) {
     let source_root = temp_dir("plainbase-bundledr-source");
     let source_home = temp_dir("plainbase-bundledr-source-home");
@@ -116,7 +113,7 @@ pub fn put_source_bundle(hybrid: &HybridFixture, files: &[(&str, &[u8])]) {
 }
 
 /// The bundle DR inputs over the hybrid fixture and one DATA_DIR trio: the test identity, the fixed clock, the mirror's
-/// resolver and fresh locks. Override a field with struct update syntax where the JVM helper took `locks`.
+/// resolver and fresh locks.
 pub fn bundle_dr_ports(
     exec: GitExecutor,
     hybrid: &HybridFixture,

@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/cli/SetupTokenCommandTest.kt`.
-//!
 //! Exercise `admin setup-token [--force]` against a disposable data directory. The printed token
 //! can be consumed by the same setup service the HTTP route uses.
 

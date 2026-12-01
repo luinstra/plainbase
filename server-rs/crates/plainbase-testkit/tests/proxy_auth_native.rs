@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/ProxyAuthNativeTest.kt`.
-//!
 //! The production proxy graph uses the stored HMAC key for the CSRF double-submit check.
 //! Its loopback client can present a proxy identity over the trusted transport.
 

@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/objectstore/ObjectPollDirtyLiveCheckTest.kt`.
+//! Object polling protects mirror paths marked dirty before the deletion decision.
 
 use std::error::Error;
 use std::sync::{Arc, Mutex};

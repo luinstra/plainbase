@@ -1,4 +1,4 @@
-//! Port of `SelectedSuite.kt`.
+//! Named test cases and execution accounting for selected suites.
 
 use std::collections::BTreeSet;
 use std::panic;

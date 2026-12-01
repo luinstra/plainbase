@@ -1,4 +1,4 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/KtorCoroutineFailureNativeTest.kt`.
+//! Application failures and cancellation across HTTP engine startup, drain, and shutdown.
 
 use std::io;
 use std::sync::{Arc, OnceLock, Weak, mpsc};

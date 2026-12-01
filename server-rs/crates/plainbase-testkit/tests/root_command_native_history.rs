@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/cli/RootCommandNativeHistoryTest.kt`.
-//!
 //! The CLI checks the whole candidate topology through the same gate as the server.
 //! A list of CLI checks missed existing invalid roots, the Git binary and version checks,
 //! and repository access. It also refused missing extra roots that the server allows at boot

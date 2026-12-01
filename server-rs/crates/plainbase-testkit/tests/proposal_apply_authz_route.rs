@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ProposalApplyAuthzRouteTest.kt`.
-//!
 //! Apply and rebase use enforced policy because open-mode smoke tests cannot exercise the
 //! approval gate. The direct facade fixture also supports an open-mode agent approver.
 

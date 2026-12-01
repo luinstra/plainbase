@@ -1,4 +1,4 @@
-//! Port of `ServerPreLockEffectsNativeTest.kt`.
+//! Server startup keeps database and application side effects behind the data lock.
 
 use std::collections::BTreeMap;
 use std::fs;

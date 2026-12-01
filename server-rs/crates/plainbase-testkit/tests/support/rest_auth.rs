@@ -1,4 +1,4 @@
-//! Port of `AuthRouteHarness.kt`.
+//! REST harness for authentication, sessions, and credential handling.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -457,7 +457,7 @@ pub fn primitive_content(
     match content.as_bytes().first() {
         Some(b'{' | b'[') => Err(AuthResponseDecodeError::ExpectedPrimitive(field)),
         Some(b'"') => serde_json::from_str(content).map_err(AuthResponseDecodeError::Json),
-        // Kotlin's JsonPrimitive.content preserves the spelling of a literal.
+        // Preserve the original spelling of non-string JSON primitives.
         _ => Ok(content.to_owned()),
     }
 }

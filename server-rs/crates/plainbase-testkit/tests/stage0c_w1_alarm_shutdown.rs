@@ -1,4 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/lifecycle/Stage0cW1AlarmShutdownTest.kt`.
 //! The rebuild remains inside the real alarm worker while a fresh process probes the data lock.
 
 use std::io;

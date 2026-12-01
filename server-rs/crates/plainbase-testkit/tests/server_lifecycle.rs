@@ -5,12 +5,12 @@ pub mod rest;
 #[path = "support/rest_auth.rs"]
 pub mod rest_auth;
 
+#[path = "server_lifecycle/application_failure_handoff.rs"]
+mod application_failure_handoff;
 #[path = "server_lifecycle/companion_readiness.rs"]
 mod companion_readiness;
-#[path = "server_lifecycle/ktor_coroutine_failure_native.rs"]
-mod ktor_coroutine_failure_native;
-#[path = "server_lifecycle/ktor_never_started_native.rs"]
-mod ktor_never_started_native;
+#[path = "server_lifecycle/start_stop_ordering.rs"]
+mod start_stop_ordering;
 
 use std::error::Error;
 use std::future::Future;

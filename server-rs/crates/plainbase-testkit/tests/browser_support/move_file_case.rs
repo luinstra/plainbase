@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/MoveFileIntegrationTest.kt`.
-//!
 //! A path-keyed identity can change on a move until adoption writes it into frontmatter.
 
 use std::ffi::OsString;

@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/cli/ReindexCommandNativeTest.kt`.
-//!
 //! Exercise the generation swap through the offline command and read it through a fresh FTS5
 //! provider backed by the resulting search database.
 

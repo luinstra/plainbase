@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/ThemeNamespaceNativeTest.kt`.
-//!
 //! Exercise native path decoding through the theme namespace and alternate bundle readers.
 
 use axum::{
@@ -61,7 +59,7 @@ async fn get(client: Router, path: &str) -> Result<Response, BoxError> {
 }
 
 #[test]
-fn fallback_resource_is_embedded_in_native_image() -> Result<(), BoxError> {
+fn fallback_stylesheet_is_embedded_in_the_frontend_bundle() -> Result<(), BoxError> {
     assert!(!embedded_resource(LIGHT_RESOURCE)?.is_empty());
     Ok(())
 }

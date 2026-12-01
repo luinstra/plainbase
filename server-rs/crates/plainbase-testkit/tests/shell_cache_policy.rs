@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ShellCachePolicyTest.kt`.
+//! Cache headers on shell responses, redirects, and static bundle assets.
 
 use std::path::Path;
 

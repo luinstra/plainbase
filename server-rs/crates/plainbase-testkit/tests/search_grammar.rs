@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/SearchGrammarTest.kt`.
-//!
 //! Pin route acceptance and decoding separately from the exact error envelopes in the search
 //! goldens. The route trims queries before checking their UTF-16 length, accepts both endpoints
 //! of the pagination ranges, decodes `+` as a space in queries, and ignores unknown parameters.

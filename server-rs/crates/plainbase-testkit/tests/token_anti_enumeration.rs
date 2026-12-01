@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/ktor/TokenAntiEnumerationTest.kt`.
-//!
 //! Compare status and raw response bytes so neither response reveals whether the token ID exists.
 //! Count calls to the real verifier to prove that both paths compare once without a timing test.
 

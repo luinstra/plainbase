@@ -1,5 +1,4 @@
 //! Module wiring for REST integration tests.
-//! Port of `HttpWire.kt` and the shared frontend bundle and shell assertions.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -115,7 +114,7 @@ pub fn assert_shell_cache_policy(response: &Response) {
     let mut field = headers[header::CONTENT_TYPE]
         .to_str()
         .expect("Content-Type");
-    // Kotlin compares the whole parameter list: exactly one parameter, charset=UTF-8.
+    // Check the whole parameter list for a single UTF-8 charset.
     let mut params = Vec::new();
     let media = take_media_range(&mut field, |name, value| {
         params.push((name.to_owned(), value.to_owned()));

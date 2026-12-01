@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/PrincipalExtractionSourceTest.kt`.
-//!
 //! The CSRF guard selects its mechanism by credential source. Cookie sessions must carry
 //! the synchronizer token the guard needs.
 

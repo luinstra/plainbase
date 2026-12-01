@@ -1,5 +1,3 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/frameworks/cli/RootsLockNativeTest.kt`.
-//!
 //! Both the read and the gate for a topology mutation belong inside the roots lock.
 //! Two adds can be valid against the same initial config and still be invalid together:
 //! `/outer` and `/outer/inner` have different names, so a second check of the name alone

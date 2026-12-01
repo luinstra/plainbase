@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/RestRedirectTest.kt`.
-//!
 //! Aliases are one hop under a named root, including the durable permalink for a collision loser.
 //! Browse redirects resolve the exact file path after a single decode and NFC normalization.
 
@@ -445,7 +443,7 @@ fn the_diagram_browser_arm_follows_the_shared_decode_once_path_corpus() -> Resul
                 for case in cases {
                     let raw = case["raw"].as_str().ok_or("diagram case is missing raw")?;
                     if raw == "docs/flow%ZZ.mmd" {
-                        // The Ktor client throws URLDecodeException before dispatch for this input.
+                        // rust_only_malformed_browse_escape_returns_invalid_path covers this input.
                         continue;
                     }
                     let valid = case["valid"]

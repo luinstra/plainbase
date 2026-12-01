@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/RestRoutingTest.kt`.
-//!
 //! Covers permalink dispatch, SPA landings, by-path alias resolution, collision losers and the
 //! snapshot boundary for tree JSON memoization.
 

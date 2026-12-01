@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ProxyAuthDiagnosabilityTest.kt`.
-//!
 //! Operators need to distinguish the reasons for refusal while the client verdict stays
 //! generic. Neither the identity nor the shared secret belongs in the diagnostic.
 

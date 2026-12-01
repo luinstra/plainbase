@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/objectstore/ObjectListReadCompletenessTest.kt`.
+//! Object scans retire bindings only after complete listings and reads.
 
 use std::collections::{HashMap, HashSet};
 use std::error::Error;

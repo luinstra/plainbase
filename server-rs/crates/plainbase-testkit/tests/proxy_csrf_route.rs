@@ -1,5 +1,3 @@
-//! Port of `server/src/test/kotlin/com/plainbase/frameworks/ktor/ProxyCsrfRouteTest.kt`.
-//!
 //! The trusted loopback client presents proxy headers on each request. Humans use the session
 //! route's double-submit proof for mutations, while explicit agent bearers carry no ambient cookie.
 
