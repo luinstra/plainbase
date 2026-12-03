@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/root/Root.kt`.
+//! A root: one document directory, its backend, its history mode and its per-root policy.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -23,11 +23,11 @@ pub enum HistoryMode {
 }
 
 impl HistoryMode {
-    /// Declaration order, as Kotlin `HistoryMode.entries`.
+    /// Every mode in declaration order.
     pub const ENTRIES: [HistoryMode; 3] =
         [HistoryMode::Off, HistoryMode::Auto, HistoryMode::Native];
 
-    /// The Kotlin enum name. Config files, the root commands and the migration inventory write it lowercased.
+    /// The mode's upper-case name. Config files, the root commands and the migration inventory write it lowercased.
     pub const fn name(self) -> &'static str {
         match self {
             HistoryMode::Off => "OFF",
@@ -37,7 +37,7 @@ impl HistoryMode {
     }
 }
 
-/// Kotlin `toString`, which for an enum is its name.
+/// Displays the mode's upper-case name.
 impl fmt::Display for HistoryMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
@@ -48,13 +48,12 @@ impl fmt::Display for HistoryMode {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RootBackend {
     /// A local directory: the DECLARED path, absolute and normalized but never symlink-resolved.
-    /// Validation canonicalizes with `toRealPath` for its comparisons and discards the
+    /// Validation canonicalizes (resolving symlinks) for its comparisons and discards the
     /// result, so served paths match what the operator wrote.
-    // Kotlin `java.nio.file.Path` becomes `PathBuf`. `PathBuf` equality compares components, where
-    // Java compares the normalized string, so the two differ for an interior `.` component (`a/./b` against
-    // `a/b`: equal here, unequal in Java). The KDoc above says the declared path is absolute and normalized,
-    // and managed root changes normalize it; other JVM construction sites were not all checked, so
-    // this difference is open for them. A `PathBuf` keeps non-UTF-8 names as bytes, as a Java `Path` does.
+    // `PathBuf` equality compares components, so an interior `.` component compares equal (`a/./b` against
+    // `a/b`), where Plainbase 0.7 compared the normalized string and called them unequal. The doc above says the
+    // declared path is absolute and normalized, and managed root changes normalize it; other construction sites
+    // were not all checked, so this difference is open for them. A `PathBuf` keeps non-UTF-8 names as bytes.
     Local { path: PathBuf },
     /// An S3-compatible bucket. Shape-only in v1: the synthesized object-mode `main`
     /// carries it, nothing reads its fields yet, and `bucket` may be empty for directly-constructed
@@ -79,8 +78,8 @@ pub struct Root {
     pub includes: Option<Vec<String>>,
     pub excludes: Vec<String>,
     /// Exact NFC-normalized relative folder paths to their display labels.
-    // Kotlin `Map` iterates in insertion order and the labels reach the wire, so this is an IndexMap.
-    // Its equality ignores order, as Kotlin's does. It is not `Hash`: an order-sensitive hash would break the
+    // The labels reach the wire in insertion order, so this is an IndexMap.
+    // Its equality ignores order. It is not `Hash`: an order-sensitive hash would break the
     // `Eq` contract for two equal maps.
     pub folder_labels: IndexMap<String, String>,
     /// Discussion topology only; disabling preserves authoritative files and page capabilities.
@@ -88,7 +87,7 @@ pub struct Root {
 }
 
 impl Root {
-    /// Kotlin's constructor with its default arguments: no display name, the legacy include policy (`None`), no
+    /// A root with the default policy: no display name, the legacy include policy (`None`), no
     /// excludes, no folder labels, and discussions enabled.
     pub fn new(name: RootName, backend: RootBackend, editable: bool, history: HistoryMode) -> Self {
         Root {
@@ -171,10 +170,9 @@ mod tests {
         assert_eq!(object.local_path(), None);
     }
 
-    // Not in the Kotlin suite. The defaults are what the compiled Kotlin `Root(name, backend, editable, history)`
-    // holds, read through its getters after a call to Kotlin's synthetic defaults constructor.
+    // The expected defaults were recorded from Plainbase 0.7's four-argument root constructor.
     #[test]
-    fn new_fills_the_kotlin_default_arguments() {
+    fn new_fills_the_default_policy() {
         let root = Root::new(
             RootName::require("notes").unwrap(),
             RootBackend::Local {
@@ -201,10 +199,9 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. Names and order are the compiled Kotlin `HistoryMode.entries`, with each constant's
-    // `name()` and `toString()`.
+    // Names and order were recorded from Plainbase 0.7's history modes, with each mode's name and display text.
     #[test]
-    fn history_mode_entries_names_and_display_are_the_kotlin_constants() {
+    fn history_mode_entries_names_and_display_are_the_upper_case_constants() {
         let shown: Vec<(&str, String)> = HistoryMode::ENTRIES
             .iter()
             .map(|mode| (mode.name(), mode.to_string()))

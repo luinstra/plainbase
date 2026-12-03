@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/lifecycle/OfflineStoreResources.kt`.
+//! Owns and closes the object store an offline command acquires.
 
 use std::error::Error;
 use std::fmt;

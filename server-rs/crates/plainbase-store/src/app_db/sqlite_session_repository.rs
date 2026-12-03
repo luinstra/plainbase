@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteSessionRepository.kt`.
+//! Browser session rows in the app database.
 
 use super::sqlite_transaction_runner::{
     epoch_milliseconds, execute, instant, named_bytes, named_text, optional_stored_instant,
@@ -103,8 +103,8 @@ impl SessionRepository for Bound<'_> {
         // Exactly one affected row means the session was still valid when the conditional UPDATE committed: the
         // atomic gate, with no skip window.
         // Add the full duration before reducing to milliseconds, preserving submillisecond carries.
-        // Kotlin clamps an out-of-range sum to its Instant bounds; here it is a StoreError. The idle TTL is the
-        // fixed 7-day default, so no configured value reaches year 9999.
+        // An out-of-range sum is a StoreError, not clamped. The idle TTL is the fixed 7-day default, so no
+        // configured value reaches year 9999.
         let expires = now
             .checked_add(
                 time::Duration::try_from(idle_ttl)

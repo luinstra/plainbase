@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteRoleRepository.kt`.
+//! Subject role assignments in the app database.
 
 use super::sqlite_transaction_runner::{
     epoch_milliseconds, execute, instant, named_text, read_all, read_one,
@@ -86,8 +86,8 @@ impl RoleRepository for Bound<'_> {
 }
 
 fn role_value(name: &str) -> Result<Role, StoreError> {
-    // Match the JVM server's exact enum names, with no aliases or case folding.
-    // Retain the JVM enum class name in the failure text without Rust type-name reflection.
+    // Match the exact stored enum names, with no aliases or case folding.
+    // The failure text keeps Plainbase 0.7's qualified enum name, written out rather than reflected.
     // HTTP, MCP and admin-command callers handle an invalid stored role as an internal failure,
     // not an absent identity.
     Role::value_of(name).ok_or_else(|| {

@@ -62,7 +62,7 @@ impl AppFixture {
         let db = Arc::new(AppDb::new(
             move || {
                 let connection = Connection::open(&path)?;
-                // The JVM driver leaves foreign keys disabled, including for session-only fixtures.
+                // Foreign keys stay off, as in production, including for session-only fixtures.
                 connection.pragma_update(None, "foreign_keys", false)?;
                 Ok(connection)
             },
@@ -93,7 +93,7 @@ fn argon2() -> Argon2PasswordHasher {
 }
 
 fn units(text: &str) -> Zeroizing<Vec<u16>> {
-    // Password ports take UTF-16 units, just as JVM character arrays do; clear owned buffers on drop.
+    // Password ports take UTF-16 units; clear owned buffers on drop.
     Zeroizing::new(text.encode_utf16().collect())
 }
 

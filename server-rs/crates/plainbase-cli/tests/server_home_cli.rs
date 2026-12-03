@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/ServerHomeCliTest.kt`.
+//! State directory selection through the real CLI.
 //! Exercises the real working-directory and environment entry points with disposable state.
 
 use std::ffi::OsStr;

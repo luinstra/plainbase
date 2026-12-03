@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/root/BindingLatch.kt`.
+//! The binding latch: a bucket LIST proves absence only under a binding verified to hold the same corpus.
 
 use std::sync::Arc;
 
@@ -64,7 +64,7 @@ impl BindingLatch {
     /// DERIVED VIEW it serves that root from (the object backend's mirror), so that what the latch later witnesses is
     /// the tree we are now bound to rather than a cached copy of the one we used to be.
     // An `observe_binding` failure propagates through object-mode hydration to server construction:
-    // resources close and the server does not start, as in the JVM server.
+    // resources close and the server does not start.
     pub fn observe(
         &self,
         root: &RootName,
@@ -119,8 +119,7 @@ impl BindingLatch {
         if !self.trusted(root, &latched, witnessed)? {
             return Ok(IndexSet::new());
         }
-        // Kotlin `filterTo(mutableSetOf())` fills a LinkedHashSet in `rowsAtStart` order, and that order
-        // becomes the OBJECT_LIST proof's covers; the IndexSet keeps it.
+        // Kept in `rows_at_start` order, which becomes the OBJECT_LIST proof's covers.
         let gone: IndexSet<BindingRef> = manifest
             .rows_at_start
             .iter()
@@ -199,7 +198,7 @@ impl BindingLatch {
             );
             return Ok(false);
         };
-        // A missing witness and a witness with no id both fail, as Kotlin's `witnessed[..]?.observedId == it.id` does.
+        // A missing witness and a witness with no id both fail.
         let unwitnessed = refs
             .iter()
             .filter(|binding| {
@@ -244,7 +243,7 @@ fn describe(at_risk: &AtRisk) -> String {
     }
 }
 
-/// Kotlin `joinToString { it.path.value }`: the default `", "` separator.
+/// The paths, joined with `", "`.
 fn joined_paths(bindings: &IndexSet<BindingRef>) -> String {
     bindings
         .iter()
@@ -263,8 +262,7 @@ mod tests {
     use crate::page::PageId;
     use crate::root::BindingEpoch;
 
-    /// A topology row held in memory that counts `trust` calls and promotes the row, as the Kotlin test's
-    /// `RecordingTopologyRepository` does.
+    /// A topology row held in memory that counts `trust` calls and promotes the row.
     struct RecordingTopologyRepository {
         row: Mutex<RootTopology>,
         trust_calls: Mutex<usize>,

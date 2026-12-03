@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/lifecycle/ServerResourceOwner.kt`.
+//! Ownership of the server's acquired resources and their ordered, failure-collecting teardown.
 
 use std::any::Any;
 use std::error::Error;
@@ -1387,7 +1387,7 @@ mod tests {
         );
         owner.record(CleanupDomain::Construction, "construction");
         let report = owner.shutdown();
-        // The first failure that is not a construction failure is the one Kotlin's close() threw.
+        // The first failure that is not a construction failure is the cleanup primary.
         assert_eq!(
             report.failures(),
             [

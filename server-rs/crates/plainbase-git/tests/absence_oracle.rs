@@ -1,7 +1,5 @@
-//! The git absence oracle over real `git` subprocesses, from the native suite
-//! `server/src/nativeTest/kotlin/com/plainbase/frameworks/git/GitAbsenceOracleNativeTest.kt`, and the batched
-//! `last_commits` read's unborn and operational-failure outcomes from
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/GitCliHistoryProviderTest.kt`.
+//! The git absence oracle over real `git` subprocesses, and the batched `last_commits` read's unborn and
+//! operational-failure outcomes.
 //!
 //! Every fail-closed mode gets a case (a shallow clone, an unresolvable ref, a hostile repo-local diff driver, a
 //! replace-ref graft) plus the range reads a boot makes. The name-status stream parser's malformed cases are unit tests

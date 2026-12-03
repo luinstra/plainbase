@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/lifecycle/ServerRunControl.kt`.
+//! Observations and production operations belonging to one server run.
 
 use std::error::Error;
 use std::fmt;

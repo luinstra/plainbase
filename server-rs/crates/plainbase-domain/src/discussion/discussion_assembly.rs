@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/DiscussionAssembly.kt`.
+//! Assembles one discussion's raw entries into its marker and comments, or the reason it cannot be read.
 
 use super::{
     Comment, CommentRecord, Decoded, DiscussionCodec, DiscussionId, DiscussionRecord, EntriesRead,
@@ -18,7 +18,7 @@ pub enum DiscussionRead {
     Ok { files: Box<DiscussionFiles> },
 }
 
-/// Kotlin `DiscussionRead.Unreadable`, prefixed because the codec's `Unreadable` shares the package.
+/// Why a discussion cannot be read. Prefixed because the codec's `Unreadable` is also exported from this module.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DiscussionReadUnreadable {
     pub reason: UnreadableReason,
@@ -45,9 +45,10 @@ pub struct Stored<T> {
 pub struct DiscussionAssembly;
 
 impl DiscussionAssembly {
-    /// Kotlin defaults `retain` to keep every comment and `on_comment` to do nothing.
+    /// `retain` picks the decoded comments to keep and `on_comment` sees each one; to keep every comment, pass
+    /// `&|_| true` and a no-op.
     ///
-    /// `read` stays the caller's, as in Kotlin, but every entry's bytes are taken from it.
+    /// `read` stays the caller's, but every entry's bytes are taken from it.
     pub fn assemble(
         id: &DiscussionId,
         read: &mut EntriesRead,
@@ -101,7 +102,7 @@ impl DiscussionAssembly {
         on_comment: &mut dyn FnMut(&Stored<CommentRecord>),
     ) -> Result<DiscussionRead, EntryBytesConsumed> {
         let mut accumulator = Accumulator::new(id.clone(), retain, on_comment);
-        // Kotlin's `sortedBy` orders a new list and leaves the caller's in place, so this sorts references.
+        // Sort references so the caller's entries keep their order.
         let mut sorted: Vec<&mut RawEntry> = raw_entries.iter_mut().collect();
         // Entry names are ASCII (the fixed marker name or a rendered UUID), so string order is also UTF-16 order.
         sorted.sort_by_cached_key(|entry| entry.name.file_name());
@@ -135,7 +136,7 @@ impl std::fmt::Debug for Accumulator<'_> {
 }
 
 impl<'a> Accumulator<'a> {
-    /// Kotlin defaults `retain` to keep every comment and `on_comment` to do nothing.
+    /// `retain` and `on_comment` work as for [`DiscussionAssembly::assemble`].
     pub fn new(
         id: DiscussionId,
         retain: &'a dyn Fn(&Comment) -> bool,
@@ -227,7 +228,7 @@ impl<'a> Accumulator<'a> {
 
     fn unreadable(&mut self, name: &EntryName, failure: Unreadable) {
         let file_name = name.file_name();
-        // Match the JVM server's UTF-16 string ordering. is_none_or handles the absent value without an unwrap.
+        // Order names by UTF-16 code unit, as Plainbase 0.7 reported them. is_none_or avoids an unwrap.
         if self.first_unreadable.as_ref().is_none_or(|first| {
             compat::cmp_utf16(&file_name, &first.entry) == std::cmp::Ordering::Less
         }) {
@@ -241,7 +242,7 @@ impl<'a> Accumulator<'a> {
     }
 
     fn mismatch(&mut self, name: String) {
-        // Match the JVM server's UTF-16 string ordering. is_none_or handles the absent value without an unwrap.
+        // Order names by UTF-16 code unit, as Plainbase 0.7 reported them. is_none_or avoids an unwrap.
         if self
             .first_mismatch
             .as_ref()
@@ -254,7 +255,7 @@ impl<'a> Accumulator<'a> {
     pub fn finish(self) -> DiscussionRead {
         if !self.marker_present {
             let mut comment_names = self.comment_names;
-            // Match the JVM server's UTF-16 string ordering.
+            // Order names by UTF-16 code unit, as Plainbase 0.7 reported them.
             comment_names.sort_by(|a, b| compat::cmp_utf16(a, b));
             return DiscussionRead::Incomplete { comment_names };
         }
@@ -277,7 +278,7 @@ impl<'a> Accumulator<'a> {
             );
         };
         let mut comments = self.comments;
-        // Keep equal keys stable and compare strings in UTF-16 order, as the JVM server does.
+        // Keep equal keys stable and compare strings by UTF-16 code unit, as Plainbase 0.7 listed them.
         comments.sort_by(|a, b| compat::cmp_utf16(&a.name.file_name(), &b.name.file_name()));
         DiscussionRead::Ok {
             files: Box::new(DiscussionFiles { marker, comments }),
@@ -332,7 +333,7 @@ mod tests {
         EntryName::Comment(Comment { id })
     }
 
-    /// Kotlin `Instant.parse("2026-09-23T10:00:00.000Z")`.
+    /// 2026-09-23T10:00:00.000Z.
     fn when() -> OffsetDateTime {
         Date::from_calendar_date(2026, Month::September, 23)
             .unwrap()
@@ -372,7 +373,7 @@ mod tests {
         .unwrap()
     }
 
-    /// Kotlin `commentRecord(discussionId = DISCUSSION_ID)`.
+    /// A comment record belonging to `discussion_id`.
     fn comment_record(discussion_id: DiscussionId) -> CommentRecord {
         CommentRecord {
             id: comment_id(),
@@ -419,7 +420,7 @@ mod tests {
         }
     }
 
-    /// `assemble` with Kotlin's default `retain` and `on_comment`.
+    /// `assemble`, keeping every comment and ignoring `on_comment`.
     fn assemble(id: &DiscussionId, read: &mut EntriesRead) -> DiscussionRead {
         DiscussionAssembly::assemble(id, read, &|_| true, &mut |_| {}).unwrap()
     }
@@ -445,7 +446,7 @@ mod tests {
         }
     }
 
-    /// Matches Kotlin's `shouldThrow<IllegalStateException> { entry.take() }` after the first take.
+    /// Asserts the entry's bytes were already taken.
     fn assert_taken(entry: &mut RawEntry) {
         assert_eq!(entry.take(), Err(EntryBytesConsumed));
     }
@@ -658,7 +659,7 @@ mod tests {
         assert_taken(&mut entries_of(&mut read)[0]);
     }
 
-    // Not in the Kotlin suite. Expected values from the compiled Kotlin `DiscussionAssembly.assemble` on JDK 25.0.2.
+    // Expected values recorded from Plainbase 0.7.
     #[test]
     fn an_incomplete_entry_is_bad_value_with_its_failure_detail_or_the_size_cap_detail() {
         for (detail, expected) in [

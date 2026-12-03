@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/page/PageIndex.kt`.
+//! The immutable page index snapshot and its per-root views.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -24,7 +24,7 @@ pub struct RootSection {
     pub assets: IndexSet<TreePath>,
 }
 
-/// Why snapshot construction was refused. Topology errors keep Kotlin's `require` and `check` messages.
+/// Why snapshot construction was refused. Topology errors keep Plainbase 0.7's messages.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PageIndexError {
     #[error("duplicate root section in snapshot")]
@@ -47,9 +47,8 @@ pub enum PageIndexError {
 ///
 /// **Deeply immutable, by construction:** every collection is built once here and never mutated; there is no
 /// post-publication mutation path. That is what makes the index builder's atomic snapshot swap safe: a reader
-/// holding a snapshot always sees a complete, internally consistent index, never a torn one. Kotlin copied every
-/// caller-owned collection to keep this; [`PageIndex::new`] takes the sections by value and nothing outside can
-/// reach them mutably, which gives the same guarantee.
+/// holding a snapshot always sees a complete, internally consistent index, never a torn one. [`PageIndex::new`]
+/// takes the sections by value and nothing outside can reach them mutably.
 ///
 /// **Per-root keying:** the snapshot is a list of per-root [`PageIndex::sections`] in registry order;
 /// `by_path`/`by_url_path` key on [`RootedPath`] and `by_rooted_id` keys on [`RootedPageId`] (one page id may live
@@ -67,7 +66,7 @@ pub enum PageIndexError {
 /// render/link seam, one [`PageIndexView`] per root, so the link resolver, the renderer factory, and the
 /// [`PageIndexView`] shape are untouched. All path keys are [`TreePath`]s (file paths for `by_path`, URL-slug
 /// segment paths for `by_url_path`), root-qualified via [`RootedPath`].
-// Preserve insertion order in all exposed lookup maps, as the JVM server does. IndexBuilder persists
+// Preserve insertion order in all exposed lookup maps. IndexBuilder persists
 // shadowed-alias issues in by_url_path key order; by_path and by_rooted_id currently serve only lookups.
 pub struct PageIndex {
     sections: Vec<RootSection>,
@@ -92,7 +91,7 @@ impl std::fmt::Debug for PageIndex {
 impl PageIndex {
     /// Builds a snapshot of prepared pages over `sections` in registry order.
     ///
-    /// The checks run in Kotlin's order, so when several fail the first one's failure is reported: a duplicate
+    /// The checks run in a fixed order, and when several fail the first one's failure is reported: a duplicate
     /// root section, then a page under a foreign root (the first such section in order), then a duplicate URL
     /// path, then a duplicate (root, page id). Deferred pages are refused after those checks.
     pub fn new(sections: Vec<RootSection>) -> Result<PageIndex, PageIndexError> {
@@ -120,8 +119,8 @@ impl PageIndex {
             .iter()
             .flat_map(|section| section.pages.iter().cloned())
             .collect();
-        // Collecting into an IndexMap keeps a duplicate key at its first position with its last value, as
-        // Kotlin's LinkedHashMap does, so the maps match before the size checks below run.
+        // Collecting into an IndexMap keeps a duplicate key at its first position with its last value, so
+        // the maps are complete before the size checks below run.
         let by_rooted_id: IndexMap<RootedPageId, Arc<IndexedPage>> = pages
             .iter()
             .map(|page| (page.rooted(), Arc::clone(page)))
@@ -186,7 +185,7 @@ impl PageIndex {
             return Err(PageIndexError::MissingRendererFactory);
         }
 
-        // Built after the checks, unlike Kotlin's field order: building a view cannot fail and has no side effect.
+        // Built after the checks: building a view cannot fail and has no side effect.
         let views_by_root = sections
             .iter()
             .map(|section| (section.root.clone(), Arc::new(SectionView::new(section))))
@@ -315,7 +314,7 @@ fn empty_section(root: RootName) -> RootSection {
 }
 
 /// [`PageIndex::view`]'s unknown-root answer: a [`SectionView`] over nothing. Its lookups are root-independent, but
-/// its asset URLs name the primary root, as Kotlin's `EMPTY_VIEW` does.
+/// its asset URLs name the primary root.
 fn empty_view() -> Arc<dyn PageIndexView> {
     static EMPTY_VIEW: LazyLock<Arc<SectionView>> =
         LazyLock::new(|| Arc::new(SectionView::new(&empty_section(RootName::PRIMARY))));
@@ -332,7 +331,7 @@ struct SectionView {
     // Directory insertion order determines their order in rescue lists.
     directories: IndexSet<TreePath>,
     /// Case-insensitive value to indexed paths, for the rescue scan (never crosses roots). Only looked up, but each
-    /// list keeps Kotlin's `groupBy` order: pages, then assets, then directories.
+    /// list keeps insertion order: pages, then assets, then directories.
     by_lowercase_value: HashMap<String, Vec<TreePath>>,
 }
 
@@ -364,7 +363,7 @@ impl SectionView {
             .chain(&section.assets)
             .chain(&directories);
         for path in candidates {
-            // Match the JVM server's full Unicode lowercase mapping, despite the ASCII wording in
+            // Full Unicode lowercase (`compat::lowercase`), despite the ASCII wording in
             // PageIndexView::case_insensitive_matches.
             by_lowercase_value
                 .entry(compat::lowercase(&path.value()))
@@ -518,8 +517,7 @@ impl IndexedRender {
 
 impl IndexedPage {
     /// The canonical path URL on the wire, or `None` for a collision loser (REST `url` field).
-    // Kotlin computes this once in the constructor; a method gives the same value and cannot go stale after a struct
-    // update that changes `root` or `url_path`.
+    // A method rather than a field, so it cannot go stale after a struct update that changes `root` or `url_path`.
     pub fn url(&self) -> Option<String> {
         self.url_path.as_ref().map(|url_path| {
             format!(
@@ -779,10 +777,10 @@ mod tests {
         assert_eq!(intro.url().as_deref(), Some("/docs/docs/setup/intro"));
     }
 
-    // ---- Behavior read from the Kotlin source; expected values from the compiled Kotlin PageIndex ----
+    // ---- Expected values recorded from Plainbase 0.7's page index ----
 
     #[test]
-    fn the_rescue_folds_with_the_jdk_mapping_and_lists_pages_then_assets_then_directories() {
+    fn the_rescue_folds_with_compat_lowercase_and_lists_pages_then_assets_then_directories() {
         let docs = RootName::PRIMARY;
         let index = PageIndex::new(vec![section_with(
             &docs,
@@ -800,7 +798,7 @@ mod tests {
             ("x/guide.md", &["x/Guide.md", "x/GUIDE.md", "x/guide.MD"]),
             // The probe itself is left out.
             ("x/GUIDE.md", &["x/Guide.md", "x/guide.MD"]),
-            // The JDK keeps a capital sigma medial before a joining hyphen; Unicode's Final_Sigma would make it final.
+            // A capital sigma stays medial before a joining hyphen; Unicode's Final_Sigma would make it final.
             (
                 "\u{03B1}\u{03C3}-\u{03B2}.md",
                 &["\u{0391}\u{03A3}-\u{0392}.md"],
@@ -1069,7 +1067,7 @@ mod tests {
     }
 
     #[test]
-    fn construction_refusals_keep_the_kotlin_order_and_messages() {
+    fn construction_refusals_keep_their_order_and_messages() {
         let docs = RootName::PRIMARY;
         let extra = root("extra");
         let duplicate_root =

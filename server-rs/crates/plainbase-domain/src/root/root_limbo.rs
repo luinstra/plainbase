@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/root/RootLimbo.kt`.
+//! The per-root limbo set: durable rows a pass could neither witness nor prove gone.
 
 use std::sync::Arc;
 
@@ -19,18 +19,17 @@ use crate::root::{BindingRef, RootName};
 /// it every pass makes **"limbo self-heals on reappearance"** true BY CONSTRUCTION: the page comes back, it
 /// lands in `witnessed`, it drops out of the next derivation, and no code runs.
 ///
-/// Same immutable-snapshot publication as `RootConvergence` / `RootAvailability` (Kotlin: an `AtomicReference`, no
-/// `@Volatile`, no j.u.c; here an `ArcSwap`). It is a WHOLE-VALUE swap rather than a CAS loop because limbo
+/// Same immutable-snapshot publication as `RootConvergence` / `RootAvailability` (an `ArcSwap`). It is a WHOLE-VALUE
+/// swap rather than a CAS loop because limbo
 /// is re-derived wholesale by the serialized rebuild - there is one writer and nothing to merge, so a compare-and-set
 /// would be ceremony around a fact that is already atomic. Readers stay lock-free and always see a complete,
 /// internally consistent set.
 #[derive(Debug, Default)]
 pub struct RootLimbo {
-    // Kotlin publishes through an `AtomicReference` with plain `load` and `store`, so its readers never
-    // block. `ArcSwap` publishes the whole map with the same load/store ordering.
-    // Nothing compares snapshots by identity, in Kotlin or here.
-    // Kotlin `Map` and `Set` keep insertion order and `current` hands the map to callers, so both are
-    // Index collections. Their equality ignores order, as Kotlin's does.
+    // `ArcSwap` publishes the whole map with plain `load` and `store`, so readers never block.
+    // Nothing compares snapshots by identity.
+    // `current` hands the map to callers in insertion order, so both levels are Index collections. Their equality
+    // ignores order.
     holder: ArcSwap<IndexMap<RootName, IndexSet<BindingRef>>>,
 }
 
@@ -54,7 +53,7 @@ impl RootLimbo {
 
     /// Publishes the freshly DERIVED limbo set. Roots with nothing in limbo are absent from `limbo`, never empty entries.
     pub fn publish(&self, limbo: &IndexMap<RootName, IndexSet<BindingRef>>) {
-        // Kotlin `filterValues` keeps the map's order; so does this filter.
+        // The filter keeps the map's order.
         let published = limbo
             .iter()
             .filter(|(_, refs)| !refs.is_empty())

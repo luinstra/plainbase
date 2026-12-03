@@ -1,4 +1,4 @@
-//! Kotlin package `com.plainbase.domain.render`.
+//! Markdown rendering and heading-id slugs.
 //!
 //! Private modules are re-exported flat through `crate::render`.
 

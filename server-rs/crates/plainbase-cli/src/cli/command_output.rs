@@ -1,6 +1,6 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/CommandOutput.kt`.
+//! Command results, errors and write-intent events on the process streams.
 //!
-//! Text is always encoded as UTF-8, like the native binary; under `LC_ALL=C` the JVM writes `?` per non-ASCII code point.
+//! Text is always encoded as UTF-8, whatever the locale: under `LC_ALL=C` no non-ASCII code point becomes `?`.
 
 use std::error::Error;
 use std::fmt;
@@ -11,7 +11,6 @@ use plainbase_sys::StandardOutput;
 
 /// Deterministic command results/errors plus the checked pre-write command-event channel.
 pub trait CommandOutput: Send + Sync {
-    /// Callers pass Kotlin's defaults explicitly: empty text and newline = true.
     fn result(&self, text: &str, newline: bool) -> Result<(), CommandOutputError>;
     fn error(&self, text: &str) -> Result<(), CommandOutputError>;
     fn intent(&self, event: &WriteIntent) -> Result<(), CommandOutputError>;
@@ -29,7 +28,7 @@ pub trait EncodedCommandOutput: CommandOutput {
 
 /// Encoded review frames already include their single LF. The supplied facade owns output.
 // Strict decoding or result publication can fail. The root command's controlled runner logs
-// ordinary failures as "root failed" and exits 1; fatal JVM Errors propagate in the JVM server.
+// ordinary failures as "root failed" and exits 1.
 // Keep these as errors rather than turning them into false or panics.
 pub fn publish_encoded_result(
     output: &dyn CommandOutput,
@@ -110,8 +109,7 @@ impl CommandOutput for StreamCommandOutput {
         require_healthy(self.stdout.publish(frame.as_bytes()), "command result")
     }
 
-    // In the JVM server, an unknown command with failed stderr propagates out of main as an
-    // uncaught exception with exit 1 instead of the usage exit 2.
+    // An unknown command whose usage write to stderr fails exits 1 instead of the usage exit 2.
     fn error(&self, text: &str) -> Result<(), CommandOutputError> {
         require_healthy(
             self.stderr.publish(format!("{text}\n").as_bytes()),
@@ -129,8 +127,7 @@ impl CommandOutput for StreamCommandOutput {
 }
 
 /// Captures the process streams at the ordinary-command boundary; the caller supplies the mode.
-// In the JVM server, an invalid output mode fails before command dispatch with an uncaught
-// IllegalArgumentException, printing its stack trace and exiting 1. Preserve the error for the caller.
+// An invalid output mode fails before command dispatch and exits 1. Preserve the error for the caller.
 pub fn system_command_output(mode: &str) -> Result<StreamCommandOutput, CommandOutputError> {
     routed_command_output(
         mode,
@@ -195,7 +192,7 @@ impl JsonCommandEventSink {
 
 impl CommandEventSink for JsonCommandEventSink {
     fn publish(&self, event: &WriteIntent) -> Result<(), CommandOutputError> {
-        // Preserve the JVM server's JSON field insertion order via serde_json's preserve_order feature.
+        // Keep the JSON fields in insertion order via serde_json's preserve_order feature.
         let mut value = serde_json::Map::new();
         value.insert("type".into(), "write_intent".into());
         value.insert("pageId".into(), event.page_id.clone().into());
@@ -273,7 +270,7 @@ mod tests {
         }
     }
 
-    // Captures injected streams without changing JVM-style process globals or thread-local state.
+    // Captures injected streams without changing process-global or thread-local state.
     struct CommandOutputFixture {
         output: StreamCommandOutput,
         stdout: Bytes,
@@ -468,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn mode_is_explicit_and_invalid_modes_keep_the_kotlin_message() {
+    fn mode_is_explicit_and_invalid_modes_keep_the_existing_message() {
         assert!(system_command_output("plain").is_ok());
         assert!(system_command_output("json").is_ok());
         for mode in ["", "JSON", " plain", "other"] {

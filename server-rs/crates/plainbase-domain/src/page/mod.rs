@@ -1,4 +1,4 @@
-//! Kotlin package `com.plainbase.domain.page`.
+//! Pages: ids, frontmatter, headings, citations and the page index.
 //!
 //! Private modules are re-exported through `crate::page`.
 

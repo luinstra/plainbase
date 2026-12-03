@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/BootRootSignals.kt`.
+//! Queues root breaks seen before the DATA_DIR lock and delivers them once the runtime is armed.
 
 use std::collections::VecDeque;
 use std::error::Error;
@@ -120,9 +120,9 @@ impl BootRootSignals {
             state.drain_owner = Some(thread::current().id());
         }
 
-        // Match the JVM server's reentrant monitor: only the drain owner may append during delivery;
-        // other threads wait until the drain ends. Callbacks run outside Rust's non-reentrant mutex.
-        // Terminalize and release even on a panic, matching the JVM server's catch/finally cleanup.
+        // Reentrant for the drain owner only: it may append during delivery, while other threads wait
+        // until the drain ends. Callbacks run outside the non-reentrant mutex. Terminalize and release
+        // even on a panic.
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
             loop {
                 let Some(event) = self.lock().pending.pop_front() else {
@@ -280,7 +280,7 @@ mod tests {
                 }
             })
             .unwrap_err();
-        // Preserve the original failure's identity, as the JVM server does, by sharing it with Arc.
+        // Preserve the original failure's identity by sharing it with Arc.
         assert!(matches!(actual, BootRootSignalsError::Delivery(_)));
         assert!(Arc::ptr_eq(source_instance(&actual), &failure));
         assert_eq!(*events.lock().unwrap(), expected("startup-prefix"));

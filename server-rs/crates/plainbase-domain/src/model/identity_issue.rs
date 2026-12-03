@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/model/IdentityIssue.kt`.
+//! Non-fatal identity-assignment anomalies and their persisted kinds.
 
 use crate::content::TreePath;
 use crate::page::PageId;
@@ -28,7 +28,7 @@ pub enum IdentityIssue {
 }
 
 impl IdentityIssue {
-    /// Kotlin `IdentityIssue.kind`: the variant's class.
+    /// The variant's [`Kind`].
     pub fn kind(&self) -> Kind {
         match self {
             IdentityIssue::DuplicateId(_) => Kind::DuplicateId,
@@ -40,7 +40,7 @@ impl IdentityIssue {
     }
 }
 
-/// The append-only set of identity-issue classes. The variant names are the Kotlin `Kind` constants.
+/// The append-only set of identity-issue classes. [`Kind::name`] is the persisted spelling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     DuplicateId,
@@ -51,7 +51,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Declaration order, as Kotlin `Kind.entries`.
+    /// Every kind, in declaration order.
     pub const ENTRIES: [Kind; 5] = [
         Kind::DuplicateId,
         Kind::PatchRefused,
@@ -60,7 +60,7 @@ impl Kind {
         Kind::PathSlugCollision,
     ];
 
-    /// The persisted identity-issue kind spelling, matching the JVM server's enum names in declaration order.
+    /// The persisted identity-issue kind spelling.
     // The identity repository writes and reads these names, so changing them would break stored rows.
     pub const fn name(self) -> &'static str {
         match self {
@@ -135,7 +135,7 @@ mod tests {
     }
 
     #[test]
-    fn kind_names_are_the_kotlin_constants_in_declaration_order() {
+    fn kind_names_are_the_persisted_spellings_in_declaration_order() {
         let names: Vec<&str> = Kind::ENTRIES.iter().map(|kind| kind.name()).collect();
         assert_eq!(
             names,

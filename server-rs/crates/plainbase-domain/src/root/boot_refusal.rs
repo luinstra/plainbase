@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/root/BootRefusal.kt`.
+//! A boot refusal as a value: a stable key for the CLI's baseline diff, and a message for the operator.
 
 use indexmap::IndexSet;
 
@@ -20,7 +20,7 @@ use crate::root::RootName;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootRefusal {
     pub kind: Kind,
-    /// Kotlin `Set<RootName>` in declaration order. An `IndexSet` keeps that order, and its equality ignores it, as Kotlin's does.
+    /// The roots in declaration order. An `IndexSet` keeps that order, and its equality ignores it.
     pub roots: IndexSet<RootName>,
     pub message: String,
 }
@@ -30,16 +30,15 @@ impl BootRefusal {
     /// `Kind::RootVsDataDir` on `x` cannot hide a new one on `y`, because the keys differ. Within one root
     /// and one kind the fault was already there, which is the definition of pre-existing.
     ///
-    /// Kotlin keys a `Pair<Kind, Set<RootName>>`, and set equality is order-free. Rust uses `Eq` on the
-    /// `IndexSet` for the same reason, and the key does not implement `Hash`: `RootName` has no `Ord`, so a
-    /// `BTreeSet` would add an ordering Kotlin never had, and an `IndexSet`'s `Hash` depends on insertion
-    /// order, which would break `Eq` for equal sets.
+    /// The key compares its root set with the `IndexSet`'s order-free `Eq`, and does not implement `Hash`:
+    /// `RootName` has no `Ord`, so a `BTreeSet` would add an ordering the key must not have, and an `IndexSet`'s
+    /// `Hash` depends on insertion order, which would break `Eq` for equal sets.
     pub fn key(&self) -> (Kind, &IndexSet<RootName>) {
         (self.kind, &self.roots)
     }
 }
 
-/// The kind of a boot refusal. The variant names are the Kotlin `Kind` constants.
+/// The kind of a boot refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// The primary root is missing, not a directory, unreadable/unsearchable, or will not canonicalize.

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/DiscussionIds.kt`.
+//! Discussion and comment identities: canonical lowercase UUIDv7 text.
 
 use uuid::Uuid;
 
@@ -49,7 +49,7 @@ pub enum CommentIdError {
     NotCanonicalV7(String),
 }
 
-/// Kotlin `parseCanonicalV7`: accepts only the text Kotlin's `toString` would produce.
+/// Accepts only canonical text: what `Uuid::to_string` produces for a v7 UUID with the RFC variant.
 fn parse_canonical_v7(text: &str) -> Option<Uuid> {
     if !has_v7_version_and_variant(text) || !is_canonical_hex_form(text) {
         return None;
@@ -60,8 +60,8 @@ fn parse_canonical_v7(text: &str) -> Option<Uuid> {
     (uuid.to_string() == text).then_some(uuid)
 }
 
-/// The text shape Kotlin accepts: 36 bytes, hyphens at 8, 13, 18 and 23, lowercase hex elsewhere.
-// A byte check, not a port of Kotlin `length`: every accepted byte is ASCII, so 36 bytes are 36 UTF-16 units.
+/// The canonical text shape: 36 bytes, hyphens at 8, 13, 18 and 23, lowercase hex elsewhere.
+// A byte check: every accepted byte is ASCII, so 36 bytes are also 36 UTF-16 units.
 fn is_canonical_hex_form(text: &str) -> bool {
     text.len() == CANONICAL_UUID_LENGTH
         && text.bytes().enumerate().all(|(index, byte)| match index {
@@ -70,9 +70,9 @@ fn is_canonical_hex_form(text: &str) -> bool {
         })
 }
 
-/// Kotlin `hasV7VersionAndVariant`.
-// Kotlin `length` and `text[i]` count UTF-16 units. This counts and reads the same units, so it agrees with
-// Kotlin on any text and cannot panic. A surrogate unit has no `char` and compares as `None`; Kotlin rejects it too.
+/// Whether `text` is 36 UTF-16 units long, with `7` at unit 14 and `8`, `9`, `a` or `b` at unit 19.
+// Counts and indexes UTF-16 units, not bytes or chars, as Plainbase 0.7 did; it cannot panic on any text. A
+// surrogate unit has no `char` and compares as `None`, so it is rejected.
 fn has_v7_version_and_variant(text: &str) -> bool {
     let unit_at = |index| {
         text.encode_utf16()
@@ -156,9 +156,8 @@ mod tests {
         let discussion_id = DiscussionId::require(TEXT).expect("canonical v7 text");
         let comment_id = CommentId::require(TEXT).expect("canonical v7 text");
         assert_eq!(discussion_id.value(), comment_id.value());
-        // Kotlin's `shouldNotBe` across the two types is replaced, not ported: Rust rejects that comparison at
-        // compile time, so the cross-type inequality is a compile-time guarantee. The downcast below only pins that
-        // a discussion id is not a comment id, and proves nothing about equality.
+        // Comparing the two types does not compile, so cross-type inequality is a compile-time guarantee. The
+        // downcast below only pins that a discussion id is not a comment id, and proves nothing about equality.
         assert!(
             (&discussion_id as &dyn Any)
                 .downcast_ref::<CommentId>()
@@ -183,7 +182,7 @@ mod tests {
 
     #[test]
     fn version_and_variant_are_read_at_utf16_indexes() {
-        // 36 UTF-16 units in 37 bytes, with '7' at unit 14 and 'b' at unit 19, as Kotlin indexes them.
+        // 36 UTF-16 units in 37 bytes, with '7' at unit 14 and 'b' at unit 19.
         let accented = format!("é{}", &TEXT[1..]);
         assert!(has_v7_version_and_variant(&accented));
         assert_eq!(DiscussionId::of(&accented), None);
@@ -196,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn require_error_message_matches_kotlin() {
+    fn require_error_message_names_the_id_kind_and_quotes_the_text() {
         let err = DiscussionId::require("nope").expect_err("not a uuid");
         assert_eq!(err.to_string(), "not a valid discussion id: 'nope'");
         let err = CommentId::require("nope").expect_err("not a uuid");

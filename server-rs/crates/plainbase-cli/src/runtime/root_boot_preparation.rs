@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/RootBootPreparation.kt`.
+//! Root preparation before the DATA_DIR lock: local stores, history selection and boot probes.
 
 use std::collections::HashMap;
 use std::error::Error;

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/discussion/SqliteDiscussionRows.kt`.
+//! The discussion and entry rows that project the authoritative discussion files into SQLite.
 
 use std::sync::Arc;
 
@@ -53,7 +53,7 @@ impl DiscussionRows for SqliteDiscussionRows {
         self.db.read(|c| (|| {
             c.prepare_cached("SELECT COUNT(*) FROM discussion WHERE root=? AND page_id=? AND state IN ('ok','unreadable','failed')")?
                 .query_row(params![root.value(), page_id.value()], |row| row.get::<_, i64>(0))
-                // JDBC getInt keeps the low 32 bits.
+                // The count narrows to its low 32 bits.
                 .map(|count| count as i32)
         })().map_err(DiscussionPersistenceFailure::new))
     }
@@ -377,7 +377,7 @@ fn discussion_row(c: &Connection, row: &Row<'_>) -> Result<DiscussionRow, RowRea
         starter_key: text("starter_key")?,
         created: optional_long(c, row, "created").map_err(persistence)?,
         updated: optional_long(c, row, "updated").map_err(persistence)?,
-        // JDBC getInt maps NULL to zero and narrows a SQLite integer by retaining its low bits.
+        // NULL reads as zero, and a stored integer narrows to its low 32 bits.
         comment_count: optional_long(c, row, "comment_count")
             .map_err(persistence)?
             .unwrap_or(0) as i32,
@@ -1268,7 +1268,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_decoding_matches_the_jvm_corpus_and_round_trips_on_sqlite() {
+    fn cache_decoding_matches_the_recorded_corpus_and_round_trips_on_sqlite() {
         let fixture = Fixture::new();
         let rows = fixture.open();
         save(&rows, 1, "ok", Some(page_id(1)), None, 1);
@@ -1511,7 +1511,7 @@ mod tests {
     }
 
     #[test]
-    fn stored_values_use_jdbc_coercion_and_invalid_identities_keep_decode_errors() {
+    fn stored_values_use_storage_class_coercion_and_invalid_identities_keep_decode_errors() {
         let fixture = Fixture::new();
         let rows = fixture.open();
         writing(&rows, |w| apply(w, &id(1), &native_update(), None, false)).unwrap();
@@ -1642,7 +1642,7 @@ mod tests {
     }
 
     #[test]
-    fn clipped_unicode_columns_survive_jdbc_reopen() {
+    fn clipped_unicode_columns_survive_a_database_reopen() {
         use plainbase_domain::discussion::{
             Actor, Anchor, AnchorSelection, Author, AuthorKind, DiscussionCodec, DiscussionRecord,
             DiscussionRecordFields, DiscussionStatus, EntriesRead, EntryVersion, FrontmatterExtras,

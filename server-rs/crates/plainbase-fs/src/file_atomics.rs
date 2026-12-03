@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/FileAtomics.kt`.
+//! Filesystem primitives behind atomic writes: hard links, renames, replacing copies and fsync.
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -6,7 +6,7 @@ use std::os::fd::IntoRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
-/// Closes an owned file or file descriptor once, matching the JVM's Unix close behavior.
+/// Closes an owned file or file descriptor once, never retrying an interrupted close.
 ///
 /// # Errors
 ///
@@ -51,16 +51,15 @@ impl FileAtomics for RealFileAtomics {
     // the fail-closed or reserve-then-move fallback. The discussion store propagates
     // AlreadyExists and records a residual before propagating any other failure,
     // so preserve io::Error and its kind.
-    // The JVM server uses link(2), which on macOS links the target of a
-    // symlinked `existing`; linkat with flags 0 links the symlink itself. Callers pass only the
-    // temp file they just wrote.
+    // link(2) on macOS links the target of a symlinked `existing`; linkat with flags 0 links
+    // the symlink itself. Callers pass only the temp file they just wrote, so the two agree.
     fn create_link(&self, link: &Path, existing: &Path) -> io::Result<()> {
         fs::hard_link(existing, link)
     }
 
     fn atomic_move(&self, source: &Path, target: &Path) -> io::Result<()> {
-        // Match the JVM server's atomic replacement: rename replaces and
-        // reports cross-device failure instead of silently copying non-atomically.
+        // Atomic replacement: rename replaces and reports cross-device failure instead of
+        // silently copying non-atomically.
         // Only EXDEV maps to ErrorKind::CrossesDevices. The content store, mirror state and
         // object-mirror support use that error for their copy fallback; the discussion store and
         // the managed-roots file treat it as a failed write. Other errors must not trigger copying.
@@ -70,7 +69,7 @@ impl FileAtomics for RealFileAtomics {
     // The content store maps I/O failures to Unreadable, and mirror state logs the failure.
     fn copy_replace(&self, source: &Path, target: &Path) -> io::Result<()> {
         let metadata = fs::metadata(source)?;
-        // JDK checks access(source, R_OK) before it inspects or unlinks the target, so an
+        // Check access(source, R_OK) before inspecting or unlinking the target, so an
         // unreadable source fails with the target untouched.
         rustix::fs::access(source, rustix::fs::Access::READ_OK)?;
         let target_metadata = match fs::symlink_metadata(target) {
@@ -78,7 +77,7 @@ impl FileAtomics for RealFileAtomics {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
-        // Follow source symlinks but not target symlinks, as the JVM server does. A same-inode
+        // Follow source symlinks but not target symlinks. A same-inode
         // copy is a no-op; otherwise unlink the target, preserving any old hardlink's bytes.
         if let Some(target_metadata) = target_metadata {
             if metadata.dev() == target_metadata.dev() && metadata.ino() == target_metadata.ino() {
@@ -90,8 +89,8 @@ impl FileAtomics for RealFileAtomics {
                 fs::remove_file(target)?;
             }
         }
-        // Copy source permissions through the process umask, not the old target's mode,
-        // as the JDK does. Copy directories as empty directories, without their children.
+        // Copy source permissions through the process umask, not the old target's mode.
+        // Copy directories as empty directories, without their children.
         if metadata.is_dir() {
             return fs::DirBuilder::new().mode(metadata.mode()).create(target);
         }
@@ -129,7 +128,7 @@ fn fsync_with_close(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> 
         {
             return Err(error);
         }
-        // Plain fsync(2), as Kotlin's FileChannel.force: on Apple platforms File::sync_all is
+        // Plain fsync(2): on Apple platforms File::sync_all is
         // fcntl(F_FULLFSYNC) with no fallback, which some filesystems refuse.
         Ok(rustix::fs::fsync(&file)?)
     })();
@@ -198,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_replace_matches_jdk_modes_and_replaces_the_destination_inode() {
+    fn copy_replace_takes_source_modes_and_replaces_the_destination_inode() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source");
         let target = dir.path().join("target");
@@ -209,7 +208,7 @@ mod tests {
         fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
         fs::hard_link(&target, &alias).unwrap();
         RealFileAtomics.copy_replace(&source, &target).unwrap();
-        // JDK 25 oracle: source/target 0750, old alias unchanged, target has a new inode.
+        // Recorded from Plainbase 0.7: source/target 0750, old alias unchanged, new target inode.
         assert_eq!(fs::metadata(&target).unwrap().mode() & 0o777, 0o750);
         assert_eq!(fs::read(&alias).unwrap(), b"old");
         assert_ne!(

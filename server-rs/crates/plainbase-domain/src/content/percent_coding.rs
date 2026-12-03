@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/content/PercentCoding.kt`.
+//! Strict RFC 3986 percent-decoding and encoding for paths and path segments.
 
 use std::fmt;
 
@@ -43,7 +43,7 @@ pub enum DecodeError {
     InvalidUtf8,
 }
 
-// S3 key refusals include these names, so Display preserves the JVM server's enum spellings.
+// S3 key refusals include these names, so Display keeps the spellings Plainbase 0.7 printed.
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -73,12 +73,11 @@ impl PercentCoding {
     /// escapes.
     ///
     /// `allow_encoded_slash` is the ONE documented relaxation: false keeps the frozen per-segment
-    /// PB-LINK-1 rejection of `%2F` (Kotlin's default); true decodes `%2F`/`%2f` to `/` for decoding a
+    /// PB-LINK-1 rejection of `%2F`; true decodes `%2F`/`%2f` to `/` for decoding a
     /// WHOLE S3 `encoding-type=url` LIST key. Every other rule is unchanged either way.
     pub fn decode_once(input: &str, allow_encoded_slash: bool) -> DecodeResult {
-        // Kotlin walks UTF-16 units; this walks bytes. `%` and the hex digits are ASCII, so every
-        // escape boundary and every literal run splits at the same characters in both, and a non-ASCII
-        // character after `%` is a non-hex byte here as it is a non-hex unit there.
+        // Walking bytes is exact: `%` and the hex digits are ASCII, so every escape boundary and every
+        // literal run splits between characters, and a non-ASCII character after `%` is a non-hex byte.
         let input = input.as_bytes();
         let mut bytes = Vec::with_capacity(input.len());
         let mut i = 0;
@@ -86,7 +85,7 @@ impl PercentCoding {
             if input[i] == b'%' {
                 let hi = input.get(i + 1).copied().and_then(Self::hex_value);
                 let lo = input.get(i + 2).copied().and_then(Self::hex_value);
-                // Two hex digits fit in one byte, matching the JVM server's integer calculation.
+                // Two hex digits fit in one byte, so the shift cannot overflow.
                 let Some(byte) = hi
                     .zip(lo)
                     .map(|(high, low)| (high << Self::BITS_PER_HEX_DIGIT) | low)
@@ -99,8 +98,7 @@ impl PercentCoding {
                 bytes.push(byte);
                 i += Self::PERCENT_ESCAPE_LENGTH;
             } else {
-                // A literal run up to the next `%`. Kotlin re-encodes the run with a strict UTF-8 encoder
-                // that refuses an unpaired surrogate; `&str` cannot hold one, so the run's bytes are exact.
+                // A literal run up to the next `%`, kept as its UTF-8 bytes.
                 let start = i;
                 i += 1;
                 while i < input.len() && input[i] != b'%' {
@@ -109,9 +107,8 @@ impl PercentCoding {
                 bytes.extend_from_slice(&input[start..i]);
             }
         }
-        // Kotlin's REPORT-mode JDK decoder turns malformed input into a caught exception
-        // and INVALID_UTF8, never a replacement character. `String::from_utf8` accepts exactly the same
-        // byte sequences (checked against the JDK 25 decoder over every 1- to 3-byte sequence and a
+        // Malformed UTF-8 is INVALID_UTF8, never a replacement character. `String::from_utf8` accepts
+        // exactly the byte sequences Plainbase 0.7 accepted (checked over every 1- to 3-byte sequence and a
         // 4-byte sample).
         match String::from_utf8(bytes) {
             Ok(value) => DecodeResult::Success(value),
@@ -123,8 +120,6 @@ impl PercentCoding {
     /// percent-encoded as uppercase `%XX`; `/` is encoded too (the caller joins already-encoded
     /// segments). UTF-8 byte basis; never emits `+`.
     pub fn encode_segment(value: &str) -> String {
-        // Kotlin's `toByteArray(UTF_8)` would turn an unpaired surrogate into `?`; `&str` cannot
-        // hold one, so the crate encodes the exact same UTF-8 bytes.
         utf8_percent_encode(value, ENCODE_SET).to_string()
     }
 
@@ -398,7 +393,7 @@ mod tests {
         assert_eq!(decoded(&encode_segment("\u{1f355}")), "\u{1f355}");
     }
 
-    // ---- behavior the Kotlin tests leave implicit, pinned from the Kotlin source ----
+    // ---- edge cases the tests above leave implicit ----
 
     #[test]
     fn the_first_failure_in_scan_order_wins_and_utf8_is_checked_last() {
@@ -429,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn decode_errors_display_as_the_kotlin_enum_names() {
+    fn decode_errors_display_as_screaming_case_names() {
         assert_eq!(DecodeError::MalformedEscape.to_string(), "MALFORMED_ESCAPE");
         assert_eq!(DecodeError::EncodedSlash.to_string(), "ENCODED_SLASH");
         assert_eq!(DecodeError::InvalidUtf8.to_string(), "INVALID_UTF8");

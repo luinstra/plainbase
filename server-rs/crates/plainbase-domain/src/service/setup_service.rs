@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/SetupService.kt`.
+//! First-admin bootstrap, admin-issued reset and password change over single-use setup tokens.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,11 +28,11 @@ pub struct SetupService {
     token_ttl: Duration,
 }
 
-/// What [`SetupService::new`] wires together. Kotlin's named constructor arguments become fields here, because that
-/// many positional parameters fail the `too_many_arguments` lint.
+/// What [`SetupService::new`] wires together: a struct, because that many positional parameters fail the
+/// `too_many_arguments` lint.
 ///
-/// Kotlin also takes a `RoleRepository`. Its one use is the ADMIN grant inside the bootstrap transaction, which reaches
-/// roles through the unit of work, so there is no field for it.
+/// There is no role repository: the one role write, the ADMIN grant inside the bootstrap transaction, reaches roles
+/// through the unit of work.
 pub struct SetupServicePorts {
     pub minter: Arc<dyn SetupTokenMinter>,
     pub hasher: Arc<dyn TokenSecretHasher>,
@@ -60,7 +60,7 @@ impl SetupService {
         }
     }
 
-    /// Replaces the token TTL, Kotlin's `tokenTtl` argument.
+    /// Replaces the token TTL.
     pub fn with_token_ttl(self, token_ttl: Duration) -> Self {
         Self { token_ttl, ..self }
     }
@@ -106,7 +106,6 @@ impl SetupService {
         // transaction so `mark_used` rolls back too (the token is NOT burned; the admin retries with a free name), and
         // only then maps to the 409 outcome here (the class: every `insert` path maps the unique violation).
         // Only the repositories supplied by `uow` join this transaction; held repositories do not.
-        // The JVM server instead joins its token, user and role repositories through a thread-local connection.
         let consumed = self.ports.transactions.in_transaction(|uow| {
             let row = uow.setup_tokens().find_by_token_hash(&token_hash)?;
             if row.is_none_or(|row| row.purpose != SetupTokenPurpose::Bootstrap) {
@@ -171,7 +170,6 @@ impl SetupService {
         // active but the old sessions un-revoked (a stolen session surviving a password change). Re-read inside the
         // transaction so a concurrent delete is reported, not silently mis-reported as Changed.
         // Only `uow`'s user and session repositories join this transaction; held repositories do not.
-        // The JVM server joins them through a thread-local connection.
         self.ports.transactions.in_transaction(|uow| {
             let Some(fresh) = uow.users().find_by_id(user_id)? else {
                 return Ok(ChangeOutcome::UserNotFound);
@@ -235,7 +233,6 @@ impl SetupService {
             .hash(new_password)
             .map_err(StoreError::credential)?;
         // Only `uow`'s token, user and session repositories join this transaction; held repositories do not.
-        // The JVM server joins them through a thread-local connection.
         self.ports.transactions.in_transaction(|uow| {
             let row = uow.setup_tokens().find_by_token_hash(&token_hash)?;
             // A RESET row without a user is refused before `mark_used`, so the token is not burned.
@@ -284,9 +281,9 @@ impl SetupService {
             purpose,
             user_id: user_id.map(str::to_owned),
             created_at: now,
-            // The JVM server can represent 9999-12-31T23:59:59Z plus one day as +10000-01-01T23:59:59Z
-            // (kotlin-stdlib 2.4.20), while this addition panics beyond year 9999. Production HTTP and admin
-            // callers use the system clock and 24h default, so only a clock within a day of year 10000 reaches it.
+            // This addition panics beyond year 9999, where Plainbase 0.7 gave 9999-12-31T23:59:59Z plus one day as
+            // +10000-01-01T23:59:59Z. Production HTTP and admin callers use the system clock and 24h default, so
+            // only a clock within a day of year 10000 reaches it.
             expires_at: now + self.token_ttl,
             used_at: None,
         })?;
@@ -322,9 +319,9 @@ pub enum ResetOutcome {
 
 #[cfg(test)]
 pub(super) mod tests {
-    //! Besides this file's tests, the in-test fakes that the `session_service` and `login_service` tests share, as the
-    //! Kotlin tests share `setupServiceFixture`. [`FakeStore`] stands in for the app database (the Kotlin tests run on
-    //! in-memory SQLite); the fake minters and hashers stand in for the security adapters, none of which is ported.
+    //! Besides this file's tests, the in-test fakes that the `session_service` and `login_service` tests share.
+    //! [`FakeStore`] stands in for the app database; the fake minters and hashers stand in for the security adapters,
+    //! which live outside this crate.
 
     use std::cell::RefCell;
     use std::sync::Mutex;
@@ -1002,7 +999,7 @@ pub(super) mod tests {
     static SALTS: AtomicUsize = AtomicUsize::new(0);
 
     /// Stands in for the argon2 hasher with a salted encoding, so two hashes of one password differ as PHC strings do.
-    /// Counts `hash` calls (Kotlin's `CountingPasswordHasher`), and panics on any call made while the calling thread
+    /// Counts `hash` calls, and panics on any call made while the calling thread
     /// holds a transaction on `store`: argon2-class work stays outside every transaction.
     pub(crate) struct FakeArgon2 {
         store: Arc<FakeStore>,
@@ -1043,12 +1040,12 @@ pub(super) mod tests {
         }
     }
 
-    /// Kotlin `"pw".toCharArray()`: the UTF-16 units.
+    /// The UTF-16 units of `text`, the password form the hashers take.
     pub(crate) fn units(text: &str) -> Vec<u16> {
         text.encode_utf16().collect()
     }
 
-    /// A `SessionService` over the store, as the Kotlin tests build one over a `SqliteSessionRepository`.
+    /// A `SessionService` over the store.
     pub(crate) fn session_service_over(store: &Arc<FakeStore>) -> SessionService {
         SessionService::new(
             Arc::new(FakeSessionMinter),
@@ -1077,7 +1074,7 @@ pub(super) mod tests {
         }
     }
 
-    /// Kotlin `setupServiceFixture`: a real `SetupService` and its `SessionService` over one shared store.
+    /// A real `SetupService` and its `SessionService` over one shared store.
     pub(crate) fn setup_service_fixture(
         store: &Arc<FakeStore>,
     ) -> (SetupService, Arc<SessionService>) {
@@ -1085,7 +1082,7 @@ pub(super) mod tests {
         (SetupService::new(ports(store, &sessions)), sessions)
     }
 
-    /// Kotlin `setupOver`: a `SetupService` over the store with the `SessionService` the test chooses.
+    /// A `SetupService` over the store with the `SessionService` the test chooses.
     fn setup_over(store: &Arc<FakeStore>, sessions: &Arc<SessionService>) -> SetupService {
         SetupService::new(ports(store, sessions))
     }
@@ -1097,7 +1094,7 @@ pub(super) mod tests {
         }
     }
 
-    // SetupServiceTest.kt
+    // Setup tokens.
 
     #[test]
     fn bootstrap_creates_a_user_a_builtin_admin_grant_and_marks_the_token_used()
@@ -1257,7 +1254,7 @@ pub(super) mod tests {
         Ok(())
     }
 
-    // RevokeAllOnPasswordChangeTest.kt
+    // Revoke-all on password change and reset.
 
     #[test]
     fn change_password_revokes_all_of_the_users_sessions_a_wrong_current_password_leaves_them_intact()
@@ -1474,7 +1471,7 @@ pub(super) mod tests {
         Ok(())
     }
 
-    // Rust-only: no Kotlin test reaches these branches deterministically.
+    // Failure and race branches.
 
     #[test]
     fn consume_reset_rolls_the_token_and_the_hash_back_when_revoke_fails() -> Result<(), StoreError>
@@ -1545,7 +1542,7 @@ pub(super) mod tests {
             .find_by_token_hash(&sha256(b"orphan-reset"))?
             .expect("the row stays");
         assert_eq!(row.used_at, None);
-        // The early outcome commits, as Kotlin's `return@inTransaction` does.
+        // The early outcome returns from the transaction body, so it commits.
         assert_eq!(store.decisions(), [true]);
         Ok(())
     }

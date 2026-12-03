@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/RootCommand.kt`.
+//! The offline `root` topology command.
 //!
 //! Topology changes publish only the managed roots artifact, after the real loader and
 //! boot gate validate the candidate over the configuration read under the roots lock.

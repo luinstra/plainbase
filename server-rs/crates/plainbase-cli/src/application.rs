@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/Application.kt`.
+//! Boots, serves and tears down one configured server application.
 
 use std::error::Error;
 use std::fmt;
@@ -655,7 +655,7 @@ fn resolve_bind_address(config: &PlainbaseConfig) -> io::Result<SocketAddr> {
             address.parse::<Ipv6Addr>().is_ok()
         })
         .unwrap_or(host);
-    // The JVM prefers IPv4 by default and preserves resolver order within each family.
+    // Prefer IPv4, as Plainbase 0.7 did, keeping resolver order within each family.
     (host, port)
         .to_socket_addrs()?
         .min_by_key(SocketAddr::is_ipv6)
@@ -944,7 +944,7 @@ pub fn consume_root_boot_gate(
                 inputs
                     .availability
                     .mark_unavailable(&root, UnavailableCause::MissingAtBoot);
-                // Match the JVM's replacement of malformed path bytes in operator diagnostics.
+                // Operator diagnostics replace malformed path bytes with U+FFFD, once per malformed sequence.
                 let path =
                     path.map(|path| compat::decode_to_string(path.as_os_str().as_encoded_bytes()));
                 let path = path.as_deref().unwrap_or("null");
@@ -2441,7 +2441,7 @@ mod tests {
         assert_eq!(ship_calls.load(Ordering::SeqCst), 0);
     }
 
-    // Not in the Kotlin suite: the loop's two failures that are not verdicts.
+    // The loop's two failures that are not verdicts.
 
     #[test]
     fn a_failed_availability_check_stops_the_loop_as_an_error_and_never_becomes_a_verdict() {

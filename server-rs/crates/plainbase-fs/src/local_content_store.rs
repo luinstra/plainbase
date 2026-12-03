@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/LocalContentStore.kt`.
+//! The content store over a local filesystem root: scans, snapshot reads, writes and watching.
 
 mod write;
 
@@ -401,8 +401,8 @@ impl LocalContentStore {
             let Some(name) = child.file_name() else {
                 continue;
             };
-            // The JVM server decoded undecodable filenames with replacement characters. Preserve that
-            // scan spelling, even though such a path may not resolve back to the original on-disk bytes.
+            // Undecodable filenames decode with replacement characters, the scan spelling of Plainbase
+            // 0.7, even though such a path may not resolve back to the original on-disk bytes.
             let raw_name = compat::decode_to_string(name.as_bytes());
             let relative =
                 dir_path.map_or_else(|| raw_name.clone(), |parent| format!("{parent}/{raw_name}"));
@@ -1813,7 +1813,7 @@ mod read_tests {
     }
 
     #[test]
-    fn io_failure_text_matches_jdk_form_and_preserves_the_kind() {
+    fn io_failure_text_names_the_path_and_preserves_the_kind() {
         let root = tempfile::tempdir().unwrap();
         let target = root.path().join("missing");
         for kind in [
@@ -2225,7 +2225,7 @@ mod read_tests {
     // APFS refuses undecodable names outright, so only Linux can hold the fixture.
     #[cfg(target_os = "linux")]
     #[test]
-    fn an_undecodable_name_keeps_the_jvm_replacement_spelling_without_reading_other_bytes() {
+    fn an_undecodable_name_keeps_the_replacement_character_spelling_without_reading_other_bytes() {
         let root = tempfile::tempdir().unwrap();
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),

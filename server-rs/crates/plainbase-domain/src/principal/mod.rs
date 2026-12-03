@@ -1,4 +1,4 @@
-//! Kotlin package `com.plainbase.domain.principal`.
+//! Principals, grants and credentials: API, session and setup tokens and password hashing.
 //!
 //! Private modules are re-exported flat through `crate::principal`.
 

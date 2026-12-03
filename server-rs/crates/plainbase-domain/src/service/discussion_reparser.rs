@@ -33,7 +33,7 @@ pub enum ReparseRootResult {
     Failed { cause: String },
 }
 
-/// Why a [`DiscussionReparser`] call was refused. Kotlin throws `IllegalArgumentException` with this message.
+/// Why a [`DiscussionReparser`] call was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DiscussionReparserError {
     #[error("not a discussion root: {}", .0.value())]
@@ -43,14 +43,14 @@ pub enum DiscussionReparserError {
 /// Failures inside a reparse body, separated by root loss, persistence and other errors.
 #[derive(Debug, thiserror::Error)]
 enum ReparseFailure {
-    /// `catch (RootUnavailable)`: rethrown by every catch here.
+    /// The root is lost: every entry returns it as an error.
     #[error(transparent)]
     Unavailable(RootUnavailable),
-    /// `catch (DiscussionPersistenceFailure)`: rethrown by `reparseOne` and `reparseLocked`. `reparseRoot` has no such
-    /// arm, so its catch-all makes it an outcome.
+    /// A persistence failure: `reparse_one` and `reparse_locked` return it as an error, and `reparse_root` turns it
+    /// into a failed outcome.
     #[error(transparent)]
     Persistence(#[from] DiscussionPersistenceFailure),
-    /// `catch (Exception)`: an outcome with its text.
+    /// Any other failure: a failed outcome with its text.
     #[error(transparent)]
     Other(Box<dyn Error + Send + Sync>),
 }
@@ -68,7 +68,7 @@ impl From<RowReadError> for ReparseFailure {
     fn from(failure: RowReadError) -> Self {
         match failure {
             RowReadError::Persistence(failure) => Self::Persistence(failure),
-            // A stored value that no longer parses is Kotlin's IllegalArgumentException, outside the SQL wrappers.
+            // A stored value that no longer parses is not a persistence failure, so it becomes an outcome.
             decode @ RowReadError::Decode(_) => Self::Other(Box::new(decode)),
         }
     }
@@ -83,8 +83,8 @@ impl From<RowWriteError<ReparseFailure>> for ReparseFailure {
     }
 }
 
-/// A failure that leaves the reparser, as Kotlin's would: a lost root keeps its variant, and the rest are `Internal`
-/// with their text, which every caller stores as Kotlin stores `failure.message`.
+/// A failure that leaves the reparser: a lost root keeps its variant, and the rest are `Internal` with their text,
+/// which every caller stores as the failure's message.
 // RootUnavailable and DiscussionPersistenceFailure leave reparse_one and settle; only RootUnavailable leaves
 // reparse_root. Scope refusals leave all three. The reparse executor and boot caller mark the root unsynced
 // with the error message; the executor handles root loss before its general failure handler.
@@ -179,8 +179,7 @@ impl DiscussionReparser {
             Ok(result) => Ok(result),
             // Root loss propagates through ServiceError to the caller.
             Err(ReparseFailure::Unavailable(unavailable)) => Err(unavailable.into()),
-            // Log other failures, including persistence failures, and return their text as a failed outcome. Every Rust
-            // error has a message, so the JVM server's fallback "discussion re-parse failed" is unnecessary here.
+            // Log other failures, including persistence failures, and return their text as a failed outcome.
             Err(failure) => {
                 tracing::warn!(
                     error = %error_chain(&failure),
@@ -210,8 +209,7 @@ impl DiscussionReparser {
             Err(rethrown @ (ReparseFailure::Unavailable(_) | ReparseFailure::Persistence(_))) => {
                 Err(rethrown)
             }
-            // reparse_locked already converts other failures into outcomes, so this arm is unreachable today. Keep the
-            // JVM server's routing; every Rust error has text, so "discussion read or apply failed" needs no fallback.
+            // reparse_locked already converts other failures into outcomes, so this arm is unreachable today.
             Err(ReparseFailure::Other(failure)) => Ok(ReparseOutcome::Failed {
                 cause: failure.to_string(),
             }),
@@ -363,7 +361,7 @@ impl DiscussionReparser {
             let (stamp, derived) = self.full_reads.with_permit(|| {
                 let mut read = self.store.read(root, id, None)?;
                 let after_read_stamp = self.store.stamp(root, id)?;
-                // Kotlin's `takeIf` compares the two nullable stamps, `racy` included.
+                // Keep the stamp only when both reads agree, `racy` flag included.
                 let stamp = if before_read_stamp == after_read_stamp {
                     before_read_stamp
                 } else {
@@ -394,8 +392,7 @@ impl DiscussionReparser {
             Err(rethrown @ (ReparseFailure::Unavailable(_) | ReparseFailure::Persistence(_))) => {
                 Err(rethrown)
             }
-            // Other store failures become outcomes with their text. Every Rust error has a message, so the JVM server's
-            // fallback "discussion read or apply failed" is unnecessary here.
+            // Other store failures become outcomes with their text.
             Err(ReparseFailure::Other(failure)) => Ok(ReparseOutcome::Failed {
                 cause: failure.to_string(),
             }),
@@ -403,9 +400,7 @@ impl DiscussionReparser {
     }
 }
 
-// The Kotlin tests that call the reparser build it over `DiscussionWorld` or `DiscussionDb`, `SqliteDiscussionRows` and
-// `LocalDiscussionStore`, the real adapters. These Rust-only tests run the same routing over in-crate fakes, one per catch arm; a comment
-// names the Kotlin test whose flow a test follows.
+// These tests run the failure routing over in-crate fakes of the rows and store, one per failure arm.
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -903,7 +898,7 @@ mod tests {
 
     // ---- reparse_one and reparse_locked ----
 
-    // DiscussionReparseInterleavingTest: a re-parse reads under the row lock.
+    // A re-parse reads under the row lock.
     #[test]
     fn a_re_parse_stamps_and_reads_under_the_write_lock_and_the_read_under_the_permit() {
         let id = discussion_id(1);
@@ -969,7 +964,7 @@ mod tests {
         assert_eq!(full_permits_available(&full_reads), 1);
     }
 
-    // DiscussionReparseInterleavingTest: a stamp taken before the read never hides a later change.
+    // A stamp taken before the read never hides a later change.
     #[test]
     fn a_stamp_that_changes_during_the_read_is_not_stored() {
         let id = discussion_id(1);
@@ -996,7 +991,7 @@ mod tests {
         assert_eq!(rows.applied(), [applied(&id, incomplete_update(), None)]);
     }
 
-    // Kotlin's `takeIf` compares the stamps whole: the same value with a different `racy` flag is a change.
+    // Stamps compare whole: the same value with a different `racy` flag is a change.
     #[test]
     fn a_stamp_whose_racy_flag_changed_is_not_stored() {
         let id = discussion_id(1);
@@ -1300,7 +1295,7 @@ mod tests {
         assert_eq!(ScriptedStore::count(&store.full_reads), 1);
     }
 
-    // DiscussionReparseInterleavingTest: a racy stamp is stored null and re-parsed on the next rescan.
+    // A racy stamp is stored null and re-parsed on the next rescan.
     #[test]
     fn a_racy_stamp_is_settled_even_when_the_row_holds_it() {
         let id = discussion_id(1);
@@ -1326,7 +1321,7 @@ mod tests {
         assert_eq!(ScriptedStore::count(&store.full_reads), 1);
     }
 
-    // DiscussionReparseInterleavingTest: strict recovery re-reads every id and never trusts stamps.
+    // Strict recovery re-reads every id and never trusts stamps.
     #[test]
     fn a_strict_rescan_settles_every_discussion_without_reading_its_row() {
         let id = discussion_id(1);
@@ -1344,8 +1339,7 @@ mod tests {
         assert_eq!(ScriptedStore::count(&store.stamps), 2);
     }
 
-    // DiscussionReparseInterleavingTest: a stamp failure in a rescan settles the id. Kotlin also asserts the JDBC row
-    // keeps its page id, which is the adapter's.
+    // A stamp failure in a rescan settles the id. That the stored row keeps its page id is the rows adapter's to test.
     #[test]
     fn a_stamp_failure_in_a_rescan_settles_the_id_into_a_failed_row() {
         let id = discussion_id(1);
@@ -1381,7 +1375,7 @@ mod tests {
         }
     }
 
-    // DiscussionReparseInterleavingTest: a present pass two probe is never a delete.
+    // A present pass two probe is never a delete.
     #[test]
     fn a_row_whose_directory_is_present_is_never_settled_by_the_row_pass() {
         let id = discussion_id(1);
@@ -1477,7 +1471,7 @@ mod tests {
         }
     }
 
-    // Kotlin's throw out of the visitor: a visitor failure stops the walk and skips the walk-result check and the row
+    // A visitor failure stops the walk and skips the walk-result check and the row
     // pass, and the store's `Visited` answer is ignored.
     #[test]
     fn a_visitor_failure_stops_the_walk_and_skips_the_row_pass() {
@@ -1544,7 +1538,7 @@ mod tests {
         }
     }
 
-    // `reparseRoot` has no persistence arm: unlike `reparseOne` and `settle`, it makes a persistence failure an outcome.
+    // Unlike `reparse_one` and `settle`, `reparse_root` makes a persistence failure an outcome.
     #[test]
     fn a_persistence_failure_inside_reparse_root_is_a_failed_result() {
         let id = discussion_id(1);
@@ -1622,9 +1616,9 @@ mod tests {
         }
     }
 
-    // Each `From` sends a failure to the arm Kotlin catches it in.
+    // Each `From` sends a failure to the arm that handles it.
     #[test]
-    fn each_failure_converts_to_the_arm_kotlin_catches_it_in() {
+    fn each_failure_converts_to_the_arm_that_handles_it() {
         assert!(matches!(
             ReparseFailure::from(vanished()),
             ReparseFailure::Unavailable(_)

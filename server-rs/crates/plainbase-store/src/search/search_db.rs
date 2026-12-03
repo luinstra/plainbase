@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/search/SearchDb.kt`.
+//! The rebuildable search database: one serialized writer, borrowed readers and schema recreation.
 
 use crate::app_db::rows::store_error;
 
@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 /// Test seam for metadata reads, connection setup and cleanup failures. Access blocks receive the SQLite connection;
 /// setup and close remain interceptable so acquisition failures can exercise real resource cleanup.
-/// Shared failures preserve Kotlin throwable identity when setup and cleanup fail with the same object.
+/// Shared failures keep their identity when setup and cleanup fail with the same error.
 pub trait SearchDbConnection: Send {
     fn connection(&self) -> &Connection;
 
@@ -43,7 +43,7 @@ impl SearchDbConnection for Connection {
     }
 }
 
-/// Rust's error source chain retains the primary failure and the ordered JDBC suppressed failures.
+/// The error source chain retains the primary failure; the suppressed cleanup failures follow in order.
 /// The outer StoreError keeps the primary message, without an early conversion to ServiceError.
 #[derive(Debug, thiserror::Error)]
 #[error("{primary}")]
@@ -62,7 +62,7 @@ impl SearchDbCleanupFailure {
     }
 
     fn suppress(&mut self, failure: Arc<StoreError>) {
-        // Compare shared failure identity to prevent self-suppression, as the JVM server does.
+        // Compare shared failure identity to prevent self-suppression.
         if !Arc::ptr_eq(&self.primary, &failure) {
             self.suppressed.push(failure);
         }
@@ -114,8 +114,7 @@ impl Drop for AcquiredConnection {
     }
 }
 
-/// Raw SQLite access to derived search state. SQLDelight is deliberately absent: there are no
-/// domain types to map here. There are no migrations: a schema-version mismatch
+/// Raw SQLite access to derived search state, with no domain column types to map. There are no migrations: a schema-version mismatch
 /// drops and recreates every user table, then the next index sync repopulates from engine truth.
 /// Deleting search.db is therefore self-healing, without making it an authority for page content.
 ///
@@ -203,8 +202,8 @@ impl SearchDb {
     }
 
     /// Runs the block on the single serialized writer connection.
-    // The engine takes the writer lock only at entry, never recursively. Recover poisoned locks
-    // to match the JVM server's monitor, which is released without poisoning when a block throws.
+    // The engine takes the writer lock only at entry, never recursively. Recover poisoned locks,
+    // so a block that panicked does not lock out later writers.
     pub fn write<T, E: From<StoreError>>(
         &self,
         block: impl FnOnce(&Connection) -> Result<T, E>,
@@ -226,7 +225,7 @@ impl SearchDb {
             db: self,
             connection: Some(self.take_reader()?),
         };
-        // The loan returns the reader on both Err and unwinding, as the JVM server's finally cleanup does.
+        // The loan returns the reader on both Err and unwinding.
         // It is built with Some just above, and only Drop removes it, after this borrow ends.
         block(
             loan.connection
@@ -357,7 +356,7 @@ fn open_connection(
             "PRAGMA busy_timeout={}",
             SearchDb::BUSY_TIMEOUT_MS
         ))?;
-        // The bundled SQLite build turns foreign keys on; xerial leaves them off.
+        // The bundled SQLite build turns foreign keys on; this database has always run with them off.
         connection.get().execute("PRAGMA foreign_keys=OFF")
     })();
     match setup {
@@ -487,7 +486,7 @@ fn create_schema(connection: &dyn SearchDbConnection) -> Result<(), SearchDbClea
 fn query_value(connection: &Connection, sql: &str) -> Result<Option<String>, rusqlite::Error> {
     connection
         .query_row(sql, [], |row| {
-            // Metadata uses the same JDBC storage-class conversion as repository columns.
+            // Metadata uses the same storage-class text coercion as repository columns.
             crate::app_db::rows::optional_text(connection, row, row.as_ref().column_name(0)?)
         })
         .optional()
@@ -503,8 +502,8 @@ pub fn transaction<T, E: From<StoreError>>(
     connection
         .execute_batch("BEGIN DEFERRED")
         .map_err(store_error)?;
-    // Match the JVM server's cleanup: restore autoCommit even after a failed body, commit or rollback;
-    // a failed rollback replaces the body failure, and a failed restoration replaces either.
+    // Restore autocommit even after a failed body, commit or rollback; a failed rollback replaces
+    // the body failure, and a failed restoration replaces either.
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         let result = block().and_then(|value| {
             connection.execute_batch("COMMIT").map_err(store_error)?;
@@ -525,7 +524,7 @@ pub fn transaction<T, E: From<StoreError>>(
             Err(failure) => Ok(Err(E::from(failure))),
         },
     };
-    // xerial setAutoCommit(true) commits a transaction still open after a failed rollback.
+    // Restoring autocommit commits a transaction still open after a failed rollback.
     if !connection.is_autocommit() {
         connection.execute_batch("COMMIT").map_err(store_error)?;
     }
@@ -679,7 +678,7 @@ mod tests {
     #[test]
     fn real_metadata_retains_fraction_and_exponent_formatting() {
         let connection = Connection::open_in_memory().unwrap();
-        // SQLite's own text, which JDBC getString returns to the JVM server.
+        // SQLite's own text for the number, as stored metadata has always been read.
         for (literal, expected) in [("3.0", "3.0"), ("1e20", "1.0e+20"), ("1e-7", "1.0e-07")] {
             assert_eq!(
                 query_value(&connection, &format!("SELECT {literal} AS value"))
@@ -992,8 +991,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fully_constructed_close_failure_does_not_skip_later_jdbc_connections_in_the_native_image()
-    {
+    fn a_fully_constructed_close_failure_does_not_skip_later_connections() {
         check_full_close(
             "native reader close failed",
             "native second reader close failed",

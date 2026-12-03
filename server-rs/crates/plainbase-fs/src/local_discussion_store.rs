@@ -1,4 +1,5 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/LocalDiscussionStore.kt`.
+//! The discussion store for local roots: comment entries, stamps and tombstones in each root's
+//! discussion collection.
 
 use std::fmt;
 use std::fs::{self, File, Metadata, OpenOptions};
@@ -85,7 +86,7 @@ impl LocalDiscussionStore {
         let roots = roots
             .into_iter()
             .map(|(root, path)| {
-                // The JVM treats an empty path as the working directory when making it absolute.
+                // An empty path means the working directory when it is made absolute.
                 let path = if path.as_os_str().is_empty() {
                     Path::new(".")
                 } else {
@@ -535,8 +536,8 @@ impl LocalDiscussionStore {
                 // EINVAL, ENOTSUP and ENOSYS can mean NOREPLACE is unavailable. Older seccomp
                 // profiles can return EPERM for renameat2. If the rename itself is forbidden,
                 // plain rename also returns EPERM with the same error text.
-                // The JVM's lstat-then-rename fallback can overwrite a target recreated between
-                // those operations. With NOREPLACE, the rename never overwrites a recreated target.
+                // This lstat-then-rename fallback can overwrite a target recreated between those
+                // operations. With NOREPLACE, the rename never overwrites a recreated target.
                 match inspect(target) {
                     Ok(NodeSnapshot::Missing) | Err(_) => fs::rename(source, target),
                     Ok(_) => Err(Errno::EXIST.into()),
@@ -856,7 +857,7 @@ impl LocalDiscussionStore {
                     .and_then(|name| name.strip_suffix(TEMP_EXTENSION))
                     .is_some_and(is_residue_suffix)
                 {
-                    // FileTime.toMillis truncates toward zero, including for files dated before the epoch.
+                    // Milliseconds truncate toward zero, including for files dated before the epoch.
                     let nanos =
                         i128::from(attrs.mtime()) * 1_000_000_000 + i128::from(attrs.mtime_nsec());
                     if nanos / 1_000_000 <= i128::from(cutoff) && (self.delete)(&entry).is_err() {
@@ -1003,7 +1004,7 @@ impl LocalDiscussionStore {
                     NodeSnapshot::Regular(_) => match name {
                         EntryName::Marker => marker_present = true,
                         EntryName::Comment(comment) => {
-                            // Directory counts use the JVM's signed 32-bit arithmetic.
+                            // Directory counts use signed 32-bit wrapping arithmetic.
                             comment_count = comment_count.wrapping_add(1);
                             if comment_count <= MAX_COMMENT_ENTRIES as i32 + 1 {
                                 comments.push((file_name, comment));
@@ -2002,7 +2003,7 @@ fn stamp_directory_snapshot(
         digest.update(entry.size.to_be_bytes());
         digest.update(entry.modified_nanos.to_be_bytes());
         update(&mut digest, &entry.file_key);
-        // The JVM converts nanoseconds to milliseconds by truncating toward zero.
+        // Nanoseconds convert to milliseconds by truncating toward zero.
         newest_millis = newest_millis.max(entry.modified_nanos / 1_000_000);
     }
     let now_millis = OffsetDateTime::now_utc()
@@ -2025,7 +2026,7 @@ fn update(digest: &mut Sha256, value: &str) {
 
 fn modified_nanos(attrs: &Metadata) -> i64 {
     let nanos = i128::from(attrs.mtime()) * 1_000_000_000 + i128::from(attrs.mtime_nsec());
-    // Java FileTime saturates when a timestamp exceeds the signed nanosecond range.
+    // Saturate at the signed 64-bit nanosecond range: persisted stamps hash this value.
     nanos.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
 }
 
@@ -2254,7 +2255,7 @@ mod tests {
     }
 
     const ROOT: RootName = RootName::PRIMARY;
-    // Opaque test content. Kotlin's `COMMENT_BYTES` is the encoded record `seed_jvm_comment` writes.
+    // Opaque test content. `seed_encoded_comment` writes a real encoded record instead.
     const COMMENT_BYTES: &[u8] = b"comment bytes\n";
 
     struct Fixture {
@@ -2469,7 +2470,7 @@ mod tests {
         entries.pop().unwrap()
     }
 
-    fn seed_jvm_comment(f: &Fixture) -> (EntryPath, PathBuf, Vec<u8>) {
+    fn seed_encoded_comment(f: &Fixture) -> (EntryPath, PathBuf, Vec<u8>) {
         let put = start_puts().into_iter().next().unwrap();
         let path = f.directory().join(put.name.file_name());
         write_fixture(&path, &put.bytes).unwrap();
@@ -3301,7 +3302,7 @@ mod tests {
     #[test]
     fn create_and_replace_do_not_write_through_a_planted_temp_symlink() {
         let f = Fixture::new();
-        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let (entry, path, bytes) = seed_encoded_comment(&f);
         let directory = f.directory();
         write_fixture(&directory.join(MARKER_NAME), &marker_bytes()).unwrap();
         let outside = tempfile::tempdir().unwrap();
@@ -3344,7 +3345,7 @@ mod tests {
     #[test]
     fn stale_replace_and_stale_purge_are_mismatches() {
         let f = Fixture::new();
-        let (entry, path, _) = seed_jvm_comment(&f);
+        let (entry, path, _) = seed_encoded_comment(&f);
         let expected = read_single_entry(&f.store, &entry).version;
         write_bytes(File::create(&path).unwrap(), b"new bytes").unwrap();
 
@@ -3365,7 +3366,7 @@ mod tests {
     #[test]
     fn a_same_content_identity_change_during_replace_carries_the_current_version() {
         let f = Fixture::new();
-        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let (entry, path, bytes) = seed_encoded_comment(&f);
         let replacement = f.directory().join("same-content.tmp");
         let hashes = Arc::new(AtomicUsize::new(0));
         let calls = Arc::clone(&hashes);
@@ -3397,7 +3398,7 @@ mod tests {
     #[test]
     fn atomic_move_unavailable_fails_closed() {
         let f = Fixture::new();
-        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let (entry, path, bytes) = seed_encoded_comment(&f);
         let atomics = Arc::new(MoveHook::new(|_: &Path, _: &Path| {
             Err(io::Error::from_raw_os_error(libc::EXDEV))
         }));
@@ -3419,7 +3420,7 @@ mod tests {
     #[test]
     fn a_purge_hash_failure_moves_back() {
         let f = Fixture::new();
-        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let (entry, path, bytes) = seed_encoded_comment(&f);
         let store = f.store.with_hash_file(|path, cap| {
             if is_purge_tombstone(path) {
                 return Err(io::Error::other("hash failed"));
@@ -3441,7 +3442,7 @@ mod tests {
     fn purge_leaves_a_tombstone_without_no_replace_rename_support() {
         for unsupported in [Errno::INVAL, Errno::NOTSUP, Errno::NOSYS, Errno::PERM] {
             let mut f = Fixture::new();
-            let (entry, path, bytes) = seed_jvm_comment(&f);
+            let (entry, path, bytes) = seed_encoded_comment(&f);
             let expected = content_version(&bytes, entry.name.cap());
             f.store.rename_no_replace = Box::new(move |_, _| Err(unsupported));
 
@@ -3467,7 +3468,7 @@ mod tests {
     fn purge_rolls_back_without_no_replace_rename_support() {
         for unsupported in [Errno::INVAL, Errno::NOTSUP, Errno::NOSYS, Errno::PERM] {
             let f = Fixture::new();
-            let (entry, path, bytes) = seed_jvm_comment(&f);
+            let (entry, path, bytes) = seed_encoded_comment(&f);
             let expected = content_version(&bytes, entry.name.cap());
             let mut store = f.store.with_hash_file(|path, cap| {
                 if is_purge_tombstone(path) {
@@ -3497,7 +3498,7 @@ mod tests {
     fn move_refuses_a_dangling_target_symlink_without_no_replace_rename_support() {
         for unsupported in [Errno::INVAL, Errno::NOTSUP, Errno::NOSYS, Errno::PERM] {
             let mut f = Fixture::new();
-            let (_, source, bytes) = seed_jvm_comment(&f);
+            let (_, source, bytes) = seed_encoded_comment(&f);
             let target = source.with_file_name("occupied");
             let missing = source.with_file_name("missing");
             symlink(&missing, &target).unwrap();
@@ -3514,7 +3515,7 @@ mod tests {
     #[test]
     fn move_reports_permission_denied_without_falling_back() {
         let mut f = Fixture::new();
-        let (_, source, bytes) = seed_jvm_comment(&f);
+        let (_, source, bytes) = seed_encoded_comment(&f);
         let target = source.with_file_name("missing");
         f.store.rename_no_replace = Box::new(|_, _| Err(Errno::ACCESS));
 
@@ -3531,7 +3532,7 @@ mod tests {
     #[test]
     fn purge_reports_only_the_source_path_when_the_entry_vanishes_after_hashing() {
         let f = Fixture::new();
-        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let (entry, path, bytes) = seed_encoded_comment(&f);
         let expected = content_version(&bytes, entry.name.cap());
         let store = f.store.with_hash_file(|path, cap| {
             let version = capped_sha256(path, cap)?;
@@ -3585,7 +3586,7 @@ mod tests {
     #[test]
     fn restore_never_clobbers_a_recreated_entry() {
         let f = Fixture::new();
-        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let (entry, path, bytes) = seed_encoded_comment(&f);
         let version = read_single_entry(&f.store, &entry).version;
         let tombstone = park_entry(&f.store, &entry, &version);
         write_fixture(&path, b"new target").unwrap();
@@ -3701,7 +3702,7 @@ mod tests {
     #[test]
     fn a_file_created_at_the_target_name_after_the_move_survives() {
         let f = Fixture::new();
-        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let (entry, path, bytes) = seed_encoded_comment(&f);
         let recreated = path.clone();
         let store = f.store.with_hash_file(move |source, cap| {
             let version = capped_sha256(source, cap)?;
@@ -3724,7 +3725,7 @@ mod tests {
     #[test]
     fn discard_failure_leaves_an_ignored_tombstone() {
         let f = Fixture::new();
-        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let (entry, path, bytes) = seed_encoded_comment(&f);
         let version = read_single_entry(&f.store, &entry).version;
         let tombstone = park_entry(&f.store, &entry, &version);
         let store = f
@@ -3750,7 +3751,7 @@ mod tests {
     #[test]
     fn an_id_directory_symlink_refuses_every_write_and_leaves_its_target_alone() {
         let f = Fixture::new();
-        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let (entry, path, bytes) = seed_encoded_comment(&f);
         let version = read_single_entry(&f.store, &entry).version;
         let tombstone = park_entry(&f.store, &entry, &version);
         let directory = path.parent().unwrap();
@@ -3795,7 +3796,7 @@ mod tests {
     #[test]
     fn known_comment_symlinks_are_debug_logged_on_reads_and_warn_on_writes() {
         let f = Fixture::new();
-        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let (entry, path, bytes) = seed_encoded_comment(&f);
         let outside = tempfile::tempdir().unwrap();
         let sentinel = outside.path().join("outside.md");
         write_fixture(&sentinel, b"outside").unwrap();
@@ -4071,7 +4072,7 @@ mod tests {
     #[test]
     fn restore_reuses_the_no_replace_fallback_after_inspecting_the_target() {
         let mut f = Fixture::new();
-        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let (entry, path, bytes) = seed_encoded_comment(&f);
         let version = read_single_entry(&f.store, &entry).version;
         let tombstone = park_entry(&f.store, &entry, &version);
         let source = path.with_file_name(&tombstone.file_name);
@@ -4110,7 +4111,7 @@ mod tests {
 
     fn assert_purge_rollback_is_blocked(hash_fails: bool, cause: &str) {
         let f = Fixture::new();
-        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let (entry, path, bytes) = seed_encoded_comment(&f);
         let recreated = path.clone();
         let (sent, received) = mpsc::channel();
         let store = f.store.with_hash_file(move |path, cap| {
@@ -4195,7 +4196,7 @@ mod tests {
     #[test]
     fn replace_rechecks_identity_after_rehashing_the_target() {
         let f = Fixture::new();
-        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let (entry, path, bytes) = seed_encoded_comment(&f);
         let replacement = f.directory().join("same-content.tmp");
         write_fixture(&replacement, &bytes).unwrap();
         let hashes = Arc::new(AtomicUsize::new(0));
@@ -4225,7 +4226,7 @@ mod tests {
     #[test]
     fn replace_cleanup_failure_takes_precedence_over_a_mismatch() {
         let f = Fixture::new();
-        let (entry, path, _) = seed_jvm_comment(&f);
+        let (entry, path, _) = seed_encoded_comment(&f);
         let edited = path.clone();
         let store = f
             .store
@@ -4249,7 +4250,7 @@ mod tests {
     #[test]
     fn replace_publishes_with_create_new_permissions_without_calling_file_atomics_fsync() {
         let f = Fixture::new();
-        let (entry, path, _) = seed_jvm_comment(&f);
+        let (entry, path, _) = seed_encoded_comment(&f);
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         let store =
@@ -4278,7 +4279,7 @@ mod tests {
     #[test]
     fn purge_rehashes_and_restores_the_bytes_that_actually_moved() {
         let f = Fixture::new();
-        let (entry, path, _) = seed_jvm_comment(&f);
+        let (entry, path, _) = seed_encoded_comment(&f);
         let store = f.store.with_hash_file(|path, cap| {
             let version = capped_sha256(path, cap)?;
             if !is_purge_tombstone(path) {
@@ -4301,7 +4302,7 @@ mod tests {
     #[test]
     fn purge_hash_unwind_restores_the_entry() {
         let f = Fixture::new();
-        let (entry, path, bytes) = seed_jvm_comment(&f);
+        let (entry, path, bytes) = seed_encoded_comment(&f);
         let store = f.store.with_hash_file(|path, cap| {
             assert!(!is_purge_tombstone(path), "hash panicked");
             capped_sha256(path, cap)
@@ -4320,7 +4321,7 @@ mod tests {
     #[test]
     fn purge_parks_the_original_inode_under_a_canonical_tombstone_name() {
         let f = Fixture::new();
-        let (entry, path, _) = seed_jvm_comment(&f);
+        let (entry, path, _) = seed_encoded_comment(&f);
         let bytes = vec![b'x'; entry.name.cap() + 1];
         write_bytes(File::create(&path).unwrap(), &bytes).unwrap();
         let before = fs::symlink_metadata(&path).unwrap();
@@ -5100,7 +5101,7 @@ mod tests {
     }
 
     #[test]
-    fn stamp_framing_matches_the_jvm() {
+    fn stamp_framing_matches_persisted_stamps() {
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/discussion-reads/stamp.tsv"

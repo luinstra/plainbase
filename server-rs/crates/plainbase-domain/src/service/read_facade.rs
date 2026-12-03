@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/ReadFacade.kt`.
+//! The guarded read surface and its outcome types.
 
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use crate::render::RenderedPage;
 use crate::root::{RootName, RootedPath};
 
 /// The guarded READ surface, the one choke point for reads. Every method takes a [`Principal`] and calls
-/// `PolicyService.checkRead` FIRST, which fails with `AccessDenied` on deny, BEFORE any snapshot or membership work, so a
+/// `PolicyService::check_read` FIRST, which fails with `AccessDenied` on deny, BEFORE any snapshot or membership work, so a
 /// read never leaks page existence to an anonymous caller. It then delegates to the underlying read services. A read route
 /// cannot reach a mutator through this trait (interface segregation). The action and resource pair is INTRINSIC to each
 /// method, so the route never passes an action, and REST and MCP get the identical check.
@@ -25,8 +25,8 @@ use crate::root::{RootName, RootedPath};
 /// leak. [`ReadFacade::current_snapshot`] is the deliberate exception. [`ReadFacade::git_enabled`] and
 /// [`ReadFacade::tree`] also skip the gate in the impl, and their `# Errors` notes say so.
 ///
-/// The impl (Kotlin's `GuardedReadFacade`) lives on the frameworks side because the `AccessDenied` to HTTP-status mapping is
-/// a frameworks concern. Its Rust counterpart in `plainbase-guard` keeps the raw read and policy services private.
+/// The impl (`plainbase_guard::GuardedReadFacade`) lives on the frameworks side because the `AccessDenied` to
+/// HTTP-status mapping is a frameworks concern. It keeps the raw read and policy services private.
 ///
 /// Every method fails with a `ServiceError`. Every method can also fail with `Internal`. For gated methods, the read
 /// check can fail in enforced mode when it looks up a human's role or an agent's token mode in the app DB. The
@@ -254,7 +254,7 @@ pub trait ReadFacade: Send + Sync {
     /// The `/{root}/{path}` 301 alias-redirect target under `root`: the page's current canonical URL, or its permalink for
     /// a collision loser. It is `None` when there is no LIVE alias OR the principal may not read the target.
     ///
-    /// Returning `None` on a DENY, rather than an error, is deliberate. The `rootContentRoutes` shell-fallback arm is
+    /// Returning `None` on a DENY, rather than an error, is deliberate. The `root_content_routes` shell-fallback arm is
     /// PUBLIC, so an unauthorized caller must fall through to the shell EXACTLY like any unknown path. A 401 here would itself
     /// leak that an alias exists. A live canonical path shadows an alias.
     ///
@@ -268,7 +268,7 @@ pub trait ReadFacade: Send + Sync {
     /// after the read check, and the route catches it and serves the shell. An unavailable
     /// TARGET root does not error here (see above).
     // The root-content route catches `RootUnavailable` and falls back to the shell. Only `AccessDenied`
-    // is hidden as a miss; store failures in the read check or `bindsLive` pass through the REST guard
+    // is hidden as a miss; store failures in the read check or `binds_live` pass through the REST guard
     // to the HTTP catch-all 500.
     fn resolve_root_content_redirect(
         &self,
@@ -361,7 +361,7 @@ pub enum PermalinkResolution {
     /// already be live in `live_elsewhere`. The route therefore sends `Cache-Control: no-store` and exposes the live holders
     /// as `Link: rel="alternate"` hints.
     ///
-    /// Kotlin's route names this subtype in the `respondRetired` signature, so it is its own type.
+    /// The permalink route's `respond_retired` takes the payload alone, so it is its own type.
     Retired(Retired),
     /// No such page, here or in the persisted bindings: a 404.
     Unknown,
@@ -377,8 +377,7 @@ pub enum PermalinkResolution {
     },
 }
 
-/// The payload of [`PermalinkResolution::Retired`]. Kotlin's `liveElsewhere` defaults to an empty list, and no Kotlin
-/// caller relies on that default, so every construction names it.
+/// The payload of [`PermalinkResolution::Retired`]. `live_elsewhere` has no default: every construction names it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Retired {
     pub last_known_path: RootedPath,
@@ -394,9 +393,7 @@ pub struct Retired {
 pub enum AssetReadOutcome {
     /// The path is not in the content tree's asset set (and is not a bundle name): a 404 miss.
     NotContentAsset,
-    // Compare asset bytes by content, matching the JVM server, rather than by array identity.
-    // The JVM server's numeric byte-content hash is not reproduced: no caller observes it, and
-    // `AssetReadOutcome` does not derive `Hash`.
+    // Asset bytes compare by content. `AssetReadOutcome` does not derive `Hash`: no caller hashes it.
     /// The path is an indexed content asset; `bytes` are its current on-disk content.
     Found { bytes: Vec<u8> },
     /// The path is an indexed content asset, but its on-disk file vanished: a 404 (the disk is the source of truth).

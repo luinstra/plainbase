@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/ApplyDisposition.kt`.
+//! The proposal-apply disposition derived from a pipeline write outcome.
 
 use crate::content::TreePath;
 use crate::model::WriteOutcome;
@@ -61,8 +61,8 @@ pub fn disposition_of(outcome: &WriteOutcome, proposed_hash: &str) -> ApplyDispo
             }
         }
         // A STABLE reason "unreadable". The raw `cause` is diagnostic and MUST NOT leak to the wire or to
-        // `status_reason` (WriteOutcome.kt: "never surfaced raw"). The coordinator logs the raw cause server-side;
-        // this function emits only the fixed string, so the wire and the goldens stay deterministic.
+        // `status_reason`. The coordinator logs the raw cause server-side; this function emits only the fixed string,
+        // so the wire and the goldens stay deterministic.
         WriteOutcome::Unreadable { .. } => ApplyDisposition::Failed {
             reason: "unreadable".to_owned(),
         },

@@ -1,6 +1,5 @@
-//! Ports of the bundle DR ship-and-restore tests over real `git` subprocesses (no mocked executor) and an in-memory
-//! bucket, from `server/src/nativeTest/kotlin/com/plainbase/frameworks/git/GitBundleDrNativeTest.kt`, and of the
-//! object-mode recovery test in `server/src/test/kotlin/com/plainbase/frameworks/cli/LostDataDirRecoveryTest.kt`.
+//! The bundle DR's ship and restore over real `git` subprocesses (no mocked executor) and an in-memory bucket, and
+//! object-mode recovery of a lost `DATA_DIR`.
 //!
 //! A bucket-shipped bundle recovers commit-grained history after a total `DATA_DIR` wipe, the boot reconcile captures
 //! exactly the divergence between the bucket authority and the bundle tip, a crash mid-fetch self-heals, a crash between
@@ -430,7 +429,7 @@ fn husk_reap_b_the_absent_git_clear_branch_bounds_legacy_husks_even_when_none_ar
     let sentinel_path = parent.path().join("husk-b-mirror-restore-pending");
     // Four matching legacy husks and no .git at all: the clear branch for an absent .git, where nothing is minted.
     let [husk_1000, husk_2000, husk_3000, husk_4000] = seed_legacy_husks(&fresh_mirror_root);
-    // Not in the JVM test: a sibling with a newer-looking epoch but no UUID after it lacks the minted shape, so the reap
+    // A sibling with a newer-looking epoch but no UUID after it lacks the minted shape, so the reap
     // skips it, and it never counts toward the newest 3.
     let no_uuid = seed_husk(&fresh_mirror_root, &format!("{HUSK_PREFIX}5000-not-a-uuid"));
 

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/ConfigDecoder.kt`.
+//! Decodes environment and TOML inputs into a typed configuration with provenance.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -151,7 +151,7 @@ fn theme_leaf(
         .ok_or(DecoderInputError::RequiredValue)?
         .value();
     let (reason, value_type) = match value {
-        // The JVM server's blank check includes whitespace that Rust's does not.
+        // Blank counts U+001C to U+001F as whitespace and U+0085 not, unlike `str::trim`.
         TomlValue::String(raw) if compat::is_blank(raw) => (ThemeRejectionReason::Blank, None),
         // Report the reserved override name before general leaf validation rejects it.
         TomlValue::String(raw) if ThemeLeaf::names_override(raw) => {
@@ -338,7 +338,7 @@ fn build_storage(
             endpoint.to_owned(),
         ));
     }
-    // The JVM server's blank predicate governs both the bucket and the credentials.
+    // The same blank predicate governs both the bucket and the credentials.
     let bucket = inputs.pick(
         S3Bucket,
         inputs.env(S3Bucket),
@@ -606,7 +606,7 @@ impl<'a> DecoderInputs<'a> {
 
     /// Resolves a selected path lexically against the captured invocation directory and records its base.
     fn path(&mut self, setting: Setting, raw: &str) -> Result<PathBuf, DecoderInputError> {
-        // Unix Path.of rejects NUL. Resolving relative paths never follows links or consults the process CWD.
+        // A Unix path cannot hold NUL. Resolving relative paths never follows links or consults the process CWD.
         if raw.contains('\0') {
             return Err(StatePathsError::InvalidPath {
                 input: raw.to_owned(),
@@ -677,7 +677,7 @@ impl<'a> DecoderInputs<'a> {
         Ok(fallback.unwrap_or(default))
     }
 
-    /// Selects a size with the JVM distinction between invalid environment values and nonpositive file values.
+    /// Selects a size: a nonpositive environment value is refused, a nonpositive file value becomes the default.
     fn positive_size(&mut self, setting: Setting, default: i64) -> Result<i64, DecoderInputError> {
         let from_env = self.long(setting)?;
         if let Some(value) = from_env.filter(|&value| value <= 0) {
@@ -1163,7 +1163,7 @@ impl RootsConfigParser {
             selected: IndexSet::new(),
         };
         let backend = fields.string(Backend)?.map_or("local", compat::trim);
-        // None of the letters in "local" have non-ASCII JVM case equivalents.
+        // None of the letters in "local" have non-ASCII case equivalents, so ASCII folding is enough.
         if !backend.eq_ignore_ascii_case("local") {
             return Err(DecoderInputError::UnknownRootBackend {
                 key: key.to_owned(),
@@ -1184,7 +1184,7 @@ impl RootsConfigParser {
         if !is_primary && history == HistoryMode::Auto {
             return Err(DecoderInputError::AutoHistoryOnExtra(key.to_owned()));
         }
-        // Match Path.of's NUL refusal before reading the remaining policy fields.
+        // Refuse NUL in the path before reading the remaining policy fields.
         if raw.contains('\0') {
             return Err(StatePathsError::InvalidPath {
                 input: raw.to_owned(),
@@ -1220,7 +1220,7 @@ impl RootsConfigParser {
             return Ok(None);
         };
         let mode = HistoryMode::ENTRIES.into_iter().find(|mode| {
-            // Of these mode names, only I has non-ASCII equivalents under JVM ignoreCase.
+            // Of these mode names' letters, only I has non-ASCII case equivalents (U+0130, U+0131).
             token.chars().count() == mode.name().len()
                 && token
                     .chars()
@@ -1408,7 +1408,8 @@ fn to_comma_list(raw: &str) -> Vec<String> {
 
 /// Validates a boolean token with a caller-supplied diagnostic label.
 fn parse_boolean(raw: &str, label: &str) -> Result<bool, DecoderInputError> {
-    // Use the JVM whitespace set and Unicode case mapping before checking the exact four tokens.
+    // Trim U+001C to U+001F but not U+0085, and lowercase with full Unicode mapping, before checking the exact
+    // four tokens.
     match compat::lowercase(compat::trim(raw)).as_str() {
         "1" | "true" => Ok(true),
         "0" | "false" => Ok(false),
@@ -1680,7 +1681,7 @@ impl<'a> FileInputs<'a> {
 
     /// Finds a dotted configuration path. Literal keys should be looked up on their table directly.
     fn node(self, path: &str) -> Option<&'a TomlNode> {
-        // Presence checks in the JVM server treat a non-object ancestor like an absent leaf.
+        // Presence checks treat a non-table ancestor like an absent leaf.
         // Walk iteratively since a TOML document can contain a deeply nested table.
         let mut table = self.table;
         let mut segments = path.split('.').peekable();
@@ -2699,7 +2700,7 @@ theme.dark = "themes/night.yml""#,
     }
 
     #[test]
-    fn theme_selection_matches_jvm_oracle() {
+    fn theme_selection_matches_recorded_oracle() {
         use decoder::ValueType;
 
         let cases: Vec<_> = decoder::cases()
@@ -2716,7 +2717,7 @@ theme.dark = "themes/night.yml""#,
                 mut rejections,
             }) = case.expected
             else {
-                panic!("{id}: expected a JVM theme result");
+                panic!("{id}: expected an oracle theme result");
             };
 
             let toml = match case.hocon.as_str() {
@@ -2777,7 +2778,7 @@ theme.dark = "themes/night.yml""#,
                         match value_type {
                             ValueType::Boolean => "BOOLEAN",
                             ValueType::List => "LIST",
-                            // The JVM calls 2024.10 NUMBER. TOML parses it as a float.
+                            // The recording calls 2024.10 NUMBER. TOML parses it as a float.
                             ValueType::Number => "FLOAT",
                             ValueType::Object => "OBJECT",
                             ValueType::String => "STRING",
@@ -2980,7 +2981,7 @@ theme.dark = "themes/night.yml""#,
     }
 
     #[test]
-    fn object_storage_rejects_jvm_blank_credentials() {
+    fn object_storage_rejects_separator_only_credentials() {
         for name in [
             "PLAINBASE_S3_ACCESS_KEY_ID",
             "PLAINBASE_S3_SECRET_ACCESS_KEY",
@@ -3409,7 +3410,7 @@ empty = []
     }
 
     #[test]
-    fn jvm_integer_spellings_in_quotes_are_toml_strings() -> Result<(), TomlParseError> {
+    fn lenient_integer_spellings_in_quotes_are_toml_strings() -> Result<(), TomlParseError> {
         for literal in [
             r#""8080d""#,
             r#""8080f""#,
@@ -3484,7 +3485,7 @@ empty = []
     }
 
     #[test]
-    fn typed_getters_match_every_jvm_getter_row() -> Result<(), TomlParseError> {
+    fn typed_getters_match_every_recorded_getter_row() -> Result<(), TomlParseError> {
         let empty = parse("")?;
         let cases: Vec<_> = decoder::cases()
             .into_iter()
@@ -3585,7 +3586,7 @@ empty = []
     }
 
     #[test]
-    fn input_selection_matches_jvm_shadowing_and_error_precedence() {
+    fn input_selection_matches_recorded_shadowing_and_error_precedence() {
         let mut checked = 0;
         for case in decoder::cases()
             .into_iter()
@@ -4075,7 +4076,7 @@ empty = []
     }
 
     #[test]
-    fn endpoint_projection_keeps_only_jvm_service_origins() {
+    fn endpoint_projection_keeps_only_plain_service_origins() {
         let tree = parse(PROVENANCE_INPUTS).unwrap();
         let file = FileInputs::new(&tree);
         let safe = file.list("typed.endpoints.safe").unwrap().unwrap();

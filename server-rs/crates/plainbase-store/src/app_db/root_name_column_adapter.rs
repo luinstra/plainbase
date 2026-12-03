@@ -1,9 +1,9 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/RootNameColumnAdapter.kt`.
+//! The RootName column mapping: the validated slug as TEXT.
 
 use plainbase_domain::root::{RootName, RootNameError};
 
 /// Repository TEXT stores the validated RootName slug. Decoding reruns slug validation so a corrupt
-/// row cannot leak an invalid root name into the domain. No reflection is needed.
+/// row cannot leak an invalid root name into the domain.
 pub struct RootNameColumnAdapter;
 
 impl RootNameColumnAdapter {

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/model/WriteOutcome.kt`.
+//! The outcome of a write pipeline write (PB-WRITE-1).
 
 use crate::content::TreePath;
 
@@ -62,8 +62,8 @@ pub enum WriteOutcome {
 /// `current_path`: it is the location the compare-and-swap read the current bytes from (the save's own target), so
 /// with no current bytes there is no path to rebase against.
 ///
-/// A named type rather than a struct variant because the Kotlin write pipeline names `WriteOutcome.Conflict` as a
-/// return type (`WritePipeline.conflict`), not only as a constructor.
+/// A named type rather than a struct variant because the write pipeline's `conflict` helper returns it on its own,
+/// not only inside a [`WriteOutcome`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Conflict {
     pub reason: String,

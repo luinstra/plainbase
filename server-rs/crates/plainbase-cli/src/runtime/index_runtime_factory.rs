@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/IndexRuntimeFactory.kt`.
+//! Builds the serving and offline reindex index profiles.
 
 use std::error::Error;
 use std::fmt;

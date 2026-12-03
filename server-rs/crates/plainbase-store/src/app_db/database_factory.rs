@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/DatabaseFactory.kt`.
+//! Opening the app database: schema creation, versioned migrations and the read-only dry-run opener.
 
 use std::{fs, path::Path, time::Duration};
 
@@ -84,7 +84,7 @@ impl DatabaseFactory {
 
     /// Creates the current app schema in a private in-memory database for tests and transient reads.
     pub fn create_in_memory_driver() -> Result<AppDb, StoreError> {
-        // The JVM server creates the tables without stamping a persistent schema version in memory.
+        // Create the tables without stamping a schema version in memory.
         AppDb::in_memory(Self::BUSY_TIMEOUT)?
             .initialize(|db| db.autocommit(create_schema))
             .map_err(store_error)
@@ -213,7 +213,7 @@ fn create_schema(connection: &Connection) -> Result<(), StoreError> {
 fn without_column_adapter(line: &str) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
 
-    // These authored column declarations use uppercase SQLite types and a Kotlin type name.
+    // These authored column declarations use an uppercase SQLite type and an `AS <Type>` annotation.
     // Keep the SQL constraints, punctuation and comments after the type annotation.
     if let Some((column_type, adapter)) = line.split_once(" AS ")
         && !column_type.trim_start().starts_with("--")
@@ -296,7 +296,7 @@ mod tests {
                 &file.path,
             )
             .unwrap();
-            // The committed SQLDelight baselines carry their versions in their filenames.
+            // The committed schema baselines carry their versions in their filenames.
             file.stamp(version);
             file
         }

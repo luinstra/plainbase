@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/ConfigBootInspector.kt`.
+//! Configuration and filesystem checks run before serving or a topology command.
 
 use std::borrow::Cow;
 use std::io;
@@ -361,8 +361,8 @@ impl ConfigBootInspector {
 
     #[must_use]
     fn is_themes_directory(path: &Path, data_dir: &Path) -> bool {
-        // Against ASCII "themes", JVM case-insensitive equality also admits long s. No supplementary
-        // character can match, so char comparison here agrees with the JVM's UTF-16 comparison.
+        // Case-insensitive against ASCII "themes", where long s (U+017F) also matches s. No supplementary
+        // character can match, so comparing chars gives the same result as comparing UTF-16 units.
         path.parent() == Some(data_dir)
             && path
                 .file_name()
@@ -420,7 +420,7 @@ impl ConfigBootInspector {
                 let remainder = normalized
                     .strip_prefix(existing)
                     .map_err(io::Error::other)?;
-                // Resolving an empty relative path keeps the ancestor unchanged on the JVM.
+                // Joining an empty remainder would add a trailing separator; keep the ancestor unchanged.
                 if remainder.as_os_str().is_empty() {
                     real
                 } else {
@@ -484,7 +484,7 @@ enum DataDirFault {
 }
 
 pub(crate) fn path_text(path: &Path) -> Cow<'_, str> {
-    // A filesystem name may contain invalid UTF-8. The JVM replaces an encoded surrogate as one
+    // A filesystem name may contain invalid UTF-8. Diagnostics replace an encoded surrogate as one
     // malformed sequence, while Rust's lossy path display emits three replacement characters.
     match path.to_str() {
         Some(text) => Cow::Borrowed(text),
@@ -496,8 +496,8 @@ pub(crate) fn path_text(path: &Path) -> Cow<'_, str> {
 
 #[must_use]
 fn declared_starts_with(path: &Path, prefix: &Path) -> bool {
-    // Java keeps dot components in directly constructed paths. Ignoring one here could hide app
-    // state from the store's lexical exclusion, even though loaded configurations normalize paths.
+    // Compare raw components: `Path::components` drops interior `.` components. Ignoring one here could
+    // hide app state from the store's lexical exclusion, even though loaded configurations normalize paths.
     let mut components = path
         .as_os_str()
         .as_encoded_bytes()
@@ -513,7 +513,7 @@ fn declared_starts_with(path: &Path, prefix: &Path) -> bool {
 }
 
 fn canonicalization_message(path: &Path, error: &io::Error) -> String {
-    // Preserve the operator-facing filesystem exception text, including the JVM's special loop reason.
+    // Preserve the operator-facing filesystem error text, including its special symlink-loop reason.
     if error.kind() == io::ErrorKind::NotFound
         || error.raw_os_error() == Some(rustix::io::Errno::ACCESS.raw_os_error())
     {
@@ -1204,7 +1204,7 @@ mod tests {
     }
 
     #[test]
-    fn theme_directory_comparison_matches_the_jvm_corpus() {
+    fn theme_directory_comparison_matches_the_recorded_corpus() {
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/boot-inspector/themes-jvm.tsv"
@@ -1401,7 +1401,7 @@ mod tests {
         }
 
         #[test]
-        fn filesystem_error_messages_match_the_jvm_corpus() {
+        fn filesystem_error_messages_match_the_recorded_corpus() {
             let corpus = include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/tests/fixtures/boot-inspector/path-errors-jvm.tsv"
@@ -1440,7 +1440,7 @@ mod tests {
         }
 
         #[test]
-        fn non_unicode_path_messages_use_the_jvm_replacement_boundaries() {
+        fn non_unicode_path_messages_use_the_recorded_replacement_boundaries() {
             let corpus = include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/tests/fixtures/boot-inspector/path-bytes-jvm.tsv"

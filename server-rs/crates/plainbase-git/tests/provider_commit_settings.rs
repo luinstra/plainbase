@@ -1,10 +1,6 @@
 //! The git history provider's commit over a real `git`, beyond the recipe itself: the live-index sync on the commit and
 //! no-op paths, a content root nested in an outer checkout, a detached HEAD and SHA-256 object ids. Then installed Git
 //! under the executor's foreground pins: maintenance and gc stay attached, and the hook and built-in fsmonitor stay off.
-//! These are the remaining commit tests of `server/src/test/kotlin/com/plainbase/frameworks/git/GitCliHistoryProviderTest.kt`,
-//! the tests of `server/src/test/kotlin/com/plainbase/frameworks/git/GitForegroundSettingsTest.kt` and the native suites
-//! `server/src/nativeTest/kotlin/com/plainbase/frameworks/git/GitNativeSmokeTest.kt` and
-//! `server/src/nativeTest/kotlin/com/plainbase/frameworks/git/GitForegroundSettingsNativeTest.kt`.
 //!
 //! Stored commits, refs, trees and blobs are read through the raw-git oracle. A read whose answer depends on the
 //! executor's pinned `-c` configuration (the effective config, `status` over a repository whose local config enables an
@@ -277,10 +273,9 @@ fn a_real_commit_round_trips_through_git_cli_history_provider_in_the_native_imag
     );
 }
 
-// Not in the Kotlin suite: an identity is bytes in a commit object, and one another writer stored in Latin-1 without an
-// encoding header is not UTF-8. The provider reads commits back through the lenient decode, as the JVM server did, so a
-// no-op re-commit over such a HEAD returns its author name with the replacement character while the stored bytes stay
-// as written.
+// An identity is bytes in a commit object, and one another writer stored in Latin-1 without an encoding header is not
+// UTF-8. The provider reads commits back through the lenient decode, so a no-op re-commit over such a HEAD returns its
+// author name with the replacement character while the stored bytes stay as written.
 #[test]
 fn a_no_op_re_commit_over_a_head_with_a_non_utf_8_author_name_returns_it_leniently_decoded() {
     let repo = GitRepo::new();
@@ -694,8 +689,7 @@ fn object_stats(exec: &GitExecutor) -> IndexMap<String, i32> {
 
 /// Polls the object counts until the automatic work has reduced the packs or loose objects, no loose object is left and
 /// the counts stay unchanged for a short while, or the timeout passes. Returns the last counts seen and whether they
-/// settled (`false` after the timeout). Nothing in the Rust server interrupts threads, so the sleeps need no interrupt
-/// handling.
+/// settled (`false` after the timeout).
 fn await_automatic_work(
     exec: &GitExecutor,
     before: &IndexMap<String, i32>,

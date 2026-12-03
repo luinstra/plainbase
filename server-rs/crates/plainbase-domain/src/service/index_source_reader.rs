@@ -41,7 +41,7 @@ impl std::fmt::Debug for IndexSourceReader {
 enum ScanFailure {
     /// `RootUnavailable`: the store classified itself on the way out, or a page read answered `RootDown`.
     Unavailable(RootUnavailable),
-    /// An `IOException`, from the store or from the history adapter: a root-loss candidate.
+    /// An I/O failure, from the store or from the history adapter: a root-loss candidate.
     Io(std::io::Error),
     /// A history command failure: a root-loss candidate.
     Command(HistoryCommandException),
@@ -90,7 +90,7 @@ impl IndexSourceReader {
     /// scan failure; parser, URL, and other unexpected failures propagate.
     ///
     /// A failure that propagates is returned as a `RootStoreError`: the store's own, or a history failure as `Other`
-    /// with the history error as its source. A parser or URL bug is a panic, which propagates as Kotlin's rethrow does.
+    /// with the history error as its source. A parser or URL bug is a panic, which propagates.
     pub fn read(
         &self,
         root: &Root,
@@ -113,8 +113,8 @@ impl IndexSourceReader {
                 None,
             ));
         }
-        // Classify returned scan failures below. Unexpected panics propagate, as unexpected exceptions do on the
-        // JVM server; this body has no validation checks requiring conversion to errors.
+        // Classify returned scan failures below. Unexpected panics propagate; this body has no validation checks
+        // requiring conversion to errors.
         match self.scan(root, store, history) {
             Ok(scan) => {
                 if self.root_loss.mark_if_gone(root_name, store)? {
@@ -172,7 +172,7 @@ impl IndexSourceReader {
         let scan = store.scan()?;
 
         let mut page_reads_complete = true;
-        // Preserve insertion order, as the JVM server does.
+        // Preserve insertion order.
         let mut unread = IndexSet::new();
         let mut pages: Vec<(String, &ContentFile)> = scan
             .files
@@ -180,7 +180,7 @@ impl IndexSourceReader {
             .filter(|file| file.path.name().ends_with(".md"))
             .map(|file| (file.path.value(), file))
             .collect();
-        // Sort stably by UTF-16 path units, as the JVM server does.
+        // Sort stably by UTF-16 code units, not bytes.
         pages.sort_by(|(a, _), (b, _)| compat::cmp_utf16(a, b));
         let mut drafts = Vec::with_capacity(pages.len());
         for (value, file) in pages {
@@ -225,7 +225,7 @@ impl IndexSourceReader {
                 frontmatter,
             });
         }
-        // Preserve insertion order, as the JVM server does.
+        // Preserve insertion order.
         let assets: IndexSet<TreePath> = scan
             .files
             .iter()
@@ -819,7 +819,7 @@ mod tests {
     #[test]
     fn read_reprobes_a_store_io_failure_and_marks_only_a_gone_root() {
         for (exit_probe, marked) in [(false, Some(UnavailableCause::Vanished)), (true, None)] {
-            // A failing page read, and a failing walk (RootDeleteAuthorityTest's permission-denied scan).
+            // A failing page read, and a failing walk (a permission-denied scan).
             let stores = [
                 ScriptedStore::over(
                     FakeContentStore::new().with("a.md", FakeRead::Io("EIO".to_owned())),
@@ -839,8 +839,8 @@ mod tests {
         }
     }
 
-    // Re-probe both history command and I/O failures, regardless of which operation raised them. The JVM git
-    // adapter turns a failed process start into exit -1, a command failure, rather than an I/O failure.
+    // Re-probe both history command and I/O failures, regardless of which operation raised them: a git process
+    // that fails to start may surface as either.
     #[test]
     fn read_reprobes_a_history_command_or_io_failure_and_marks_only_a_gone_root() {
         let failures = || {
@@ -936,7 +936,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. The containment log renders the whole source chain.
+    // The containment log renders the whole source chain.
     #[test]
     fn the_source_chain_joins_every_cause() {
         let failure =

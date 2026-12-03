@@ -1,4 +1,4 @@
-//! Kotlin package `com.plainbase.domain.theming`.
+//! Theme selection, theme stylesheets and Tinted Theming scheme conversion.
 //!
 //! Private modules are re-exported flat through `crate::theming`.
 

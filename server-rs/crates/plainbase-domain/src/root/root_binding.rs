@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/root/RootBinding.kt`.
+//! Where a root's content actually lives, and whether that binding has been verified.
 
 use indexmap::IndexSet;
 
@@ -43,7 +43,7 @@ pub enum BindingStatus {
 }
 
 impl BindingStatus {
-    /// Kotlin `name`: the constant as declared, which the topology table stores at rest.
+    /// The status's upper-case name, which the topology table stores at rest.
     pub fn name(self) -> &'static str {
         match self {
             BindingStatus::Unresolved => "UNRESOLVED",
@@ -64,8 +64,8 @@ pub enum AtRisk {
     /// loophole: a proof authorizes only RETIREMENTS, and there is nothing to retire. A wrong binding on a root with
     /// no durable rows produces an EMPTY site, not a LOST one - the real corpus sits untouched in the bucket the
     /// config no longer names.
-    // Kotlin `Set` keeps insertion order; `BindingLatch.protects` hands this set out and
-    // its caller iterates it, so it is an IndexSet. Its equality ignores order, as the JVM server's does.
+    // `BindingLatch::protects` hands this set out and its caller iterates it in insertion order, so it is an
+    // IndexSet. Its equality ignores order.
     Bindings { refs: IndexSet<BindingRef> },
 
     /// The snapshot did not decode. It is not empty and it is not knowable, so **nothing can satisfy it**: the root
@@ -88,7 +88,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn binding_status_names_are_the_kotlin_constants_stored_at_rest() {
+    fn binding_status_names_are_the_constants_stored_at_rest() {
         assert_eq!(BindingStatus::Unresolved.name(), "UNRESOLVED");
         assert_eq!(BindingStatus::Trusted.name(), "TRUSTED");
     }

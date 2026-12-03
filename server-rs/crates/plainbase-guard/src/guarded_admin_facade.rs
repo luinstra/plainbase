@@ -789,7 +789,7 @@ mod tests {
     }
 
     /// A real app database in `dir`. Its tables come from the DDL that opens each auth `.sq` source (the text before
-    /// its first labeled query); the other sources carry SQLDelight imports and `AS <Type>` column annotations that
+    /// its first labeled query); the other sources carry `import` lines and `AS <Type>` column annotations that
     /// SQLite refuses, and these tests touch none of their tables.
     fn app_db(dir: &DatabaseDir) -> Arc<AppDb> {
         let path = dir.0.join("plainbase.db");

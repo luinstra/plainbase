@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/LocalLaunchContextValidator.kt`.
+//! Observes the local launch context from trusted original invocation inputs.
 
 use std::error::Error;
 use std::fmt;

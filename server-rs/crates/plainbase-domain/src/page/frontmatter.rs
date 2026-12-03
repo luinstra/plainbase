@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/page/Frontmatter.kt`.
+//! The parsed frontmatter subset: string scalars and string lists, in reader order.
 
 use indexmap::IndexMap;
 
@@ -11,8 +11,8 @@ use indexmap::IndexMap;
 /// [`FrontmatterValue`] distinguishes a scalar from a list so the REST `frontmatter` object can emit a
 /// JSON string or a JSON array of strings without re-parsing. An absent block is
 /// [`Frontmatter::empty`] (`{}` in the API), not `None`: "no frontmatter" and "empty frontmatter" are
-/// the same observable shape. Kotlin's shared `Frontmatter.EMPTY` value is `Frontmatter::empty()` here:
-/// an `IndexMap` cannot be built in a `const`, and no Kotlin caller compares `EMPTY` by identity.
+/// the same observable shape. [`Frontmatter::empty`] is a function because an `IndexMap` cannot be built
+/// in a `const`.
 ///
 /// List-shape caveat (consumers must tolerate it): a single-item block list collapses to a
 /// [`FrontmatterValue::Scalar`] while a flow list or a multi-item block list yields a
@@ -24,13 +24,12 @@ use indexmap::IndexMap;
 /// normalization) lives in the markdown adapter's frontmatter reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frontmatter {
-    // Preserve insertion order because REST emits frontmatter keys in reader order. Equality ignores order,
-    // matching the JVM server.
+    // Preserve insertion order because REST emits frontmatter keys in reader order. Equality ignores order.
     pub values: IndexMap<String, FrontmatterValue>,
 }
 
 impl Frontmatter {
-    /// The shared no-frontmatter / empty-block value (`{}` in the API): Kotlin `Frontmatter.EMPTY`.
+    /// The no-frontmatter / empty-block value (`{}` in the API).
     pub fn empty() -> Self {
         Self {
             values: IndexMap::new(),
@@ -70,15 +69,13 @@ pub enum FrontmatterValue {
     StringList(StringList),
 }
 
-/// A single string scalar (matching surrounding quotes already stripped). Kotlin
-/// `FrontmatterValue.Scalar`.
+/// A single string scalar (matching surrounding quotes already stripped).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Scalar {
     pub value: String,
 }
 
-/// A flow (`[a, b]`) or block (`- a` lines) list of string scalars. Kotlin
-/// `FrontmatterValue.StringList`.
+/// A flow (`[a, b]`) or block (`- a` lines) list of string scalars.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StringList {
     pub values: Vec<String>,
@@ -120,7 +117,7 @@ mod tests {
     }
 
     /// The `Frontmatter` half of SectionSplitterPropertyTest's scalar-or-list collapse test, with its
-    /// inputs. The full test, through `SectionSplitter`, is ported in `service/section_splitter.rs`.
+    /// inputs. The full test, through `SectionSplitter`, lives in `service/section_splitter.rs`.
     #[test]
     fn a_scalar_tags_aliases_value_reads_as_a_one_item_list() {
         let fm = Frontmatter {

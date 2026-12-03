@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/repository/UserRepository.kt`.
+//! The built-in login user store port and its row types.
 
 use std::fmt;
 
@@ -20,8 +20,8 @@ pub trait UserRepository {
     /// path: two concurrent creates can both pass it, and the loser surfaces here as the constraint violation, which
     /// callers map to their 409 outcome, never a 500.
     // A duplicate username must roll back the transaction, including the setup token's `markUsed`.
-    // SetupService and GuardedAdminFacade map it to `UsernameExists` only after the transaction returns,
-    // as the JVM server does. Return it from the body as `Err` and map it after, never inside.
+    // SetupService and GuardedAdminFacade map it to `UsernameExists` only after the transaction returns.
+    // Return it from the body as `Err` and map it after, never inside.
     fn insert(&self, row: UserRow) -> Result<(), UserInsertError>;
 
     /// The login lookup: the row for `username` (with the password hash for the verify), or `None` if unknown.
@@ -68,7 +68,7 @@ pub struct UserRow {
     pub updated_at: OffsetDateTime,
 }
 
-/// Redacts the hash, unlike Kotlin's data-class `toString`, so a `{:?}` in a log or a failed assertion cannot print it.
+/// Redacts the hash, so a `{:?}` in a log or a failed assertion cannot print it.
 impl fmt::Debug for UserRow {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UserRow")
@@ -98,7 +98,7 @@ pub struct UserMeta {
 /// Why [`UserRepository::insert`] inserted nothing.
 #[derive(Debug, thiserror::Error)]
 pub enum UserInsertError {
-    /// The `users.username UNIQUE` constraint fired: the handle is already taken (Kotlin `DuplicateUsernameException`).
+    /// The `users.username UNIQUE` constraint fired: the handle is already taken.
     /// The store translates the driver's constraint error into this signal so callers (admin create, bootstrap) map a
     /// duplicate to their 409 outcome instead of a raw 500. Inside a transaction it must stay an `Err`, so the
     /// transaction rolls back.
@@ -113,7 +113,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_duplicate_username_carries_the_kotlin_message() {
+    fn a_duplicate_username_names_the_taken_username() {
         let duplicate = UserInsertError::DuplicateUsername {
             username: "alice".into(),
         };

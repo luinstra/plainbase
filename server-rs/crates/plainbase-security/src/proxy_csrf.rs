@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/security/ProxyCsrf.kt`.
+//! Stateless HMAC double-submit CSRF tokens for proxy-authenticated requests.
 
 use std::sync::Arc;
 
@@ -27,7 +27,6 @@ pub struct ProxyCsrfError;
 /// as X-CSRF-Token. Same-origin policy prevents another origin reading the cookie to echo it; the HMAC
 /// prevents shared-domain siblings from forging a cookie. Both protections are required.
 /// The key is secure random persisted in app_meta by the server-key loader and must never be logged.
-/// Kotlin uses the native-safe JDK HMAC primitive; Rust uses the `hmac` and `sha2` crates.
 pub struct ProxyCsrf {
     key: Zeroizing<Vec<u8>>,
     random: Arc<RandomBytes>,
@@ -51,7 +50,7 @@ impl ProxyCsrf {
         })
     }
 
-    /// Supplies the constructor's SecureRandom equivalent; the default uses the OS CSPRNG.
+    /// Replaces the nonce random source; the default uses the OS CSPRNG.
     pub fn with_random(
         mut self,
         random: impl Fn(&mut [u8]) -> Result<(), CredentialError> + Send + Sync + 'static,
@@ -105,11 +104,11 @@ impl ProxyCsrf {
 #[must_use]
 fn decode(raw: Option<&str>) -> Option<Vec<u8>> {
     let raw = raw?;
-    // Blank uses the JVM server's whitespace set: U+001C to U+001F count, U+0085 does not.
+    // Unlike `str::trim().is_empty()`, `compat::is_blank` counts U+001C to U+001F as blank and U+0085 as not.
     if compat::is_blank(raw) {
         return None;
     }
-    // Match the JVM server's rejection of padding, standard-alphabet symbols and nonzero trailing bits.
+    // Reject padding, standard-alphabet symbols and nonzero trailing bits.
     // A decode error means the token is invalid, never an error response.
     URL_SAFE_NO_PAD.decode(raw).ok()
 }
@@ -186,8 +185,8 @@ mod tests {
     }
 
     #[test]
-    fn deterministic_issue_matches_kotlin_hmac_and_base64url_golden() {
-        // Minted by the actual Kotlin ProxyCsrf with key 0..31 and nonce 0..15.
+    fn deterministic_issue_matches_the_recorded_hmac_and_base64url_golden() {
+        // Recorded from Plainbase 0.7 with key 0..31 and nonce 0..15.
         let csrf = csrf().with_random(|bytes| {
             for (index, byte) in bytes.iter_mut().enumerate() {
                 *byte = index as u8;
@@ -217,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn decoder_preserves_kotlin_blank_alphabet_padding_and_trailing_bits_rules() {
+    fn decoder_preserves_the_blank_alphabet_padding_and_trailing_bits_rules() {
         assert!(decode(Some("\u{1c}\u{1f}")).is_none());
         assert!(decode(Some("\u{85}")).is_none());
         for (raw, accepted) in [

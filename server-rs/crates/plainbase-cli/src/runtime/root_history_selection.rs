@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/RootHistorySelection.kt`.
+//! Selects each root's history adapter and the object-mode history wiring.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -975,8 +975,8 @@ mod tests {
                 data.path().join("git-home")
             )]
         );
-        // The JVM suite also checked that this executor is a different instance from the provider's own. Both name the
-        // mirror and the shared git-home, so instance identity is all that told them apart.
+        // This executor and the provider's own both name the mirror and the shared git-home; only instance identity
+        // could tell them apart, and that is not checked here.
         assert_eq!(commits.load(Ordering::SeqCst), 1);
 
         let closer = spawn_closer(&tasks);

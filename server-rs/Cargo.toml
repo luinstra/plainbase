@@ -12,7 +12,7 @@ publish = false
 unsafe_code = "deny"
 
 [workspace.lints.clippy]
-# The Rust port names module files after their Kotlin source files.
+# Module files are named after the type they hold, so `root/root.rs` and `principal/principal.rs` repeat their parent.
 module_inception = "allow"
 
 # Request handlers, teardown phases and the watcher catch unwinds so a bug in one step does not end the process.
@@ -100,7 +100,7 @@ tracing-subscriber = { version = "=0.3.23", default-features = false, features =
 unicase = "=2.10.0"
 # Compile-fail probes for the D10 capabilities (round 6 plan Q2): stable rustdoc does not check a doctest's error code.
 trybuild = "=1.0.122"
-# Unicode data (decision D7): ICU4X 2.0.x with its compiled Unicode 16.0 data, the JDK 25 version. A newer
+# Unicode data: ICU4X 2.0.x with its compiled Unicode 16.0 data, the version Plainbase 0.7 used. A newer
 # ICU4X carries newer Unicode data and changes slugs, so moving these pins is a URL-affecting change.
 icu_casemap = "=2.0.1"
 icu_locale_core = "=2.0.1"

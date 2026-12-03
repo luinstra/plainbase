@@ -20,7 +20,7 @@ use crate::service::{CitationFactory, Draft, Identity, SourceScan};
 pub enum SnapshotAssemblyError {
     #[error(transparent)]
     Index(#[from] PageIndexError),
-    /// Kotlin `Map.getValue`'s `NoSuchElementException`, whose message names the key as Kotlin prints it.
+    /// A scanned page with no resolved identity; the message names the missing key in its display text.
     #[error("Key {0} is missing in the map.")]
     MissingKey(String),
 }
@@ -67,7 +67,7 @@ impl IndexSnapshotAssembler {
                             path: draft.file.path.clone(),
                         };
                         let identity = identities.get(&key).ok_or_else(|| {
-                            // Preserve the JVM server's data-class display text for RootedPath.
+                            // The key prints in its Plainbase 0.7 display text, `RootedPath(root=.., path=..)`.
                             SnapshotAssemblyError::MissingKey(format!(
                                 "RootedPath(root={}, path={})",
                                 key.root, key.path
@@ -197,7 +197,7 @@ impl IndexSnapshotAssembler {
     }
 }
 
-/// Kotlin `name.removeSuffix(".md")`.
+/// The file name without one trailing `.md`.
 fn stem(path: &TreePath) -> &str {
     let name = path.name();
     name.strip_suffix(".md").unwrap_or(name)
@@ -473,7 +473,7 @@ mod tests {
         assert_eq!(z.commit.as_deref(), Some("abc123"));
         assert!(z.materialized);
         assert_eq!(page(extra(), "a.md").title, "a");
-        // The JDK's lossy decode: one U+FFFD for the bad byte.
+        // The lossy decode: one U+FFFD for the bad byte.
         assert_eq!(page(extra(), "z.md").markdown, "\u{FFFD}bad\n");
         let roots: Vec<RootName> = snapshot.sections().iter().map(|s| s.root.clone()).collect();
         assert_eq!(roots, [RootName::PRIMARY, extra()]);
@@ -531,7 +531,7 @@ mod tests {
         assert!(renders.lock().unwrap().is_empty());
     }
 
-    // Missing resolved identity or URL assignment returns an error with the JVM server's missing-key message
+    // Missing resolved identity or URL assignment returns an error with the missing-key message
     // before rendering anything.
     #[test]
     fn a_missing_identity_or_url_assignment_is_the_get_value_failure() {

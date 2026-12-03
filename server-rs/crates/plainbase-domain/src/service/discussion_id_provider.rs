@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/DiscussionIdProvider.kt`.
+//! The source of fresh discussion and comment ids.
 
 use crate::discussion::{CommentId, DiscussionId};
 

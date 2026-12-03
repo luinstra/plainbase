@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/ProposalIdProvider.kt`.
+//! The proposal id port.
 
 use crate::page::ProposalId;
 
@@ -12,7 +12,7 @@ pub trait ProposalIdProvider: Send + Sync {
     fn next(&self) -> ProposalId;
 }
 
-/// Kotlin declares this port a `fun interface`, so a closure can stand in for a provider.
+/// A closure can stand in for a provider.
 impl<F: Fn() -> ProposalId + Send + Sync> ProposalIdProvider for F {
     fn next(&self) -> ProposalId {
         self()

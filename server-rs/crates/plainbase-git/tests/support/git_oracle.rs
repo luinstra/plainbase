@@ -1,5 +1,4 @@
-//! Port of the JGit oracle reads in `server/src/test/kotlin/com/plainbase/frameworks/git/GitTestHarness.kt` and
-//! `changedPaths` in `server/src/test/kotlin/com/plainbase/frameworks/git/DiscussionWriterGitTest.kt`.
+//! The raw-git oracle: commits, refs, trees, blobs and the paths a commit changed, as Git stored them.
 //!
 //! The oracle reads what Git stored through raw plumbing, independently of the executor and the provider's parsers,
 //! so a provider bug cannot hide behind a shared reader.
@@ -117,7 +116,7 @@ impl GitOracle {
         Some(self.read(["cat-file", "blob", entry.id.as_str()]))
     }
 
-    /// The paths whose object differs between the commit and its only parent, in Kotlin string order. A root or
+    /// The paths whose object differs between the commit and its only parent, in UTF-16 code-unit order. A root or
     /// merge commit compares against an empty tree, and a mode-only change is not a change.
     pub fn changed_paths(&self, commit: &OracleCommit) -> Vec<String> {
         let before = match commit.parents.as_slice() {
@@ -131,7 +130,7 @@ impl GitOracle {
             .filter(|path| before.get(*path) != after.get(*path))
             .cloned()
             .collect();
-        // Kotlin sorts strings by UTF-16 code unit, which differs from byte order past the BMP.
+        // UTF-16 code-unit order differs from byte order past the BMP.
         paths.sort_by(|left, right| compat::cmp_utf16(left, right));
         paths
     }

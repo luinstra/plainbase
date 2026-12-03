@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/mcp/McpMount.kt`.
+//! The MCP endpoint at `/api/v1/mcp`: authority allowlist, bearer authentication and the Streamable HTTP transport.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -161,7 +161,7 @@ async fn serve_mcp<H: ServerHandler>(
     parts.extensions.insert::<Agent>(agent);
     let mut request = Request::from_parts(parts, body);
 
-    // Kotlin's host extraction is looser than rmcp's wire syntax. Let rmcp answer its own
+    // `extract_hostname` is looser than rmcp's wire syntax. Let rmcp answer its own
     // malformed header before we handle the old GET shape or inspect a POST body.
     if !rmcp_host_syntax_is_valid(&request) {
         return mount.service.handle(request).await.map(Body::new);
@@ -359,7 +359,7 @@ async fn prepare_post(request: &mut Request) -> Result<(), McpPostError> {
     let canonical = tree
         .compact()
         .map_err(|_| McpPostError::BadRequest("Invalid message: Could not encode JSON".into()))?;
-    // Kotlin's POST accepted every Accept value. rmcp needs both response media types advertised.
+    // POST accepts every Accept value. rmcp needs both response media types advertised.
     request.headers_mut().insert(header::ACCEPT, POST_ACCEPT);
     request.headers_mut().remove(header::CONTENT_LENGTH);
     *request.body_mut() = Body::from(canonical);

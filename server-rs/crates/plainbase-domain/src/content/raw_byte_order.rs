@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/content/RawByteOrder.kt`.
+//! The unsigned UTF-8 byte order used to sort names deterministically.
 
 use std::cmp::Ordering;
 
@@ -10,15 +10,13 @@ use std::cmp::Ordering;
 /// Unsigned matters: a multi-byte UTF-8 lead byte (e.g. `0xC3` in NFC `é`) must sort AFTER every ASCII
 /// byte, which a signed comparison would invert.
 ///
-/// Kotlin passes the object itself as a `Comparator<String>`; here the comparison is the associated
-/// function, used as `sort_by(|a, b| RawByteOrder::compare(a, b))`.
+/// Use it as `sort_by(|a, b| RawByteOrder::compare(a, b))`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RawByteOrder;
 
 impl RawByteOrder {
-    // Match the JVM server's unsigned UTF-8 byte ordering: a proper prefix sorts first. UTF-16 string
-    // ordering would differ. The JVM encoder replaces lone surrogates with ?, but Rust strings cannot
-    // contain them, so as_bytes yields the same UTF-8.
+    // Unsigned UTF-8 byte order: a proper prefix sorts first. UTF-16 order (`compat::cmp_utf16`) would
+    // differ once a supplementary character meets U+E000 to U+FFFF.
     pub fn compare(a: &str, b: &str) -> Ordering {
         a.as_bytes().cmp(b.as_bytes())
     }

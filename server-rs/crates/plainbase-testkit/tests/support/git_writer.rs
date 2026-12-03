@@ -1,7 +1,6 @@
-//! Port of the harness in `server/src/test/kotlin/com/plainbase/frameworks/git/DiscussionWriterGitTest.kt`:
-//! `withGitWriterHarness`, `GitWriterHarness`, `GitWriterIds`, `GitWriterIndex`, `installWriterGitShim` and the shared
-//! fixture values. The real discussion writer and write pipeline run over `IndexHarness` and the real git provider, and
-//! share one content write monitor.
+//! The git writer harness: `GitWriterHarness`, `GitWriterIds`, `GitWriterIndex`, `install_writer_git_shim` and the
+//! shared fixture values. The real discussion writer and write pipeline run over `IndexHarness` and the real git
+//! provider, and share one content write monitor.
 //!
 //! Declare `git_repo` and `provider` from `plainbase-git/tests/support/` once at the test crate root with `#[path]`,
 //! then this file beside them as `git_writer`.
@@ -78,12 +77,12 @@ pub fn writer_clock() -> Arc<dyn Clock> {
     Arc::new(WriterClock)
 }
 
-/// The fixture discussion id for `number`, zero-padded in decimal as the JVM fixture writes it.
+/// The fixture discussion id for `number`, zero-padded in decimal.
 pub fn discussion_id(number: u32) -> DiscussionId {
     DiscussionId::require(&id_value(number)).expect("a fixed valid UUIDv7")
 }
 
-/// The fixture comment id for `number`, zero-padded in decimal as the JVM fixture writes it.
+/// The fixture comment id for `number`, zero-padded in decimal.
 pub fn comment_id(number: u32) -> CommentId {
     CommentId::require(&id_value(number)).expect("a fixed valid UUIDv7")
 }

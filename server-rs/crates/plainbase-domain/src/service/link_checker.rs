@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/LinkChecker.kt`.
+//! Whole-tree link and anchor validation over a published page index.
 
 use std::collections::{HashMap, HashSet};
 
@@ -93,7 +93,7 @@ impl<'a> Sweep<'a> {
         url: &str,
         target: &IndexedPage,
     ) -> Option<BrokenLinkReason> {
-        // Split after the first `#`. Its ASCII byte boundary matches the JVM server's UTF-16 boundary;
+        // Split after the first `#`: it is one byte and one UTF-16 unit, so the split is the same in either measure;
         // the offset never leaves this function.
         let fragment = url.split_once('#').map_or("", |(_, fragment)| fragment);
         // No fragment to validate, including the conventional bare `#` (page top).
@@ -273,9 +273,9 @@ mod tests {
         }
     }
 
-    // ---- LinkCheckerRootedAnchorTest ----
+    // ---- rooted same-page anchors ----
 
-    /// The test's `page`: page id X, one heading per id, and one same-page link to `#anchor`.
+    /// Page id X, one heading per id, and one same-page link to `#anchor`.
     fn page(root: &RootName, raw: &str, heading_ids: &[&str], anchor: &str) -> Arc<IndexedPage> {
         let target = format!("#{anchor}");
         let anchor_link = link(
@@ -324,8 +324,8 @@ mod tests {
 
     // Rooted links and fragment validation.
 
-    /// The `LinkChecker` half of IndexBuilderMultiRootTest "link reports are rooted: identical relative paths in two
-    /// roots never merge their failures": the snapshot that test's two `guides/g.md` pages render to.
+    /// Link reports are rooted: identical relative paths in two roots never merge their failures. The snapshot is two
+    /// `guides/g.md` pages, one per root.
     #[test]
     fn identical_relative_paths_in_two_roots_report_only_the_root_whose_anchor_is_broken() {
         let docs = RootName::PRIMARY;

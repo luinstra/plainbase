@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/repository/AuditRepository.kt`.
+//! The authorization-audit store port and its row type.
 
 use time::OffsetDateTime;
 

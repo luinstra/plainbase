@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/page/Heading.kt`.
+//! A rendered heading: its anchor id, level and text.
 
 /// A single rendered heading: its allocated anchor `id`, its `level` (h1 to h6), and the `text`
 /// content the slugger consumed. Document order is the order these appear in a rendered page's

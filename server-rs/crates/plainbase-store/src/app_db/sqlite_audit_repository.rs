@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteAuditRepository.kt`.
+//! The append-only audit log in the app database.
 
 use std::sync::Arc;
 
@@ -6,8 +6,8 @@ use plainbase_domain::repository::{AuditEntry, AuditRepository, StoreError};
 use rusqlite::named_params;
 
 use crate::app_db::{
-    AppDb, epoch_milliseconds, query, required_stored_instant, store_error, xerial_required_text,
-    xerial_text,
+    AppDb, coerced_text, epoch_milliseconds, query, required_coerced_text, required_stored_instant,
+    store_error,
 };
 
 /// Primitive SQL columns need no custom domain adapter. Milliseconds are mapped at the SQL boundary;
@@ -30,7 +30,7 @@ impl SqliteAuditRepository {
 }
 
 // Callers handle SQL and decode failures as REST internal_error, MCP internal or an unexpected
-// admin-command failure, as the JVM server does.
+// admin-command failure.
 impl AuditRepository for SqliteAuditRepository {
     fn record(&self, entry: AuditEntry) -> Result<(), StoreError> {
         self.db.autocommit(|c| {
@@ -49,7 +49,7 @@ impl AuditRepository for SqliteAuditRepository {
 
     fn recent(&self, limit: i32) -> Result<Vec<AuditEntry>, StoreError> {
         self.db.autocommit(|c| {
-            // Widen the signed limit as the JVM server does; negative limits retain SQLite's unbounded meaning.
+            // Widen the signed limit; negative limits retain SQLite's unbounded meaning.
             // Preserve SQLite ORDER BY ts DESC, id DESC, including its deterministic tie-break.
             let mut statement = c
                 .prepare_cached(query("AuditLog", "selectRecent")?)
@@ -60,14 +60,14 @@ impl AuditRepository for SqliteAuditRepository {
             let mut result = Vec::new();
             while let Some(row) = rows.next().map_err(store_error)? {
                 result.push(AuditEntry {
-                    id: xerial_required_text(c, row, "id")?,
+                    id: required_coerced_text(c, row, "id")?,
                     ts: required_stored_instant(c, row, "ts")?,
-                    principal_kind: xerial_required_text(c, row, "principal_kind")?,
-                    issuer: xerial_text(c, row, "issuer")?,
-                    external_id: xerial_text(c, row, "external_id")?,
-                    action: xerial_required_text(c, row, "action")?,
-                    resource: xerial_required_text(c, row, "resource")?,
-                    decision: xerial_required_text(c, row, "decision")?,
+                    principal_kind: required_coerced_text(c, row, "principal_kind")?,
+                    issuer: coerced_text(c, row, "issuer")?,
+                    external_id: coerced_text(c, row, "external_id")?,
+                    action: required_coerced_text(c, row, "action")?,
+                    resource: required_coerced_text(c, row, "resource")?,
+                    decision: required_coerced_text(c, row, "decision")?,
                 });
             }
             Ok(result)
@@ -168,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn wrong_storage_classes_are_coerced_like_xerial_in_audit_rows() {
+    fn wrong_storage_classes_are_coerced_in_audit_rows() {
         let db = test_db();
         db.autocommit::<_, StoreError>(|c| {
             c.execute_batch(include_str!(concat!(

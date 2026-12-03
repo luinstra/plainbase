@@ -1,6 +1,5 @@
-//! The batched `last_commits` read and the `log` and `diff` reads of the git history provider over a real `git`, from
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/GitCliHistoryProviderTest.kt`. Head commits are read back
-//! through the raw-git oracle.
+//! The batched `last_commits` read and the `log` and `diff` reads of the git history provider over a real `git`. Head
+//! commits are read back through the raw-git oracle.
 
 #[path = "support/git_oracle.rs"]
 pub mod git_oracle;

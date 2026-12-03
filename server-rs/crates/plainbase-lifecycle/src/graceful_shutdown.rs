@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/lifecycle/GracefulShutdown.kt`.
+//! Graceful shutdown: the stop latch the serving main thread blocks on and the signal intake that feeds it.
 
 use std::error::Error;
 use std::fmt;
@@ -133,8 +133,7 @@ impl IntakeShared {
     }
 }
 
-/// Termination signals, received on one named thread. This replaces the JVM shutdown hook that armed the teardown on
-/// SIGTERM, SIGINT and SIGHUP.
+/// Termination signals (SIGTERM, SIGINT and SIGHUP), received on one named thread.
 ///
 /// Until [`arm`](Self::arm), each signal runs the boot action, which must end the process without a teardown: main is
 /// still constructing, and tearing down underneath it would let it go on to bind the port. Boot is crash-safe, so

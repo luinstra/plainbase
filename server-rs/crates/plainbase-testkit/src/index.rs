@@ -539,7 +539,7 @@ pub fn write_page(root: &Path, relative_path: &str, content: &str) -> io::Result
     }
     let mut file = File::create(target)?;
     let write = file.write_all(content.as_bytes());
-    // Report close failures as the JVM writer does, keeping the original error if the write itself failed.
+    // Report close failures too, keeping the original error if the write itself failed.
     write.and(close_file(file))
 }
 

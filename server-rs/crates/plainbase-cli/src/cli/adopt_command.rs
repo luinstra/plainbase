@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/AdoptCommand.kt`.
+//! The offline `adopt` command: records stable identities for existing pages.
 
 use std::any::Any;
 use std::error::Error;

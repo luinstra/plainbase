@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/ContentWriteMonitor.kt`.
+//! The process-wide monitor that serializes content writes.
 
 use std::sync::Mutex;
 
@@ -33,7 +33,7 @@ mod tests {
 
     use super::*;
 
-    // Not in the Kotlin suite: the block's value comes back, and blocks on different threads never overlap.
+    // The block's value comes back, and blocks on different threads never overlap.
     #[test]
     fn with_lock_returns_the_block_value_and_serializes_threads() {
         let monitor = Arc::new(ContentWriteMonitor::default());
@@ -60,7 +60,7 @@ mod tests {
         assert_eq!(peak.load(Ordering::SeqCst), 1);
     }
 
-    // Not in the Kotlin suite: a panic inside the block releases the monitor, as a throw releases a Kotlin monitor.
+    // A panic inside the block releases the monitor.
     #[test]
     fn a_panic_inside_the_block_leaves_the_monitor_usable() {
         let monitor = ContentWriteMonitor::default();

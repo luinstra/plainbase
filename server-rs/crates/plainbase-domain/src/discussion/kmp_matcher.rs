@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/KmpMatcher.kt`.
+//! Overlapping byte-pattern search within a bounded window, used to find quote candidates.
 
 use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
 
@@ -18,7 +18,7 @@ pub enum KmpMatcherError {
     Build(String),
 }
 
-/// Kotlin `KmpMatcher.Occurrences`: the match count and the first `keep` match starts.
+/// The match count and the first `keep` match starts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Occurrences {
     pub count: usize,
@@ -40,9 +40,8 @@ impl KmpMatcher {
         Self { matcher }
     }
 
-    /// Finds overlapping byte matches wholly within the half-open window `[from, until)`.
-    ///
-    /// Kotlin defaults `keep` to `AnchorLimits.MAX_CANDIDATES`; Rust has no default arguments, so every call names it.
+    /// Finds overlapping byte matches wholly within the half-open window `[from, until)`, keeping the first `keep`
+    /// starts (production callers pass `AnchorLimits::MAX_CANDIDATES`).
     pub fn scan(
         &self,
         text: &[u8],
@@ -212,7 +211,7 @@ mod tests {
 
     #[test]
     fn kmp_agrees_with_a_naive_matcher() {
-        // The Kotlin test's `Random(seed)` inputs, frozen; the row index is the seed.
+        // Seeded random inputs recorded from Plainbase 0.7 and frozen; the row index is the seed.
         let cases: Vec<ScanCase> = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/discussion/kotlin_scan.jsonl"
@@ -232,7 +231,7 @@ mod tests {
 
     #[test]
     fn context_filtering_agrees_with_a_naive_per_occurrence_pass() {
-        // The Kotlin test's `Random(seed)` inputs, frozen; the row index is the seed.
+        // Seeded random inputs recorded from Plainbase 0.7 and frozen; the row index is the seed.
         let cases: Vec<ContextCase> = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/discussion/kotlin_context.jsonl"

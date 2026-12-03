@@ -1,4 +1,4 @@
-//! Kotlin package `com.plainbase.domain.search`.
+//! The search port, its queries and hits, and the section documents it indexes.
 //!
 //! Private modules are re-exported flat through `crate::search`.
 

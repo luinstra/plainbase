@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/TransportSecurityPolicy.kt`.
+//! Bind, cookie and MCP transport values derived from configuration.
 
 use indexmap::IndexSet;
 use plainbase_domain::compat;
@@ -14,7 +14,7 @@ impl TransportSecurityPolicy {
         let non_loopback_bind = RemoteAddress::is_non_loopback_bind(&config.host);
         let bind_refusal = if config.auth.mode == AuthMode::Proxy
             && (config.auth.trusted_proxy_cidrs.is_empty()
-                // JVM whitespace includes the ASCII separators but excludes U+0085.
+                // Blank counts the ASCII separators U+001C to U+001F as whitespace, but not U+0085.
                 || config.auth.proxy_secret.as_deref().is_none_or(compat::is_blank))
         {
             // Proxy completeness must precede loopback and insecure admission.
@@ -380,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn derive_matches_the_jvm_for_bind_refusals_cookies_and_mcp_lists() {
+    fn derive_matches_the_oracle_for_bind_refusals_cookies_and_mcp_lists() {
         for (config, expected) in cases() {
             assert_eq!(
                 TransportSecurityPolicy::derive(&config),

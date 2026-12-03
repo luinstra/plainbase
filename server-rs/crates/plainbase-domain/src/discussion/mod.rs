@@ -1,4 +1,4 @@
-//! Kotlin package `com.plainbase.domain.discussion`.
+//! Page discussions: anchored comment threads stored as marker and comment files, and the rows derived from them.
 //!
 //! Private modules are re-exported through `crate::discussion`.
 

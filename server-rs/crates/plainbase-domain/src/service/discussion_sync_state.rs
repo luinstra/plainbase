@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/DiscussionSyncState.kt`.
+//! The per-root synced or unsynced state of the derived discussion index.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
@@ -21,7 +21,7 @@ impl RootSync {
     }
 }
 
-/// Why a [`DiscussionSyncState`] call was refused. Kotlin throws `IllegalArgumentException` with this message.
+/// Why a [`DiscussionSyncState`] call was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DiscussionSyncStateError {
     #[error("not a discussion root: {}", .0.value())]
@@ -32,13 +32,12 @@ type Schedule = Arc<dyn Fn(&RootName) + Send + Sync>;
 
 /// The per-root synced flag of the discussion index, shared by the request, write, precompute and re-parse threads.
 pub struct DiscussionSyncState {
-    // The re-parse executor walks roots in the supplied order. Repeated roots retain their first position,
-    // matching the JVM server.
+    // The re-parse executor walks roots in the supplied order. Repeated roots retain their first position.
     scope_roots: IndexSet<RootName>,
     // One entry per scope root, at the root's index in `scope_roots`.
     // Each root's lock makes reads and replacements linearizable without contention between different roots.
     // Every unlock happens-before the next lock for that root, preserving the total ordering that `attach`
-    // relies on, as with the JVM server's sequentially consistent atomics.
+    // relies on.
     states: Vec<Mutex<RootSync>>,
     // `enter` clones the callback and releases the lock before calling it, so no lock is held across the callback.
     schedule: RwLock<Option<Schedule>>,
@@ -74,8 +73,8 @@ impl DiscussionSyncState {
     /// Installs the callback every later [`enter`](Self::enter) runs, replacing any earlier one.
     ///
     /// The re-parse executor attaches and then scans every root for one already unsynced. A concurrent `enter`
-    /// publishes its state and then reads the callback, so with Kotlin's sequentially consistent atomics either the
-    /// scan sees the new state or `enter` sees the callback. The locks keep that: if the scan's read of a root comes
+    /// publishes its state and then reads the callback, so either the scan sees the new state or `enter` sees the
+    /// callback. The locks keep that: if the scan's read of a root comes
     /// first, its unlock happens-before `enter`'s lock of the same root, and so does this store.
     pub fn attach(&self, schedule: impl Fn(&RootName) + Send + Sync + 'static) {
         *self
@@ -110,7 +109,7 @@ impl DiscussionSyncState {
             let entered_from_synced = matches!(*seen, RootSync::Synced { .. });
             // The lock prevents another transition from replacing the observed state before this update.
             *seen = RootSync::Unsynced {
-                // Generation addition wraps on overflow, as in the JVM server.
+                // Generation addition wraps on overflow.
                 generation: seen.generation().wrapping_add(1),
                 cause: cause.to_owned(),
             };
@@ -230,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn the_generation_wraps_like_a_kotlin_long() {
+    fn the_generation_wraps_at_i64_max() {
         let docs = root("docs");
         let state = DiscussionSyncState::new([docs.clone()]);
         *DiscussionSyncState::lock(&state.states[0]) = RootSync::Synced {

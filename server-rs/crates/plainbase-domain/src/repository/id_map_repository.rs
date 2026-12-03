@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/repository/IdMapRepository.kt`.
+//! The page-identity map port, its bind outcomes, and the [`Supersession`] gate on displacing a binding.
 
 use std::collections::HashSet;
 
@@ -67,7 +67,7 @@ pub trait IdMapRepository: Send + Sync {
     -> Result<Option<IdBinding>, StoreError>;
 
     /// Every rooted tombstone that has no corresponding live binding.
-    // Keep row order as the JVM server does. SearchIndexer probes membership and combines these ids with its
+    // Keep the query's row order. SearchIndexer probes membership and combines these ids with its
     // hidden rows for the search provider's `rebuild`, whose port takes an `IndexSet`.
     // That row order is IdMap.sq:142 `selectRetiredUnboundIds`, which has no ORDER BY.
     fn retired_unbound_ids(&self) -> Result<IndexSet<RootedPageId>, StoreError>;
@@ -94,8 +94,8 @@ pub trait IdMapRepository: Send + Sync {
     /// the same thing: taking an id from a page that is not here to defend it is a negative claim, and we have no
     /// authority for it. The caller mints fresh and records the issue.
     ///
-    /// Kotlin defaults `supersession` to `Supersession.NONE`. Rust has no default arguments, so it is an explicit
-    /// parameter, and [`Supersession::none`] is that default: a bind that states no authority displaces nobody.
+    /// A caller with no displacement authority passes [`Supersession::none`]: a bind that states no authority
+    /// displaces nobody.
     // The store does all of this in ONE transaction, and consults
     // `supersession` inside it, so `Supersession::eligible` runs under the write lock. A successful upsert stores the
     // supplied `materialized`, including false on a same-key rebind. Displacement refreshes the tombstone's path and
@@ -136,7 +136,7 @@ pub trait IdMapRepository: Send + Sync {
     fn bindings(&self) -> Result<Vec<IdBinding>, StoreError>;
 
     /// Every root name holding at least one binding: the boot detached-root guard and health seam.
-    // Keep row order as the JVM server does. The boot guard hands this set to `DetachedRoots::evaluate`,
+    // Keep the query's row order. The boot guard hands this set to `DetachedRoots::evaluate`,
     // which preserves it in the verdict; the guard's messages sort the names, so no output depends on that order.
     // That row order is IdMap.sq:166 `selectDistinctRoots`, which has no ORDER BY.
     fn roots(&self) -> Result<IndexSet<RootName>, StoreError>;
@@ -195,10 +195,9 @@ pub struct ClaimantState {
 /// that id: hard-delete it and the page comes back with a fresh id, its permalink dead forever and no trace anywhere of
 /// what it used to be. That is the one loss nothing can undo, and it is the one this gate refuses. The claimant mints
 /// fresh, an issue names both sides, and the unobservable incumbent keeps its permalink.
-// Kotlin `Supersession` is a plain class: identity equality and no useful `toString`, so this derives neither
-// `PartialEq` nor `Debug`.
+// Deliberately no `PartialEq` and no derived `Debug`: a gate has no value equality, and its `Debug` is opaque.
 // All four sets are only probed for membership (and `registered_roots` for emptiness), so HashSets lose
-// nothing the JVM server could observe. Identity assignment and adoption pass `witnessed.keys`, a view of a map
+// no observable order. Identity assignment and adoption pass `witnessed.keys`, a view of a map
 // they never mutate while the gate lives, so an owned snapshot sees the same members.
 pub struct Supersession {
     witnessed: HashSet<RootedPath>,
@@ -215,8 +214,8 @@ impl std::fmt::Debug for Supersession {
 }
 
 impl Supersession {
-    /// Kotlin's public constructor. Kotlin defaults `proven` to the empty set and `eligible` to always-true; Rust has no
-    /// default arguments, so both are explicit, and `HashSet::new()` and `Box::new(|_| true)` are those defaults.
+    /// Builds a gate. A caller with no proofs passes `HashSet::new()` for `proven`, and one with no path policy passes
+    /// `Box::new(|_| true)` for `eligible`.
     ///
     /// **`eligible` runs inside the bind transaction**: the store calls [`may_displace`](Self::may_displace) while
     /// holding the app-DB write lock, so `eligible` must not log, must not block on IO, and must not call a repository
@@ -242,10 +241,9 @@ impl Supersession {
     /// Displaces nothing: the default, and deliberately so. A bind that has not stated its authority does not get to
     /// make a negative claim about somebody else's page. The create path (a freshly minted id nobody can be holding)
     /// binds under it without ever noticing it is there.
-    // Kotlin `Supersession.NONE` is a companion `val`; a HashSet and a boxed closure cannot be a `const`, so this builds
-    // an equal gate on each call.
-    // The JVM server's singleton is only ever used as a default for binding and adoption, and
-    // nothing compares it by identity, so a fresh value per call changes nothing observable.
+    // A HashSet and a boxed closure cannot be a `const`, so this builds an identical no-authority gate on each call.
+    // Callers only pass it as that gate, and nothing compares gates by identity, so a fresh value per call changes
+    // nothing observable.
     pub fn none() -> Self {
         Supersession::new(
             HashSet::new(),
@@ -265,7 +263,7 @@ impl Supersession {
         if self.witnessed.contains(&incumbent.path) {
             return true;
         }
-        // Root-blind, as Kotlin's is: a `BindingRef` carries no root.
+        // Root-blind: a `BindingRef` carries no root.
         if self.proven.contains(&BindingRef {
             path: incumbent.path.path.clone(),
             id: incumbent.id,
@@ -345,8 +343,8 @@ mod tests {
         }
     }
 
-    /// BindingVisibilityTest's shared gate: `guides/a.md` in the primary root was read, the primary root was
-    /// scanned, and the primary and `extra` roots are registered.
+    /// The shared gate (as in `service/binding_visibility.rs`'s tests): `guides/a.md` in the primary root was read,
+    /// the primary root was scanned, and the primary and `extra` roots are registered.
     // `scanned_roots` says which roots the pass WALKED and `witnessed` says which PAGES it actually READ; the
     // data-loss bugs this gate exists for live in the gap between the two.
     fn gate_with(
@@ -425,9 +423,8 @@ mod tests {
         assert!(!Supersession::none().may_displace(&binding(gone(), page(), true)));
     }
 
-    // Rust-only: a control for BindingVisibilityTest's "an ineligible incumbent remains an identity owner but is not
-    // supersedable", which is ported whole in `service/binding_visibility.rs`. The control shows the eligibility arm
-    // is what refuses a witnessed incumbent.
+    // A control for `an_ineligible_incumbent_remains_an_identity_owner_but_is_not_supersedable` in
+    // `service/binding_visibility.rs`: it shows the eligibility arm is what refuses a witnessed incumbent.
     #[test]
     fn an_ineligible_witnessed_incumbent_is_not_supersedable() {
         let hidden = binding(main(), page(), true);
@@ -443,7 +440,7 @@ mod tests {
         assert!(supersession().may_displace(&hidden));
     }
 
-    // Rust-only: the trait must stay object-safe, since callers hold it as `Arc<dyn IdMapRepository>`.
+    // The trait must stay object-safe, since callers hold it as `Arc<dyn IdMapRepository>`.
     #[test]
     fn the_port_is_object_safe() {
         let port: Option<&dyn IdMapRepository> = None;

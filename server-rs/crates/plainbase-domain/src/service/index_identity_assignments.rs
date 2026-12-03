@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/IndexIdentityAssignments.kt`.
+//! Resolves an index pass's page identities and makes the assignments durable.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -23,7 +23,7 @@ pub enum IdentityAssignmentError {
     /// The resolved plan names one id for several pages in one root; nothing was bound.
     #[error(transparent)]
     DuplicateIds(#[from] DuplicateIdsInRoot),
-    /// The bind gate refused an id resolution awarded: the Kotlin `check` message, as rendered when it fired.
+    /// The bind gate refused an id resolution awarded: the refusal message, as rendered when it fired.
     #[error("{0}")]
     BindRefused(String),
 }
@@ -99,7 +99,7 @@ impl IndexIdentityAssignments {
             // Stable order keeps a valid frontmatter id with its page before an unmaterialized path reuse; the outer
             // loop preserves root rank.
             let mut precedence_ordered: Vec<&Draft> = scan.drafts.iter().collect();
-            // Stable sorting with false first preserves the JVM frontmatter-first ordering.
+            // A stable sort with `false` first puts frontmatter-carrying drafts first.
             precedence_ordered.sort_by_cached_key(|draft| {
                 self.patcher
                     .read_id_value(&draft.bytes)
@@ -203,13 +203,13 @@ impl IndexIdentityAssignments {
             let outcome = self
                 .id_map
                 .bind(&path, assignment.id, materialized, &supersession)?;
-            // A bind refusal during rebuild is returned with the JVM check message so the callers can contain it
-            // as described on this function.
+            // A bind refusal during rebuild is returned as an error so the callers can contain it as described on
+            // this function.
             if let BindOutcome::Refused {
                 held_by, retired, ..
             } = outcome
             {
-                // Preserve the JVM data-class formatting of the holder in the refusal message.
+                // The holder prints in its Plainbase 0.7 display text, `RootedPath(root=.., path=..)`.
                 return Err(IdentityAssignmentError::BindRefused(format!(
                     "identity resolution awarded {} to {} in '{}', and the bind REFUSED it: held by \
                      RootedPath(root={}, path={}){}. The resolver and the bind gate disagree about who owns that id \
@@ -264,7 +264,7 @@ mod tests {
     use crate::service::absence_classifier::tests::MemIdMap;
     use crate::service::{CanonicalUrlResult, IdProvider};
 
-    /// Kotlin's `IdentityAssignmentsRecordingIdMap` over [`MemIdMap`] in place of the SQLDelight id map: it logs each
+    /// [`MemIdMap`] behind a recording decorator in place of the SQLite id map: it logs each
     /// successful bind and each issue write, keeps the issues, answers tombstones from a script, and can refuse one
     /// path's bind, fail every issue write, or answer the unchanged-bindings confirmation.
     #[derive(Default)]
@@ -378,7 +378,7 @@ mod tests {
         }
     }
 
-    /// Kotlin `TestIdProvider`: a deterministic sequence from 1.
+    /// A deterministic id sequence from 1.
     struct Counter(AtomicU64);
 
     impl IdProvider for Counter {
@@ -388,7 +388,7 @@ mod tests {
         }
     }
 
-    /// RequireDistinctIdsTest's broken provider: the same id for every page.
+    /// A broken provider: the same id for every page.
     struct Colliding;
 
     impl IdProvider for Colliding {
@@ -520,10 +520,9 @@ mod tests {
         })
     }
 
-    // Kotlin IndexIdentityAssignmentsTest. The id map is `MemIdMap` behind the recording decorator instead of the
-    // SQLDelight repository; the test reads only the id map, as the Kotlin one does. A `Vec` cannot log its own appends,
-    // so the Kotlin `record-start`/`record-complete`/`append` events become one `record:` event per issue write, and
-    // persist-before-append is pinned by `a_failed_issue_write_stops_the_pass_before_the_issue_is_appended`.
+    // The id map is `MemIdMap` behind the recording decorator, and the test reads only the id map. A `Vec` cannot log
+    // its own appends, so each issue write is one `record:` event, and persist-before-append is pinned by
+    // `a_failed_issue_write_stops_the_pass_before_the_issue_is_appended`.
     #[test]
     fn direct_helper_identity_issues_are_persisted_before_immediate_ordered_append() {
         let id_map = Arc::new(RecordingIdMap::default());
@@ -689,7 +688,7 @@ mod tests {
         );
     }
 
-    // A refused bind returns the JVM check message, including " (retired)" for a tombstone holder.
+    // A refused bind returns the refusal message, including " (retired)" for a tombstone holder.
     // Earlier binds remain durable; later pages are not bound.
     #[test]
     fn a_refused_bind_is_the_check_message_and_leaves_the_earlier_binds() {

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/markdown/FrontmatterReader.kt`.
+//! Reads the supported frontmatter subset of scalars and string lists from a page's detected block.
 
 use indexmap::{IndexMap, IndexSet};
 use plainbase_domain::compat;
@@ -29,8 +29,8 @@ impl FrontmatterReader {
         };
         let inner = compat::decode_to_string(&source[block.inner_start..block.inner_end]);
         // Derive legitimate keys from the block itself, never from the more permissive visitor.
-        // Match the JVM scan: split on LF only and remove trailing CR, without splitting bare-CR lines.
-        // Preserve key insertion order, as the JVM server's ordered set does.
+        // Split on LF only and remove trailing CR, without splitting bare-CR lines.
+        // Preserve key insertion order.
         let supported: IndexSet<&str> = inner.split('\n').filter_map(supported_key).collect();
         let mut values = IndexMap::new();
         for (key, raw) in extension_entries(&inner) {
@@ -51,7 +51,7 @@ fn supported_key(line: &str) -> Option<&str> {
     // All offsets are internal byte boundaries at ASCII colons, never UTF-16 wire offsets.
     let colon = trimmed_right.find(':')?;
     let after_colon = &trimmed_right[colon + 1..];
-    // Trim uses the JVM server's whitespace set: U+001C to U+001F count, NEL does not.
+    // Unlike `str::trim`, `compat::trim` strips U+001C to U+001F and keeps NEL.
     let value = compat::trim(after_colon);
     // Indented lines (nested-map members, block-list items) are never keys, so a nested key the
     // visitor leaks, such as `name` under `author:`, is absent here and gets dropped with a warning.
@@ -70,13 +70,13 @@ fn supported_key(line: &str) -> Option<&str> {
 
 /// The yaml-front-matter extension alone sees the rewrapped detector region, never the raw head.
 /// These are its metadata/list/literal and closer regexes, not a general YAML parser. In particular,
-/// ordinary continuation lines and comments do not fold into scalars. The generated JVM dump pins
+/// ordinary continuation lines and comments do not fold into scalars. The generated oracle dump pins
 /// this acceptance through the whole reader's output, after subset filtering and value conversion.
 fn extension_entries(inner: &str) -> IndexMap<String, Vec<String>> {
     // flexmark replaces NUL in the parser's sequence, but subset scanning sees the original text.
     let normalized = inner.replace('\0', "\u{FFFD}");
-    // Match the JVM visitor and frontmatter maps: keep the first insertion position but take
-    // the last duplicate's complete value list.
+    // A repeated key keeps its first insertion position but takes the last duplicate's complete
+    // value list.
     let mut entries: IndexMap<String, Vec<String>> = IndexMap::new();
     let mut current = None;
     let mut literal = false;
@@ -103,7 +103,7 @@ fn extension_entries(inner: &str) -> IndexMap<String, Vec<String>> {
         } else if let Some(raw) = current.and_then(|key| entries.get_mut(key)) {
             if literal {
                 if let Some(value) = extension_capture(line) {
-                    // flexmark's BasedSequence.trim uses SP, TAB, CR and LF, not Kotlin trim.
+                    // flexmark's BasedSequence.trim uses SP, TAB, CR and LF, not `compat::trim`'s set.
                     let value = value.trim_matches([' ', '\t', '\r', '\n']);
                     if let Some(previous) = raw.first_mut() {
                         previous.push('\n');
@@ -132,7 +132,7 @@ fn extension_metadata(line: &str) -> Option<(&str, &str)> {
     }
     let colon = unindented.find(':')?;
     let key = &unindented[..colon];
-    // Match the JVM server's whole-line metadata regex, which accepts only this ASCII key alphabet.
+    // The whole-line metadata pattern accepts only this ASCII key alphabet.
     if key.is_empty()
         || !key
             .bytes()
@@ -144,7 +144,7 @@ fn extension_metadata(line: &str) -> Option<(&str, &str)> {
 }
 
 fn extension_capture(value: &str) -> Option<&str> {
-    // The JVM regex uses ASCII whitespace, and dot excludes NEL, LS and PS as well as CR/LF.
+    // The pattern's whitespace is ASCII, and its dot excludes NEL, LS and PS as well as CR/LF.
     let value = value.trim_start_matches([' ', '\t', '\n', '\u{000B}', '\u{000C}', '\r']);
     (!value.contains(['\n', '\r', '\u{0085}', '\u{2028}', '\u{2029}'])).then_some(value)
 }
@@ -178,7 +178,7 @@ fn scalar(value: String) -> FrontmatterValue {
 fn flow_list(value: &str) -> Option<FrontmatterValue> {
     // The extension hands a flow list back as one raw `[a, b]` string, so the flow syntax is split
     // here, quote-aware so a quoted comma like `["a, b", c]` is not mis-split.
-    // The flow-list boundary and each item use the JVM server's whitespace set.
+    // The flow-list boundary and each item use `compat::trim` (U+001C to U+001F, not NEL).
     let trimmed = compat::trim(value);
     let inner = compat::trim(trimmed.strip_prefix('[')?.strip_suffix(']')?);
     let values = if inner.is_empty() {
@@ -467,12 +467,12 @@ mod tests {
         assert_eq!(fm.scalar("c"), Some("ok"));
         let fm = parse("---\ra: first\rb: second\r---\r");
         assert_eq!(fm.scalar("a"), Some("first"));
-        // Kotlin's supported-key scan uses LF, so the second bare-CR key is not admitted.
+        // The supported-key scan splits on LF only, so the second bare-CR key is not admitted.
         assert_eq!(fm.get("b"), None);
     }
 
     #[test]
-    fn kotlin_whitespace_and_utf8_replacement_are_preserved() {
+    fn compat_whitespace_and_utf8_replacement_are_preserved() {
         let fm = parse("---\na: [\u{001c}😀\u{001f}, \u{00a0}é\u{00a0}]\n---\n");
         assert_eq!(fm.get("a"), Some(&list(&["😀", "é"])));
         let fm = FrontmatterReader.parse(b"---\na: \xed\xa0\x80\n---\n");
@@ -495,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn generated_kotlin_flexmark_oracle_matches_values_shapes_and_order() {
+    fn generated_flexmark_oracle_matches_values_shapes_and_order() {
         let corpus = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/frontmatter-oracle.tsv"),

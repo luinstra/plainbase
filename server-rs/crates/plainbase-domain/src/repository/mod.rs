@@ -1,4 +1,4 @@
-//! Kotlin package `com.plainbase.domain.repository`.
+//! Persistence ports for app-database state; the SQLite adapters live in `plainbase-store`'s `app_db` module.
 //!
 //! Private modules are re-exported flat through `crate::repository`.
 

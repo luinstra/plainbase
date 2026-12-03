@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/git/GitRepoLocks.kt`.
+//! The repo-write and ship locks the object-mode history provider shares with the bundle DR.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 ///   racing an in-flight cadence ship is likewise serialized.
 ///
 /// Materialized only for object+git-enabled history; LOCAL and git-disabled object boots leave it unconstructed.
-// Neither lock is re-entrant, unlike the JVM monitors they replace: a ship takes `ship` and then `repo_write`,
+// Neither lock is re-entrant: a ship takes `ship` and then `repo_write`,
 // a commit takes `repo_write` alone, and no holder takes either lock again.
 #[derive(Debug, Clone, Default)]
 pub struct GitRepoLocks {
@@ -40,8 +40,8 @@ fn recover(lock: &Mutex<()>) -> MutexGuard<'_, ()> {
 mod tests {
     use super::*;
 
-    // Not in the Kotlin suite: the provider and the bundle DR hold clones, and a panicking holder must not
-    // turn every later commit or ship into a panic.
+    // The provider and the bundle DR hold clones, and a panicking holder must not turn every later commit or
+    // ship into a panic.
     #[test]
     fn clones_share_both_locks_and_a_panicking_holder_does_not_poison_them() {
         let locks = GitRepoLocks::default();

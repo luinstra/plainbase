@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/TreeBuilder.kt`.
+//! The nav tree, built from a published page index snapshot.
 
 #[cfg(test)]
 use std::cmp::Ordering;
@@ -33,7 +33,7 @@ pub enum TreeNode {
     Diagram(Diagram),
 }
 
-/// A folder node. Kotlin `TreeNode.Folder`.
+/// A folder node.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Folder {
     pub name: String,
@@ -50,7 +50,7 @@ pub struct Folder {
     pub children: Vec<TreeNode>,
 }
 
-/// A page node. Kotlin `TreeNode.Page`.
+/// A page node.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Page {
     pub id: PageId,
@@ -63,7 +63,7 @@ pub struct Page {
     pub updated: Option<String>,
 }
 
-/// A standalone Mermaid diagram leaf. Kotlin `TreeNode.Diagram`.
+/// A standalone Mermaid diagram leaf.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Diagram {
     pub title: String,
@@ -85,8 +85,7 @@ pub struct Diagram {
 pub struct TreeBuilder;
 
 impl TreeBuilder {
-    /// One root's tree. Kotlin's `folderLabels` defaults to an empty map; callers without labels pass an
-    /// empty `IndexMap`.
+    /// One root's tree. Callers without folder labels pass an empty `IndexMap`.
     pub fn build(
         index: &PageIndex,
         root: &RootName,
@@ -127,7 +126,7 @@ impl TreeBuilder {
     }
 }
 
-/// The per-build lookups Kotlin passes to `childrenOf` as arguments.
+/// The per-build lookups `children_of` reads.
 struct Lookups<'a> {
     root: &'a RootName,
     pages_by_parent: HashMap<&'a [String], Vec<&'a IndexedPage>>,
@@ -220,8 +219,8 @@ impl Lookups<'_> {
             });
         let mut sortables: Vec<Sortable> = folders.chain(pages).chain(diagrams).collect();
         // Stable ties retain input order. UTF-8 string order is code-point order, and an absent order ties with MAX.
-        // `compat::lowercase` is the JDK's root-locale lowercasing; `str::to_lowercase` differs on the final sigma and
-        // on code points the JDK's Unicode tables leave unassigned.
+        // `compat::lowercase` is root-locale lowercasing on pinned Unicode 16.0 data; `str::to_lowercase` differs on
+        // the final sigma and on code points Unicode 16.0 leaves unassigned.
         sortables.sort_by_cached_key(|it| {
             (
                 it.order.unwrap_or(i32::MAX),
@@ -238,7 +237,7 @@ fn parent_segments(path: &TreePath) -> &[String] {
         .map_or(&[], |(_, parent)| parent)
 }
 
-/// Kotlin `groupBy`: each key's values in input order.
+/// Groups `items` by `key`, keeping each key's values in input order.
 fn group_by<T, K: Hash + Eq>(
     items: impl IntoIterator<Item = T>,
     key: impl Fn(&T) -> K,
@@ -257,10 +256,10 @@ fn count_pages(children: &[TreeNode]) -> i32 {
         .fold(0_i32, |count, _| count.wrapping_add(1))
 }
 
-/// Fixed-width `YYYY-MM-DD` shape gate: pins the contract width before the calendar check (Kotlin's
-/// `LocalDate.parse`, which on its own would accept expanded/signed ISO years like `+12020-08-30`).
-// Accept exactly ten ASCII bytes, with `-` at offsets 4 and 7 and digits elsewhere, matching the
-// JVM server's whole-string date pattern. Trailing line terminators are rejected.
+/// Fixed-width `YYYY-MM-DD` shape gate: pins the contract width before the calendar check, so expanded or signed
+/// ISO years like `+12020-08-30` never pass.
+// Accept exactly ten ASCII bytes, with `-` at offsets 4 and 7 and digits elsewhere: a whole-string date
+// pattern. Trailing line terminators are rejected.
 fn is_iso_date(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     bytes.len() == 10
@@ -275,21 +274,20 @@ fn is_iso_date(raw: &str) -> bool {
 
 /// The frontmatter `updated` scalar, accepted only as a fixed-width ISO `YYYY-MM-DD` calendar date, else
 /// `None`. Editorial (author-declared), validated server-side so a malformed value never reaches the UI date
-/// element. Two gates: the [`is_iso_date`] shape gate pins the exact `YYYY-MM-DD` width (it rejects the
-/// expanded/signed years `LocalDate.parse` accepts on its own, `+12020-08-30` and `-2026-01-01`, which would
-/// otherwise round-trip through `toString()` and break the documented contract), and the calendar check
-/// then rejects an impossible date (`2026-02-30`) the shape gate lets through. Git last-modified is a
+/// element. Two gates: the [`is_iso_date`] shape gate pins the exact `YYYY-MM-DD` width (it rejects expanded or
+/// signed years such as `+12020-08-30` and `-2026-01-01`, which would break the documented contract), and the
+/// calendar check then rejects an impossible date (`2026-02-30`) the shape gate lets through. Git last-modified is a
 /// DISTINCT field, never a repoint.
 fn validated_updated(raw: Option<&str>) -> Option<String> {
     let raw = raw.filter(|it| is_iso_date(it))?;
     // The shape gate admits only ASCII digits in each field, excluding the `+` that `str::parse` would accept.
     let field = |from: usize, to: usize| raw[from..to].parse::<u16>().ok();
-    // After the shape gate, only an invalid month or day can fail. Return `None`, as the JVM server does.
-    // Both use the proleptic Gregorian calendar and support every year from 0000 to 9999.
+    // After the shape gate, only an invalid month or day can fail, and it returns `None`.
+    // `time::Date` uses the proleptic Gregorian calendar and supports every year from 0000 to 9999.
     let month = time::Month::try_from(u8::try_from(field(5, 7)?).ok()?).ok()?;
     let day = u8::try_from(field(8, 10)?).ok()?;
     let date = time::Date::from_calendar_date(i32::from(field(0, 4)?), month, day).ok()?;
-    // Kotlin's `LocalDate.toString()`: a year from 0 to 9999 prints as four digits, so this gives back `raw`.
+    // A year from 0 to 9999 prints as four digits, so this gives back `raw`.
     Some(format!(
         "{:04}-{:02}-{:02}",
         date.year(),
@@ -298,7 +296,7 @@ fn validated_updated(raw: Option<&str>) -> Option<String> {
     ))
 }
 
-/// A node with its sort keys. Kotlin `TreeBuilder.Sortable`.
+/// A node with its sort keys.
 #[derive(Debug)]
 struct Sortable {
     order: Option<i32>,
@@ -306,10 +304,10 @@ struct Sortable {
     node: TreeNode,
 }
 
-/// Code-point comparison, not UTF-16 unit comparison: a `String.compareTo` would sort every supplementary
+/// Code-point comparison, not UTF-16 unit comparison: a UTF-16 unit comparison would sort every supplementary
 /// character before the BMP code points U+E000..U+FFFF (its surrogate units sort below them); the documented
 /// collation says code points.
-// Compare Unicode code points, as the JVM server does, placing proper prefixes first and equal
+// Compare Unicode code points, placing proper prefixes first and equal
 // strings together. `chars()` visits those code points directly; a lone surrogate cannot occur in `str`.
 #[cfg(test)]
 fn compare_code_points(a: &str, b: &str) -> Ordering {
@@ -521,7 +519,7 @@ mod tests {
         matches[0]
     }
 
-    /// TreeBuilderTest's `nameOf`.
+    /// The node's file or folder name.
     fn name_of(node: &TreeNode) -> String {
         match node {
             TreeNode::Folder(folder) => folder.name.clone(),
@@ -579,9 +577,9 @@ mod tests {
         }
     }
 
-    /// A stand-in for the frontmatter reader and the renderer's H1, which are not ported: the plain `key: value`
-    /// lines of the block for the four keys the tree and the URL builder read, and the title from frontmatter
-    /// `title`, then the first `# ` line, then the file stem. The fixture's values are all plain scalars.
+    /// A stand-in for the frontmatter reader and the renderer's H1, which live outside this crate: the plain
+    /// `key: value` lines of the block for the four keys the tree and the URL builder read, and the title from
+    /// frontmatter `title`, then the first `# ` line, then the file stem. The fixture's values are all plain scalars.
     fn read_page(bytes: &[u8], stem: &str) -> (String, Frontmatter) {
         let detection = FrontmatterBlock::detect(bytes);
         let mut values = IndexMap::new();
@@ -629,8 +627,8 @@ mod tests {
         value.map_or("-".to_owned(), |it| format!("'{it}'"))
     }
 
-    /// TreeBuilderTest's `shapeDump`: every node with its field values, children as blocks sorted by Kotlin's
-    /// `sorted()` (`String.compareTo`, UTF-16 order), so the golden never asserts collation.
+    /// Every node with its field values, children as blocks sorted in UTF-16 order, so the golden never asserts
+    /// collation.
     fn shape_dump(node: &TreeNode, indent: &str) -> String {
         match node {
             TreeNode::Folder(folder) => {
@@ -673,11 +671,11 @@ mod tests {
         }
     }
 
-    // ---- TreeBuilderTest's assertions over the scanned fixture ----
+    // ---- assertions over the scanned fixture ----
 
     #[test]
     fn the_demo_docs_tree_matches_the_tree_shape_golden() {
-        // The scan stands in for IndexHarness; the golden and its normalization are TreeBuilderTest's.
+        // The scan stands in for a full index build.
         let golden =
             std::fs::read_to_string(repo_path("server/src/test/resources/golden/tree-shape.txt"))
                 .unwrap();
@@ -714,7 +712,7 @@ mod tests {
 
     #[test]
     fn the_demo_docs_walk_matches_the_rest_tree_order_golden() {
-        // RestGoldenTest's pre-order walk, with the wire's "" for the root's null path.
+        // The REST golden's pre-order walk, with the wire's "" for the root's null path.
         fn walk(node: &TreeNode, out: &mut Vec<String>) {
             match node {
                 TreeNode::Folder(folder) => {
@@ -806,7 +804,7 @@ mod tests {
         assert_eq!(overview.updated.as_deref(), Some("2026-05-30"));
     }
 
-    // ---- TreeBuilderTest's temp-tree inputs, built the way the index builder would ----
+    // ---- temp-tree inputs, built the way the index builder would ----
 
     #[test]
     fn updated_passes_a_valid_date_and_drops_absent_malformed_impossible_and_signed_values() {
@@ -909,7 +907,7 @@ mod tests {
 
     #[test]
     fn an_empty_index_and_an_unknown_root_give_the_bare_root_folder() {
-        // MultiRootRuntimeTest: an unavailable root is built over the empty snapshot, and its root url is its
+        // An unavailable root is built over the empty snapshot, and its root url is its
         // own segment.
         let extra = RootName::require("extra").unwrap();
         let bare = TreeBuilder::build(&PageIndex::empty(), &extra, &IndexMap::new());
@@ -938,7 +936,7 @@ mod tests {
 
     #[test]
     fn the_native_rest_pages_put_guides_first_and_keep_only_the_real_updated_date() {
-        // RestApiNativeTest's two pages: the folder's url prefix, and `updated` past the calendar check.
+        // Two pages: the folder's url prefix, and `updated` past the calendar check.
         let index = built(
             vec![
                 source(
@@ -976,7 +974,7 @@ mod tests {
         assert_eq!(updated("Stale"), None);
     }
 
-    // ---- expected values from the compiled Kotlin TreeBuilder over the same inputs ----
+    // ---- expected values recorded from Plainbase 0.7 over the same inputs ----
 
     fn path_of(node: &TreeNode) -> String {
         match node {
@@ -991,7 +989,7 @@ mod tests {
     }
 
     #[test]
-    fn ordering_uses_the_max_order_sentinel_then_jdk_lowercase_code_points_and_keeps_ties_stable() {
+    fn ordering_uses_the_max_order_sentinel_then_lowercase_code_points_and_keeps_ties_stable() {
         let empty = Frontmatter::empty;
         let pages = [
             ("o-max/p.md", "p"),
@@ -1034,9 +1032,9 @@ mod tests {
                 "o-neg", // order -1
                 // An explicit MAX ties with no order; then the key, folders before pages before diagrams.
                 "o-none", "p7.md", "p6.md", "o-max", "p1.md", "p8.md", "x.mmd",
-                // The JDK keeps the final form after a joining hyphen: "\u{3B1}-\u{3C2}" sorts first.
+                // The word-based final-sigma rule keeps the final form after a hyphen: "\u{3B1}-\u{3C2}" sorts first.
                 "p5.md", "p4.md",
-                // U+A7D2 is unassigned to the JDK, so it lowercases to itself, below U+A7D3.
+                // U+A7D2 is unassigned in Unicode 16.0, so it lowercases to itself, below U+A7D3.
                 "p10.md", "p9.md",
                 // Code point order puts U+E000 before U+1F600, which UTF-16 order would reverse.
                 "p3.md", "p2.md",
@@ -1108,7 +1106,7 @@ mod tests {
     }
 
     #[test]
-    fn updated_and_status_follow_the_compiled_kotlin_tree_builder() {
+    fn updated_and_status_follow_the_recorded_outcomes() {
         let dates: [(&str, Option<&str>); 16] = [
             ("2026-05-30", Some("2026-05-30")),
             ("0000-02-29", Some("0000-02-29")),
@@ -1124,7 +1122,7 @@ mod tests {
             ("2026-05-30\n", None),
             (" 2026-05-30", None),
             ("2026-05-301", None),
-            // Arabic-Indic and fullwidth digits: Java's `\d` is ASCII only.
+            // Arabic-Indic and fullwidth digits: the date shape takes ASCII digits only.
             (
                 "\u{662}\u{660}\u{662}\u{666}-\u{660}\u{665}-\u{663}\u{660}",
                 None,

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/search/Fts5RebuildExclusions.kt`.
+//! The TEMP-table exclusion set that keeps retired pages out of a search index rebuild.
 
 use crate::app_db::rows::store_error;
 
@@ -10,9 +10,9 @@ use rusqlite::{Connection, params};
 /// Writer-local scratch state for a bounded generation rebuild exclusion set.
 ///
 /// The TEMP table belongs to the SQLite writer connection and is never durable search authority.
-/// The fixed two-parameter INSERT bounds SQLite variables per statement. Unlike JDBC's batches of
-/// at most 256 queued entries, rusqlite executes each entry immediately, so no queued batch needs
-/// clearing after a flush and memory use never grows with the exclusion count.
+/// The fixed two-parameter INSERT bounds SQLite variables per statement. Each entry executes
+/// immediately, so no queued batch needs clearing after a flush and memory use never grows with
+/// the exclusion count.
 /// Call both operations on the writer inside the rebuild transaction: stage resets and populates
 /// the table; clear runs after carry/publication work, before a successful commit. A rollback
 /// restores the TEMP table to its pre-rebuild state.
@@ -43,9 +43,9 @@ impl Fts5RebuildExclusions {
         let mut statement = connection
             .prepare_cached("INSERT INTO temp.rebuild_exclusion(root, page_id) VALUES (?, ?)")
             .map_err(store_error)?;
-        // Preserve the supplied set's iteration order without sorting, as the JVM server does.
+        // Preserve the supplied set's iteration order without sorting.
         for rooted in retired {
-            // Match the JVM server's 16 msb||lsb bytes: to_byte_array yields that layout and
+            // Bind the 16 msb||lsb bytes stored page ids use: to_byte_array yields that layout and
             // [u8; 16] binds as a BLOB, never UUID text.
             statement
                 .execute(params![rooted.root.value(), rooted.id.to_byte_array()])
@@ -605,7 +605,7 @@ mod tests {
 
     #[test]
     fn helper_stages_exact_fixed_shape_batches_and_clears_every_requested_size() {
-        // rusqlite has no queued JDBC batches; immediate two-variable inserts bound the same resource.
+        // Immediate two-variable inserts bound the SQLite variable count without queued batches.
         for size in sizes() {
             with_provider(|_, db| {
                 set_variable_limit(db, 2);

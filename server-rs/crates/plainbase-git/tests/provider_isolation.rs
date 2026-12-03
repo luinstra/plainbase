@@ -1,6 +1,5 @@
-//! The one-file isolation and concurrency guards of the git history provider's commit over a real `git`: the tests of
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/GitCommitIsolationTest.kt`, read back through the raw-git
-//! oracle.
+//! The one-file isolation and concurrency guards of the git history provider's commit over a real `git`, read back
+//! through the raw-git oracle.
 //!
 //! The per-operation temp index means a commit captures EXACTLY the captured HEAD tree plus the ONE Plainbase path,
 //! never the repo's shared, dirty live index: a stray staged entry (an external `git add`) or crash residue in

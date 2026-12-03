@@ -119,7 +119,7 @@ pub enum UrlPortError {
 impl UrlPortError {
     /// The error class label used in `s3-smoke` diagnostics.
     #[must_use]
-    pub fn jvm_class(&self) -> &'static str {
+    pub fn diagnostic_class_name(&self) -> &'static str {
         match self {
             Self::NotANumber(_) => "NumberFormatException",
             Self::OutOfRange(_) => "IllegalArgumentException",
@@ -1275,7 +1275,7 @@ mod tests {
             assert_eq!(
                 format!(
                     "ERR URLParserException: {error} <- {}: {cause}",
-                    cause.jvm_class()
+                    cause.diagnostic_class_name()
                 ),
                 fields[2],
                 "{row}"

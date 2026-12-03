@@ -38,8 +38,7 @@ use crate::service::{FrontmatterPatcher, IndexSourceReader, ServiceError, Source
 /// Reading it is public; building it is not. The fields are private, there is no `Clone` and no `Default`, and the only
 /// constructor runs inside [`Captured::capture`], so a stamp can never be taken late: re-reading a token after the
 /// epoch open could absorb a concurrent break, and a late binding stamp could absorb a rebind that should invalidate the
-/// proof. Late capture previously caused six incorrect retirements in the JVM server's interleaving tests.
-/// Private construction replaces the JVM server's compile-time opt-in; no runtime reflection is involved.
+/// proof. Late capture once caused six incorrect retirements in the interleaving tests.
 pub struct PassStamps {
     // These stamp maps are only looked up, so iteration order is not observable.
     observation: HashMap<RootName, ObservationId>,
@@ -128,7 +127,7 @@ pub(super) struct Captured<'a> {
     latch: Latch<'a>,
     retirements: Retirements<'a>,
     /// Roots eligible for the Git HEAD bracket and oracle, decided once at capture. Preserve source order:
-    /// `mintGit` iterates histories in that order, determining GIT proof and checkpoint-advance application order.
+    /// `mint_git` iterates histories in that order, determining GIT proof and checkpoint-advance application order.
     git: Vec<GitReads<'a>>,
     stamps: PassStamps,
     // The pre-head map is only looked up, so its iteration order is not observable.
@@ -148,8 +147,8 @@ pub(super) struct Scanned<'a> {
     object_roots: Vec<&'a RootName>,
     observed: Vec<SourceScan>,
     /// Every rooted path read, including pages later excluded as suspect.
-    // A repeated rooted path keeps its first position and last draft in read order, matching the JVM
-    // server. The latch receives that order unchanged.
+    // A repeated rooted path keeps its first position and last draft in read order. The latch receives that
+    // order unchanged.
     seen: IndexMap<RootedPath, Witness>,
     // Preserve source order, which determines EPOCH and OBJECT_LIST proof minting and application order.
     confirmations: IndexMap<RootName, EpochConfirmation>,
@@ -452,8 +451,8 @@ impl<'a> Scanned<'a> {
             }
             let gone = self.latch.proven(root, manifest, &self.seen)?;
             // Use the manifest's evidence-bound binding epoch, not a later live read. The latch also closes the
-            // poll-to-mint rebind window (see ObjectListRebindBetweenPollAndMintTest). An empty `gone` mints nothing:
-            // the mint refuses empty covers, which is Kotlin's `if (gone.isEmpty()) null`.
+            // rebind window between the poll and the mint. An empty `gone` mints nothing: the mint refuses empty
+            // covers.
             if let Ok(proof) = AbsenceProof::object_list(&self.stamps, root.clone(), manifest, gone)
             {
                 proofs.push(proof);
@@ -553,9 +552,9 @@ impl<'a> Scanned<'a> {
             })
             .cloned()
             .collect();
-        // Empty covers mint nothing: the mint refuses them, which is Kotlin's `takeIf { it.isNotEmpty() }`.
+        // Empty covers mint nothing: the mint refuses them.
         let proof = AbsenceProof::git(stamps, root.clone(), covers).ok();
-        // Keep hidden-entry order, matching the JVM server; the warning uses only the count.
+        // Keep hidden-entry order; the warning uses only the count.
         let hidden_deleted: IndexSet<RootedPath> = hidden
             .iter()
             .filter(|path| deleted.contains(&path.path))
@@ -683,7 +682,7 @@ mod views {
         }
     }
 
-    /// Kotlin's `allDurable = idMap::bindings`: the durable rows, read where the pass reads them, and nothing that binds.
+    /// The id map's durable rows, read where the pass reads them, and nothing that binds.
     #[derive(Clone, Copy)]
     pub(super) struct Durable<'a>(&'a dyn IdMapRepository);
 
@@ -697,7 +696,7 @@ mod views {
         }
     }
 
-    /// Kotlin's `proven = latch::proven`, and the protection the binding stage asks of the same latch. Never `observe`,
+    /// The latch's `proven`, and the protection the binding stage asks of the same latch. Never `observe`,
     /// which revokes a token.
     pub(super) struct Latch<'a>(&'a BindingLatch);
 
@@ -720,7 +719,7 @@ mod views {
         }
     }
 
-    /// Kotlin's `gitCheckpoint = retirements::gitHead`, and the proof-apply transaction the rebuild runs. Neither reads
+    /// The retirements' Git checkpoint, and the proof-apply transaction the rebuild runs. Neither reads
     /// nor moves a freshness stamp.
     pub(super) struct Retirements<'a>(&'a dyn RetirementRepository);
 
@@ -745,7 +744,7 @@ mod views {
         }
     }
 
-    /// Kotlin's `GitReads`: one eligible root's read-only history operations.
+    /// One eligible root's read-only history operations.
     pub(super) struct GitReads<'a> {
         pub(super) root: &'a RootName,
         history: &'a dyn HistoryProvider,

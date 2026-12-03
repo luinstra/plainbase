@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/net/RemoteAddress.kt`.
+//! Numeric address predicates for the bind guard, secure-context test and proxy spoof check.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -21,7 +21,7 @@ impl RemoteAddress {
         let Some(host) = strip_port(remote_host) else {
             return false;
         };
-        // Match the JVM server's root-locale lowercasing, including non-ASCII text.
+        // Root-locale Unicode lowercasing, not ASCII-only: non-ASCII text is lowercased too.
         let host = compat::lowercase(host);
         matches!(host.as_str(), "localhost" | "ip6-localhost")
             || parse_numeric_literal(&host).is_some_and(|address| address.is_loopback())
@@ -49,10 +49,10 @@ impl RemoteAddress {
         !forwarded_proto_values.is_empty()
             && forwarded_proto_values.iter().all(|value| {
                 value.split(',').all(|token| {
-                    // Trim uses the JVM whitespace set: U+001C to U+001F count, U+0085 does not.
+                    // Unlike `str::trim`, U+001C to U+001F count as whitespace and U+0085 does not.
                     let token = compat::trim(token);
-                    // JDK case-insensitive comparison also folds long-s to ASCII s. Exhaustively
-                    // checked against JDK 25 for each character of the fixed word "https".
+                    // Case-insensitive comparison also folds long s (U+017F) to ASCII s. This was checked
+                    // exhaustively against Plainbase 0.7 for each character of the fixed word "https".
                     let mut chars = token.chars();
                     matches!(chars.next(), Some('h' | 'H'))
                         && matches!(chars.next(), Some('t' | 'T'))
@@ -72,7 +72,7 @@ impl RemoteAddress {
 }
 
 fn strip_port(host_port: &str) -> Option<&str> {
-    // Use the JVM server's whitespace set, which differs from Rust's.
+    // Unlike `str::trim`, U+001C to U+001F count as whitespace and U+0085 does not.
     let host = compat::trim(host_port);
     if let Some(bracketed) = host.strip_prefix('[') {
         // Offsets stay internal; ASCII delimiters mark UTF-8 boundaries just as UTF-16.
@@ -93,7 +93,7 @@ fn strip_port(host_port: &str) -> Option<&str> {
 }
 
 fn is_valid_port(port: &str) -> bool {
-    // Unlike prefixes, ports allow only ASCII digits before integer parsing in the JVM server.
+    // Unlike prefixes, ports allow only ASCII digits before integer parsing.
     // Checked i32 parsing rejects overflow even for arbitrarily long input.
     !port.is_empty()
         && port.bytes().all(|b| b.is_ascii_digit())
@@ -123,7 +123,7 @@ fn parse_numeric_literal(host: &str) -> Option<IpAddr> {
         parse_ipv4(suffix)?;
     }
     let address = parse_ipv6(literal)?;
-    // The JVM server treats mapped IPv6 as IPv4, including hex spellings.
+    // Mapped IPv6 counts as IPv4, including hex spellings.
     // Convert before prefix bounds/containment so mapped networks have at most 32 prefix bits.
     Some(
         address
@@ -138,14 +138,14 @@ fn parse_ipv4(literal: &str) -> Option<Ipv4Addr> {
     let mut parts = literal.split('.');
     for octet in &mut octets {
         let part = parts.next()?;
-        // After the ASCII guard, byte length equals the JVM server's UTF-16 octet length.
+        // After the ASCII guard, the byte length is the octet's character count.
         if !part.bytes().all(|b| b.is_ascii_digit())
             || !(1..=3).contains(&part.len())
             || (part.len() > 1 && part.starts_with('0'))
         {
             return None;
         }
-        // The ASCII guard makes u8 parsing equivalent to the JVM server's bounded integer parsing.
+        // After the ASCII guard, u8 parsing enforces exactly the 0 to 255 bound.
         *octet = part.parse().ok()?;
     }
     parts.next().is_none().then_some(Ipv4Addr::from(octets))
@@ -186,7 +186,7 @@ fn parse_ipv6_words(part: &str) -> Option<Vec<u16>> {
             if word.is_empty() {
                 return None;
             }
-            // The JVM server bounds the numeric hextet, not its width; 00000::1 is valid.
+            // A hextet is bounded by value, not width; 00000::1 is valid.
             words.push(u16::from_str_radix(word, 16).ok()?);
         }
         if words.len() > 8 {
@@ -198,9 +198,9 @@ fn parse_ipv6_words(part: &str) -> Option<Vec<u16>> {
 
 fn parse_cidr(cidr: &str) -> Option<IpNet> {
     let (network, prefix) = cidr.split_once('/')?;
-    // Trim network and prefix independently with the JVM server's whitespace set.
+    // Trim network and prefix independently, with the whitespace set `strip_port` uses.
     let network = parse_numeric_literal(compat::trim(network))?;
-    // The JVM server accepts a sign and BMP decimal digits in prefixes, unlike generic CIDR parsers.
+    // Prefixes accept a sign and BMP decimal digits, unlike generic CIDR parsers.
     // Reject i32 overflow, negative prefixes and values above family-specific upper bounds.
     let prefix = u8::try_from(compat::to_int_or_null(compat::trim(prefix))?).ok()?;
     IpNet::new(network, prefix).ok()
@@ -1392,7 +1392,7 @@ mod tests {
     }
 
     #[test]
-    fn kotlin_whitespace_and_simple_case_mapping_remain_distinct() {
+    fn trim_counts_u001c_to_u001f_but_not_u0085_and_only_https_folds_long_s() {
         assert!(RemoteAddress::is_loopback_address(
             "\u{1c}LOCALHOST:80\u{1f}"
         ));
@@ -1435,9 +1435,9 @@ mod tests {
     }
 
     #[test]
-    fn classifications_match_jvm_oracle() {
-        // Produced from this checkout's unchanged RemoteAddress.kt, compiled directly with Kotlin
-        // 2.4.20, on JDK 25.0.2. Hex-encoded UTF-8 keeps empty and control-bearing inputs intact.
+    fn classifications_match_recorded_oracle() {
+        // Recorded from Plainbase 0.7; tests/fixtures/net/README.md names the generator and how to
+        // rerun it. Hex-encoded UTF-8 keeps empty and control-bearing inputs intact.
         let fixture = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/net/remote_address_oracle.tsv"

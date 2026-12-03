@@ -40,8 +40,8 @@ pub type RootContents =
 /// The published page index. Called without the precompute's state lock so the provider can reenter it.
 pub type CurrentIndex = Box<dyn Fn() -> Arc<PageIndex> + Send + Sync>;
 
-/// What [`AnchorPrecompute::new`] wires together. Kotlin's constructor parameters become fields here, because that many
-/// positional parameters fail the `too_many_arguments` lint.
+/// What [`AnchorPrecompute::new`] wires together: a struct, because that many positional parameters fail the
+/// `too_many_arguments` lint.
 pub struct AnchorPrecomputePorts {
     pub rows: Arc<dyn DiscussionRows>,
     pub discussions: Arc<dyn DiscussionStore>,
@@ -77,7 +77,7 @@ impl std::fmt::Debug for AnchorPrecompute {
     }
 }
 
-/// Everything Kotlin guards with `synchronized(lock)`.
+/// Everything guarded by the precompute's state lock.
 struct State {
     // Preserve insertion order: take_targeted_locked takes the first eligible entry. shift_remove and retain
     // keep the remaining entries in order.
@@ -93,15 +93,14 @@ struct State {
     closed: bool,
 }
 
-/// Kotlin's `Triple<IndexedPage, Int, Long>` in `retries`: the page, its failure count and its alarm token.
+/// A queued retry: the page, its failure count and its alarm token.
 struct Retry {
     page: Arc<IndexedPage>,
     failures: i32,
     token: i64,
 }
 
-/// Kotlin's lazy `snapshot.sections.flatMap { it.pages }` iterator: the snapshot and the next position in its `pages()`,
-/// which is the same flattening.
+/// A full pass in progress: the snapshot and the next position in its `pages()`.
 struct FullPass {
     snapshot: Arc<PageIndex>,
     next: usize,
@@ -113,10 +112,10 @@ impl FullPass {
     }
 }
 
-/// Kotlin's `Pair<PageIndex, IndexedPage>` from `currentPage`.
+/// The published index and the page's entry in it, from `current_page`.
 type LivePage = (Arc<PageIndex>, Arc<IndexedPage>);
 
-/// Kotlin's `Triple<RootedPageId, IndexedPage, Int>`: one page to precompute and its earlier failures.
+/// One page to precompute and its earlier failures.
 struct Work {
     key: RootedPageId,
     page: Arc<IndexedPage>,
@@ -126,16 +125,16 @@ struct Work {
 /// Failures of a precompute run, separated by whether to drop, defer or retry the work.
 #[derive(Debug, thiserror::Error)]
 enum PrecomputeFailure {
-    /// `catch (RootUnavailable)`: the root is marked unavailable and its queued pages dropped.
+    /// The root is lost: it is marked unavailable and its queued pages dropped.
     #[error(transparent)]
     Unavailable(RootUnavailable),
-    /// `catch (DiscussionPersistenceFailure)`: the root enters unsynced with the failure's text.
+    /// A persistence failure: the root enters unsynced with the failure's text.
     #[error(transparent)]
     Persistence(#[from] DiscussionPersistenceFailure),
-    /// `catch (Exception)`, as `Other`: a retry with backoff.
+    /// A discussion read failure: a retry with backoff, as for `Other`.
     #[error(transparent)]
     ReadFailed(#[from] DiscussionReadFailed),
-    /// `catch (Exception)`: a retry with backoff. A caught panic lands here too, standing for a Kotlin RuntimeException.
+    /// Any other failure, a caught panic included: a retry with backoff.
     #[error(transparent)]
     Other(#[from] Box<dyn Error + Send + Sync>),
 }
@@ -144,7 +143,7 @@ impl From<RootStoreError> for PrecomputeFailure {
     fn from(failure: RootStoreError) -> Self {
         match failure {
             RootStoreError::Unavailable(unavailable) => Self::Unavailable(unavailable),
-            // An IOException, and the id map's failure from `absence.read`: Kotlin's `catch (Exception)`.
+            // An I/O failure, and the id map's failure from `absence.read`: a retry.
             other => Self::Other(Box::new(other)),
         }
     }
@@ -154,15 +153,14 @@ impl From<RowReadError> for PrecomputeFailure {
     fn from(failure: RowReadError) -> Self {
         match failure {
             RowReadError::Persistence(failure) => Self::Persistence(failure),
-            // A stored value that no longer parses is Kotlin's IllegalArgumentException, outside the SQL wrappers.
+            // A stored value that no longer parses is not a persistence failure: a retry, and the root stays synced.
             decode @ RowReadError::Decode(_) => Self::Other(Box::new(decode)),
         }
     }
 }
 
 impl From<DiscussionSyncStateError> for PrecomputeFailure {
-    // Kotlin's IllegalArgumentException for a root outside the scope. A run starts only for a scope root, so this is
-    // never reached.
+    // A root outside the scope. A run starts only for a scope root, so this is never reached.
     fn from(refused: DiscussionSyncStateError) -> Self {
         Self::Other(Box::new(refused))
     }
@@ -266,7 +264,7 @@ impl AnchorPrecompute {
             state.retries.clear();
             state.full_pass = None;
             state.wake_delay = None;
-            // Preserve the JVM server's wrapping 64-bit generation counter.
+            // The 64-bit generation counter wraps on overflow.
             state.wake_token = state.wake_token.wrapping_add(1);
         }
         // Alarm::close defaults to a no-op. Release the lock first: closing an owned alarm thread waits for its
@@ -292,7 +290,7 @@ impl AnchorPrecompute {
         {
             return;
         }
-        // Preserve the JVM server's wrapping 64-bit generation counter.
+        // The 64-bit generation counter wraps on overflow.
         state.wake_token = state.wake_token.wrapping_add(1);
         let token = state.wake_token;
         state.wake_delay = Some(safe_delay);
@@ -337,8 +335,7 @@ impl AnchorPrecompute {
             state.running = true;
             next
         };
-        // Catch panics as retryable failures, as the JVM server does for runtime exceptions. running must never
-        // remain set after work fails.
+        // Catch panics as retryable failures. running must never remain set after work fails.
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| self.precompute(&work)))
             .unwrap_or_else(|payload| Err(PrecomputeFailure::Other(panic_message(payload))));
         // Reset running even if an error handler or sync callback panics, then resume that panic.
@@ -366,7 +363,7 @@ impl AnchorPrecompute {
         {
             let mut state = self.lock();
             state.running = false;
-            // Rust threads cannot be interrupted, so re-arm unless the scheduler is closed.
+            // Re-arm unless the scheduler is closed.
             self.arm_locked(&mut state, 0);
         }
         if let Err(payload) = arms {
@@ -698,11 +695,11 @@ impl AnchorPrecompute {
             key.root.value(),
             page.id.value()
         );
-        // Preserve the JVM server's wrapping 32-bit failure count.
+        // The 32-bit failure count wraps on overflow.
         let failures = prior_failures.wrapping_add(1);
         let token = {
             let mut state = self.lock();
-            // Preserve the JVM server's wrapping 64-bit retry token.
+            // The 64-bit retry token wraps on overflow.
             state.retry_token = state.retry_token.wrapping_add(1);
             let token = state.retry_token;
             state.retries.insert(
@@ -774,7 +771,7 @@ impl AnchorPrecompute {
     }
 }
 
-/// `alarm.after`, with a panic treated like the failure Kotlin's `catch (Exception)` takes.
+/// `alarm.after`, with a panic treated like any other scheduling failure.
 fn schedule_on(
     alarm: &dyn Alarm,
     delay: i64,
@@ -787,15 +784,14 @@ fn schedule_on(
 /// One second, doubled per further failure, capped at five minutes.
 fn retry_delay(failures: i32) -> i64 {
     let mut delay = RETRY_BASE_MILLIS;
-    // Preserve wrapping 32-bit subtraction and skip repetitions when the result is negative, as on the JVM.
+    // Use wrapping 32-bit subtraction and skip repetitions when the result is negative.
     for _ in 0..failures.wrapping_sub(1).min(30) {
         delay = (delay * 2).min(RETRY_CAP_MILLIS);
     }
     delay.min(RETRY_CAP_MILLIS)
 }
 
-// AnchorPrecomputeTest needs real discussion adapters and IndexHarness, so these Rust-only tests run the same flows over
-// in-crate fakes: one per catch arm and alarm failure, plus the scheduling rules they lean on.
+// The tests run over in-crate fakes: one per failure arm and alarm failure, plus the scheduling rules they lean on.
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -827,7 +823,7 @@ mod tests {
         RootName::PRIMARY
     }
 
-    /// Kotlin's `discussionId(value)` in AnchorPrecomputeTest.
+    /// A v7 discussion id whose last group is `value` in hex.
     fn discussion_id(value: u32) -> DiscussionId {
         DiscussionId::require(&format!("01900000-0000-7000-8000-{value:012x}")).unwrap()
     }
@@ -884,7 +880,7 @@ mod tests {
             .unwrap()
     }
 
-    /// The marker AnchorPrecomputeTest's `addQuote` writes: a narrowed quote of `QUOTE` on the page.
+    /// A narrowed quote of `QUOTE` on the page.
     fn marker_bytes(id: DiscussionId) -> Vec<u8> {
         let start = quote_start();
         let capture = QuoteCapture::at(
@@ -943,8 +939,8 @@ mod tests {
         })
     }
 
-    /// A quote discussion on the page whose stored anchor hash is the marker version, as `SyncedDiscussionIndex.publish`
-    /// derives it.
+    /// A quote discussion on the page whose stored anchor hash is the marker version, as
+    /// `SyncedDiscussionIndex::publish` derives it.
     fn quote_row(id: DiscussionId) -> DiscussionRow {
         DiscussionRow {
             root: root(),
@@ -1143,8 +1139,8 @@ mod tests {
         }
     }
 
-    /// Kotlin's `TestAlarm`: records each delay and holds its action until `run_next`. It can fail its first delayed
-    /// call (Kotlin's `failFirstDelayed`), or fail or panic on its next call.
+    /// Records each delay and holds its action until `run_next`. It can fail its first delayed call
+    /// (`fail_first_delayed`), or fail or panic on its next call.
     #[derive(Default)]
     struct TestAlarm {
         actions: Mutex<Vec<(i64, AlarmAction)>>,
@@ -1530,7 +1526,7 @@ mod tests {
         assert_eq!(world.alarm.delays(), [0]);
     }
 
-    // `RowReadError::Decode` is Kotlin's IllegalArgumentException from a stored value: `catch (Exception)`, a retry.
+    // `RowReadError::Decode`, a stored value that no longer parses, is retried like any other failure.
     #[test]
     fn an_undecodable_row_is_retried_with_backoff_and_the_root_stays_synced() {
         let world = World::new(FakeRows {
@@ -1546,7 +1542,7 @@ mod tests {
         assert_eq!(world.alarm.delays(), [0, 1_000]);
     }
 
-    // A failed precompute page is retried with backoff, as on the JVM server.
+    // A failed precompute page is retried with backoff.
     #[test]
     fn a_failed_marker_read_is_retried_with_backoff_and_then_stores_the_match() {
         let id = discussion_id(103);
@@ -1638,7 +1634,7 @@ mod tests {
         assert!(world.rows.stored().is_empty());
     }
 
-    // An IOException from the content store reaches `catch (Exception)`.
+    // An I/O failure from the content store is retried.
     #[test]
     fn a_content_store_io_failure_is_retried() {
         let world = World::with_content(
@@ -1655,7 +1651,7 @@ mod tests {
         assert_eq!(world.unsynced_cause(), None);
     }
 
-    // The composition root's `requireNotNull` for a root without a content store is retried, as in Kotlin.
+    // A root without a content store is retried.
     #[test]
     fn a_missing_content_store_is_retried() {
         let mut world = World::new(FakeRows::of(vec![quote_row(discussion_id(116))]));
@@ -1677,7 +1673,7 @@ mod tests {
         assert_eq!(failure.to_string(), "no content store for root 'extra'");
     }
 
-    // A panic in the run stands for a Kotlin RuntimeException: retried, and `running` is reset so later work arms.
+    // A panic in the run is retried, and `running` is reset so later work arms.
     #[test]
     fn a_panic_in_the_run_is_retried_and_later_work_still_arms() {
         let world = World::new(FakeRows::of(vec![quote_row(discussion_id(117))]));
@@ -1718,7 +1714,7 @@ mod tests {
         assert_eq!((world.alarm.calls(), world.alarm.delays()), (2, vec![0]));
     }
 
-    // A failed retry alarm leaves the page eligible again, as on the JVM server.
+    // A failed retry alarm leaves the page eligible again.
     #[test]
     fn a_failed_retry_alarm_makes_the_page_ready_at_once() {
         let id = discussion_id(126);
@@ -1787,8 +1783,8 @@ mod tests {
         assert_eq!(world.rows.stored(), [stored_match(id)]);
     }
 
-    // The same flows as Kotlin's "publication and reindex exclude disabled scope even with seeded derived rows" and "a
-    // full pass skips an unavailable scope root".
+    // Publication and reindex skip a root outside the scope even with seeded derived rows, and a full pass skips an
+    // unavailable scope root.
     #[test]
     fn a_root_outside_the_scope_or_unavailable_is_never_precomputed() {
         let mut world = World::new(FakeRows::of(vec![quote_row(discussion_id(199))]));
@@ -1842,9 +1838,9 @@ mod tests {
         );
     }
 
-    // Each failure converts to the arm Kotlin's catch takes it in; `RootUnavailable` stays a top-level variant.
+    // Each failure converts to the arm that handles it; `RootUnavailable` stays a top-level variant.
     #[test]
-    fn each_failure_converts_to_the_arm_kotlin_catches_it_in() {
+    fn each_failure_converts_to_the_arm_that_handles_it() {
         let unavailable = RootUnavailable {
             root: root(),
             reason: UnavailableCause::Vanished,

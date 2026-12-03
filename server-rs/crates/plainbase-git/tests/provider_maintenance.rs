@@ -1,6 +1,4 @@
-//! Auto-maintenance of the git history provider over a real `git`: the tests of
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/GitMaintenanceTest.kt` and the hostile-remote maintenance test
-//! of `server/src/test/kotlin/com/plainbase/frameworks/git/GitCliHistoryProviderTest.kt`.
+//! Auto-maintenance of the git history provider over a real `git`, a hostile remote included.
 //!
 //! Plumbing commits skip the auto-GC that porcelain runs, so a best-effort maintenance dispatcher fires after each
 //! successful commit, and a maintenance failure never fails the save. Most cases inject the dispatcher; the real one
@@ -176,9 +174,8 @@ fn an_explicit_gc_through_the_off_monitor_dispatcher_bounds_loose_object_growth_
 }
 
 // When `git maintenance run` is unavailable (git older than 2.30, here a stand-in that exits non-zero for it), the
-// shared auto-maintenance helper falls back to `gc --auto`, so old hosts still get auto-GC. The JVM test spied on the
-// executor; the Rust executor runs a real process, so a stand-in git refuses `maintenance` and hands every other call
-// to the real git.
+// shared auto-maintenance helper falls back to `gc --auto`, so old hosts still get auto-GC. The executor runs a real
+// process, so a stand-in git refuses `maintenance` and hands every other call to the real git.
 #[test]
 fn auto_maintenance_falls_back_to_gc_auto_when_git_maintenance_is_unavailable_p2_c() {
     let repo = GitRepo::new();
@@ -202,7 +199,7 @@ fn auto_maintenance_falls_back_to_gc_auto_when_git_maintenance_is_unavailable_p2
 }
 
 // The `ext::` transport lets a remote URL run an arbitrary command. This test pairs an `ext::` remote with a prefetch
-// setting and runs auto-maintenance, as the JVM test did, but it cannot fail for that reason: `maintenance.prefetch` is
+// setting and runs auto-maintenance, but it cannot fail for that reason: `maintenance.prefetch` is
 // not a key git reads, `git maintenance run --auto` never schedules the prefetch task even when it is enabled, `gc
 // --auto` (the fallback for a git without `maintenance`) does local housekeeping only, and git refuses `ext::` by
 // default anyway. The live check of the executor's pinned `-c protocol.ext.allow=never` is
@@ -232,8 +229,8 @@ fn auto_maintenance_never_runs_an_ext_remote_even_with_a_hostile_prefetch_config
     let ext_sentinel = root.join("EXT_REMOTE_RAN");
     let ext_script = root.join("evil-ext.sh");
     install_script(&ext_script, EVIL_EXT);
-    // The JVM test's hostile config: a remote whose URL is an ext:: transport invoking the helper, beside a prefetch
-    // setting git does not read.
+    // The hostile config: a remote whose URL is an ext:: transport invoking the helper, beside a prefetch setting git
+    // does not read.
     let ext_url = format!("ext::{} %S", ext_script.display());
     for args in [
         vec!["config", "maintenance.prefetch", "true"],
@@ -256,8 +253,8 @@ fn auto_maintenance_never_runs_an_ext_remote_even_with_a_hostile_prefetch_config
     // The object store stays consistent after maintenance; this does not show that GC did any work.
     assert!(exec.run(&["fsck"], &[], None, None).ok());
 
-    // Not in the JVM test: the helper does write its sentinel once the transport is allowed, so its absence above
-    // means it never ran, not that it could not write.
+    // The helper does write its sentinel once the transport is allowed, so its absence above means it never ran, not
+    // that it could not write.
     let control = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -274,7 +271,7 @@ fn auto_maintenance_never_runs_an_ext_remote_even_with_a_hostile_prefetch_config
     assert!(ext_sentinel.exists());
 }
 
-// Not in the JVM suite: a dispatcher that panics is contained like one that fails, so the landed commit still returns.
+// A dispatcher that panics is contained like one that fails, so the landed commit still returns.
 #[test]
 fn a_maintenance_dispatcher_that_panics_does_not_fail_the_save() {
     let repo = GitRepo::new();
@@ -291,7 +288,7 @@ fn a_maintenance_dispatcher_that_panics_does_not_fail_the_save() {
     assert_eq!(commits[0].id, commit.sha);
 }
 
-// Not in the JVM suite: the live witness for the executor's `-c protocol.ext.allow=never`. git refuses the ext
+// The live witness for the executor's `-c protocol.ext.allow=never`. git refuses the ext
 // transport by default, so the hostile repository also allows it in its own config, as an attacker-controlled checkout
 // could; the pinned command-line value overrides that, and the helper never runs.
 #[test]

@@ -1,13 +1,11 @@
-//! Ports of `server/src/test/kotlin/com/plainbase/frameworks/git/Stage0cW3DrShutdownTest.kt`: the bundle DR's close
-//! inside the resource owner's teardown, over a real git, the real S3 client and a loopback bucket endpoint, with no
-//! server run around it.
+//! The bundle DR's close inside the resource owner's teardown, over a real git, the real S3 client and a loopback
+//! bucket endpoint, with no server run around it.
 //!
 //! The held worker shortens the real termination waits that must expire, while recording the bounds requested by the
-//! DR and observing the warning that ends each grace. Nothing in the Rust server interrupts threads: where the JVM
-//! test interrupted a worker or the closing thread, the port either requests the ship's stop through close's own grace,
-//! as production does, or has no counterpart.
+//! DR and observing the warning that ends each grace. Nothing in the server interrupts threads: a case that needs a
+//! running ship cut short requests the ship's stop through close's own grace, as production does.
 //!
-//! Rust-only cases: a scheduled upload whose body the endpoint stops reading, and one whose response headers it
+//! Also covered: a scheduled upload whose body the endpoint stops reading, and one whose response headers it
 //! withholds, are each cancelled by the stop after the grace and the final flush still uploads; close's failure keeps
 //! the alarm's failure as its primary and a panicking ship thread as its one secondary; and a final flush that fails or
 //! panics only warns.
@@ -155,7 +153,7 @@ impl Gate {
     }
 }
 
-/// The JVM suite's parent deadline: every wait in a case is bounded by what is left of it.
+/// The case's overall deadline: every wait in a case is bounded by what is left of it.
 struct Deadline(Instant);
 
 impl Deadline {
@@ -384,9 +382,8 @@ fn serve(
     )
 }
 
-/// The production ship thread, wrapped as the JVM suite wrapped its executor: it records when shutdown begins and what
-/// each termination wait returned, signals each job's end, and then keeps the worker alive until the test allows it to
-/// end.
+/// The production ship thread, wrapped: it records when shutdown begins and what each termination wait returned,
+/// signals each job's end, and then keeps the worker alive until the test allows it to end.
 struct HeldShipWorker {
     inner: ShipThread,
     shutdown_entered: Gate,
@@ -463,7 +460,7 @@ struct FirstBundle {
     bytes: Vec<u8>,
 }
 
-/// The JVM suite's wrapping client over the real S3 client: it captures the first bundle upload's file at entry and
+/// A wrapping client over the real S3 client: it captures the first bundle upload's file at entry and
 /// can hold that upload before delegating it, and records whether each bundle upload reached the endpoint.
 struct HistoryBundleClient {
     delegate: Arc<S3ObjectClient>,
@@ -647,7 +644,7 @@ impl ObjectStoreClient for HistoryBundleClient {
     }
 }
 
-/// The JVM suite's holding alarm over a real alarm: it records the requested delay, schedules the action on the real
+/// A holding alarm over a real alarm: it records the requested delay, schedules the action on the real
 /// alarm at once, and holds the real alarm's worker inside it until the test releases it.
 struct HoldingAlarm {
     real: Arc<ExecutorAlarm>,
@@ -738,7 +735,7 @@ impl Default for GraphOptions {
     }
 }
 
-/// The JVM suite's real graph: a resource owner holding the DR, the object transport and the DATA_DIR lock, over an
+/// The real graph: a resource owner holding the DR, the object transport and the DATA_DIR lock, over an
 /// object-mode provider whose store talks to the loopback endpoint through the real S3 client.
 struct Graph {
     deadline: Deadline,
@@ -1079,11 +1076,10 @@ fn raw_git(root: &Path, args: &[&str], target: &Path) -> String {
 }
 
 // The admitted scheduled ship's upload is held inside the client. Close waits the worker's shortened grace, warns
-// and requests the stop, which cancels the held upload where the JVM interrupt left it running. The injected worker
-// then stays alive after its job, so the second grace also runs out and close warns again and keeps waiting while the
-// transport and the DATA_DIR lock are still owned. Once the worker may end, the final flush uploads before the
-// transport closes. Partial: the cancelled upload never reaches the endpoint, so one receipt arrives where the JVM
-// test saw two, and the held upload's own delegation and its bytes as the first receipt have no counterpart.
+// and requests the stop, which cancels the held upload. The injected worker then stays alive after its job, so the
+// second grace also runs out and close warns again and keeps waiting while the transport and the DATA_DIR lock are
+// still owned. Once the worker may end, the final flush uploads before the transport closes. The cancelled upload never
+// reaches the endpoint, so only one receipt arrives.
 #[test]
 fn w3_a_real_ship_is_joined_before_the_final_put_and_before_transport_close() {
     let mut graph = Graph::new(GraphOptions {
@@ -1183,9 +1179,7 @@ fn w3_a_real_ship_is_joined_before_the_final_put_and_before_transport_close() {
 // The real cadence alarm, holding its debounce action, keeps the DR's close inside the alarm's close past both of the
 // alarm's shortened graces (its test seam is kept), so the ship worker is not even shut down and the transport and the
 // DATA_DIR lock stay owned. Once released, the action finds the DR closed and dispatches nothing, and the final flush
-// uploads the newest head before the transport closes. Not ported: the held action's identity against the supplied one,
-// since a Rust closure has no object identity to compare, and the interrupts the alarm's worker observed and the flag it
-// restored, since nothing in the Rust server interrupts threads.
+// uploads the newest head before the transport closes.
 #[test]
 fn w3_the_real_cadence_callback_drains_before_final_flush_and_transport_close() {
     let real = Arc::new(ExecutorAlarm::with_thread_name("plainbase-stage0c-w3-cadence").unwrap());
@@ -1326,11 +1320,9 @@ fn w3_the_real_cadence_callback_drains_before_final_flush_and_transport_close() 
     );
 }
 
-// The admitted scheduled ship's upload is held inside the client while close drains the worker. The JVM test
-// interrupted the closing thread twice; nothing in the Rust server interrupts threads, so those two interrupted waits
-// and the interrupt flag close returned with have no counterpart. What stays: close keeps waiting with the transport and
-// the DATA_DIR lock owned, the held upload is stored once released inside the grace, and the final flush still uploads
-// after the worker ends.
+// The admitted scheduled ship's upload is held inside the client while close drains the worker. Close keeps waiting
+// with the transport and the DATA_DIR lock owned, the held upload is stored once released inside the grace, and the
+// final flush still uploads after the worker ends.
 #[test]
 fn w3_repeated_interrupts_during_real_executor_drain_preserve_the_final_attempt() {
     let real = Arc::new(
@@ -1502,7 +1494,7 @@ fn a_stalled_scheduled_upload_is_cancelled_after_the_grace_and_the_final_flush_u
     (read, declared)
 }
 
-// Not in the Kotlin suite: the endpoint reads the request head and never reads a body larger than both socket buffers,
+// The endpoint reads the request head and never reads a body larger than both socket buffers,
 // so the upload waits inside a body write, where no check between chunks could fire.
 #[test]
 fn a_stalled_body_scheduled_upload_is_cancelled_after_the_grace_and_the_final_flush_uploads() {
@@ -1518,7 +1510,7 @@ fn a_stalled_body_scheduled_upload_is_cancelled_after_the_grace_and_the_final_fl
     );
 }
 
-// Not in the Kotlin suite: the endpoint reads the whole body and never answers, so the upload waits for response
+// The endpoint reads the whole body and never answers, so the upload waits for response
 // headers, where no check between chunks could fire.
 #[test]
 fn a_withheld_header_scheduled_upload_is_cancelled_after_the_grace_and_the_final_flush_uploads() {
@@ -1544,7 +1536,7 @@ impl Alarm for FailingCloseAlarm {
     }
 }
 
-// Not in the Kotlin suite: close keeps going after the alarm's close fails, and the ship thread that panicked is the
+// Close keeps going after the alarm's close fails, and the ship thread that panicked is the
 // one later failure, in that order.
 #[test]
 fn a_failing_alarm_close_and_a_panicking_ship_thread_give_the_alarm_failure_as_primary_and_the_drain_failure_as_the_one_secondary()
@@ -1606,7 +1598,7 @@ fn close_with_a_broken_final_flush(
     (report, warnings, hybrid.fake.put_count())
 }
 
-// Not in the Kotlin suite: a final flush whose upload fails is a warning only; close succeeds and the owner records no
+// A final flush whose upload fails is a warning only; close succeeds and the owner records no
 // cleanup failure.
 #[test]
 fn a_final_flush_that_returns_an_error_only_warns_and_records_no_cleanup_failure() {
@@ -1627,7 +1619,7 @@ fn a_final_flush_that_returns_an_error_only_warns_and_records_no_cleanup_failure
     );
 }
 
-// Not in the Kotlin suite: a final flush that panics is a warning only, in the panic's words; close succeeds and the
+// A final flush that panics is a warning only, in the panic's words; close succeeds and the
 // owner records no cleanup failure.
 #[test]
 fn a_final_flush_that_panics_only_warns_and_records_no_cleanup_failure() {

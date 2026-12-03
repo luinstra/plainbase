@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/BeginImmediateSqliteDriver.kt`.
+//! The app database's connection pool and its BEGIN IMMEDIATE write transactions.
 
 use crate::app_db::rows::store_error;
 
@@ -28,9 +28,8 @@ type Opener = Box<dyn Fn() -> rusqlite::Result<Connection> + Send + Sync>;
 ///
 /// The caller selects how to open file-backed SQLite. The in-memory constructor owns one connection because
 /// opening another private memory connection would lose the schema and data.
-/// Unlike the pinned SQLDelight fork, this uses rusqlite directly; changes to its transaction and busy-handler
-/// defaults still need review on dependency upgrades. The timeout is always explicit, even when it equals
-/// xerial's current 3000 ms default, so a driver upgrade cannot silently change the budget.
+/// Changes to rusqlite's transaction and busy-handler defaults need review on dependency upgrades. The timeout
+/// is always explicit, even at the usual 3000 ms, so a driver upgrade cannot silently change the budget.
 pub struct AppDb {
     opener: Option<Opener>,
     busy_timeout: Duration,
@@ -74,9 +73,6 @@ impl std::fmt::Debug for AppDb {
         f.debug_struct("AppDb").finish_non_exhaustive()
     }
 }
-
-// The JVM server keeps query listeners in insertion-ordered maps and sets under a monitor.
-// There are no Rust query subscribers, so no listener order or lock is needed.
 
 impl AppDb {
     /// Opens pooled connections on demand. Each invocation of the opener must address the same database.
@@ -201,7 +197,7 @@ impl AppDb {
         drop(pool);
 
         // A borrowed connection stays on its thread. rusqlite can move returned handles to this
-        // thread for close because it owns them exclusively, unlike a JDBC thread-local connection.
+        // thread for close because it owns them exclusively.
         // Close outside the mutex so SQLite cleanup never holds the pool lock.
         // A failure cannot short-circuit closure of the remaining handles.
         for connection in connections {
@@ -234,8 +230,7 @@ impl AppDb {
 
     /// Commits an `Ok` body, rolls back an `Err` body, and rolls back on unwind before continuing the panic.
     /// A failed rollback replaces the body's error and the connection is discarded, never pooled.
-    // Callers handle SQL failures as REST internal_error, MCP internal or an unexpected admin-command failure,
-    // as the JVM server does.
+    // Callers handle SQL failures as REST internal_error, MCP internal or an unexpected admin-command failure.
     pub fn write<T, E: From<StoreError>>(
         &self,
         body: impl FnOnce(&Connection) -> Result<T, E>,
@@ -253,7 +248,7 @@ impl AppDb {
 
         // BEGIN can succeed before statement close fails. Cleanup must roll back before releasing
         // the lease, preserving the original BEGIN failure even if that best-effort rollback fails.
-        // Testing finalization separately preserves the Kotlin JDBC close-failure recovery falsifier.
+        // Finalization is a separate step so a test can inject a statement-close failure after BEGIN.
         let began = (|| {
             let mut statement = checked.connection().prepare("BEGIN IMMEDIATE")?;
             statement.execute([])?;
@@ -268,7 +263,7 @@ impl AppDb {
             "ROLLBACK TRANSACTION"
         };
         if let Err(failure) = checked.connection().execute_batch(end) {
-            // Match SQLDelight 2.3.2: an END or ROLLBACK failure replaces the body's error.
+            // An END or ROLLBACK failure replaces the body's error.
             checked.reusable = false;
             return Err(store_error(failure).into());
         }
@@ -283,9 +278,8 @@ impl AppDb {
                 return Err(StoreError::new("Connection is closed"));
             }
             if let Some(borrower) = pool.borrowers.get(&thread) {
-                // The JVM server joins same-thread statements to its open transaction through a
-                // thread-local connection. Transaction repositories here borrow the write directly,
-                // so refuse unbound reentry during a write to avoid a second connection or a self-wait.
+                // Transaction repositories borrow the write's connection directly, so refuse unbound
+                // reentry during a write to avoid a second connection or a self-wait.
                 if borrower.writing {
                     return Err(StoreError::new(
                         "same-thread app database checkout during a write",
@@ -359,7 +353,7 @@ fn configure(mut connection: Connection, busy_timeout: Duration) -> Result<Conne
         connection.set_transaction_behavior(TransactionBehavior::Immediate);
         // Keep all 91 labeled statements and both coercion queries across transactions.
         connection.set_prepared_statement_cache_capacity(96);
-        // xerial leaves foreign_keys off. Never tune journal_mode or other persistent pragmas,
+        // Foreign keys stay off, as Plainbase 0.7 left them. Never tune journal_mode or other persistent pragmas,
         // which would change the database file.
         connection
             .pragma_update(None, "foreign_keys", false)
@@ -395,7 +389,7 @@ impl Drop for CheckedOut<'_> {
         let mut connection = self.connection.take();
         if let Some(leased) = connection.as_ref() {
             // Clean up before clearing the borrower even on a failed BEGIN or unwind. A failed
-            // rollback can leave a live transaction on the JVM server's static connection. Discard
+            // rollback can leave a live transaction on the connection. Discard
             // the handle here to keep that transaction out of later leases, even though discarding
             // a memory handle loses the database.
             let clean =

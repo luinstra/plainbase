@@ -11,12 +11,11 @@ use crate::service::ProposalIdProvider;
 ///
 /// Test determinism comes from injecting a fake [`ProposalIdProvider`], not from parameterizing this, so the
 /// production path takes no clock or random source.
-// uuid::Uuid needs no experimental API opt-in.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UuidV7ProposalIdProvider;
 
 impl ProposalIdProvider for UuidV7ProposalIdProvider {
-    // Wrap the UUID value directly without parsing text, as the JVM server does.
+    // Wrap the UUID value directly without parsing text.
     fn next(&self) -> ProposalId {
         ProposalId::of_uuid(uuid_generate_v7())
     }

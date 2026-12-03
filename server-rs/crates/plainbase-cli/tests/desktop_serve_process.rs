@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/DesktopServeProcessTest.kt`.
+//! Process-level contracts of the desktop-managed `serve`.
 //!
 //! Runs Cargo's production CLI against disposable state and an ephemeral listener.
 

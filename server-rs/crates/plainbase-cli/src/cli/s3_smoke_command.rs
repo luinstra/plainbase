@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/S3SmokeCommand.kt`.
+//! The hidden `s3-smoke` command: a credentialed probe of a scratch S3 bucket.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -47,7 +47,7 @@ struct S3SmokeArgs {}
 impl S3SmokeCommand {
     pub fn run_as_main(args: &[OsString], output: &dyn CommandOutput) -> Result<i32, S3SmokeError> {
         use std::os::unix::ffi::OsStrExt;
-        // Decode process environment bytes leniently like the JVM rather than panicking on invalid UTF-8.
+        // Decode process environment bytes leniently, replacing invalid UTF-8 rather than panicking.
         let env = std::env::vars_os()
             .map(|(key, value)| {
                 (
@@ -117,7 +117,7 @@ impl S3SmokeCommand {
 }
 
 fn capture_path(raw: &str) -> PathBuf {
-    // JVM Path.of collapses separators but preserves dot segments without resolving the path.
+    // Collapse repeated separators and drop a trailing one, but keep dot segments and never resolve the path.
     let mut path = String::with_capacity(raw.len());
     for ch in raw.chars() {
         if ch != '/' || !path.ends_with('/') {
@@ -176,7 +176,7 @@ fn create_capture_directories(dir: &Path) -> Result<(), S3SmokeError> {
         parts
     }
 
-    // Files.createDirectories first tries the original path, then relativizes against an existing ancestor.
+    // Try the original path first, then create the missing directories below the nearest existing ancestor.
     match create_and_check(dir) {
         Ok(()) => return Ok(()),
         Err(S3SmokeError::CaptureIo { ref error, .. })
@@ -499,7 +499,7 @@ async fn probes(
 
     // GET every decoded key: a provider spelling spaces as '+' could otherwise silently hydrate
     // the wrong paths. Qualify this on real AWS as well as R2 before claiming space compatibility.
-    // Keep insertion order for diagnostics, matching the JVM server's map and set rendering.
+    // Keep insertion order for diagnostics.
     let expected: Vec<(String, &[u8])> = vec![
         (key.clone(), v3),
         (hostile_key, v1),
@@ -697,7 +697,7 @@ fn soak_gets_from(
     // Absent means 100; a present value must be a non-negative integer (0 skips the soak) or it is a
     // usage error, the same strict stance as the endpoint and addressing checks: never a silent
     // coerce to 100, and never a negative that quietly skips.
-    // Accept the JVM server's optional '+' and BMP decimal digits, with checked i32 overflow.
+    // Accept an optional '+' and BMP decimal digits, with checked i32 overflow.
     if let Some(value) = compat::to_int_or_null(raw).filter(|value| *value >= 0) {
         return Ok(Some(value));
     }
@@ -711,7 +711,7 @@ fn soak_gets_from(
 fn insecure_http_override(env: &HashMap<String, String>) -> bool {
     // The same PLAINBASE_INSECURE_HTTP override the bind guard honors, never a smoke-specific knob;
     // a value that does not trim and lowercase to 1 or true fails safe to false.
-    // JVM whitespace and case mapping differ from Rust's for non-ASCII environment values.
+    // Unlike `str`, trimming counts U+001C to U+001F (not U+0085) and lowercasing is root-locale Unicode.
     env.get("PLAINBASE_INSECURE_HTTP").is_some_and(|value| {
         matches!(
             compat::lowercase(compat::trim(value)).as_str(),
@@ -721,7 +721,7 @@ fn insecure_http_override(env: &HashMap<String, String>) -> bool {
 }
 
 fn pass(name: &str, detail: &str, output: &dyn CommandOutput) -> Result<(), S3SmokeError> {
-    // All probe names are ASCII, so this width is also the JVM's UTF-16 width.
+    // All probe names are ASCII, so padding by chars equals padding by UTF-16 units.
     output.result(&format!("PASS  {name:22} {detail}"), true)?;
     Ok(())
 }
@@ -853,7 +853,9 @@ impl S3SmokeError {
             let message = error.to_string();
             if message != previous {
                 let name = match self {
-                    Self::Client(ClientError::UrlParser { cause, .. }) => cause.jvm_class(),
+                    Self::Client(ClientError::UrlParser { cause, .. }) => {
+                        cause.diagnostic_class_name()
+                    }
                     _ => "Error",
                 };
                 let _ = write!(chain, " <- {name}: {message}");
@@ -874,7 +876,7 @@ impl fmt::Display for S3SmokeError {
             Self::CaptureIo { error, .. } | Self::CaptureWriteIo { error, .. } => {
                 if let Self::CaptureIo { path, .. } = self {
                     path.display().fmt(f)?;
-                    // UnixException maps ENOENT, EACCES and EEXIST to subclasses with bare-path messages.
+                    // ENOENT, EACCES and EEXIST report the bare path, with no reason.
                     if matches!(
                         error.kind(),
                         std::io::ErrorKind::NotFound | std::io::ErrorKind::AlreadyExists
@@ -883,7 +885,7 @@ impl fmt::Display for S3SmokeError {
                         return Ok(());
                     }
                     if error.raw_os_error() == Some(libc::ELOOP) {
-                        // UnixException gives ELOOP its own reason instead of strerror.
+                        // ELOOP gets its own reason instead of strerror.
                         return f.write_str(
                             ": Too many levels of symbolic links or unable to access attributes of symbolic link",
                         );
@@ -1062,7 +1064,7 @@ mod tests {
         assert!(output.stderr().contains("Usage: plainbase s3-smoke"));
     }
     #[test]
-    fn parsing_retains_jvm_acceptance_bounds_whitespace_and_strict_environment_values() {
+    fn parsing_retains_acceptance_bounds_whitespace_and_strict_environment_values() {
         let cases: serde_json::Value = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/s3-smoke/parsing.json"
@@ -1145,7 +1147,7 @@ mod tests {
         );
     }
     #[test]
-    fn elapsed_duration_uses_the_jvm_cli_spelling() {
+    fn elapsed_duration_uses_the_recorded_cli_spelling() {
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/s3-smoke/duration.tsv"
@@ -1162,7 +1164,7 @@ mod tests {
     }
 
     #[test]
-    fn capture_paths_match_the_jvm_path_of_oracle() {
+    fn capture_paths_collapse_separators_and_keep_dot_segments() {
         for (raw, expected) in [
             ("/tmp/caps/", "/tmp/caps"),
             ("/tmp//a//b/", "/tmp/a/b"),
@@ -1526,7 +1528,7 @@ mod tests {
         assert!(output.stdout().contains("FAIL  ObjectStoreException:"));
     }
     #[test]
-    fn a_put_without_an_etag_prints_the_exact_kotlin_failure_class() {
+    fn a_put_without_an_etag_prints_the_exact_failure_class() {
         let peer = Peer::new(Mode::NoEtag);
         let output = Output::default();
         assert_eq!(S3SmokeCommand::run(&[], &peer.env(0), &output).unwrap(), 1);
@@ -1585,7 +1587,7 @@ mod tests {
         assert_eq!(error.chain(), "ObjectStoreException: outer <- Error: inner");
     }
     #[test]
-    fn url_parser_failures_keep_the_kotlin_class_and_port_cause() {
+    fn url_parser_failures_keep_the_recorded_class_and_port_cause() {
         let error = S3SmokeError::Client(ClientError::UrlParser {
             url: "http://127.0.0.1:99999/x".into(),
             cause: plainbase_objectstore::UrlPortError::OutOfRange(99999),
@@ -1605,7 +1607,7 @@ mod tests {
     }
 
     #[test]
-    fn capture_io_messages_follow_jdk_bare_path_and_reason_rules() {
+    fn capture_io_messages_follow_bare_path_and_reason_rules() {
         for (errno, suffix) in [
             (2, ""),
             (13, ""),
@@ -1654,7 +1656,7 @@ mod tests {
     }
 
     #[test]
-    fn capture_missing_and_existing_dot_paths_match_jdk_creation_and_writes() {
+    fn capture_missing_and_existing_dot_paths_match_recorded_creation_and_writes() {
         for (tail, existing, succeeds) in [
             ("cap//Good-dots//./", false, true),
             ("newdot/.", false, true),

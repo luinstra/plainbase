@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/SectionSplitter.kt`.
+//! Splits an indexed page and its rendered sections into search documents.
 
 use std::collections::HashMap;
 
@@ -32,14 +32,14 @@ impl SectionSplitter {
     ) -> Result<PageDocuments, SplitError> {
         #[cfg(test)]
         call_log::record_split(page.id);
-        // Only looked up, never iterated. A repeated id keeps the last heading, matching the JVM server.
+        // Only looked up, never iterated. A repeated id keeps the last heading, as in Plainbase 0.7.
         let heading_by_id: HashMap<&str, &Heading> = page
             .headings
             .iter()
             .map(|heading| (heading.id.as_str(), heading))
             .collect();
         // Only looked up, never iterated. Key by the whole heading so equal headings share one entry
-        // and the later breadcrumb wins, matching the JVM server.
+        // and the later breadcrumb wins, as in Plainbase 0.7.
         let breadcrumbs = breadcrumbs_of(&page.headings);
         let title = indexable(&page.title);
         let tags: Vec<String> = page
@@ -116,7 +116,7 @@ impl SectionSplitter {
 }
 
 /// A page whose sections name a heading the page does not have.
-// A missing heading uses the JVM map lookup's error text (standard library 2.4.20). Full search sync
+// A missing heading keeps the Plainbase 0.7 map-lookup error text. Full search sync
 // logs it as a publication-listener failure. Streamed rebuilds release the reindex flag before HTTP
 // answers 500 or offline reindex exits 1. Single-page sync yields `WrittenButUnindexed`; startup
 // reconciliation leaves the page dirty. The section walk derives matching heading ids with its own
@@ -151,8 +151,8 @@ fn breadcrumbs_of(headings: &[Heading]) -> HashMap<&Heading, Vec<String>> {
 }
 
 /// Indexed text never carries a C0 control character other than `\t` and `\n`.
-// Every removed character is ASCII and one UTF-16 unit long, so filtering Rust characters cannot
-// split a surrogate pair and matches the JVM server's unit-wise filter.
+// Every removed character is ASCII and one UTF-16 unit long, so filtering by char cannot split a
+// surrogate pair and gives the same text as filtering by UTF-16 unit.
 fn indexable(text: &str) -> String {
     text.chars()
         .filter(|&c| c >= ' ' || c == '\t' || c == '\n')
@@ -160,8 +160,8 @@ fn indexable(text: &str) -> String {
 }
 
 /// A per-thread record of engine and splitter calls, so tests can check one ordered sequence. Test threads are not
-/// shared, so each test sees only its own calls. Split recording is off until a test turns it on with [`spy`], as
-/// the Kotlin tests install a `spyk` only where they count splits.
+/// shared, so each test sees only its own calls. Split recording is off until a test that counts splits turns it on
+/// with [`spy`].
 #[cfg(test)]
 pub(crate) mod call_log {
     use std::cell::{Cell, RefCell};
@@ -279,7 +279,7 @@ mod tests {
         FrontmatterValue::StringList(StringList { values })
     }
 
-    /// Strings of C0 controls, with `a`, `B` and U+1F680, drawn uniformly as the Kotest `Arb.of` alphabet.
+    /// Strings drawn uniformly from the C0 controls plus `a`, `B` and U+1F680.
     fn c0_heavy_string(len: RangeInclusive<usize>) -> impl Strategy<Value = String> {
         let alphabet: Vec<char> = (0x00u32..=0x1F)
             .filter_map(char::from_u32)
@@ -293,9 +293,9 @@ mod tests {
         vec(select(alphabet), len).prop_map(|chars| chars.into_iter().collect())
     }
 
-    /// The Kotest nested `merge` of the C0-heavy, `a` to `z` and any-codepoint strings: weights 1, 1 and 2.
-    /// The third arm draws uniformly from U+0000 to U+10FFFF, as Kotest's `Arb.codepoints()` does. Surrogates cannot
-    /// be drawn in Rust, because `char` excludes them, so the filter drops those draws (about 0.2% of them).
+    /// A weighted mix of the C0-heavy, `a` to `z` and any-codepoint strings: weights 1, 1 and 2.
+    /// The third arm draws uniformly from U+0000 to U+10FFFF. `char` excludes surrogates, so the filter drops those
+    /// draws (about 0.2% of them).
     fn spicy_string() -> impl Strategy<Value = String> {
         let any_codepoint = (0..=0x10FFFFu32).prop_filter_map("scalar value", char::from_u32);
         prop_oneof![

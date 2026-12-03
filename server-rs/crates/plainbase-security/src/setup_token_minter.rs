@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/security/SetupTokenMinter.kt`.
+//! Mints one-time setup and reset tokens, persisted only as their SHA-256.
 
 use std::sync::Arc;
 

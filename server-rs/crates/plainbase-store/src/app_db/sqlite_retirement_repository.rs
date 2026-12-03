@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteRetirementRepository.kt`.
+//! Absence-proof retirement, root observation stamps and git checkpoint advances in the app database.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -87,7 +87,7 @@ impl SqliteRetirementRepository {
         if refused != 0 {
             log.refused_bindings(minted.root(), minted.source(), refused);
         }
-        // Preserve cover order while deduplicating rooted ids, as the JVM server does.
+        // Preserve cover order while deduplicating rooted ids.
         let mut applied = IndexSet::new();
         for binding in proof.covers() {
             if let Some(id) = self.retire_binding(c, &proof, binding, retired_at)? {
@@ -113,16 +113,16 @@ impl SqliteRetirementRepository {
                     ":root": proof.root().value(), ":path": binding.path.value(),
                 },
                 |row| {
-                    // SQLDelight decodes the whole row, even fields used only as lookup predicates.
+                    // Decode the whole row, even fields used only as lookup predicates.
                     RootNameColumnAdapter::decode(&column_text(c, row, "root")?)
                         .map_err(decode_error)?;
-                    // The shared TreePath decoder retains the JVM server's NFC normalization and validation.
+                    // The shared TreePath decoder applies the domain's NFC normalization and validation.
                     TreePathColumnAdapter::decode(&column_text(c, row, "path")?)
                         .map_err(decode_error)?;
-                    // The domain adapter accepts exactly the JVM server's big-endian 16-byte UUID encoding.
+                    // The domain adapter accepts exactly the big-endian 16-byte UUID encoding.
                     let id = PageIdColumnAdapter::decode(&column_bytes(c, row, "id")?)
                         .map_err(decode_error)?;
-                    // JDBC getBoolean reads a 32-bit SQLite int and tests nonzero, including truncation.
+                    // The boolean is the stored integer's low 32 bits tested for nonzero.
                     Ok((id, column_long(c, row, "materialized")? as i32 != 0))
                 },
             )
@@ -236,7 +236,7 @@ impl RetirementRepository for SqliteRetirementRepository {
             // A caller closing over an earlier snapshot would merely relocate the freshness bug.
             let unavailable = unavailable_now();
             let retired_at = epoch_milliseconds(self.clock.now());
-            // Preserve proof order, then cover order, when deduplicating, as the JVM server does.
+            // Preserve proof order, then cover order, when deduplicating.
             let mut applied = IndexSet::new();
             for proof in proofs {
                 applied.extend(self.apply_proof(
@@ -296,7 +296,7 @@ impl RetirementRepository for SqliteRetirementRepository {
                 .prepare_cached(query("RootObservation", "selectAllObservations")?)
                 .map_err(store_error)?;
             let mut rows = statement.query([]).map_err(store_error)?;
-            // Match the JVM server's query without ORDER BY; retain scan order without promising a sorted result.
+            // The query has no ORDER BY; retain scan order without promising a sorted result.
             // Retain first insertion order, replacing duplicate values in place.
             let mut observations = IndexMap::new();
             while let Some(row) = rows.next().map_err(store_error)? {
@@ -434,7 +434,7 @@ struct RefusalTotal {
 struct DeferredProofLog {
     info_enabled: bool,
     warn_enabled: bool,
-    // Emit notes and refusal totals in their own first-occurrence order, as the JVM server's LinkedHashMaps do.
+    // Emit notes and refusal totals in their own first-occurrence order.
     notes: IndexMap<ProofNoteKey, i32>,
     refusals: IndexMap<RefusalKey, RefusalTotal>,
     advances: Vec<GitCheckpointAdvance>,
@@ -461,7 +461,7 @@ impl DeferredProofLog {
         } {
             return;
         }
-        // Match the JVM server's wrapping 32-bit counters, including repeated keys and cap-overflow records.
+        // Counters are 32-bit and wrap, including repeated keys and cap-overflow records.
         if let Some(count) = self.notes.get_mut(&key) {
             *count = count.wrapping_add(1);
         } else if self.admits() {
@@ -496,7 +496,7 @@ impl DeferredProofLog {
             root: root.clone(),
             source,
         };
-        // Widen the proof's signed 32-bit delta to 64 bits, then wrap both counters on overflow, as the JVM server does.
+        // Widen the proof's signed 32-bit delta to 64 bits, then wrap both counters on overflow.
         let delta = i64::from(delta as i32);
         if let Some(total) = self.refusals.get_mut(&key) {
             total.delta = total.delta.wrapping_add(delta);
@@ -730,8 +730,7 @@ mod tests {
         epoch: i64,
         covers: IndexSet<BindingRef>,
     ) -> AbsenceProof {
-        // Kotlin tests use the general inferred mint. Earn an EPOCH confirmation through the public API with the
-        // identical root, stamps and covers, on an independent token store so the tested repository stays untouched.
+        // Earn an EPOCH confirmation through the public API with the identical root, stamps and covers, on an independent token store so the tested repository stays untouched.
         let db = Arc::new(AppDb::new(Connection::open_in_memory, Duration::ZERO));
         db.write::<_, StoreError>(|c| {
             c.execute_batch("CREATE TABLE root_observation(root TEXT PRIMARY KEY, observation_id INTEGER NOT NULL, binding_epoch INTEGER NOT NULL DEFAULT 0)").map_err(store_error)?;
@@ -1469,7 +1468,7 @@ mod tests {
     }
 
     #[test]
-    fn jdbc_column_coercions_match_the_twelve_case_jvm_corpus() {
+    fn column_coercions_match_the_twelve_case_recorded_corpus() {
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/retirement/columns.tsv"

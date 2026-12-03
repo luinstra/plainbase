@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/ResolvedStatePaths.kt`.
+//! Lexical resolution of DATA_DIR and invocation-relative paths.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -52,7 +52,7 @@ pub fn invocation_path(path: &Path, cwd: &Path) -> PathBuf {
     normalize_path(&cwd.join(path))
 }
 
-// Match the JVM server's lexical normalization: missing paths and symlinks are not observed.
+// Lexical normalization: missing paths and symlinks are not observed.
 fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
@@ -85,11 +85,11 @@ pub fn resolve_state_paths(
     }
     let cwd = normalize_path(invocation_cwd);
     if let Some(explicit) = ConfigInputCatalog::environment(env, Setting::DataDir) {
-        // Refuse whitespace-only DATA_DIR using the JVM whitespace set, without trimming paths.
+        // Refuse whitespace-only DATA_DIR (U+001C to U+001F count, U+0085 does not), without trimming paths.
         if compat::is_blank(explicit) {
             return Err(StatePathsError::BlankDataDir);
         }
-        // The JVM server's Unix paths reject NUL even though Rust paths accept it without filesystem access.
+        // A Unix path cannot hold NUL, but Rust paths accept it until filesystem access, so refuse it here.
         if explicit.contains('\0') {
             return Err(StatePathsError::InvalidPath {
                 input: explicit.to_owned(),
@@ -233,7 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn lexical_paths_and_refusal_messages_match_the_jvm_dump() {
+    fn lexical_paths_and_refusal_messages_match_the_oracle_dump() {
         for (label, expected) in oracle::rows("state") {
             let label = label.unwrap();
             let (key, value) = label.split_once(':').unwrap();

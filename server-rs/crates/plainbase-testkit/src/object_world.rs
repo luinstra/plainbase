@@ -62,7 +62,7 @@ impl Error for ObjectWorldNotBooted {}
 impl ObjectAbsenceWorld {
     pub fn new() -> FixtureResult<Self> {
         let mut temp = tempfile::Builder::new();
-        // Match the JVM's owner-only temporary directory on POSIX filesystems.
+        // Owner-only temporary directory on POSIX filesystems.
         #[cfg(unix)]
         temp.permissions(std::fs::Permissions::from_mode(0o700));
         let data_dir = temp.prefix("pb-object-absence").tempdir()?;
@@ -197,7 +197,7 @@ impl ObjectAbsenceWorld {
     pub fn close(self) -> FixtureResult<()> {
         drop(self.store);
         self.absence.close()?;
-        // The JVM fixture attempts directory removal and ignores a false deletion result.
+        // Attempt directory removal and ignore a failed deletion.
         let _ = self.data_dir.close();
         Ok(())
     }

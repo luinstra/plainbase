@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/repository/RootTopologyRepository.kt`.
+//! The durable binding latch port (`root_topology`).
 
 use crate::repository::StoreError;
 use crate::root::{AtRisk, BindingStatus, RootBinding, RootName, RootTopology};

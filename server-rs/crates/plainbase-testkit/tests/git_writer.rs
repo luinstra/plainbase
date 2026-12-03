@@ -1,7 +1,5 @@
-//! Ports of the discussion writer and write pipeline tests over a real git repository and `IndexHarness`, from
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/DiscussionWriterGitTest.kt`,
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/WritePipelineGitConcurrencyTest.kt` and
-//! `server/src/test/kotlin/com/plainbase/domain/service/IndexBuilderHistoryCoherenceTest.kt`.
+//! The discussion writer, write-pipeline concurrency and index-history coherence over a real git repository and
+//! `IndexHarness`.
 
 #[path = "../../plainbase-git/tests/support/git_oracle.rs"]
 pub mod git_oracle;
@@ -352,7 +350,7 @@ fn purging_an_uncommitted_file_logs_that_there_is_no_audit_commit() -> TestResul
     assert!(matches!(written, StoreWrite::Written(_)), "{written:?}");
     let oracle = GitOracle::open(env.root());
     let old_head = oracle.resolve("HEAD");
-    // The provider's own logger at INFO, as the JVM test attaches to its class logger.
+    // The provider's own logger at INFO.
     let capture = LogCapture::new(Level::INFO, Some("git_cli_history_provider"));
     let outcome = tracing::subscriber::with_default(capture.clone(), || {
         write(&env.writer(None), purge(&id, &comment_id(101)))
@@ -526,8 +524,8 @@ fn a_page_save_cannot_land_inside_a_discussion_commit() -> TestResult {
     let saver = thread::Builder::new()
         .name("page-save".to_owned())
         .spawn(move || pipeline.write(&grant_for_tests(), &save_intent))?;
-    // Rust exposes no blocked thread state, so the JVM check that the saver is BLOCKED on the monitor becomes: after a
-    // bounded window the page is unchanged on disk, which the save's compare-and-swap would already have written had
+    // Rust exposes no blocked thread state, so the check that the saver waits on the monitor is: after a bounded
+    // window the page is unchanged on disk, which the save's compare-and-swap would already have written had
     // it not been waiting for the monitor the discussion commit holds. A host too slow to reach that write in the
     // window would pass falsely; it cannot fail falsely.
     thread::sleep(Duration::from_millis(250));
@@ -733,7 +731,7 @@ fn two_pages_saved_through_the_monitor_both_commit_no_index_lock_two_one_file_co
         .collect::<Result<Vec<_>, _>>()?;
     go.wait();
     for thread in threads {
-        // As in the JVM test, the outcomes are judged by what git recorded.
+        // The outcomes are judged by what git recorded.
         let _outcome = join_within(thread, Duration::from_secs(30));
     }
 

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/PageService.kt`.
+//! Page reads by id or URL path over the published index snapshot.
 
 use std::sync::Arc;
 

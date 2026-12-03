@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/security/TokenHasher.kt`.
+//! Raw SHA-256 hashing and constant-time verification of high-entropy token secrets.
 
 use plainbase_domain::principal::TokenSecretHasher;
 use sha2::{Digest, Sha256};

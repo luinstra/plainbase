@@ -1,7 +1,5 @@
-//! Ports of the bundle DR restore truth table, its bucket-failure refusals and the partial `.git` clears, from
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/GitBundleDrShipTest.kt`, `GitBundleDrGitStateTest.kt` and
-//! `server/src/nativeTest/kotlin/com/plainbase/frameworks/git/GitBundleDrNativeTest.kt`, over a real git and the hybrid
-//! object fixture.
+//! The bundle DR restore truth table, its bucket-failure refusals and the partial `.git` clears, over a real git and
+//! the hybrid object fixture.
 
 #[path = "../../plainbase-objectstore/tests/support/fake_object_store.rs"]
 pub mod fake_object_store;
@@ -256,9 +254,8 @@ fn git_state_a_real_crash_mid_fetch_partial_git_head_only_no_objects_classifies_
     );
 }
 
-// The JVM suite built its own in-memory bucket client with a mirror store over the missing directory; here the bucket is
-// the hybrid fixture's, whose own mirror exists, and only the DR's mirror root and executor point at the missing
-// directory. A 404 restore never reads the store's mirror.
+// The bucket is the hybrid fixture's, whose own mirror exists, and only the DR's mirror root and executor point at the
+// missing directory. A 404 restore never reads the store's mirror.
 #[test]
 fn husk_reap_c_an_absent_mirror_root_with_an_empty_bucket_restores_nothing_and_never_throws_d1_boot_safety()
  {

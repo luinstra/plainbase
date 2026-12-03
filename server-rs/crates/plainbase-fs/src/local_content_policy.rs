@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/LocalContentPolicy.kt`.
+//! Compiles each local root's include, exclude and ignore rules into its content path policy.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -217,7 +217,7 @@ impl PolicyRules {
 #[must_use]
 fn matches_any(path: &TreePath, patterns: &[IgnoreGlob]) -> bool {
     let value = path.value();
-    // The path type rules out NUL before the whole-path JDK matcher is called.
+    // The path type rules out NUL before the whole-path glob matcher is called.
     patterns
         .iter()
         .any(|pattern| pattern.matches(&value).unwrap_or(false))
@@ -440,7 +440,7 @@ mod tests {
         cases("ancestor");
     }
     #[test]
-    fn literal_subtree_optimization_prunes_traversal_without_changing_jdk_file_match_semantics() {
+    fn literal_subtree_optimization_prunes_traversal_without_changing_glob_file_match_semantics() {
         cases("literal");
     }
     #[test]
@@ -464,7 +464,7 @@ mod tests {
         cases("metadata");
     }
     #[test]
-    fn jdk_glob_semantics_are_preserved_for_immediate_and_top_level_files() {
+    fn ignore_glob_semantics_are_preserved_for_immediate_and_top_level_files() {
         cases("nativeglob");
     }
     #[test]
@@ -479,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn bounded_includes_keep_jdk_file_matching_and_only_their_needed_ancestors() {
+    fn bounded_includes_keep_glob_file_matching_and_only_their_needed_ancestors() {
         let data = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/policy/bounded.tsv"

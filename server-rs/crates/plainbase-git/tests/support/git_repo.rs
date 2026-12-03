@@ -1,5 +1,5 @@
-//! Port of the repository harness in `server/src/test/kotlin/com/plainbase/frameworks/git/GitTestHarness.kt`, plus the
-//! executable-script installer, git stand-ins, raw-git reads and setup steps the provider tests share.
+//! The repository harness, plus the executable-script installer, git stand-ins, raw-git reads and setup steps the
+//! provider tests share.
 
 use std::ffi::OsString;
 use std::fs;

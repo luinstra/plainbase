@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/history/FileDiff.kt`.
+//! A unified diff of one file between two commits.
 
 use crate::content::TreePath;
 

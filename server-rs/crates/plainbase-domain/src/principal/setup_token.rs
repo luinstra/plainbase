@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/principal/SetupToken.kt`.
+//! One-time setup and reset tokens and the port that mints them.
 
 use super::CredentialError;
 

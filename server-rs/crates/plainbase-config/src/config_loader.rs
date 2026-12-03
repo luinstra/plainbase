@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/ConfigLoader.kt`.
+//! Selects, reads and decodes the installed or candidate configuration and the managed roots.
 
 use std::cell::Cell;
 use std::fmt;
@@ -3448,7 +3448,7 @@ name = "second"
 
     #[cfg(unix)]
     #[test]
-    fn non_unicode_origin_uses_jvm_replacement_boundaries() {
+    fn non_unicode_origin_uses_the_recorded_replacement_boundaries() {
         use std::os::unix::ffi::OsStrExt;
 
         let path = Path::new(std::ffi::OsStr::from_bytes(b"\xed\xa0\x80/plainbase.toml"));

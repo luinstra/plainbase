@@ -67,13 +67,13 @@ fn conformance_scaffold_smoke() {
         query_long(&connection, "SELECT length(id) FROM pages").unwrap(),
         16
     );
-    let jdbc_columns = include_str!("../../plainbase-store/tests/fixtures/retirement/columns.tsv");
+    let columns_tsv = include_str!("../../plainbase-store/tests/fixtures/retirement/columns.tsv");
     for expression in [
         "1.5",
         "CAST('  +12tail' AS TEXT)",
         "CAST('not-a-number' AS TEXT)",
     ] {
-        let expected = jdbc_columns
+        let expected = columns_tsv
             .lines()
             .filter_map(|line| line.split_once('\t'))
             .find(|&(sql, _)| sql == expression)

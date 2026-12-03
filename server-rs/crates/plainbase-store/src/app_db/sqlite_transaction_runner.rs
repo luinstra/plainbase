@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteTransactionRunner.kt`.
+//! App-database transactions over the auth repositories, and the shared statement helpers they use.
 
 use plainbase_domain::repository::{StoreError, TransactionBody, TransactionRunner, UnitOfWork};
 use rusqlite::{Connection, Params, Row};
@@ -9,7 +9,7 @@ use super::{AppDb, query};
 
 /// All four repository views borrow the same connection, so bootstrap consumes the token, inserts the user and
 /// grants ADMIN atomically. A failed body rolls every write back.
-// The JVM server joins through a thread-local connection; this borrowed scope cannot escape the transaction.
+// The borrowed connection cannot escape the transaction.
 pub struct Bound<'a> {
     pub connection: &'a Connection,
 }
@@ -62,8 +62,8 @@ impl TransactionRunner for AppDb {
 }
 
 pub(crate) use super::rows::{
-    epoch_milliseconds, instant, long, named_bytes, named_text, optional_stored_instant,
-    store_error, xerial_text,
+    coerced_text, epoch_milliseconds, instant, long, named_bytes, named_text,
+    optional_stored_instant, store_error,
 };
 
 pub(crate) fn execute(
@@ -105,7 +105,7 @@ pub(crate) fn read_one<T>(
     decode: impl FnMut(&Row<'_>) -> Result<T, StoreError>,
 ) -> Result<Option<T>, StoreError> {
     let mut result = read_all(c, source, label, params, decode)?;
-    // Multiple rows are a store failure that the HTTP layer answers with internal_error, as in the JVM server.
+    // Multiple rows are a store failure that the HTTP layer answers with internal_error.
     // Every caller selects by a primary key, a unique column or an aggregate, so no input yields a second row.
     if result.len() > 1 {
         return Err(StoreError::new("ResultSet returned more than 1 row"));
@@ -405,7 +405,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn column_coercions_match_the_pinned_xerial_oracle() {
+    fn column_coercions_match_the_pinned_oracle() {
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/joinable/xerial-columns.tsv"
@@ -426,7 +426,7 @@ pub(crate) mod tests {
                 let mut rows = statement.query([]).map_err(store_error)?;
                 let row = rows.next().map_err(store_error)?.unwrap();
                 assert_eq!(
-                    xerial_text(c, row, "value")?
+                    coerced_text(c, row, "value")?
                         .as_deref()
                         .map(|v| hex(v.as_bytes()))
                         .as_deref()

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/principal/Principal.kt`.
+//! Who is making a request: a human or an agent.
 
 /// Who is making a request. Identity only: human privilege comes from the role table keyed on `(issuer, external_id)`,
 /// agent privilege from token mode. Neither is carried here, so a frontmatter or header claim is never a permission input.

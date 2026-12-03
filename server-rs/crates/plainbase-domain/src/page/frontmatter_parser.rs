@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/page/FrontmatterParser.kt`.
+//! The frontmatter-only parse port.
 
 use super::Frontmatter;
 

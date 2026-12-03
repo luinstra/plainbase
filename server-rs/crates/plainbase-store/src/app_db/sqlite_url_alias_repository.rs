@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteUrlAliasRepository.kt`.
+//! The URL alias registry (old rooted path to page) in the app database.
 
 use std::sync::Arc;
 
@@ -67,7 +67,7 @@ impl UrlAliasRepository for SqliteUrlAliasRepository {
                 // The alias path decodes through TreePath's NFC normalization.
                 let path = TreePathColumnAdapter::decode(&named_text(c, r, "path")?)
                     .map_err(store_error)?;
-                // Kotlin's generated mapper decodes `id` before `target_root` for this query.
+                // Decode `id` before `target_root`, so a row bad in both reports the id error.
                 let id =
                     PageIdColumnAdapter::decode(&named_bytes(c, r, "id")?).map_err(store_error)?;
                 let target_root = read_root(c, r, "target_root")?;
@@ -119,11 +119,11 @@ fn find_target(c: &Connection, path: &RootedPath) -> Result<Option<RootedPageId>
 }
 
 // The target carries its OWN root, which may differ from the alias path's root.
-// xerial's getBytes and getString coerce a wrong storage class (a 16-byte TEXT id is a valid id, a BLOB root is its
-// text); the shared readers reproduce that before each column adapter runs.
+// The shared readers coerce a wrong storage class before each column adapter runs: a 16-byte TEXT id is a valid id,
+// and a BLOB root is its text.
 fn read_target(c: &Connection, row: &Row<'_>) -> Result<RootedPageId, StoreError> {
     let root = read_root(c, row, "target_root")?;
-    // The adapter preserves the JVM server's exact 16-byte id acceptance.
+    // The adapter accepts exactly a 16-byte id.
     let id = PageIdColumnAdapter::decode(&named_bytes(c, row, "id")?).map_err(store_error)?;
     Ok(RootedPageId { root, id })
 }
@@ -425,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn wrong_storage_classes_coerce_as_xerial_does_before_every_column_adapter() {
+    fn wrong_storage_classes_are_coerced_before_every_column_adapter() {
         with_repos(|aliases, _| {
             aliases
                 .db

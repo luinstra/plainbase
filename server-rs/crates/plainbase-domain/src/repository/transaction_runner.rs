@@ -1,7 +1,5 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/repository/TransactionRunner.kt`.
-//!
-//! [`UnitOfWork`] and [`StoreError`] have no Kotlin counterpart. Kotlin repositories join an open transaction through
-//! the driver's thread-local connection; here the runner hands its body repositories bound to the transaction.
+//! The transaction port: [`TransactionRunner`] runs a body in one app-database transaction and hands it repositories
+//! bound to that transaction ([`UnitOfWork`]). [`StoreError`] is the app-database failure the repository ports return.
 
 use std::error::Error;
 
@@ -16,8 +14,8 @@ use crate::repository::{RoleRepository, SessionRepository, SetupTokenRepository,
 /// `Send + Sync` supertraits and a long-lived holder writes `Arc<dyn UserRepository + Send + Sync>`. A
 /// `&dyn UnitOfWork` is not `Send`, so a transaction cannot leave the thread that opened it, and a body cannot keep a
 /// bound repository past its own return.
-// Unlike the JVM driver's thread-local connection, which joins every statement on the thread, only the
-// repositories this scope hands out join the transaction; a bare repository called inside a body does not.
+// Only the repositories this scope hands out join the transaction; a bare repository called inside a body does
+// not.
 pub trait UnitOfWork {
     fn users(&self) -> &dyn UserRepository;
     fn roles(&self) -> &dyn RoleRepository;
@@ -62,9 +60,8 @@ impl dyn TransactionRunner + '_ {
         match (outcome, ended) {
             (Some(Ok(value)), Ok(())) => Ok(value),
             (Some(Err(failure)), Ok(())) => Err(failure),
-            // SQLDelight 2.3.2 `transactionWithWrapper` lets a throwing ROLLBACK escape and replace the
-            // body's throwable (seen in its bytecode), so when the rollback also fails, a duplicate username reaches
-            // the caller as the store failure (a 500), not as `DuplicateUsername`. This arm keeps that.
+            // A failed ROLLBACK replaces the body's error, so when the rollback also fails, a duplicate username
+            // reaches the caller as the store failure (a 500), not as `DuplicateUsername`, as in Plainbase 0.7.
             (_, Err(failure)) => Err(failure.into()),
             (None, Ok(())) => Err(StoreError::new(
                 "TransactionRunner::run returned without calling its body",
@@ -75,10 +72,10 @@ impl dyn TransactionRunner + '_ {
 }
 
 /// An app-database failure that no caller handles as an outcome: a lock still busy after the busy budget, an IO error,
-/// an unreadable row. Kotlin lets these escape as unchecked SQL exceptions. The credential services also return a
-/// [`CredentialError`] through it, which reaches the same catch-all.
+/// an unreadable row. The credential services also return a [`CredentialError`] through it, which reaches the same
+/// catch-all.
 // The HTTP layer answers with 500 `internal_error`, MCP with an `internal` tool error, and the admin CLI
-// with `admin: unexpected failure`, matching the JVM server's handling of unchecked SQL exceptions.
+// with `admin: unexpected failure`.
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
 pub struct StoreError {

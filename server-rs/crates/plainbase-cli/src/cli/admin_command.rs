@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/AdminCommand.kt`.
+//! The offline `admin` command: credentials, roles and bindings.
 
 use std::collections::HashSet;
 use std::error::Error;

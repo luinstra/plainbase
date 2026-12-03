@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/UuidV7DiscussionIdProvider.kt`.
+//! Discussion and comment UUIDv7 identities from the shared production generator.
 
 use super::uuid_v7_id_provider::uuid_generate_v7;
 use crate::discussion::{CommentId, DiscussionId};

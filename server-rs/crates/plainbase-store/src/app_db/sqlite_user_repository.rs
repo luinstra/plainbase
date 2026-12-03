@@ -1,7 +1,7 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteUserRepository.kt`.
+//! Local user accounts in the app database.
 
 use super::sqlite_transaction_runner::{
-    epoch_milliseconds, execute, instant, long, named_text, read_all, read_one, xerial_text,
+    coerced_text, epoch_milliseconds, execute, instant, long, named_text, read_all, read_one,
 };
 use super::{AppDb, Bound};
 use plainbase_domain::repository::{
@@ -128,7 +128,7 @@ impl UserRepository for Bound<'_> {
             "Users",
             "displayNameById",
             named_params! { ":id": id },
-            |r| xerial_text(self.connection, r, "display_name"),
+            |r| coerced_text(self.connection, r, "display_name"),
         )?
         .flatten())
     }
@@ -160,7 +160,7 @@ impl UserRepository for Bound<'_> {
             Ok(UserMeta {
                 id: named_text(self.connection, r, "id")?,
                 username: named_text(self.connection, r, "username")?,
-                display_name: xerial_text(self.connection, r, "display_name")?,
+                display_name: coerced_text(self.connection, r, "display_name")?,
                 disabled: long(self.connection, r, "disabled")? != 0,
                 created_at: instant(self.connection, r, "created_at")?,
                 updated_at: instant(self.connection, r, "updated_at")?,
@@ -184,7 +184,7 @@ impl Bound<'_> {
             id: named_text(self.connection, r, "id")?,
             username: named_text(self.connection, r, "username")?,
             password_hash: named_text(self.connection, r, "password_hash")?,
-            display_name: xerial_text(self.connection, r, "display_name")?,
+            display_name: coerced_text(self.connection, r, "display_name")?,
             disabled: long(self.connection, r, "disabled")? != 0,
             created_at: instant(self.connection, r, "created_at")?,
             updated_at: instant(self.connection, r, "updated_at")?,
@@ -306,7 +306,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn user_reads_coerce_wrong_storage_classes_like_xerial() {
+    fn user_reads_coerce_wrong_storage_classes() {
         let db = memory_db();
         let repo = SqliteUserRepository::new(Arc::clone(&db));
         repo.insert(row("u1", "alice")).unwrap();

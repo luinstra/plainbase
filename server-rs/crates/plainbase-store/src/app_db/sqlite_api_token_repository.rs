@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteApiTokenRepository.kt`.
+//! Agent API token rows in the app database.
 
 use std::sync::Arc;
 
@@ -32,7 +32,7 @@ impl SqliteApiTokenRepository {
 }
 
 // Callers handle SQL and decode failures as REST internal_error, MCP internal or an unexpected
-// admin-command failure, as the JVM server does.
+// admin-command failure.
 impl ApiTokenRepository for SqliteApiTokenRepository {
     fn insert(&self, row: ApiTokenRow) -> Result<(), StoreError> {
         self.db.autocommit(|c| {
@@ -63,12 +63,12 @@ impl ApiTokenRepository for SqliteApiTokenRepository {
                 .map_err(store_error)?
                 .map(|row| {
                     Ok(ApiTokenRow {
-                        id: xerial_required_text(c, row, "id")?,
-                        secret_hash: xerial_required_bytes(c, row, "secret_hash")?,
-                        agent_label: xerial_required_text(c, row, "agent_label")?,
-                        issuer: xerial_required_text(c, row, "issuer")?,
-                        external_id: xerial_required_text(c, row, "external_id")?,
-                        mode: stored_agent_mode(&xerial_required_text(c, row, "mode")?)?,
+                        id: required_coerced_text(c, row, "id")?,
+                        secret_hash: required_coerced_bytes(c, row, "secret_hash")?,
+                        agent_label: required_coerced_text(c, row, "agent_label")?,
+                        issuer: required_coerced_text(c, row, "issuer")?,
+                        external_id: required_coerced_text(c, row, "external_id")?,
+                        mode: stored_agent_mode(&required_coerced_text(c, row, "mode")?)?,
                         created_at: required_stored_instant(c, row, "created_at")?,
                         last_used_at: optional_stored_instant(c, row, "last_used_at")?,
                         expires_at: optional_stored_instant(c, row, "expires_at")?,
@@ -89,7 +89,7 @@ impl ApiTokenRepository for SqliteApiTokenRepository {
                 .map_err(store_error)?;
             rows.next()
                 .map_err(store_error)?
-                .map(|row| stored_agent_mode(&xerial_required_text(c, row, "mode")?))
+                .map(|row| stored_agent_mode(&required_coerced_text(c, row, "mode")?))
                 .transpose()
         })
     }
@@ -104,7 +104,7 @@ impl ApiTokenRepository for SqliteApiTokenRepository {
                 .map_err(store_error)?;
             rows.next()
                 .map_err(store_error)?
-                .map(|row| xerial_required_text(c, row, "agent_label"))
+                .map(|row| required_coerced_text(c, row, "agent_label"))
                 .transpose()
         })
     }
@@ -141,11 +141,11 @@ impl ApiTokenRepository for SqliteApiTokenRepository {
             let mut result = Vec::new();
             while let Some(row) = rows.next().map_err(store_error)? {
                 result.push(ApiTokenMeta {
-                    id: xerial_required_text(c, row, "id")?,
-                    agent_label: xerial_required_text(c, row, "agent_label")?,
-                    issuer: xerial_required_text(c, row, "issuer")?,
-                    external_id: xerial_required_text(c, row, "external_id")?,
-                    mode: stored_agent_mode(&xerial_required_text(c, row, "mode")?)?,
+                    id: required_coerced_text(c, row, "id")?,
+                    agent_label: required_coerced_text(c, row, "agent_label")?,
+                    issuer: required_coerced_text(c, row, "issuer")?,
+                    external_id: required_coerced_text(c, row, "external_id")?,
+                    mode: stored_agent_mode(&required_coerced_text(c, row, "mode")?)?,
                     created_at: required_stored_instant(c, row, "created_at")?,
                     last_used_at: optional_stored_instant(c, row, "last_used_at")?,
                     expires_at: optional_stored_instant(c, row, "expires_at")?,
@@ -166,8 +166,8 @@ fn stored_agent_mode(name: &str) -> Result<AgentMode, StoreError> {
 }
 
 pub(crate) use super::rows::{
-    epoch_milliseconds, optional_stored_instant, required_stored_instant, store_error,
-    xerial_required_bytes, xerial_required_text, xerial_text,
+    coerced_text, epoch_milliseconds, optional_stored_instant, required_coerced_bytes,
+    required_coerced_text, required_stored_instant, store_error,
 };
 
 #[cfg(test)]
@@ -438,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn wrong_storage_classes_are_coerced_like_xerial_at_every_token_read_site() {
+    fn wrong_storage_classes_are_coerced_at_every_token_read_site() {
         let db = tokens_audit_test_db();
         db.autocommit::<_, StoreError>(|c| {
             c.execute_batch(include_str!(concat!(

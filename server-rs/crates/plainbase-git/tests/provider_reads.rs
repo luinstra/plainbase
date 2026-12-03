@@ -1,9 +1,6 @@
 //! The read path, startup gate and history port of the git history provider over a real `git`: `log` and `diff`, the
-//! absence oracle's deletion read, `head_blobs`, `blob_id` and the version floor, from
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/GitCliHistoryProviderTest.kt`,
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/HistoryGateCheckTest.kt` and the native suites
-//! `GitHistoryReadNativeSmokeTest`, `GitAbsenceOracleNativeTest` and `DiscussionGitCommitNativeTest` under
-//! `server/src/nativeTest/kotlin/com/plainbase/frameworks/git/`. Commits are read back through the raw-git oracle.
+//! absence oracle's deletion read, `head_blobs`, `blob_id` and the version floor. Commits are read back through the
+//! raw-git oracle.
 
 #[path = "support/git_oracle.rs"]
 pub mod git_oracle;
@@ -283,8 +280,7 @@ fn head_blobs_lists_committed_files_and_verifies_an_unborn_head() {
     assert!(blobs.contains_key(&path));
 }
 
-// Not in the Kotlin suite: the resolver runs for every dir before any git process, and its failure or panic answers
-// "cannot verify".
+// The resolver runs for every dir before any git process, and its failure or panic answers "cannot verify".
 #[test]
 fn a_failing_resolver_and_a_panicking_resolver_each_answer_none_with_no_git_process_started() {
     let repo = GitRepo::new();
@@ -328,8 +324,7 @@ fn a_failing_resolver_and_a_panicking_resolver_each_answer_none_with_no_git_proc
     }
 }
 
-// Not in the Kotlin suite: the port reaches the provider's own methods, including the reads the port defaults to
-// "cannot verify".
+// The port reaches the provider's own methods, including the reads the port defaults to "cannot verify".
 #[test]
 fn the_history_port_reaches_the_providers_own_commit_and_reads() {
     let repo = GitRepo::new();
@@ -352,8 +347,8 @@ fn the_history_port_reaches_the_providers_own_commit_and_reads() {
     assert_eq!(port.blob_id(bytes), stored);
 }
 
-// Not in the Kotlin suite: git accepts a commit time one second past the year 9999, and the commit stays listed with its
-// times clamped to the last representable whole second. Git refuses a negative epoch date (`invalid date format`), so
+// Git accepts a commit time one second past the year 9999, and the commit stays listed with its times clamped to the
+// last representable whole second. Git refuses a negative epoch date (`invalid date format`), so
 // there is no below-range case to commit.
 #[test]
 fn a_commit_dated_past_the_year_9999_is_listed_with_its_times_clamped_to_the_last_whole_second() {

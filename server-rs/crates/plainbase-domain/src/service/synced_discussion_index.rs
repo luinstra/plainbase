@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/SyncedDiscussionIndex.kt`.
+//! The discussion index over the discussions.db rows, gated on each root's sync state.
 
 use std::error::Error;
 use std::panic::{self, AssertUnwindSafe};
@@ -45,7 +45,7 @@ impl SyncedDiscussionIndex {
         }
     }
 
-    /// Kotlin's `internal val fullReads`: the one limiter the boot reconciliation and the readers share.
+    /// The one full-read limiter the boot reconciliation and the readers share.
     pub fn full_reads(&self) -> &Arc<DiscussionFullReads> {
         &self.full_reads
     }
@@ -87,8 +87,7 @@ impl DiscussionIndex for SyncedDiscussionIndex {
         match self.rows.page_count(root, page_id) {
             Ok(count) => Ok(count),
             Err(failure) => {
-                // Kotlin falls back to "discussion row count failed" when a failure has no message.
-                // A persistence failure always has a message.
+                // A persistence failure always has a message, so the reason needs no fallback text.
                 let reason = failure.to_string();
                 self.sync.enter(root, &reason)?;
                 Err(DiscussionReadFailed::with_cause(root.clone(), reason, failure).into())
@@ -136,9 +135,8 @@ impl DiscussionIndex for SyncedDiscussionIndex {
     }
 
     fn publish_failed(&self, root: &RootName, cause: &dyn Error) {
-        // Rust errors always have text. The JVM fallback "discussion publish failed" also covers interruption,
-        // which Rust threads cannot receive, and bug-class failures; the caller's unwind catch chooses the error
-        // for those panics.
+        // An error always has text, so the reason needs no fallback. Bug-class failures are panics, and the
+        // caller's unwind catch chooses the error for those.
         let cause = cause.to_string();
         // Publication failure reporting must not obscure the write result.
         // Suppress both a scope refusal and a panic from the attached callback so failure reporting cannot
@@ -375,9 +373,9 @@ mod tests {
         store.read(&root(), &discussion(), None)
     }
 
-    // These tests make the corresponding JVM test assertions over fake ports; the JVM tests use real adapters.
+    // These tests run over fake ports.
 
-    // DiscussionUnsyncedTest: an unsynced page discussion count is refused before reading marker files.
+    // An unsynced page discussion count is refused before reading marker files.
     #[test]
     fn an_unsynced_count_is_refused_before_any_row_or_store_call() {
         let (rows, store, sync) = (
@@ -415,7 +413,7 @@ mod tests {
         assert_eq!(sync.is_unsynced(&root()), Ok(false));
     }
 
-    // DiscussionUnsyncedTest: a page count database failure enters unsynced and surfaces as a discussion read failure.
+    // A page count database failure enters unsynced and surfaces as a discussion read failure.
     #[test]
     fn a_page_count_failure_enters_unsynced_with_its_text_and_keeps_the_cause() {
         let rows = Arc::new(FakeRows {
@@ -478,7 +476,7 @@ mod tests {
         assert_eq!(rows.page_counts.load(Ordering::SeqCst), 0);
     }
 
-    // DiscussionUnsyncedTest: a direct publish of a failed read throws without publish failed.
+    // A direct publish of a failed read throws without publish failed.
     #[test]
     fn a_failed_read_is_an_error_with_its_cause_and_publishes_nothing() {
         let store = store_reading(|| {
@@ -500,7 +498,7 @@ mod tests {
         assert_eq!(full_permits_available(index.full_reads()), 1);
     }
 
-    // DiscussionUnsyncedTest: a non scope root is refused by the discussion index.
+    // A non scope root is refused by the discussion index.
     #[test]
     fn a_root_outside_the_scope_is_refused_by_publish_before_the_write() {
         let (rows, store, sync) = (
@@ -527,7 +525,7 @@ mod tests {
         assert!(rows.applied().is_empty());
     }
 
-    // DiscussionUnsyncedTest: publishing reads under the writer lock.
+    // Publishing reads under the writer lock.
     #[test]
     fn publish_reads_after_the_stamp_under_the_write_lock_and_the_full_read_permit() {
         let rows = Arc::new(FakeRows::default());
@@ -577,7 +575,7 @@ mod tests {
         assert_eq!(full_permits_available(index.full_reads()), 1);
     }
 
-    // DiscussionUnsyncedTest: publishing reads the files once.
+    // Publishing reads the files once.
     #[test]
     fn publish_calls_the_read_once_and_drops_the_match_when_the_marker_changed() {
         let store = store_reading(|| Ok(EntriesRead::Absent));

@@ -903,7 +903,7 @@ mod tests {
             let db = Arc::new(AppDb::new(
                 || {
                     let connection = Connection::open_in_memory()?;
-                    // Use only the tables exercised by the facade and remove the SQLDelight type annotations.
+                    // Use only the tables exercised by the facade and remove the `.sq` column type annotations.
                     for (source, first_query) in
                         [("IdMap", "selectBinding:"), ("AuditLog", "insert:")]
                     {

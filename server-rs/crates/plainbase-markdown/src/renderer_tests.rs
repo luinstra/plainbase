@@ -684,7 +684,7 @@ fn broken_link_occurrence_ranges_identify_exact_bytes_instead_of_the_paragraph_o
 }
 
 #[test]
-fn malformed_utf8_keeps_jvm_replacements_and_suppresses_every_source_range() {
+fn malformed_utf8_keeps_the_recorded_replacements_and_suppresses_every_source_range() {
     assert_eq!(rows(INVALID).count(), 3);
     let renderer = renderer();
     for row in rows(INVALID) {

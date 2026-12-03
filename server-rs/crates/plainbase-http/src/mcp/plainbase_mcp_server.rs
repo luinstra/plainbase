@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/mcp/PlainbaseMcpServer.kt`.
+//! The MCP server handler: dispatches each tool call to the guarded facades and encodes REST's DTOs.
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};

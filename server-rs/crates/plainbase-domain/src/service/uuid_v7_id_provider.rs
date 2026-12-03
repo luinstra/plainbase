@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/UuidV7IdProvider.kt`.
+//! The production UUIDv7 page id provider, over the one generator every id kind shares.
 
 use std::sync::Mutex;
 
@@ -12,10 +12,11 @@ use crate::service::IdProvider;
 /// Time-ordered ids sort by creation instant (the right-edge-insert property the BLOB primary key wants),
 /// and the generator is monotonic within a millisecond, keeping bulk `adopt` mints locally ordered.
 ///
-/// A recorded deviation from Kotlin: the crate's 42-bit counter spans rand_a and part of rand_b where Kotlin's
-/// 12-bit counter is rand_a alone, so the within-millisecond bit layout differs and the timestamp advances on
-/// 42-bit rather than 12-bit counter overflow. Pre-epoch clocks are clamped to zero for the crate's unsigned Unix
-/// timestamp; unlike Kotlin's fresh pre-epoch state, every generated id still has version 7 and the RFC variant.
+/// A recorded difference in id layout from Plainbase 0.7: the crate's 42-bit counter spans rand_a and part of rand_b
+/// where Plainbase 0.7's 12-bit counter is rand_a alone, so the within-millisecond bit layout differs and the timestamp
+/// advances on 42-bit rather than 12-bit counter overflow. Pre-epoch clocks are clamped to zero for the crate's
+/// unsigned Unix timestamp; unlike Plainbase 0.7 on a pre-epoch clock, every generated id still has version 7 and the
+/// RFC variant.
 ///
 /// Test determinism comes from injecting a fake [`IdProvider`]; the shared generator also accepts a
 /// clock for its invariant tests without changing the production provider's interface.
@@ -23,13 +24,13 @@ use crate::service::IdProvider;
 pub struct UuidV7IdProvider;
 
 impl IdProvider for UuidV7IdProvider {
-    // Wrap the generated UUID value without parsing text, as the JVM server does.
+    // Wrap the generated UUID value without parsing text.
     fn next(&self) -> PageId {
         PageId::of_uuid(uuid_generate_v7())
     }
 }
 
-// All id kinds share one context, preserving process-wide ordering as Kotlin's stdlib generator does.
+// All id kinds share one context, preserving process-wide ordering across them.
 static CONTEXT: Mutex<(ContextV7, u64)> = Mutex::new((ContextV7::new(), 0));
 
 pub(crate) fn uuid_generate_v7() -> Uuid {
@@ -49,8 +50,7 @@ fn generate_v7(context: &Mutex<(ContextV7, u64)>, mut now_millis: impl FnMut() -
     ))
 }
 
-/// Kotlin `Clock.System.now().toEpochMilliseconds()`: the wall clock in Unix milliseconds, floored, so an
-/// instant before 1970 is negative.
+/// The wall clock in Unix milliseconds, floored, so an instant before 1970 is negative.
 fn unix_millis_now() -> i64 {
     // The time crate's range (years -9999 to 9999) fits in i64 milliseconds.
     OffsetDateTime::now_utc()

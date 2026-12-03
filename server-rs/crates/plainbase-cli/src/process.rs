@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/ProcessLogging.kt`.
+//! Process bootstrap: logging, signal intake, the server run and the exit report.
 
 use std::backtrace::Backtrace;
 use std::error::Error;
@@ -152,8 +152,8 @@ fn root_level(raw: Option<&str>) -> LevelFilter {
     let Some(raw) = raw else {
         return LevelFilter::INFO;
     };
-    // Java's trim removes only characters through ASCII space. Its case-insensitive comparison
-    // treats both non-ASCII forms of I as equal to the I in INFO.
+    // Trim every char up to and including ASCII space (U+0000 to U+0020), not Unicode whitespace. Dotted
+    // and dotless I (U+0130, U+0131) also match the I in INFO.
     let name: String = raw
         .trim_matches(|ch| ch <= ' ')
         .chars()

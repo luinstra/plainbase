@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/HistoryProviders.kt`.
+//! The per-root history provider registry.
 
 use std::sync::Arc;
 
@@ -34,7 +34,7 @@ impl HistoryProviders {
     }
 
     /// Returns the provider for a registered root or reports the wiring failure.
-    /// Kotlin maps a missing provider to HTTP 500 for reads, `WrittenButUnindexed` for live-write
+    /// Callers map a missing provider to HTTP 500 for reads, `WrittenButUnindexed` for live-write
     /// hooks, and a logged failure that leaves the dirty row in place during reconciliation.
     pub fn get(
         &self,

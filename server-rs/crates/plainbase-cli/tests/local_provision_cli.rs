@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/LocalProvisionCliTest.kt`.
+//! Real-process provisioning: symlinked state paths, and legacy root commands while another owner holds the lock.
 
 use std::fs;
 use std::io;

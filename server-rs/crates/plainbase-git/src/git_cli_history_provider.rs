@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/git/GitCliHistoryProvider.kt`.
+//! The history provider over the git CLI: one plumbing commit per save, plus log, diff and head reads.
 
 use std::any::Any;
 use std::error::Error;
@@ -938,7 +938,7 @@ impl GitCliHistoryProvider {
         }
     }
 
-    /// Kotlin's `Files.createDirectories` names the path in its failure, so a refusal says which git-home failed.
+    /// The failure names the path, so a refusal says which git-home failed.
     fn create_git_home(&self) -> Result<(), HistoryError> {
         fs::create_dir_all(&self.git_home).map_err(|error| {
             HistoryError::Io(io::Error::new(
@@ -1750,7 +1750,7 @@ fn sha_if_ok(result: &GitResult) -> Option<String> {
     }
 }
 
-// Diagnostics print a missing value as the JVM server's string templates did.
+// Diagnostics print a missing value as `null`, the spelling operators already see in these logs.
 fn or_null(value: Option<&str>) -> &str {
     value.unwrap_or("null")
 }
@@ -1912,8 +1912,7 @@ pub fn run_auto_maintenance(exec: &GitExecutor) {
 /// the other two propagate unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GitError {
-    /// A failed git step (the JVM server's `GitCommandException`): surfaces the step, exit and stderr to the
-    /// write-pipeline catch.
+    /// A failed git step: surfaces the step, exit and stderr to the write-pipeline catch.
     ///
     /// The concrete git flavor of the port's [`HistoryCommandException`], which is what a DOMAIN root-loss
     /// classifier catches: every git call is `git -C <workTree>`, so a work tree that vanished under a running
@@ -1924,8 +1923,7 @@ pub enum GitError {
         exit_code: i32,
         stderr: String,
     },
-    /// A `git diff` over a ref that does not resolve to a commit (the JVM server's `UnknownRevisionException`):
-    /// a CLIENT error the diff route maps to 404 `not_found`, distinct from an operational [`GitError::Command`]
+    /// A `git diff` over a ref that does not resolve to a commit: a CLIENT error the diff route maps to 404 `not_found`, distinct from an operational [`GitError::Command`]
     /// (which propagates to a 500). It reaches the port as a command failure too, so the write-pipeline catch and
     /// the root-loss re-probe treat it like any other; the diff route finds this variant in the source chain.
     #[error("git {step} failed (exit {exit_code}): {}", stderr_or_placeholder(.stderr))]
@@ -1934,8 +1932,7 @@ pub enum GitError {
         exit_code: i32,
         stderr: String,
     },
-    /// The actionable startup gate-check failure when Git mode is on but the binary is missing (the JVM
-    /// server's `GitUnavailableException`).
+    /// The actionable startup gate-check failure when Git mode is on but the binary is missing.
     #[error("{0}")]
     Unavailable(String),
     /// Git exited zero but printed something the adapter could not read, such as a step that returned no SHA.
@@ -2068,7 +2065,7 @@ mod tests {
         assert_eq!(records[0].path, TreePath::require(nfc).unwrap());
     }
 
-    // Not in the Kotlin suite: pins the JVM server's messages and how each variant reaches the history port.
+    // Pins each variant's message and how each variant reaches the history port.
     #[test]
     fn adapter_errors_keep_their_messages_and_reach_the_port_as_command_or_other() {
         let command = GitError::Command {
@@ -2080,7 +2077,7 @@ mod tests {
             command.to_string(),
             "git write-tree failed (exit 128): fatal: corrupt index\n"
         );
-        // Blank by the JVM server's rules, which count U+001C as whitespace.
+        // Blank by `compat::is_blank`, which counts U+001C as whitespace.
         let unknown = GitError::UnknownRevision {
             step: "diff a..b".to_owned(),
             exit_code: 128,
@@ -2115,8 +2112,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. The JVM's command failure was one throwable, so its message was logged once; here
-    // the port error repeats the adapter error's text above it, and the shared printer must not print it twice.
+    // The port error repeats the adapter error's text above it, and the shared printer must not print it twice.
     #[test]
     fn a_command_failure_logs_its_message_once_and_keeps_the_adapter_error_as_its_source() {
         let failure = GitError::UnknownRevision {
@@ -2135,7 +2131,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. Git's own date parser refuses a negative epoch date, so no committed history reaches the
+    // Git's own date parser refuses a negative epoch date, so no committed history reaches the
     // lower bound; both bounds are pinned here at the parser.
     #[test]
     fn a_commit_time_outside_the_representable_years_is_clamped_to_the_nearest_whole_second() {
@@ -2154,7 +2150,7 @@ mod tests {
         assert_eq!(epoch_seconds("-377705116800"), Ok(earliest));
         assert_eq!(epoch_seconds("-377705116801"), Ok(earliest));
         assert_eq!(epoch_seconds("-9223372036854775808"), Ok(earliest));
-        // One past the i64 range stays unreadable, as the JVM's `toLong` threw.
+        // One past the i64 range stays unreadable.
         assert_eq!(
             epoch_seconds("9223372036854775808"),
             Err(GitError::OutputNotUnderstood(

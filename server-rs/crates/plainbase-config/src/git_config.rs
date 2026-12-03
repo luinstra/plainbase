@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/GitConfig.kt`.
+//! Content history settings and the default commit identity.
 
 use crate::PlainbaseConfig;
 

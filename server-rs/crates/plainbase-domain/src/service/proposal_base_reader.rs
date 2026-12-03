@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/ProposalBaseReader.kt`.
+//! The live read port proposals use for base-hash validation, drift and the create-collision flag.
 
 use crate::content::ContentRead;
 use crate::page::PageId;
@@ -6,9 +6,9 @@ use crate::root::{RootName, RootedPath};
 use crate::service::RootStoreError;
 
 /// The LIVE read seam `ProposalService` needs - all derivable from the published `PageIndex` snapshot + the per-root
-/// `ContentStore`s the read facade already holds. The implementation lives with the facades (Kotlin's
-/// `IndexProposalBaseReader`). Reads only: propose-time base-hash validation + drift + the create-collision flag; it
-/// performs NO content-tree write.
+/// `ContentStore`s the read facade already holds. The implementation lives with the facades
+/// (`plainbase_guard::IndexProposalBaseReader`). Reads only: propose-time base-hash validation + drift + the
+/// create-collision flag; it performs NO content-tree write.
 ///
 /// The flags it derives ([`ProposalBaseReader::occupied`], and the hash compare the service runs over
 /// [`ProposalBaseReader::current_bytes`]) read the PUBLISHED snapshot, NOT on-disk truth under the apply monitor - so
@@ -58,7 +58,7 @@ pub trait ProposalBaseReader: Send + Sync {
 mod tests {
     use super::*;
 
-    // Not in the Kotlin suite. `ProposalService` holds the port as a trait object.
+    // `ProposalService` holds the port as a trait object.
     #[test]
     fn the_port_is_object_safe() {
         let port: Option<&dyn ProposalBaseReader> = None;

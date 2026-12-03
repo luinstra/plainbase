@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/root/RootRegistry.kt`.
+//! The immutable root registry: every configured root in config order, with the primary resolved once.
 
 use indexmap::IndexMap;
 
@@ -45,8 +45,8 @@ impl RootRegistry {
     }
 
     /// The root registered under `name`, if any.
-    // Kotlin keeps a name-keyed map for lookups only and never iterates it, so a scan of `roots`
-    // answers the same. Names are unique by construction (`of` rejects duplicates).
+    // A scan of `roots` rather than a name-keyed map: names are unique by construction (`of` rejects
+    // duplicates), so the first match is the only one.
     pub fn by_name(&self, name: &RootName) -> Option<&Root> {
         self.roots.iter().find(|root| root.name == *name)
     }
@@ -57,21 +57,21 @@ impl RootRegistry {
     /// object for no gain.
     ///
     /// Exists for the wire projection (`TreeJsonCache` emits `RootTreeDto.primary`), which must report
-    /// primary-ness and cannot use the remedy that `RootWiringArchitectureTest` prescribes for primary checks:
-    /// `listOf(primary) + extras` reorders the roots, and the architecture test bans that. So the projection asks
-    /// the model instead.
+    /// primary-ness and cannot use the remedy the `root_wiring_architecture` tests prescribe for primary checks:
+    /// `once(primary).chain(extras)` reorders the roots, and those tests ban that. So the projection asks the model
+    /// instead.
     ///
-    /// **This does NOT make the architecture test's ban self-enforcing, and an earlier draft of this KDoc claimed
-    /// it did.** The ban survives because its regexes require a QUALIFIED `x.primary.name` receiver, which the
-    /// unqualified comparison here (and in `extras`, which predates it) never had. What DOES constrain this method
-    /// is that its call sites are ledgered by `RootWiringArchitectureTest`, because a per-root fold branching on it
-    /// would re-spell the HistoryModule bug in a shape the regexes cannot see.
+    /// **This does NOT make the architecture tests' ban self-enforcing, and an earlier draft of this doc claimed
+    /// it did.** Their scan cuts this method's body, because its `self.primary().name` comparison would otherwise
+    /// count. What DOES constrain this method is that its call sites are ledgered by the `root_wiring_architecture`
+    /// tests, because a per-root fold branching on it would re-spell the HistoryModule bug in a shape the regexes
+    /// cannot see.
     pub fn is_primary(&self, root: &Root) -> bool {
         root.name == self.primary().name
     }
 
     /// `name`'s config-order rank in `roots`, or `None` when it is unregistered. `None` sorts before every registered
-    /// root, which is the order the Kotlin `-1` sentinel gave. This is the deterministic order SOURCE precedence inherits
+    /// root, as Plainbase 0.7's `-1` rank did. This is the deterministic order SOURCE precedence inherits
     /// (ADR-0012). It settles which root's copy a pass reads first, NEVER which root owns an id: the same id under two
     /// roots is two pages. ONE definition, consumed by `IndexBuilder`, `AdoptionPass` and `PageRootResolver`'s
     /// candidate order (NOT by `PageIdentityService`, which takes no rank). Two inlined copies could drift and split
@@ -84,18 +84,16 @@ impl RootRegistry {
     /// reads one canonical snapshot. The distinct-names check is defense for programmatic construction only: HOCON
     /// merges duplicate keys field-wise at parse, so the config path can never produce duplicates.
     ///
-    /// The Kotlin `of` copied its argument, so the caller's list could change afterwards without touching the
-    /// registry. Taking the `Vec` by value gives the same guarantee.
+    /// Taking the `Vec` by value means a later change to the caller's list cannot touch the registry.
     // Config validation already requires `docs` and distinct names behind private construction and copying;
     // reindex, adopt, boot preparation and admin pass that validated list. These errors guard direct construction.
-    // In the JVM server, reindex and admin log validation exceptions and exit 1. Boot preparation propagates them
-    // through server cleanup: desktop-serve reports `desktop-serve: <message>` and exits 1, managed-child exits 1,
-    // and ordinary serve propagates them. Root commands log boot-gate failures and exit 1. Adopt catches only
-    // provisioning refusals, so these validation failures propagate, as they do from `runAsMain`.
-    // Exception handling above installation records and provision candidates has not been established.
+    // In Plainbase 0.7, reindex and admin logged validation failures and exited 1. Boot preparation propagated them
+    // through server cleanup: desktop-serve reported `desktop-serve: <message>` and exited 1, managed-child exited 1,
+    // and ordinary serve propagated them. Root commands logged boot-gate failures and exited 1. Adopt caught only
+    // provisioning refusals, so these validation failures propagated to the process entry point. How Plainbase 0.7
+    // handled them above installation records and provision candidates has not been established.
     pub fn of(roots: Vec<Root>) -> Result<RootRegistry, RootRegistryError> {
-        // Kotlin `groupBy` keeps first-appearance order for its keys, and the message lists the duplicates
-        // in that order. An IndexMap keeps the same order.
+        // The message lists the duplicates in first-appearance order, which the IndexMap keeps.
         let mut counts: IndexMap<&RootName, usize> = IndexMap::new();
         for root in &roots {
             *counts.entry(&root.name).or_insert(0) += 1;
@@ -116,7 +114,7 @@ impl RootRegistry {
     }
 }
 
-/// Why [`RootRegistry::of`] refused its roots. The messages are the Kotlin `require` and `requireNotNull` messages.
+/// Why [`RootRegistry::of`] refused its roots.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RootRegistryError {
     #[error("duplicate root name(s): {}", names_list(.0))]
@@ -186,7 +184,7 @@ mod tests {
 
     #[test]
     fn duplicate_names_are_reported_in_first_appearance_order() {
-        // Kotlin `groupBy` keys are in first-appearance order: `b` appears before `a`'s second occurrence.
+        // First-appearance order: `bee` appears before `ace`'s second occurrence.
         let error = RootRegistry::of(vec![
             root("docs"),
             root("bee"),

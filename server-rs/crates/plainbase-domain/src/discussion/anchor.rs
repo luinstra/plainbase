@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/Anchor.kt`.
+//! Discussion anchors: a whole page, or a captured quote with its byte offsets, context and heading path.
 
 use time::OffsetDateTime;
 
@@ -21,7 +21,7 @@ pub enum Anchor {
     Quote(Quote),
 }
 
-/// Kotlin `Anchor.Quote`: an anchor that refers to a captured quote and its surrounding context.
+/// An anchor that refers to a captured quote and its surrounding context.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Quote {
     pub content_hash: String,
@@ -55,7 +55,7 @@ pub enum AnchorSelection {
 }
 
 impl AnchorSelection {
-    /// Kotlin `entries`, in declaration order.
+    /// Every selection, in declaration order.
     pub const ENTRIES: [AnchorSelection; 2] = [AnchorSelection::Narrowed, AnchorSelection::Snapped];
 
     pub fn wire(self) -> &'static str {
@@ -69,14 +69,13 @@ impl AnchorSelection {
 /// A strict UTF-8 quote and its bounded context, with absolute byte offsets and the original line and heading path.
 /// Offsets refer to the raw page bytes, including any frontmatter and BOM.
 ///
-/// Built only through [`QuoteCapture::new`] or [`QuoteCapture::at`], which check the Kotlin `init` rules.
+/// Built only through [`QuoteCapture::new`] or [`QuoteCapture::at`], which check the size, offset and line rules.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct QuoteCapture {
     fields: QuoteCaptureFields,
 }
 
-/// The Kotlin constructor parameters of `QuoteCapture`, in order. They are a struct because nine arguments exceed
-/// Clippy's argument limit.
+/// The fields of a [`QuoteCapture`]. They are a struct because nine arguments exceed Clippy's argument limit.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct QuoteCaptureFields {
     pub quote: String,
@@ -90,7 +89,7 @@ pub struct QuoteCaptureFields {
     pub heading_path: HeadingPath,
 }
 
-/// The failures of `QuoteCapture`'s `init` and of `QuoteCapture.at`. Each `require` keeps Kotlin's message.
+/// Why [`QuoteCapture::new`] or [`QuoteCapture::at`] refused a capture. Each rule keeps the Plainbase 0.7 message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum QuoteCaptureError {
     #[error(transparent)]
@@ -119,20 +118,19 @@ pub enum QuoteCaptureError {
     /// `at`: the range starts before the body.
     #[error("Failed requirement.")]
     BeforeBody,
-    /// `at`: a captured slice is not strict UTF-8. Kotlin throws the JDK decoder's `MalformedInputException`, whose
-    /// message names the length of the first malformed sequence.
+    /// `at`: a captured slice is not strict UTF-8. The message names the length of the first malformed sequence, as
+    /// `compat::decode_to_string_strict` measures it.
     #[error("Input length = {input_length}")]
     Malformed { input_length: usize },
 }
 
 impl QuoteCapture {
-    /// Kotlin throws `IllegalArgumentException` from `init`; this returns the error instead. Kotlin also refuses a
-    /// quote, prefix or suffix holding a lone surrogate (`strictUtf8`); a Rust string cannot hold one.
+    /// Checks the size, offset and line rules in order and returns the first one broken.
     // The codec maps construction failures to a missing quote anchor, reported as bad value "invalid quote"
     // or "invalid reattachment group". SelectionResolver calls at only after rejecting quotes over
     // MAX_QUOTE_BYTES, so it cannot reach that size failure.
     pub fn new(fields: QuoteCaptureFields) -> Result<Self, QuoteCaptureError> {
-        // Kotlin measures `strictUtf8(...).size`, the UTF-8 byte count, which is `str::len`.
+        // Sizes are UTF-8 byte counts.
         let quote_bytes = fields.quote.len();
         if !(1..=AnchorLimits::MAX_QUOTE_BYTES).contains(&quote_bytes) {
             return Err(QuoteCaptureError::QuoteSize);
@@ -149,8 +147,8 @@ impl QuoteCapture {
         {
             return Err(QuoteCaptureError::Offsets);
         }
-        // Kotlin widens `size` with `toLong()`; `quote_bytes` is at most MAX_QUOTE_BYTES here, so `as i64` is
-        // exact. The subtraction cannot overflow: the line above ordered both offsets from zero.
+        // `quote_bytes` is at most MAX_QUOTE_BYTES here, so `as i64` is exact. The subtraction cannot overflow:
+        // the check above ordered both offsets from zero.
         if fields.byte_end - fields.byte_start != quote_bytes as i64 {
             return Err(QuoteCaptureError::Span);
         }
@@ -207,8 +205,8 @@ impl QuoteCapture {
         while context_end > end && context_end < raw.len() && is_continuation(raw[context_end]) {
             context_end -= 1;
         }
-        // Kotlin widens with `Int.toLong()`; a slice index is at most `isize::MAX`, so `as i64` is exact too.
-        // Each slice must be strict UTF-8, with the JDK decoder's acceptance set (see `decode_strict`).
+        // A slice index is at most `isize::MAX`, so `as i64` is exact. Each slice must be strict UTF-8 (see
+        // `decode_strict`).
         QuoteCapture::new(QuoteCaptureFields {
             quote: decode_strict(&raw[start..end])?,
             prefix: decode_strict(&raw[context_start..start])?,
@@ -224,13 +222,11 @@ impl QuoteCapture {
 }
 
 fn is_continuation(byte: u8) -> bool {
-    // Kotlin's `byte.toInt()` sign-extends, and the 0xC0 mask drops the extension, so the unsigned byte
-    // gives the same answer.
     (byte & UTF8_CONTINUATION_MASK) == UTF8_CONTINUATION_PREFIX
 }
 
-// `compat::decode_to_string_strict` is Kotlin `decodeToString(throwOnInvalidSequence = true)`, checked through
-// `QuoteCapture.at` on 40,000 random pages with no difference.
+// Accepts what `std::str::from_utf8` accepts and reports the malformed length Plainbase 0.7 reported, checked
+// through `QuoteCapture::at` on 40,000 random pages with no difference.
 fn decode_strict(bytes: &[u8]) -> Result<String, QuoteCaptureError> {
     compat::decode_to_string_strict(bytes)
         .map_err(|input_length| QuoteCaptureError::Malformed { input_length })
@@ -259,10 +255,9 @@ impl AnchorLimits {
     pub const MAX_CANDIDATES: usize = 20;
 }
 
-/// Kotlin `strictUtf8`: the UTF-8 bytes of `value`.
-// Kotlin throws IllegalArgumentException("text must be valid UTF-8") for a string holding a lone surrogate.
-// A Rust `&str` cannot hold one, so this cannot fail; that refusal moves to wherever text enters as UTF-16 (JSON
-// `\uD800` escapes), which the request parser's port must decide.
+/// The UTF-8 bytes of `value`.
+// A `&str` cannot hold a lone surrogate, so this cannot fail. Plainbase 0.7 refused such text ("text must be valid
+// UTF-8"); that refusal belongs wherever text enters as UTF-16 (JSON `\uD800` escapes).
 pub fn strict_utf8(value: &str) -> &[u8] {
     value.as_bytes()
 }
@@ -279,7 +274,7 @@ mod tests {
         QuoteCapture::at(raw, start, end, &[], AnchorSelection::Narrowed).unwrap()
     }
 
-    /// The SelectionResolverTest helper: the byte length a UTF-8 lead byte announces.
+    /// The byte length a UTF-8 lead byte announces.
     fn utf8_character_length_or_null(lead_byte: u8) -> Option<usize> {
         match lead_byte {
             0x00..=0x7F => Some(1),
@@ -309,7 +304,7 @@ mod tests {
             .expect("a previous character")
     }
 
-    // These SelectionResolverTest cases exercise `QuoteCapture.at`.
+    // These cases exercise `QuoteCapture::at`.
 
     #[test]
     fn prefix_never_includes_frontmatter() {
@@ -373,7 +368,7 @@ mod tests {
 
     #[test]
     fn context_clipping_keeps_whole_characters() {
-        // The Kotlin test's `Random(seed)` inputs and their captures, frozen; the row index is the seed.
+        // Seeded random inputs and their captures, recorded from Plainbase 0.7 and frozen; the row index is the seed.
         let cases: Vec<CaptureCase> = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/discussion/kotlin_capture.jsonl"
@@ -430,7 +425,7 @@ mod tests {
         }
     }
 
-    // A SelectionResolverNativeTest case whose subject is `QuoteCapture.at`.
+    // Multibyte quotes and context through `QuoteCapture::at`.
     #[test]
     fn multibyte_narrowed_quote_and_context_decode_exactly() {
         for quote in ["é", "漢", "😀"] {
@@ -470,9 +465,9 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. Expected lengths from JDK 25.0.2 `MalformedInputException` on the same bytes.
+    // Expected lengths recorded from Plainbase 0.7 on the same bytes.
     #[test]
-    fn at_reports_the_jdk_malformed_input_length() {
+    fn at_reports_the_malformed_sequence_length() {
         let cases: &[(&[u8], usize)] = &[
             (b"\xFF", 1),
             (b"\x80", 1),
@@ -500,9 +495,9 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite: one case per `init` and `at` rule.
+    // One case per `new` and `at` rule.
     #[test]
-    fn new_and_at_refuse_what_kotlin_requires() {
+    fn new_and_at_refuse_bad_sizes_offsets_lines_and_ranges() {
         let valid = QuoteCaptureFields {
             quote: "ab".to_owned(),
             prefix: String::new(),

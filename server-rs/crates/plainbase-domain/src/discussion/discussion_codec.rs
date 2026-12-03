@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/DiscussionCodec.kt`.
+//! Reads and writes the on-disk discussion marker and comment files.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -25,14 +25,14 @@ pub enum Decoded<T> {
     Unreadable(Unreadable),
 }
 
-/// Kotlin `Decoded.Unreadable`.
+/// Why an entry cannot be read: a reason and its detail.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Unreadable {
     pub reason: UnreadableReason,
     pub detail: String,
 }
 
-/// Kotlin's `Decoded.Unreadable` is a `Decoded<Nothing>`, so it stands in for any `Decoded<T>`.
+/// An unreadable outcome carries no record, so it stands in for any `Decoded<T>`.
 impl<T> From<Unreadable> for Decoded<T> {
     fn from(unreadable: Unreadable) -> Self {
         Decoded::Unreadable(unreadable)
@@ -83,9 +83,8 @@ pub enum DiscussionCodecError {
 const DISCUSSION_FORMAT: &str = "plainbase-discussion/1";
 const COMMENT_FORMAT: &str = "plainbase-comment/1";
 
-// These key sets are only used for membership, so the JVM server's insertion order is unnecessary.
+// These key sets are only used for membership, so their order does not matter.
 // Known keys outside the string and integer sets are list keys: anchor_heading_path and reattach_heading_path.
-// The JVM server declares a separate listKeys set but never reads it.
 const STRING_KEYS: &[&str] = &[
     "format",
     "id",
@@ -268,7 +267,6 @@ pub struct DiscussionCodec;
 
 impl DiscussionCodec {
     // Extras validation errors propagate through DiscussionWriter::write to the HTTP layer's 500 envelope.
-    // The JVM server also refuses lone surrogates during UTF-8 encoding; Rust strings cannot contain them.
     pub fn encode_discussion(record: &DiscussionRecord) -> Result<Vec<u8>, DiscussionCodecError> {
         let record = record.fields();
         let mut out = String::new();
@@ -404,8 +402,8 @@ impl DiscussionCodec {
         if let Some(key) = first_missing(COMMENT_BASE_REQUIRED, &values) {
             return missing(key).into();
         }
-        // actor rejects blank SubjectKey parts before construction; CommentRecord has no constructor
-        // validation, so neither can produce the JVM server's caught argument error here.
+        // actor rejects blank SubjectKey parts before construction and CommentRecord has no constructor
+        // validation, so unlike a discussion no construction failure can reach this decoder.
         if string(&values, "format") != COMMENT_FORMAT {
             return bad("unsupported comment format").into();
         }
@@ -428,7 +426,7 @@ impl DiscussionCodec {
             },
             None => None,
         };
-        // Blank uses the JVM server's whitespace set, including its control and non-breaking spaces.
+        // Blank per compat::is_blank: unlike char::is_whitespace, U+001C..=U+001F count and U+0085 does not.
         if all_present(RETRACTION_GROUP, &values)
             && compat::is_blank(string(&values, "retracted_by_id"))
         {
@@ -470,8 +468,8 @@ impl DiscussionCodec {
         let Detection::Present(detection) = detection else {
             return None;
         };
-        // CR and LF each end a line; skip the entire following run, preserving the JVM server's handling
-        // of CRLF, CR-only endings and blank lines. Equality on ASCII bytes is independent of signedness.
+        // CR and LF each end a line and the whole run of them is skipped, so CRLF, CR-only endings and
+        // blank lines all just separate lines.
         let is_eol = |byte: u8| byte == b'\n' || byte == b'\r';
         let mut start = detection.inner_start;
         while start < detection.inner_end {
@@ -493,7 +491,7 @@ impl DiscussionCodec {
     }
 }
 
-/// Kotlin's `Map<String, Any>` values: a quoted string, an integer or a list of quoted strings.
+/// A known key's parsed value: a quoted string, an integer or a list of quoted strings.
 enum Value {
     Str(String),
     Int(i64),
@@ -591,7 +589,7 @@ fn discussion_fields(values: &Values) -> Decoded<DiscussionFields> {
     let Some(started_by) = author(values, "started_by") else {
         return bad("invalid starter").into();
     };
-    // Blank uses the JVM server's whitespace set, including its control and non-breaking spaces.
+    // Blank per compat::is_blank: unlike char::is_whitespace, U+001C..=U+001F count and U+0085 does not.
     if all_present(STATUS_GROUP, values) && compat::is_blank(string(values, "status_changed_by_id"))
     {
         return bad("status actor id is blank").into();
@@ -769,7 +767,7 @@ fn append_parsed_block(
             detail: format!("duplicate key '{key}'"),
         });
     }
-    // The key and colon are ASCII, so their UTF-16 length in the JVM server equals their byte length.
+    // The key and colon are ASCII, so `key.len() + 1` is the byte offset just past the colon.
     match parse_known_block(key, key.len() + 1, block) {
         KnownResult::WrongKind => Some(DecodeError {
             reason: UnreadableReason::WrongKind,
@@ -787,8 +785,7 @@ fn append_parsed_block(
 }
 
 fn parse_known_block(key: &str, colon_end: usize, block: &[&str]) -> KnownResult {
-    // The key, colon and skipped space are ASCII, so byte offsets match the JVM server's UTF-16 offsets
-    // and land on character boundaries.
+    // The key, colon and skipped space are ASCII, so these byte offsets land on character boundaries.
     let rest = &block[0][colon_end..];
     let malformed = || KnownResult::Error(format!("malformed value for '{key}'"));
     let actual_kind = if rest.is_empty() {
@@ -799,7 +796,7 @@ fn parse_known_block(key: &str, colon_end: usize, block: &[&str]) -> KnownResult
         ValueKind::List
     } else if rest[1..].starts_with('"') {
         ValueKind::String
-    // Integer syntax accepts only ASCII digits, as in the JVM server.
+    // Integer syntax accepts only ASCII digits, never other Unicode decimal digits.
     } else if !rest[1..].is_empty() && rest[1..].bytes().all(|byte| byte.is_ascii_digit()) {
         ValueKind::Integer
     } else {
@@ -839,7 +836,6 @@ fn parse_known_block(key: &str, colon_end: usize, block: &[&str]) -> KnownResult
                 return KnownResult::Error(format!("invalid integer for '{key}'"));
             }
             // matches_integer admits at most ten ASCII digits with no sign, keeping the fold below 10^10.
-            // The JVM server's numeric converter accepts more forms, but its syntax check excludes them here.
             let value = text
                 .bytes()
                 .fold(0_i64, |value, digit| value * 10 + i64::from(digit - b'0'));
@@ -861,7 +857,7 @@ fn parse_known_block(key: &str, colon_end: usize, block: &[&str]) -> KnownResult
                     if !line.starts_with("  - \"") || !line.ends_with('"') {
                         return KnownResult::Error(format!("malformed item for '{key}'"));
                     }
-                    // The list prefix is four ASCII bytes, matching the JVM server's UTF-16 slice.
+                    // The list prefix `  - ` is four ASCII bytes, so the slice lands on a character boundary.
                     match parse_quoted(&line[4..]) {
                         Some(value) => items.push(value),
                         None => return KnownResult::Error(format!("invalid item for '{key}'")),
@@ -873,8 +869,7 @@ fn parse_known_block(key: &str, colon_end: usize, block: &[&str]) -> KnownResult
     }
 }
 
-/// Kotlin's `parseQuoted`. Its `Result.failure` messages are dropped by both callers, which report a fixed detail, so
-/// this returns `None` instead.
+/// Parses a double-quoted value that must end the text, or `None`: both callers report a fixed detail on failure.
 fn parse_quoted(text: &str) -> Option<String> {
     let mut characters = text.chars();
     if characters.next()? != '"' {
@@ -896,7 +891,7 @@ fn parse_quoted(text: &str) -> Option<String> {
                     for _ in 0..4 {
                         code_point = code_point * 16 + characters.next()?.to_digit(16)?;
                     }
-                    // The JVM refuses 0xD800..=0xDFFF. For a four-digit escape,
+                    // A surrogate escape (0xD800..=0xDFFF) is refused. For a four-digit escape,
                     // `char::from_u32` returns `None` for exactly that range.
                     out.push(char::from_u32(code_point)?);
                 }
@@ -909,8 +904,8 @@ fn parse_quoted(text: &str) -> Option<String> {
     None
 }
 
-/// Kotlin's `rawEscapeSet` (refused raw inside a quoted value) and `escapedCodePoints` (written as `\uXXXX`), which
-/// hold the same code points: C0, DEL, C1, U+2028, U+2029, U+FEFF, U+FFFE and U+FFFF.
+/// The code points refused raw inside a quoted value and written escaped by `quote`: C0, DEL, C1, U+2028, U+2029,
+/// U+FEFF, U+FFFE and U+FFFF.
 // Only membership matters; set iteration order is irrelevant.
 fn is_escaped_code_point(character: char) -> bool {
     matches!(
@@ -953,7 +948,7 @@ fn append_quote(out: &mut String, prefix: &str, anchor: &Quote) {
     }
 }
 
-/// Kotlin's `quote(values, prefix)`, renamed because Rust has no overloading.
+/// Reads the `{prefix}_*` quote anchor, or `None` when a field is missing or invalid.
 fn quote_anchor(values: &Values, prefix: &str) -> Option<Quote> {
     let hash = str_value(values, &format!("{prefix}_content_hash"))?;
     let commit_key = format!("{prefix}_commit");
@@ -980,7 +975,7 @@ fn quote_anchor(values: &Values, prefix: &str) -> Option<Quote> {
     if !is_sha256(hash) {
         return None;
     }
-    // Invalid capture fields mean a missing quote anchor, as in the JVM server.
+    // Invalid capture fields mean a missing quote anchor, which callers report as a bad value.
     let capture = QuoteCapture::new(QuoteCaptureFields {
         quote: quote.to_owned(),
         prefix: before.to_owned(),
@@ -1061,9 +1056,8 @@ fn author(values: &Values, prefix: &str) -> Option<Author> {
     Some(Author { actor, kind })
 }
 
-/// Kotlin's `instant`: the exact `yyyy-MM-ddTHH:mm:ss.SSSZ` shape, a real UTC date and time, and a value that
-/// formats back to the same text.
-// Invalid timestamps produce None, matching the JVM server's handling of Instant.parse failures.
+/// Parses a stored timestamp: the exact `yyyy-MM-ddTHH:mm:ss.SSSZ` shape, a real UTC date and time, and a value that
+/// formats back to the same text. Anything else is `None`.
 fn instant(value: &str) -> Option<OffsetDateTime> {
     if !matches_time_pattern(value) {
         return None;
@@ -1086,14 +1080,13 @@ fn instant(value: &str) -> Option<OffsetDateTime> {
     (format_time(result).ok()? == value).then_some(result)
 }
 
-/// Kotlin's `formatTime`: the instant truncated to epoch milliseconds, as `uuuu-MM-dd'T'HH:mm:ss.SSS'Z'` in UTC.
+/// Formats a stored timestamp: the instant truncated to epoch milliseconds, in UTC, as `2026-09-23T10:00:00.000Z`.
 fn format_time(value: OffsetDateTime) -> Result<String, DiscussionCodecError> {
-    // Kotlin formats `Instant.ofEpochMilli(toEpochMilliseconds())`: floor to the millisecond, then read in UTC, so
-    // the offset of `value` does not matter.
+    // Floor to the millisecond, then read in UTC, so the offset of `value` does not matter.
     let millis = value.unix_timestamp_nanos().div_euclid(1_000_000);
     let utc = OffsetDateTime::from_unix_timestamp_nanos(millis * 1_000_000)
         .map_err(|_| DiscussionCodecError::TimestampOutOfRange)?;
-    // `uuuu` pads to four digits and signs only a negative year or one past four digits (SignStyle.EXCEEDS_PAD).
+    // A four-digit zero-padded year, with `-` before a negative year and `+` before one past 9999.
     let year = match utc.year() {
         year if year < 0 => format!("-{:04}", -year),
         year if year > 9_999 => format!("+{year}"),
@@ -1126,7 +1119,7 @@ fn append_actor(out: &mut String, prefix: &str, actor: &Actor) {
     append_string(out, &format!("{prefix}_label"), &actor.label);
 }
 
-/// One `key: "value"` line, as Kotlin's repeated `append(key).append(": ").append(quote(value)).append('\n')`.
+/// One `key: "value"` line.
 fn append_string(out: &mut String, key: &str, value: &str) {
     out.push_str(key);
     out.push_str(": ");
@@ -1134,7 +1127,7 @@ fn append_string(out: &mut String, key: &str, value: &str) {
     out.push('\n');
 }
 
-/// One `key: 123` line. `i64`'s decimal text is Kotlin's `Long` text.
+/// One `key: 123` line, in plain decimal.
 fn append_integer(out: &mut String, key: &str, value: i64) {
     out.push_str(key);
     out.push_str(": ");
@@ -1183,7 +1176,6 @@ fn append_trailing(
 }
 
 fn normalize_extras(value: &str) -> Result<String, DiscussionCodecError> {
-    // Kotlin first runs `strictUtf8(value)`, which refuses a lone surrogate; a Rust `str` cannot hold one.
     let normalized = value.replace("\r\n", "\n");
     // Refuse bare CR after CRLF normalization; encoding propagates the validation failure to the HTTP layer.
     if normalized.contains('\r') {
@@ -1192,9 +1184,8 @@ fn normalize_extras(value: &str) -> Result<String, DiscussionCodecError> {
     Ok(normalized)
 }
 
-/// Kotlin's `quote(value)`: a double-quoted scalar with five short escapes and `\uXXXX`, in uppercase hex, for the
-/// rest of `is_escaped_code_point`.
-// chars visits the same scalar values as the JVM server's code-point iterator.
+/// A double-quoted scalar with five short escapes and `\uXXXX`, in uppercase hex, for the rest of
+/// `is_escaped_code_point`.
 fn quote(value: &str) -> String {
     let mut out = String::from("\"");
     for character in value.chars() {
@@ -1205,7 +1196,7 @@ fn quote(value: &str) -> String {
             // A CR in a value is written as the `\r` escape, so no raw CR reaches the file.
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            // Uppercase ASCII hex matches the JVM server's output. Every escaped code point is at most
+            // Uppercase hex, as existing files are written. Every escaped code point is at most
             // 0xFFFF, so four digits suffice.
             character if is_escaped_code_point(character) => {
                 out.push_str(&format!("\\u{:04X}", u32::from(character)));
@@ -1217,9 +1208,8 @@ fn quote(value: &str) -> String {
     out
 }
 
-/// Kotlin's private `splitLines`: splits on `\n` only, keeping a CR as text, and empty text has no lines.
-// Split only at ASCII LF, preserving the same pieces as the JVM server's UTF-16 slices. compat::lines
-// would also split CR, which must remain text here.
+/// Splits on `\n` only, keeping a CR as text. Unlike `str::split`, empty text has no lines.
+// compat::lines would also split at CR, which must remain text here.
 fn split_lines(text: &str) -> Vec<&str> {
     if text.is_empty() {
         Vec::new()
@@ -1229,8 +1219,7 @@ fn split_lines(text: &str) -> Vec<&str> {
 }
 
 /// True when every CR in `bytes[start..end]` is followed by an LF inside the range.
-// Unlike FrontmatterBlock, this rejects CR-only endings. ASCII byte equality preserves the JVM server's
-// signed-byte comparisons.
+// Unlike FrontmatterBlock, this rejects CR-only endings.
 fn valid_eols(bytes: &[u8], start: usize, end: usize) -> bool {
     let mut index = start;
     while index < end {
@@ -1245,9 +1234,8 @@ fn valid_eols(bytes: &[u8], start: usize, end: usize) -> bool {
     true
 }
 
-/// Kotlin's `strictDecodeOrNull`: the JDK UTF-8 decoder with malformed and unmappable input set to REPORT.
-// Match the JVM server's strict decoder acceptance set, retaining a leading U+FEFF. Malformed input
-// becomes None rather than an error response.
+/// Strict UTF-8: exactly what `std::str::from_utf8` accepts, keeping a leading U+FEFF as text.
+// Malformed input becomes None rather than an error response.
 fn strict_decode_or_null(bytes: &[u8]) -> Option<String> {
     compat::decode_to_string_strict(bytes).ok()
 }
@@ -1272,7 +1260,7 @@ fn string<'a>(values: &'a Values, key: &str) -> &'a str {
     str_value(values, key).unwrap_or_else(|| panic!("Key {key} is missing in the map."))
 }
 
-/// Kotlin's `values[key] as? String`.
+/// The string at `key`, or `None` when it is absent or another kind.
 fn str_value<'a>(values: &'a Values, key: &str) -> Option<&'a str> {
     match values.get(key) {
         Some(Value::Str(text)) => Some(text),
@@ -1280,7 +1268,7 @@ fn str_value<'a>(values: &'a Values, key: &str) -> Option<&'a str> {
     }
 }
 
-/// Kotlin's `values[key] as? Long`.
+/// The integer at `key`, or `None` when it is absent or another kind.
 fn long_value(values: &Values, key: &str) -> Option<i64> {
     match values.get(key) {
         Some(Value::Int(value)) => Some(*value),
@@ -1288,7 +1276,7 @@ fn long_value(values: &Values, key: &str) -> Option<i64> {
     }
 }
 
-/// Kotlin's `values[key] as? List<*>`.
+/// The list at `key`, or `None` when it is absent or another kind.
 fn list_value<'a>(values: &'a Values, key: &str) -> Option<&'a [String]> {
     match values.get(key) {
         Some(Value::List(items)) => Some(items),
@@ -1317,8 +1305,8 @@ fn unreadable(error: DecodeError) -> Unreadable {
     }
 }
 
-// Match the whole input with \A and \z, preserve ASCII digits as [0-9], and allow newlines in heading text.
-// Only the head pattern searches a prefix, matching the JVM server's regex behavior.
+// Match the whole input with \A and \z, keep digits ASCII-only with [0-9], and allow newlines in heading text.
+// Only the head pattern matches a prefix.
 
 fn match_page_id_peek(line: &str) -> Option<&str> {
     // Only this fixed UUID pattern is compiled. File text is matched after compilation.
@@ -1387,7 +1375,7 @@ use crate::regex_oracle;
 #[cfg(test)]
 mod tests {
     #[test]
-    fn jvm_regex_page_id_peek() {
+    fn page_id_peek_pattern_matches_recorded_cases() {
         regex_oracle::assert_cases(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -1400,7 +1388,7 @@ mod tests {
     }
 
     #[test]
-    fn jvm_regex_time() {
+    fn time_pattern_matches_recorded_cases() {
         regex_oracle::assert_cases(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -1413,7 +1401,7 @@ mod tests {
     }
 
     #[test]
-    fn jvm_regex_integer() {
+    fn integer_pattern_matches_recorded_cases() {
         regex_oracle::assert_cases(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -1426,7 +1414,7 @@ mod tests {
     }
 
     #[test]
-    fn jvm_regex_head() {
+    fn head_pattern_matches_recorded_cases() {
         regex_oracle::assert_cases(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -1439,7 +1427,7 @@ mod tests {
     }
 
     #[test]
-    fn jvm_regex_heading() {
+    fn heading_pattern_matches_recorded_cases() {
         regex_oracle::assert_cases(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -1459,7 +1447,7 @@ mod tests {
     }
 
     #[test]
-    fn jvm_regex_comment_hash() {
+    fn comment_hash_pattern_matches_recorded_cases() {
         regex_oracle::assert_cases(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -1472,7 +1460,7 @@ mod tests {
     }
 
     #[test]
-    fn jvm_regex_sha256() {
+    fn sha256_pattern_matches_recorded_cases() {
         regex_oracle::assert_cases(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -1564,7 +1552,6 @@ mod tests {
         utc((2026, Month::September, 23), 11, 30, 0, 250)
     }
 
-    /// Kotlin `actor(id, label, issuer = "builtin")`.
     fn actor(id: &str, label: &str, issuer: &str) -> Actor {
         Actor {
             subject: SubjectKey::new(issuer, id).unwrap(),
@@ -1576,7 +1563,7 @@ mod tests {
         Entry::new(level, text).unwrap()
     }
 
-    /// Kotlin `capture(quote, end, start = 0, prefix = "", selection = NARROWED, headings = emptyList())`.
+    /// A capture with an empty suffix, body start 0 and line 3.
     fn capture(
         quote: &str,
         end: i64,
@@ -1695,7 +1682,7 @@ mod tests {
         }
     }
 
-    /// Kotlin `record.copy(...)`.
+    /// A copy of `record` with `change` applied.
     fn with(
         record: &DiscussionRecord,
         change: impl FnOnce(&mut DiscussionRecordFields),
@@ -1713,7 +1700,7 @@ mod tests {
         DiscussionCodec::encode_comment(record).unwrap()
     }
 
-    /// Kotlin `ByteArray.decodeToString()`.
+    /// The bytes as text, malformed UTF-8 replaced by U+FFFD.
     fn text(bytes: &[u8]) -> String {
         compat::decode_to_string(bytes)
     }
@@ -1743,12 +1730,12 @@ mod tests {
         );
     }
 
-    /// Kotlin `substringBeforeLast(delimiter)`: the whole text when the delimiter is absent.
+    /// The text before the last `delimiter`, or the whole text when it is absent.
     fn substring_before_last<'a>(text: &'a str, delimiter: &str) -> &'a str {
         text.rfind(delimiter).map_or(text, |at| &text[..at])
     }
 
-    /// Port of the test helper `DiscussionCodecSeedGenerator.Input`.
+    /// One generated seed: an encoded comment or discussion marker.
     struct Input {
         is_comment: bool,
         bytes: Vec<u8>,
@@ -1774,7 +1761,7 @@ mod tests {
         }
     }
 
-    /// Kotlin `"sha256:" + seed.toString(16).padStart(64, 'a').takeLast(64)`.
+    /// `sha256:` and the seed in lowercase hex, left-padded with `a` to 64 digits.
     fn seed_content_hash(seed: usize) -> String {
         let hex = format!("{seed:x}");
         format!("sha256:{}{hex}", "a".repeat(64 - hex.len()))
@@ -1810,8 +1797,8 @@ mod tests {
         .unwrap()
     }
 
-    /// Port of the test helper `DiscussionCodecSeedGenerator.generate()`. `generated_seeds_are_the_kotlin_seed_bytes`
-    /// pins its 1,000 encodings to the compiled Kotlin generator's bytes.
+    /// The 1,000 encoded seeds, discussion markers at even indexes and comments at odd ones.
+    /// `generated_seeds_match_the_recorded_seed_bytes` pins them to the seed encodings recorded from Plainbase 0.7.
     fn generate_seeds() -> Vec<Input> {
         (0..1_000)
             .map(|index| {
@@ -1843,7 +1830,7 @@ mod tests {
                         "{leading}x_note: |+\n  note with quotes, backslash, emoji 😀, and e\u{0301} ({index})\n\n\
                          {extra_type}"
                     ),
-                    // Kotlin's `leading.length`; the leading text is ASCII, so bytes and UTF-16 units agree.
+                    // The leading text is ASCII, so this byte length equals the UTF-16 length the recorded seeds used.
                     leading.len(),
                 )
                 .unwrap();
@@ -2655,7 +2642,6 @@ mod tests {
     fn invalid_utf_8_inside_frontmatter_and_a_comment_body_has_a_specific_detail() {
         let page = page_text();
         let marker = page.as_bytes();
-        // Kotlin indexes the String and slices the bytes at that index; the goldens are ASCII, so they agree.
         let label_start = page.find("Ada").unwrap();
         let malformed_marker = [
             &marker[..label_start],
@@ -2745,7 +2731,7 @@ mod tests {
             };
             let bytes = encode_comment(&record);
             let encoded = text(&bytes);
-            // Kotlin `lineSequence().single { ... }`: exactly one line, split as Kotlin splits lines.
+            // Exactly one such line, splitting at CRLF, LF and a bare CR as compat::lines does.
             let lines: Vec<&str> = compat::lines(&encoded)
                 .filter(|it| it.starts_with("author_label: "))
                 .collect();
@@ -2754,10 +2740,10 @@ mod tests {
         }
     }
 
-    // DiscussionCodecOracleTest. Its referee is SnakeYAML 2.7, which has no Rust counterpart here. The constants below
-    // are SnakeYAML's own reading of each golden's frontmatter, printed by running it on the JVM over the bytes these
-    // tests build (from the first byte after the leading extras, which is 0 for every golden). `assert_discussion_oracle` compares the decoded record
-    // with them field by field, as the Kotlin test does.
+    // SnakeYAML oracle. Its referee is SnakeYAML 2.7, which has no Rust counterpart here. The constants below are
+    // SnakeYAML's own reading of each golden's frontmatter, recorded over the bytes these tests build (from the first
+    // byte after the leading extras, which is 0 for every golden). `assert_discussion_oracle` compares the decoded
+    // record with them field by field.
 
     const ORACLE_PAGE: &str = r#"format = S"plainbase-discussion/1"
 id = S"01900000-0000-7000-8000-000000000001"
@@ -2870,7 +2856,7 @@ x_list = L[S"a", ]
 x_note = S"one\u{A}\u{A}two\u{A}"
 anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#;
 
-    /// A value as SnakeYAML returned it: a string, an `Integer` or a list of strings.
+    /// A value as SnakeYAML returned it: a string, an integer or a list of strings.
     #[derive(Debug, Clone, PartialEq)]
     enum Yaml {
         Str(String),
@@ -2916,7 +2902,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
             .collect()
     }
 
-    /// Kotlin `formatOracleTime`, built from the instant's parts rather than the codec's formatter.
+    /// The oracle's timestamp text, built from the instant's parts rather than the codec's formatter.
     fn format_oracle_time(value: OffsetDateTime) -> String {
         format!(
             "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
@@ -2993,7 +2979,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         }
     }
 
-    /// The Kotlin test's `expected` map for a discussion: each known key the record carries, in its insertion order.
+    /// The expected oracle mapping for a discussion: each known key the record carries, in insertion order.
     fn discussion_oracle_expected(fields: &DiscussionRecordFields) -> Vec<(String, Yaml)> {
         let string = |value: &str| Yaml::Str(value.to_owned());
         let mut expected = vec![
@@ -3100,7 +3086,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         }
     }
 
-    /// The Kotlin test's `expected` map for a comment: each known key the record carries, in its insertion order.
+    /// The expected oracle mapping for a comment: each known key the record carries, in insertion order.
     fn comment_oracle_expected(record: &CommentRecord) -> Vec<(String, Yaml)> {
         let string = |value: &str| Yaml::Str(value.to_owned());
         let mut expected = vec![
@@ -3196,7 +3182,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         out
     }
 
-    /// DiscussionCodecOracleTest's `pageBytes(label)`.
+    /// The oracle's page marker, with `label` as the starter's label.
     fn oracle_page_bytes(label: &str) -> String {
         format!(
             "---\nformat: \"plainbase-discussion/1\"\nid: \"01900000-0000-7000-8000-000000000001\"\n\
@@ -3267,9 +3253,8 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         assert_comment_oracle(comment.as_bytes(), ORACLE_COMMENT);
         assert_comment_oracle(retracted.as_bytes(), ORACLE_RETRACTED);
         // The seeded half: every seed decodes, and its known fields hash to the digest of SnakeYAML's own reading of
-        // the same keys. That digest was computed on the JVM over the compiled Kotlin seed generator's bytes, with the
-        // leading extras dropped as the Kotlin test drops them, after the compiled test's own per-seed comparison had
-        // passed on all 1,000 seeds.
+        // the same keys. That digest was recorded from Plainbase 0.7 over the same 1,000 seed encodings, with the
+        // leading extras dropped, after a per-seed comparison against SnakeYAML had passed on all of them.
         use sha2::{Digest, Sha256};
         let mut digest = Sha256::new();
         for (index, generated) in generate_seeds().iter().enumerate() {
@@ -3301,9 +3286,8 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
     #[test]
     fn snakeyaml_agrees_on_raw_line_breaks_inside_known_values() {
-        // The Kotlin test accepts either outcome: a refusal, or a label equal to SnakeYAML's (`Ada Grace` for NEL,
-        // `Ada\u2028Grace` for LS). On the JVM the compiled codec refuses both, so the SnakeYAML branch never runs;
-        // this pins the refusal the Kotlin codec gives.
+        // Either outcome counts as agreement: a refusal, or a label equal to SnakeYAML's (`Ada Grace` for NEL,
+        // `Ada\u2028Grace` for LS). The codec refuses both, as Plainbase 0.7 did, and this pins that refusal.
         for line_break in ['\u{0085}', '\u{2028}'] {
             let bytes = oracle_page_bytes(&format!("Ada{line_break}Grace"));
             let refused = unreadable(DiscussionCodec::decode_discussion(bytes.as_bytes()));
@@ -3317,7 +3301,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         }
     }
 
-    // DiscussionCodecNativeTest.
+    // Pinned bytes and strict decoding.
 
     #[test]
     fn escaped_strings_round_trip_to_pinned_bytes() {
@@ -3481,7 +3465,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         )));
     }
 
-    /// `QuoteCapture(quote, "", "", start, end, bodyStart, line, NARROWED, HeadingPath(emptyList()))`.
+    /// A narrowed capture with empty context and no headings.
     fn capture_at(quote: &str, start: i64, end: i64, body_start: i64, line: i64) -> QuoteCapture {
         QuoteCapture::new(QuoteCaptureFields {
             quote: quote.to_owned(),
@@ -3497,10 +3481,10 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         .unwrap()
     }
 
-    // Not in the Kotlin suite. The SHA-256 of the 1,000 encodings of the compiled Kotlin
-    // `DiscussionCodecSeedGenerator.generate()`, concatenated in order, so the seed-based ports run on Kotlin's inputs.
+    // The SHA-256 of the 1,000 seed encodings recorded from Plainbase 0.7, concatenated in order, so the seed-based
+    // tests run on the same inputs.
     #[test]
-    fn generated_seeds_are_the_kotlin_seed_bytes() {
+    fn generated_seeds_match_the_recorded_seed_bytes() {
         use sha2::{Digest, Sha256};
         let seeds = generate_seeds();
         let mut digest = Sha256::new();
@@ -3515,8 +3499,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         assert_eq!(seeds.iter().filter(|it| it.is_comment).count(), 500);
     }
 
-    // Not in the Kotlin suite. Each matcher against the outcome of its Java pattern on the same input, as printed by
-    // `java.util.regex` on JDK 25.0.2.
+    // Each matcher against its pattern's outcome on the same input, as recorded from Plainbase 0.7.
 
     #[test]
     fn head_key_is_a_prefix_match_of_lowercase_ascii_and_underscores() {
@@ -3647,11 +3630,12 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         }
     }
 
-    // Not in the Kotlin suite. Expected outcomes from the compiled Kotlin codec on the same inputs.
+    // Expected outcomes recorded from Plainbase 0.7 on the same inputs.
 
     #[test]
     fn an_escaped_trailing_newline_fails_every_whole_input_pattern() {
-        // `\n` escapes decode to a real newline; Java's `$` would match before it, but `matches` must consume it.
+        // `\n` escapes decode to a real newline; an end anchor that allows a final newline would match before it,
+        // but each pattern must consume the whole value.
         let created = page_text().replace(T0, "2026-09-23T10:00:00.000Z\\n");
         assert_eq!(
             unreadable(DiscussionCodec::decode_discussion(created.as_bytes())).detail,
@@ -3679,7 +3663,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     }
 
     #[test]
-    fn quoted_values_never_split_a_character_and_refuse_what_kotlin_refuses() {
+    fn quoted_values_never_split_a_character_and_refuse_invalid_escapes() {
         let label = |escaped: &str| {
             let input = page_text().replace(
                 "started_by_label: \"Ada\"",
@@ -3708,8 +3692,8 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
     #[test]
     fn the_last_escaped_code_point_is_written_as_an_escape_and_refused_raw() {
-        // U+FFFF ends the escape set. The compiled Kotlin codec writes it as `\uFFFF`, reads that escape back in
-        // either hex case, and refuses it raw inside a quoted value.
+        // U+FFFF ends the escape set. The codec writes it as `\uFFFF`, reads that escape back in either hex case,
+        // and refuses it raw inside a quoted value, as Plainbase 0.7 did.
         let record = CommentRecord {
             author: Author {
                 actor: actor("u-1", "\u{FFFF}", "builtin"),
@@ -3745,7 +3729,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     }
 
     #[test]
-    fn instants_follow_the_java_time_round_trip() {
+    fn instants_round_trip_through_the_stored_timestamp_format() {
         let created = |time: &str| {
             let input = page_text().replace(T0, time);
             match DiscussionCodec::decode_discussion(input.as_bytes()) {
@@ -3775,8 +3759,8 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         ] {
             assert_eq!(created(refused), None, "{refused}");
         }
-        // Expected text from `uuuu-MM-dd'T'HH:mm:ss.SSS'Z'` on JDK 25.0.2: a negative year is signed and padded, and
-        // the instant is floored to the millisecond.
+        // Expected text recorded from Plainbase 0.7: a negative year is signed and padded, and the instant is floored
+        // to the millisecond.
         assert_eq!(
             format_time(utc((-1, Month::January, 1), 0, 0, 0, 0)).unwrap(),
             "-0001-01-01T00:00:00.000Z"
@@ -3842,7 +3826,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     }
 
     #[test]
-    fn encoding_refuses_the_extras_kotlin_requires() {
+    fn encoding_refuses_invalid_extras() {
         let leading = with(&page_record(), |it| {
             it.extras = FrontmatterExtras::from_parts(Some("lead: 1\n"), &[]);
         });
@@ -3883,11 +3867,11 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     }
 
     #[test]
-    fn leading_length_counts_bytes_where_kotlin_counts_utf16_units() {
+    fn leading_length_counts_bytes() {
         let input = page_text().replace("format:", "  \u{E9}\u{1F600}: 1\nformat:");
         let decoded = ok(DiscussionCodec::decode_discussion(input.as_bytes()));
         let extras = &decoded.fields().extras;
-        // Kotlin stores 10 here (UTF-16 units); the leading and trailing text it splits off are the same.
+        // Bytes, where Plainbase 0.7 counted 10 UTF-16 units; the leading and trailing text split off are the same.
         assert_eq!(extras.leading_length(), "  \u{E9}\u{1F600}: 1\n".len());
         assert_eq!(extras.leading(), Some("  \u{E9}\u{1F600}: 1\n"));
         assert_eq!(extras.trailing(), "");

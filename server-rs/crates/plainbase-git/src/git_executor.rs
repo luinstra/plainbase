@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/git/GitExecutor.kt`.
+//! Runs git hermetically in its own process group, with a deadline, output limits and a cooperative stop.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
@@ -33,7 +33,7 @@ fn resolve_git_binary(binary: &OsStr, path: Option<&OsStr>) -> io::Result<PathBu
     }
     // Resolve against the server environment before clearing the child's environment.
     // A miss reports the OS text for ENOENT, and a match that cannot run (a directory or a non-executable file)
-    // keeps EACCES, as the JVM's search does.
+    // keeps EACCES.
     let mut failure: io::Error = rustix::io::Errno::NOENT.into();
     for directory in std::env::split_paths(path.unwrap_or(OsStr::new("/bin:/usr/bin"))) {
         let candidate = std::path::absolute(directory.join(binary))?;
@@ -323,7 +323,7 @@ impl GitExecutor {
 
     #[must_use]
     pub fn parse_sha(stdout: &[u8]) -> Option<String> {
-        // Decode and split like the JVM server, including bare CR and Java whitespace.
+        // Decode with replacement characters, split at bare CR too, and trim the `compat::trim` set.
         // Valid object ids are ASCII, where byte counts and UTF-16 lengths agree.
         let text = compat::decode_to_string(stdout);
         compat::lines(&text)
@@ -402,7 +402,7 @@ impl GitExecutor {
         groups.push((group, operation));
         drop(groups);
         let started = start_clock();
-        // JVM seconds-to-nanoseconds conversion saturates instead of overflowing.
+        // The seconds-to-nanoseconds conversion saturates instead of overflowing.
         let budget =
             Duration::from_nanos(timeout_seconds.max(0).saturating_mul(1_000_000_000) as u64);
         let causes = GitAbnormalCauseLatch::default();
@@ -419,8 +419,8 @@ impl GitExecutor {
         let mut pending_logged = false;
         let mut group_empty = false;
         let mut termination_warned = false;
-        // Nothing in the Rust server interrupts threads, so interrupt capture and restoration have no counterpart. A
-        // ship stop takes the interruption's place, observed at the same cadence and even when requested before spawn.
+        // Nothing in the server interrupts threads: a ship stop is the interruption, observed at the same cadence and
+        // even when requested before spawn.
         loop {
             if stop.is_some_and(ShipStop::git_stop_requested) {
                 let _ = causes.latch(GitAbnormalCause::Interruption, None);
@@ -1326,7 +1326,7 @@ fi"#,
     }
 
     #[test]
-    fn logging_keeps_kotlin_messages_and_puts_failures_in_the_error_field() {
+    fn logging_keeps_stable_messages_and_puts_failures_in_the_error_field() {
         let logs = LogCapture::default();
         logs.capture(|| {
             let fixture = FakeGit::new(fixture!("close-stdin.sh"));
@@ -2116,8 +2116,8 @@ fi"#,
         }
     }
 
-    // The JVM suite's pair: an interruption, here the bundle ship's stop, latched before an output overflow. First-cause
-    // ordering also matters when timeout, overflow and pipe failures race during cleanup.
+    // The bundle ship's stop latched before an output overflow. First-cause ordering also matters when timeout,
+    // overflow and pipe failures race during cleanup.
     #[test]
     fn the_first_abnormal_cause_wins_in_barrier_ordered_races() {
         let latch = Arc::new(GitAbnormalCauseLatch::default());

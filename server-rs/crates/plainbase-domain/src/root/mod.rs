@@ -1,5 +1,4 @@
-//! Kotlin package `com.plainbase.domain.root`.
-//! Kotlin package `com.plainbase.frameworks.runtime`.
+//! The multi-root model: root names, paths and registry, per-root stores and availability, and absence authority.
 //!
 //! Private modules are re-exported flat through `crate::root`.
 

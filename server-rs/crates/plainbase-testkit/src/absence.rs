@@ -528,7 +528,7 @@ impl SearchRetirementWorld {
     /// Seeds the disposable content trees and opens empty app and search databases.
     pub fn new() -> FixtureResult<Self> {
         let mut temp = tempfile::Builder::new();
-        // The JVM temp-directory API requests owner-only permissions on POSIX filesystems.
+        // Owner-only temporary directories on POSIX filesystems.
         #[cfg(unix)]
         temp.permissions(std::fs::Permissions::from_mode(0o700));
         let data = temp.prefix("plainbase-search-retirement-data").tempdir()?;
@@ -1017,7 +1017,7 @@ impl SearchRetirementWorld {
         if !self.closed {
             self.closed = true;
             self.close_state()?;
-            // The JVM fixture attempts each tree removal and ignores a false deletion result.
+            // Attempt each tree removal and ignore a failed deletion.
             if let Some(dirs) = self.dirs.take() {
                 for dir in dirs {
                     let _ = dir.close();
@@ -1403,7 +1403,7 @@ impl GateSignal {
     }
 
     fn wait(&self, timeout: Duration) -> bool {
-        // Wait on the predicate through spurious wakes. Nothing in the Rust server interrupts threads.
+        // Wait on the predicate through spurious wakes.
         let (open, _) = self
             .changed
             .wait_timeout_while(lock(&self.open), timeout, |open| !*open)
@@ -1521,7 +1521,7 @@ impl SearchProvider for FaultingSearchProvider {
             return Err(StoreError::new("search delete unavailable for RED oracle"));
         }
         self.delegate.delete(ids).inspect_err(|failure| {
-            // Only database-driver errors count as delegated delete failures, as with the JVM's SQL catch.
+            // Only database-driver errors count as delegated delete failures.
             let sqlite = std::iter::successors(failure.source(), |&source| source.source())
                 .find_map(|source| source.downcast_ref::<rusqlite::Error>());
             if let Some(sqlite) = sqlite {

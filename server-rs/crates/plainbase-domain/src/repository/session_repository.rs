@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/repository/SessionRepository.kt`.
+//! The human session store port and its row type.
 
 use std::time::Duration;
 
@@ -50,7 +50,7 @@ pub trait SessionRepository {
     fn prune(&self, now: OffsetDateTime) -> Result<(), StoreError>;
 }
 
-/// One `sessions` row. No derives on purpose, like Kotlin's plain class: the byte-array fields make generated equality
+/// One `sessions` row. No derives on purpose: the byte-array fields make generated equality
 /// wrong and a derived `Debug` a hygiene hazard, and the row is read one-shot, so no value equality is warranted.
 /// `token_hash` is the SHA-256 of the token (the plaintext is never held); `csrf_token` is the per-session synchronizer
 /// token. The repository maps timestamps to stored values at its boundary.

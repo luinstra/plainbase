@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlitePageCheckpointRepository.kt`.
+//! The advisory page checkpoint (rooted page id to URL path) in the app database.
 
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use plainbase_domain::root::RootedPageId;
 use rusqlite::{Connection, Row, named_params};
 
 use super::sqlite_transaction_runner::{
-    execute, named_bytes, named_text, read_all, store_error, xerial_text,
+    coerced_text, execute, named_bytes, named_text, read_all, store_error,
 };
 use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAdapter};
 
@@ -42,14 +42,13 @@ impl SqlitePageCheckpointRepository {
 impl PageCheckpointRepository for SqlitePageCheckpointRepository {
     fn load(&self) -> IndexMap<RootedPageId, Option<TreePath>> {
         // Every SQL or decode failure, including a single undecodable row, yields a warning and empty checkpoint.
-        // The JVM server rethrows only JVM Errors; a Rust panic propagates the same way, so there is no catch_unwind.
+        // A panic propagates, so there is no catch_unwind.
         // A call from inside a write on this thread is the pool's same-thread `Err`, so it takes the same arm.
-        // The JVM server also catches interrupts; the Rust server does not interrupt threads.
         let rows = self
             .db
             .autocommit(|c| read_all(c, "PageCheckpoint", "selectAll", [], |r| read_row(c, r)));
         match rows {
-            // Preserve row order and a repeated key's first position with its last value, as the JVM server does.
+            // Preserve row order and a repeated key's first position with its last value.
             // Two stored keys can decode to one when a root or id is stored with another storage class.
             // `selectAll` has no ORDER BY; rows keep SQLite's scan order, with no Rust sort.
             Ok(rows) => rows.into_iter().collect(),
@@ -89,15 +88,14 @@ impl PageCheckpointRepository for SqlitePageCheckpointRepository {
     }
 }
 
-// xerial's getBytes and getString coerce a wrong storage class (a 16-byte TEXT id is a valid id, a BLOB root or path
-// is its text); the shared readers reproduce that before each column adapter runs. A NULL url_path is a slug-collision
-// loser's `None`.
+// The shared readers coerce a wrong storage class before each column adapter runs: a 16-byte TEXT id is a valid id,
+// and a BLOB root or path is its text. A NULL url_path is a slug-collision loser's `None`.
 fn read_row(c: &Connection, row: &Row<'_>) -> Result<(RootedPageId, Option<TreePath>), StoreError> {
-    // The adapters preserve the JVM server's exact 16-byte id and slug acceptance.
+    // The adapters accept exactly a 16-byte id and a valid slug.
     let id = PageIdColumnAdapter::decode(&named_bytes(c, row, "id")?).map_err(store_error)?;
     let root = RootNameColumnAdapter::decode(&named_text(c, row, "root")?).map_err(store_error)?;
     // The url path decodes through TreePath's NFC normalization.
-    let url_path = xerial_text(c, row, "url_path")?
+    let url_path = coerced_text(c, row, "url_path")?
         .map(|raw| TreePathColumnAdapter::decode(&raw))
         .transpose()
         .map_err(store_error)?;
@@ -166,7 +164,7 @@ mod tests {
         TreePath::require(raw).unwrap()
     }
 
-    /// The Kotlin test's `page`: the URL path is the file path without `.md`.
+    /// An indexed page whose URL path is the file path without `.md`.
     fn page(id: PageId, root: &RootName, raw: &str) -> Arc<IndexedPage> {
         let name = raw.rsplit('/').next().unwrap_or(raw);
         Arc::new(IndexedPage {
@@ -343,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_checkpoint_logs_one_warning_with_kotlins_message_and_its_cause() {
+    fn an_unreadable_checkpoint_logs_one_warning_with_its_message_and_cause() {
         with_repo(|repo| {
             one_valid_row(repo);
             sql(repo, "UPDATE page_checkpoint SET root = 'NOT A SLUG'");
@@ -362,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn wrong_storage_classes_coerce_as_xerial_does_and_a_repeated_key_keeps_its_first_position_with_the_last_value()
+    fn wrong_storage_classes_are_coerced_and_a_repeated_key_keeps_its_first_position_with_the_last_value()
      {
         with_repo(|repo| {
             sql(repo, WRONG_STORAGE);

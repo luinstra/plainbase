@@ -1,7 +1,5 @@
-//! The per-save commit of the git history provider over a real `git`: the tests of
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/GitByteFidelityTest.kt` and the commit tests of
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/GitCliHistoryProviderTest.kt`, read back through the raw-git
-//! oracle.
+//! The per-save commit of the git history provider over a real `git`, its byte fidelity included, read back through
+//! the raw-git oracle.
 
 #[path = "support/git_oracle.rs"]
 pub mod git_oracle;
@@ -67,7 +65,7 @@ fn a_hostile_clean_filter_does_not_alter_the_committed_blob() {
     let repo = GitRepo::new();
     let exec = repo.executor();
     // Configure a clean filter that would uppercase everything, plus an attribute binding it. No repository exists yet,
-    // so git refuses the config, as it did in the JVM server's test. The attribute then names a filter with no driver,
+    // so git refuses the config. The attribute then names a filter with no driver,
     // which git passes through unchanged, so this case cannot fail even if staging honoured attributes; the next test
     // defines the filter. The ceiling keeps git from finding an enclosing repository when the temp directory sits
     // inside one, and writing to its config.
@@ -88,8 +86,8 @@ fn a_hostile_clean_filter_does_not_alter_the_committed_blob() {
     assert_eq!(committed_bytes(repo.root()), Some(bytes.to_vec()));
 }
 
-// Not in the Kotlin suite: the same filter, defined in the repository's own config, so a staging step that honoured
-// attributes would commit uppercased bytes.
+// The same filter, defined in the repository's own config, so a staging step that honoured attributes would commit
+// uppercased bytes.
 #[test]
 fn a_clean_filter_defined_in_the_repository_does_not_alter_the_committed_blob() {
     let repo = GitRepo::new();
@@ -374,8 +372,8 @@ fn commit_stages_the_raw_on_disk_path_from_the_resolver_not_the_nfc_tree_path_va
     assert_eq!(committed.message, format!("Update {raw_repo_path}"));
 }
 
-// Not in the Kotlin suite: an unarmed resolver fails the save as a non-command failure (the write pipeline keeps the
-// page dirty) before any temp index exists or anything is staged.
+// An unarmed resolver fails the save as a non-command failure (the write pipeline keeps the page dirty) before any temp
+// index exists or anything is staged.
 #[test]
 fn a_failing_resolver_makes_commit_return_other_with_nothing_staged_and_the_temp_index_deleted() {
     let repo = GitRepo::new();

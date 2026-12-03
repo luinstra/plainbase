@@ -153,7 +153,6 @@ fn the_shared_index_runtime_owns_the_sole_production_index_builder_construction(
     );
 
     let factory = source(INDEX_FACTORY);
-    assert_eq!(count(factory, r"\b(?:koin|Koin)\b"), 0);
     // Typed collection `.get()` calls are ordinary data reads. Guard unqualified or generic
     // service lookups, and the two dedicated container lookup names in either spelling.
     assert_eq!(

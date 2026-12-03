@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/ContentRepositories.kt`.
+//! Content repositories shared over a caller-owned app database.
 
 use std::fmt;
 use std::sync::Arc;

@@ -1,4 +1,4 @@
-//! Port of `frameworks/sqldelight`, `search` and `discussion`: all SQLite code.
+//! All SQLite code: the app database, the search and discussion databases, and the server key store.
 
 #![forbid(unsafe_code)]
 

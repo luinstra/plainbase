@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/content/FolderMeta.kt`.
+//! `_folder.yaml` folder metadata and its line parser.
 
 use crate::compat;
 
@@ -15,7 +15,7 @@ use crate::compat;
 /// not a general YAML document; an unknown key is almost always a typo or a future feature, and silently
 /// dropping it would hide both.
 ///
-/// `Default` is the Kotlin constructor's all-null defaults.
+/// `Default` leaves every key `None`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct FolderMeta {
     pub title: Option<String>,
@@ -25,7 +25,7 @@ pub struct FolderMeta {
 }
 
 impl FolderMeta {
-    /// The `source` Kotlin's `parse` uses when the caller names none.
+    /// The `source` for log context when the caller names none.
     pub const DEFAULT_SOURCE: &str = "_folder.yaml";
 
     /// Parses the four known keys from a `_folder.yaml` body with a deliberately tiny line grammar, NOT a
@@ -38,7 +38,7 @@ impl FolderMeta {
     /// log context.
     pub fn parse(body: &str, source: &str) -> FolderMeta {
         let mut meta = FolderMeta::default();
-        // Match the JVM server's bare-CR line endings and whitespace set for trimming and blank values.
+        // A bare CR ends a line, and trimming and blank values use the `compat` whitespace set.
         for line in compat::lines(body) {
             let Some((key, value)) = Self::parse_entry(compat::trim(line), source) else {
                 continue;
@@ -49,7 +49,7 @@ impl FolderMeta {
                 "description" => {
                     meta.description = (!compat::is_blank(value)).then(|| value.to_owned());
                 }
-                // Accept every BMP decimal digit, as the JVM server does.
+                // Accept every BMP decimal digit, so existing files keep their order.
                 "order" => match compat::to_int_or_null(value) {
                     None => tracing::warn!("Ignoring non-integer 'order' in {source}: '{value}'"),
                     Some(parsed) => meta.order = Some(parsed),
@@ -70,8 +70,7 @@ impl FolderMeta {
             tracing::warn!("Ignoring malformed line in {source} (no ':'): '{line}'");
             return None;
         };
-        // Kotlin's `indexOf` counts UTF-16 units and this is a byte offset; `:` is ASCII, so both
-        // split the line at the same character.
+        // A byte offset; `:` is ASCII, so the split always falls between characters.
         Some((
             compat::trim(&line[..colon]),
             Self::strip_quotes(compat::trim(&line[colon + 1..])),
@@ -80,8 +79,8 @@ impl FolderMeta {
 
     /// Strips one layer of matching surrounding single or double quotes, if present.
     fn strip_quotes(value: &str) -> &str {
-        // Kotlin's `length < 2` counts UTF-16 units, so it is measured the same way here. A quote
-        // is one unit and one byte, so the byte slice removes exactly what Kotlin's `substring` removes.
+        // The length counts UTF-16 units. A quote is one unit and one byte, so the byte slice removes
+        // exactly the two quotes.
         if compat::utf16_len(value) < 2 {
             return value;
         }
@@ -189,11 +188,11 @@ mod tests {
         assert_eq!(rebuilt.slug.as_deref(), Some("api-ref"));
     }
 
-    // ---- behavior the Kotlin tests leave implicit, pinned from the Kotlin source ----
+    // ---- edge cases the tests above leave implicit ----
 
     #[test]
-    fn order_accepts_what_kotlin_to_int_or_null_accepts() {
-        // Expected values read from Kotlin 2.4.20 `toIntOrNull` on JDK 25.
+    fn order_accepts_one_sign_and_bmp_decimal_digits_in_i32_range() {
+        // Expected values recorded from Plainbase 0.7.
         let order = |value: &str| parse(&format!("order: {value}")).order;
         assert_eq!(order("+7"), Some(7));
         assert_eq!(order("-0"), Some(0));
@@ -231,10 +230,10 @@ mod tests {
     }
 
     #[test]
-    fn lines_split_on_a_bare_cr_and_trim_uses_the_kotlin_whitespace_set() {
+    fn lines_split_on_a_bare_cr_and_trim_uses_the_compat_whitespace_set() {
         let meta = parse("title: A\rslug: \u{001F}s\u{0085}\u{001C}\r\norder: 4");
         assert_eq!(meta.title.as_deref(), Some("A"));
-        // U+001C to U+001F trim away in Kotlin; U+0085 does not.
+        // U+001C to U+001F trim away; U+0085 does not.
         assert_eq!(meta.slug.as_deref(), Some("s\u{0085}"));
         assert_eq!(meta.order, Some(4));
     }

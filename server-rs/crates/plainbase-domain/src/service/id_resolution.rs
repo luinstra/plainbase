@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/IdResolution.kt`.
+//! The outcome of resolving a bare page id to the root that owns it.
 
 use std::fmt;
 
@@ -20,8 +20,6 @@ pub enum IdResolution {
     /// registered tombstone. `candidates` is the ranked registered-root union. `has_retired_candidate` is a DOMAIN
     /// flag only (never a serialized key): true when a candidate root holds a TOMBSTONE, so the mixed message can warn
     /// that some candidates have retired the id.
-    ///
-    /// Kotlin defaults `hasRetiredCandidate` to `false`. Callers here pass it explicitly.
     Ambiguous {
         candidates: Vec<RootName>,
         has_retired_candidate: bool,

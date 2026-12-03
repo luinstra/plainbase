@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/ReindexCommand.kt`.
+//! The offline `reindex` command: rebuilds search with an atomic generation swap.
 
 use std::error::Error;
 use std::ffi::OsString;

@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/ServerBootCliContractTest.kt`.
+//! Server boot contracts of the real CLI process.
 //! Supervises the real CLI so each child uses the shipped process boundary.
 
 use std::error::Error;

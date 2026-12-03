@@ -1,8 +1,5 @@
 //! The startup gate, `prepare` over a repository that cannot be initialized, `log`'s limit and unbuilt paths, and
-//! `blob_id` in both object formats, over a real `git` or a git stand-in, from
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/HistoryGateCheckTest.kt`,
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/GitCliHistoryProviderTest.kt` and the native suite
-//! `server/src/nativeTest/kotlin/com/plainbase/frameworks/git/DiscussionGitCommitNativeTest.kt`.
+//! `blob_id` in both object formats, over a real `git` or a git stand-in.
 
 #[path = "support/git_repo.rs"]
 pub mod git_repo;

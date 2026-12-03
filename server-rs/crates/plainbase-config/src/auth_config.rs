@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/AuthConfig.kt`.
+//! Authentication mode and the restart-only auth settings.
 
 use std::fmt;
 
@@ -29,7 +29,7 @@ impl AuthMode {
     /// Absent and blank values use OFF.
     // The config loader reports errors as "<command>: <message>" for commands.
     pub fn parse(raw: Option<&str>) -> Result<Self, AuthModeError> {
-        // Trim uses the JVM server's whitespace set: U+001C to U+001F count, U+0085 does not.
+        // Unlike `str::trim`, U+001C to U+001F count as whitespace and U+0085 does not.
         let token = compat::trim(raw.unwrap_or(""));
         if token.is_empty() {
             return Ok(Self::Off);
@@ -37,7 +37,7 @@ impl AuthMode {
         Self::ENTRIES
             .into_iter()
             .find(|mode| {
-                // JDK case-insensitive comparison also folds dotted/dotless I to ASCII I.
+                // Case-insensitive, where dotted and dotless I (U+0130, U+0131) also match ASCII I.
                 // These enum names have no other non-ASCII case equivalents.
                 token.chars().count() == mode.name().len()
                     && token.chars().zip(mode.name().chars()).all(|(a, b)| {
@@ -70,7 +70,7 @@ pub struct AuthConfig {
     pub trusted_proxy_cidrs: Vec<String>,
     pub insecure_http: bool,
     pub agent_direct_commit_globs: Vec<String>,
-    // Preserve per-root policy insertion order, as the JVM server does.
+    // Preserve per-root policy insertion order.
     pub agent_direct_commit_globs_by_root: IndexMap<RootName, Vec<String>>,
     pub proxy_secret: Option<String>,
     pub proxy_identity_header: String,
@@ -119,7 +119,7 @@ mod tests {
     use crate::config_input_catalog::oracle;
 
     #[test]
-    fn auth_mode_parsing_and_refusals_match_the_jvm_dump() {
+    fn auth_mode_parsing_and_refusals_match_the_oracle_dump() {
         for (raw, expected) in oracle::rows("auth") {
             let actual = match AuthMode::parse(raw.as_deref()) {
                 Ok(mode) => format!("OK:{mode}"),
@@ -139,7 +139,7 @@ mod tests {
     }
 
     #[test]
-    fn auth_defaults_and_root_policy_order_match_kotlin() {
+    fn auth_defaults_and_root_policy_insertion_order() {
         let mut auth = AuthConfig::default();
         assert_eq!(
             auth,

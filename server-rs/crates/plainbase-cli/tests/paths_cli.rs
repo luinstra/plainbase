@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/PathsCliTest.kt`.
+//! Process-level CLI contracts: `paths`, help, usage, version and argument acceptance.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};

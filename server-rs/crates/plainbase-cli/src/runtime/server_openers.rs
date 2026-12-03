@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/ServerOpeners.kt`.
+//! The constructor seams a serving run uses to open its databases and stores.
 
 use std::fmt;
 use std::io;

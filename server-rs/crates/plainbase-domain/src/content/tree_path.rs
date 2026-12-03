@@ -1,10 +1,10 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/content/TreePath.kt`.
+//! Validated, NFC-normalized, root-relative content paths.
 
 use std::fmt;
 
 use crate::content::Nfc;
 
-/// Why a [`TreePath`] could not be built. Kotlin throws `IllegalArgumentException` with these messages.
+/// Why a [`TreePath`] could not be built. The messages keep Plainbase 0.7's wording.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum TreePathError {
     /// [`TreePath::resolve_child`] got something that is not a single valid segment.
@@ -25,8 +25,8 @@ pub enum TreePathError {
 ///
 /// The canonical text form ([`TreePath::value`]) is the NFC, `/`-joined segments with no leading slash:
 /// the form used for citations and `path` fields.
-// Kotlin's `hashCode` is the segment list's hash. The derived `Hash` covers the same segments,
-// so equal paths hash equally, but the number differs: nothing may persist it or order by it.
+// The derived `Hash` covers the segments, so equal paths hash equally, but the number is not stable:
+// nothing may persist it or order by it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TreePath {
     /// The NFC-normalized path segments, root-first; never empty, never contains `..`, `.` or ``.
@@ -71,8 +71,7 @@ impl TreePath {
 
     /// Appends `child` (a single validated segment) to this path.
     ///
-    /// The segment is validated BEFORE it is normalized, as in Kotlin.
-    // Invalid input is returned to the caller; the JVM server reports the same refusal as an argument error.
+    /// The segment is validated BEFORE it is normalized.
     pub fn resolve_child(&self, child: &str) -> Result<TreePath, TreePathError> {
         if !Self::is_valid_segment(child) {
             return Err(TreePathError::InvalidSegment(child.to_owned()));
@@ -91,7 +90,7 @@ impl TreePath {
         if raw.is_empty() || raw.starts_with('/') {
             return None;
         }
-        // Kotlin's `split("/")` keeps empty and trailing parts, as `str::split` does.
+        // `str::split` keeps empty and trailing parts, so they reach segment validation.
         let parts: Vec<&str> = raw.split('/').collect();
         if !parts.iter().all(|part| Self::is_valid_segment(part)) {
             return None;
@@ -102,14 +101,13 @@ impl TreePath {
     }
 
     /// Like [`TreePath::of`] but returns [`TreePathError::InvalidPath`] on invalid input.
-    // Invalid input is returned to the caller; the JVM server reports the same refusal as an argument error.
     pub fn require(raw: &str) -> Result<TreePath, TreePathError> {
         Self::of(raw).ok_or_else(|| TreePathError::InvalidPath(raw.to_owned()))
     }
 
     /// Resolves a single validated `name` under `parent`, or as a top-level path when `parent` is `None`.
     ///
-    /// As in Kotlin, the top-level case goes through [`TreePath::require`], so it accepts a multi-segment
+    /// The top-level case goes through [`TreePath::require`], so it accepts a multi-segment
     /// `name` such as `a/b` that [`TreePath::resolve_child`] refuses.
     // Either resolution path can report invalid input to the caller.
     pub fn child_of(parent: Option<&TreePath>, name: &str) -> Result<TreePath, TreePathError> {
@@ -255,7 +253,7 @@ mod tests {
         assert_eq!(nfd.as_ref().map(hash_of), nfc.as_ref().map(hash_of));
     }
 
-    // ---- behavior the Kotlin tests leave implicit, pinned from the Kotlin source ----
+    // ---- edge cases the tests above leave implicit ----
 
     #[test]
     fn nul_is_refused_but_other_control_characters_are_legal_segments() {

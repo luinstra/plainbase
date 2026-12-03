@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/DiscussionPageSource.kt`.
+//! The port that reads a discussion's current page by its stable page ID.
 
 use crate::content::ContentRead;
 use crate::discussion::PageRef;
@@ -14,7 +14,7 @@ pub trait DiscussionPageSource: Send + Sync {
     fn read(&self, root: &RootName, page: &PageRef) -> Result<ContentRead, ServiceError>;
 }
 
-/// Kotlin declares this port a `fun interface`, so a closure can stand in for a page source.
+/// A closure can stand in for a page source.
 impl<F: Fn(&RootName, &PageRef) -> Result<ContentRead, ServiceError> + Send + Sync>
     DiscussionPageSource for F
 {
@@ -30,7 +30,7 @@ mod tests {
     use crate::page::PageId;
     use crate::service::AbsenceUnverified;
 
-    // Not in the Kotlin suite. A closure is a page source, and its failure reaches the caller unchanged.
+    // A closure is a page source, and its failure reaches the caller unchanged.
     #[test]
     fn a_closure_is_a_page_source_and_its_failure_reaches_the_caller() {
         let page = PageRef {

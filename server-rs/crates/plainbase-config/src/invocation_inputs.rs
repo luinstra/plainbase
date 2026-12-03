@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/InvocationInputs.kt`.
+//! The environment and directories a command captures before loading configuration.
 
 use std::env;
 use std::ffi::OsString;
@@ -86,7 +86,7 @@ impl InvocationInputs {
 }
 
 fn environment_text(value: OsString) -> String {
-    // The JVM exposes environment bytes as text, replacing malformed UTF-8.
+    // Environment bytes are read as text, replacing malformed UTF-8 rather than refusing it.
     value
         .into_string()
         .unwrap_or_else(|value| compat::decode_to_string(value.as_encoded_bytes()))

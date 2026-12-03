@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/PageIdentityService.kt`.
+//! Page identity assignment: frontmatter id, id map or a fresh mint, with the within-root duplicate policy.
 
 use std::sync::Arc;
 
@@ -10,7 +10,6 @@ use crate::root::{RootedPageId, RootedPath};
 use crate::service::IdProvider;
 
 /// How a page's resolved identity was chosen: provenance the caller persists and surfaces in `adopt`.
-/// Nested under `PageIdentityService` in Kotlin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Source {
     /// A valid (canonical-shape, any version) frontmatter `id` was honored.
@@ -35,7 +34,7 @@ pub struct Assignment {
 ///
 /// **Precedence (frozen):** a valid frontmatter `id` > an existing `id_map` entry > a freshly minted UUIDv7.
 /// "Valid frontmatter `id`" means it matches the canonical 8-4-4-4-12 shape, any version. Anything else (for example
-/// `1-1-1-1-1`, which `UUID.fromString` would leniently accept) is treated as **absent** and routed to the issues
+/// `1-1-1-1-1`, which a lenient UUID parser would accept) is treated as **absent** and routed to the issues
 /// list, never silently honored.
 ///
 /// **Within-root duplicate policy (frozen):** when two paths under ONE root carry the same frontmatter `id` (a copied
@@ -108,7 +107,7 @@ impl PageIdentityService {
     /// detached binding nor a row whose file broke its materialized promise is treated as an owner. Because it is
     /// root-scoped, a returned owner is always in `path`'s own root: a cross-root duplicate is no longer a contest
     /// (per-root identity), so both roots keep the id. The lookup may fail (its store read can), and that failure is
-    /// returned as `Err`, which is how Kotlin lets the exception escape this function.
+    /// returned as `Err` unchanged.
     pub fn resolve<E, F>(
         &self,
         path: &RootedPath,
@@ -221,8 +220,8 @@ impl PageIdentityService {
     }
 }
 
-/// The refusal [`require_distinct_ids`] returns: one id names several pages in one root. The message is the Kotlin
-/// `check` message, with the offending groups appended.
+/// The refusal [`require_distinct_ids`] returns: one id names several pages in one root. The message keeps the
+/// Plainbase 0.7 wording, with the offending groups appended.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
     "identity resolution produced ONE id for SEVERAL pages IN ONE ROOT, which no bind may make durable: {0}"
@@ -244,8 +243,8 @@ pub struct DuplicateIdsInRoot(String);
 /// The rule is PER ROOT (per-root identity): the same id in two DIFFERENT roots is legal, so the check groups by
 /// `RootedPageId` (one id per page WITHIN a root), and a cross-root duplicate passes.
 ///
-/// Returns [`DuplicateIdsInRoot`] where Kotlin's `check` throws: the bug is still reported loudly, but as an error
-/// value, so the callers can contain it the way they contain the Kotlin exception.
+/// Returns [`DuplicateIdsInRoot`] rather than panicking: the bug is still reported loudly, but as an error value the
+/// callers can contain.
 // Callers handle a duplicate assignment as an ordinary rebuild failure: the scheduler logs it and keeps serving;
 // write pipelines and asset writes return WrittenButUnindexed, retaining dirty state; removal and move paths
 // contain it, while admin rescans reach the HTTP catch-all as 500. The index builder releases its lock on failure.
@@ -292,8 +291,8 @@ mod tests {
     use crate::content::TreePath;
     use crate::root::RootName;
 
-    /// Kotlin `TestIdProvider`: the same deterministic sequence, starting at 1. `IdProvider::next` takes `&self`, so
-    /// the counter sits behind an atomic.
+    /// A deterministic id sequence, starting at 1. `IdProvider::next` takes `&self`, so the counter sits behind an
+    /// atomic.
     struct TestIdProvider {
         counter: AtomicU64,
     }
@@ -346,7 +345,7 @@ mod tests {
         Ok(None)
     }
 
-    /// `pathA` already owns `validId`.
+    /// `path_a` already owns `valid_id`.
     fn owned_by_a(id: PageId) -> Owner {
         Ok(if id == valid_id() {
             Some(path_a())
@@ -373,9 +372,8 @@ mod tests {
     }
 
     #[test]
-    fn a_shape_invalid_frontmatter_id_is_treated_as_absent_a4_spec_owned_validity_not_jdk_leniency()
-    {
-        // `1-1-1-1-1` is JDK-lenient-valid but not canonical-shape -> absent -> id_map entry kept.
+    fn a_shape_invalid_frontmatter_id_is_treated_as_absent_not_leniently_parsed() {
+        // `1-1-1-1-1` parses under a lenient UUID parser but is not canonical-shape -> absent -> id_map entry kept.
         let mapped = PageId::require("f47ac10b-58cc-4372-a567-0e02b2c3d479").unwrap();
         let r = service()
             .resolve(&path_a(), Some("1-1-1-1-1"), Some(mapped), no_owner)
@@ -509,7 +507,7 @@ mod tests {
     }
 
     // A duplicate loser keeps its mapped id when it still owns that binding, while recording DuplicateId.
-    // Both implementations produce ID_MAP and a duplicate issue for this input; the JVM suite does not cover it.
+    // Plainbase 0.7 gives the same ID_MAP result and duplicate issue for this input.
     #[test]
     fn reassign_keeps_a_mapped_id_this_path_already_owns_and_still_records_the_duplicate() {
         // The frontmatter id is owned by pathA, so pathB is a duplicate loser. pathB's own stale binding is owned by

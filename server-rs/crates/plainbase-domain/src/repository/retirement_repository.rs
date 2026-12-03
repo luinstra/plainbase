@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/repository/RetirementRepository.kt`.
+//! The proof-apply transaction port: the only place an absence retires a binding.
 
 use std::collections::HashSet;
 
@@ -75,13 +75,12 @@ pub trait RetirementRepository: Send + Sync {
     /// precisely how all three of these bugs came to exist.
     ///
     /// `advances` are the GIT-checkpoint moves that ride THIS transaction, each behind its own freshness compare, so an
-    /// advance and the retirements it accounts for commit or roll back together. Kotlin gives it a default (the empty
-    /// list) and gives `witnessed` none, and the asymmetry is the point: omitting `witnessed` would default to the
-    /// optimistic value (reap the most), while omitting `advances` defaults to the PESSIMISTIC one (the checkpoint does
-    /// not move, the next boot re-derives); a safety input gets no default, a fail-closed convenience may. Rust has no
-    /// default arguments, so here it is an explicit parameter, and `&[]` is that fail-closed default. A baseline or
-    /// empty-reap advance arrives with NO proofs, which is why the empty-input early return must guard on BOTH: the
-    /// store may skip its transaction only when `proofs` and `advances` are both empty.
+    /// advance and the retirements it accounts for commit or roll back together. `&[]` is a safe value here and an
+    /// empty `witnessed` is not, and the asymmetry is the point: an empty `witnessed` is the optimistic value (reap the
+    /// most), while empty `advances` is the PESSIMISTIC one (the checkpoint does not move, the next boot re-derives); a
+    /// safety input gets no default, a fail-closed convenience may. A baseline or empty-reap advance arrives with NO
+    /// proofs, which is why the empty-input early return must guard on BOTH: the store may skip its transaction only
+    /// when `proofs` and `advances` are both empty.
     ///
     /// **`unavailable_now` is the second required safety input, and it is here for the same reason `witnessed` is.** A
     /// root that has been marked unavailable has a HOLE in what we know about it (it vanished, its watcher died, or a
@@ -108,9 +107,9 @@ pub trait RetirementRepository: Send + Sync {
     /// **Because it runs there, it must not LOG and must not block on IO**: an app-DB transaction holds the write lock
     /// for its whole body, and a stalled log consumer or a network read inside one holds it for as long as it stalls.
     /// The rule reaches everything this call hands over that the transaction touches: `unavailable_now` itself, the set
-    /// it returns, and `witnessed`, `proofs`, `advances` and each proof's `covers`. In Kotlin, custom collection
-    /// implementations were the sharp edge here, since `contains`, `isEmpty` and iteration all ran under the lock. These
-    /// parameters are concrete std and `indexmap` collections, so reading them runs no caller code; `unavailable_now` is
+    /// it returns, and `witnessed`, `proofs`, `advances` and each proof's `covers`. These parameters are concrete std
+    /// and `indexmap` collections, so reading them runs no caller code (a custom collection's `contains`, emptiness
+    /// check and iteration would all run under the lock); `unavailable_now` is
     /// the one caller-supplied code that still runs under the lock, and nothing in its type stops it logging or
     /// blocking. Nor may it call a repository: a same-thread repository call while this transaction is open is an
     /// `Err`.
@@ -120,7 +119,7 @@ pub trait RetirementRepository: Send + Sync {
     /// have already been told is unavailable is doing precisely what they asked to do. An advance is not a proof: one
     /// for an unavailable root is withheld whatever produced it, because it consumes its git range permanently.
     // A `&dyn Fn` rather than a generic parameter keeps the trait object-safe.
-    // Apply `proofs` and `advances` in order, as the JVM server does. `witnessed` and the set `unavailable_now`
+    // Apply `proofs` and `advances` in the given order. `witnessed` and the set `unavailable_now`
     // returns are only probed for membership by `AbsenceProof::survives` and the store, so they are HashSets.
     // The result preserves proof order, then `covers` order, because anchor precomputation iterates it.
     fn apply_proofs(
@@ -146,7 +145,7 @@ pub trait RetirementRepository: Send + Sync {
 
     /// Snapshot of currently stored observation tokens for reporting and health; unlike
     /// [`observation`](Self::observation), it does not establish missing rows.
-    // Keep row order as the JVM server does. No production caller iterates the map today.
+    // Keep the query's row order. No production caller iterates the map today.
     // That row order is the scan order of RootObservation.sq `selectAllObservations`, which has no ORDER BY,
     // so the store must not treat it as a contract.
     fn observations(&self) -> Result<IndexMap<RootName, ObservationId>, StoreError>;
@@ -166,8 +165,7 @@ pub trait RetirementRepository: Send + Sync {
     ///    and the break revokes. A probe-discovered loss may move neither token, but its sticky unavailable mark is
     ///    read by `apply_proofs`'s live `unavailable_now` closure (index_builder.rs), even if the filesystem returns.
     ///    A mark visible at that in-transaction read rejects the inferred proof; an unseen loss or a later mark is not
-    ///    covered by that read. Availability marks do not themselves revoke tokens. Kotlin's KDoc still calls the
-    ///    probe-marked case a known gap, but its adapter rejects inferred proofs when this live read observes the mark.
+    ///    covered by that read. Availability marks do not themselves revoke tokens.
     fn revoke(&self, root: &RootName) -> Result<ObservationId, StoreError>;
 }
 
@@ -253,10 +251,7 @@ mod tests {
             .unwrap();
 
         assert!(retired.is_empty());
-        assert!(
-            !asked.get(),
-            "Kotlin's NoRetirements never reads availability"
-        );
+        assert!(!asked.get(), "NoRetirements never reads availability");
         assert_eq!(retirements.git_head(&root).unwrap(), None);
         assert_eq!(
             retirements.observation(&root).unwrap(),

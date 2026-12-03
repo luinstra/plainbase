@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/IndexInputs.kt`.
+//! The per-source scan results an index build assembles into a snapshot.
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -25,7 +25,7 @@ pub struct SourceScan {
     pub root: RootName,
     pub drafts: Vec<Draft>,
     pub folders: Vec<ContentFolder>,
-    // Preserve insertion order, as in the JVM server.
+    // Preserve insertion order.
     pub assets: IndexSet<TreePath>,
     pub urls: CanonicalUrlResult,
     // Git history arrives in git-log order, not page order. The snapshot assembler only looks commits up
@@ -38,7 +38,7 @@ pub struct SourceScan {
     pub page_reads_complete: bool,
     /// Enumerated paths with `ContentRead.AbsenceUnknown`, retained in limbo.
     /// Confirmed absences clear `page_reads_complete` but do not enter this set.
-    // Preserve insertion order, as in the JVM server.
+    // Preserve insertion order.
     pub unread: IndexSet<TreePath>,
 }
 

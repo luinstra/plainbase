@@ -1,10 +1,25 @@
-//! JDK glob dialect used by filesystem ignore rules.
+//! The glob syntax of filesystem ignore rules. Existing ignore configurations depend on this exact
+//! dialect, which is neither a shell glob nor a gitignore pattern.
 
 use plainbase_domain::content::Nfc;
 
-/// The JDK's Unix `glob:` dialect, with canonical equivalence through NFC normalization.
-/// Named-character escapes always refuse construction instead of requiring Unicode-name tables,
-/// and so does a class range ending in a backslash, which the JDK turns into a regex escape.
+/// A compiled ignore-rule glob, matched against a whole path:
+///
+/// - `*` matches any run of characters other than `/`; `?` matches one character other than `/`.
+/// - `**` matches any run including `/`, but never `\n`, `\r`, U+0085, U+2028 or U+2029.
+/// - `{a,b}` matches either alternative. Groups cannot nest, an unclosed `{` is an error, and `,`
+///   or `}` outside one is literal.
+/// - `[...]` matches one character other than `/`. A leading `!` negates it, a leading `^` is
+///   literal, and a `\` inside it is a literal backslash. A `-` first in the class (after any `!`)
+///   or right before `]` after a single character is literal, a `-` after a single character
+///   otherwise forms a range, and any other `-` is an error (so `[^-]`, `[--]` and `[a-c-]` are).
+///   A reversed range, a missing `]` or an explicit `/` is an error, except `/` as a range end,
+///   which compiles (`[ -/]`) and still never matches `/`.
+/// - `\` quotes the next character, and a trailing `\` is an error. Any other character is literal.
+///
+/// Pattern and path are both NFC-normalized, so canonically equivalent spellings match. Named
+/// character escapes (`\N{...}`) refuse construction instead of requiring Unicode-name tables, and
+/// so does a class range ending in a backslash, which would otherwise escape the next class token.
 #[derive(Debug, Clone)]
 pub struct IgnoreGlob {
     tokens: Vec<Token>,
@@ -21,7 +36,7 @@ pub enum GlobError {
     },
 }
 
-/// `PatternSyntaxException.getMessage`: no caret line at or past the end, and tabs keep alignment.
+/// The message's caret line: none at or past the pattern end, and pattern tabs keep alignment.
 fn caret_line(pattern: &str, index: usize) -> String {
     if index >= pattern.encode_utf16().count() {
         return String::new();
@@ -34,7 +49,7 @@ fn caret_line(pattern: &str, index: usize) -> String {
     format!("\n{padding}^")
 }
 
-/// `Path.of` rejects NUL before a matcher sees the path.
+/// A path containing NUL, refused before any matching.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GlobPathError {
     #[error("Nul character not allowed: {path}")]
@@ -76,7 +91,7 @@ impl IgnoreGlob {
     // Keep the error typed until that configuration boundary.
     pub fn new(pattern: &str) -> Result<Self, GlobError> {
         // shortcut: Unicode character names need a lookup table; refuse the whole rule set until
-        // named escapes have a supported implementation, including when Globs would quote them.
+        // named escapes have a supported implementation, even where the translator quotes them.
         if let Some(index) = pattern.find("\\N{") {
             return Err(syntax(
                 &pattern.encode_utf16().collect::<Vec<_>>(),
@@ -84,18 +99,18 @@ impl IgnoreGlob {
                 pattern[..index].encode_utf16().count(),
             ));
         }
-        // NFC on both operands preserves canonical equivalence without macOS CANON_EQ's
-        // segmentation quirks. The domain helper owns the pinned Unicode normalization data.
+        // NFC on both operands gives canonical equivalence with code-point matching and no
+        // grapheme segmentation quirks. The domain helper owns the pinned Unicode data.
         let regex = translate(&Nfc::normalize(pattern))?;
         Ok(Self {
             tokens: compile(&regex)?,
         })
     }
 
-    /// Matches the whole `Path.of` spelling, including its redundant-slash normalization.
+    /// Matches the whole path after collapsing repeated slashes and dropping a trailing slash.
     pub fn matches(&self, path: &str) -> Result<bool, GlobPathError> {
-        // The JVM path spelling collapses repeated slashes and drops a trailing slash, but keeps
-        // dot and parent components. std::path::components would silently remove dot components.
+        // Dot and parent components are kept: std::path::components would silently remove dot
+        // components.
         if path.contains('\0') {
             return Err(GlobPathError::Nul {
                 path: path.to_owned(),
@@ -111,8 +126,8 @@ impl IgnoreGlob {
             normalized.pop();
         }
 
-        // Match the JVM's whole-input semantics: only ** uses regex dot
-        // (which excludes Java's five line terminators). * and ? use the non-slash class instead.
+        // Whole-input match: of the wildcards, only ** accepts `/`, and it still refuses the five
+        // line terminators below. * and ? accept any character other than `/`.
         // Forward epsilon transitions give O(pattern * path) work without backtracking or recursion.
         let mut active = vec![false; self.tokens.len() + 1];
         let mut next = active.clone();
@@ -175,10 +190,10 @@ fn append(output: &mut Vec<u16>, text: &str) {
     output.extend(text.encode_utf16());
 }
 
-/// Translate the Unix dialect before compiling, so later glob errors precede regex errors as on the JDK.
+/// Translate the whole glob before compiling, so a later glob error still wins over a class error.
 fn translate(pattern: &str) -> Result<Vec<u16>, GlobError> {
-    // The JDK glob translator scans UTF-16 units, even when validating supplementary range
-    // endpoints, and syntax errors expose those indices. Matching itself uses code points.
+    // The translator scans UTF-16 units, even when validating supplementary range endpoints,
+    // and its syntax errors report those indices. Matching itself uses code points.
     let input: Vec<u16> = pattern.encode_utf16().collect();
     let mut out = vec![u16::from(b'^')];
     let mut i = 0;
@@ -241,8 +256,8 @@ fn translate(pattern: &str) -> Result<Vec<u16>, GlobError> {
                         if c < last {
                             return Err(syntax(&input, "Invalid range", i - 3));
                         }
-                        // Globs appends the end raw, so a backslash escapes whatever follows it in
-                        // the regex class and can reach any regex class construct. Refuse instead.
+                        // The end is appended raw, so a backslash would escape whatever follows
+                        // it in the regex class and reach any regex class construct. Refuse.
                         if c == 92 {
                             backslash_range_end.get_or_insert(i - 1);
                         }
@@ -290,7 +305,7 @@ fn translate(pattern: &str) -> Result<Vec<u16>, GlobError> {
     if in_group {
         return Err(syntax(&input, "Missing '}", i - 1));
     }
-    // Refused in place of regex compilation, so every glob error keeps the JDK's precedence.
+    // Refused only after the whole scan, so any other glob error in the pattern takes precedence.
     if let Some(index) = backslash_range_end {
         return Err(syntax(
             &input,
@@ -333,7 +348,7 @@ impl RegexCursor<'_> {
     }
 
     fn error(&self, description: &'static str) -> GlobError {
-        // Java's regex compiler reports code-point indices, unlike the glob translator's UTF-16 indices.
+        // Class compile errors report code-point indices, unlike the translator's UTF-16 indices.
         let index = char::decode_utf16(self.input[..self.pos].iter().copied())
             .count()
             .saturating_sub(1);
@@ -344,8 +359,8 @@ impl RegexCursor<'_> {
         if self.pos >= self.input.len() {
             return Err(self.error("Unclosed character class"));
         }
-        // With backslash range ends refused, a class backslash is always one Globs added before
-        // `\`, `[`, `&` or `^`, so it quotes that character literally.
+        // With backslash range ends refused, a class backslash is always one the translator added
+        // before `\`, `[`, `&` or `^`, so it quotes that character literally.
         self.take("\\");
         Ok(self.scalar()? as u32)
     }
@@ -364,7 +379,7 @@ impl RegexCursor<'_> {
                 parts.push(self.class()?);
                 continue;
             }
-            // Only the translator's `[[^/]&&[...]]` wrapper intersects: Globs quotes any other
+            // Only the translator's `[[^/]&&[...]]` wrapper intersects: it quotes any other
             // `&&` except after a range ending in `&`, and that range consumes the first `&`.
             if self.take("&&[") {
                 let left = CharacterClass::Union(std::mem::take(&mut parts));
@@ -398,7 +413,7 @@ impl RegexCursor<'_> {
 }
 
 fn compile(regex: &[u16]) -> Result<Vec<Token>, GlobError> {
-    // Preserve the JDK translator's class ranges, including a range ending in `[` that
+    // Preserve the translator's class ranges, including a range ending in `[` that
     // opens a nested regex class, rather than accepting a shell glob dialect.
     let mut cursor = RegexCursor {
         input: regex,
@@ -502,7 +517,7 @@ mod tests {
     }
 
     #[test]
-    fn jvm_differential_matches_every_non_combining_non_zwj_case() {
+    fn recorded_outcomes_match_every_non_combining_non_zwj_case() {
         let mut count = 0;
         for line in ORACLE.lines().filter(|line| !line.starts_with('#')) {
             let fields: Vec<_> = line.split('\t').collect();
@@ -529,11 +544,12 @@ mod tests {
 
     #[test]
     fn backslash_class_range_ends_refuse_the_entire_pattern() {
-        // Recorded deviation: Globs appends a range end raw, so a backslash end escapes the next
-        // regex class character. JDK 25 then matches "5" with `[ -\\d]` and a newline with
-        // `[ -\\v]`, misses "a" with `[ab -\&&]`, and reports "Bad intersection syntax" for
-        // `[ab -\\\&&]`. All of them refuse, as do JDK-exact spellings such as `[A-\x5A]`. A glob
-        // error anywhere in the pattern still wins, so those rows stay in the differential.
+        // Recorded deviation: Plainbase 0.7 appended a range end raw, so a backslash end escaped
+        // the next regex class character. It matched "5" with `[ -\\d]` and a newline with
+        // `[ -\\v]`, missed "a" with `[ab -\&&]`, and reported "Bad intersection syntax" for
+        // `[ab -\\\&&]`. All of them refuse, as do spellings it read as intended, such as
+        // `[A-\x5A]`. A glob error anywhere in the pattern still wins, so those rows stay in the
+        // differential.
         let mut count = 0;
         for line in ORACLE.lines().filter(|line| !line.starts_with('#')) {
             let fields: Vec<_> = line.split('\t').collect();
@@ -558,9 +574,9 @@ mod tests {
     }
 
     #[test]
-    fn messages_follow_pattern_syntax_exception_layout() {
-        // JDK 25 getMessage omits the caret line at or past the pattern end and pads with the
-        // pattern's own tabs. The first two messages are copied from the JDK.
+    fn messages_follow_the_caret_line_layout() {
+        // A message omits the caret line at or past the pattern end and pads with the pattern's
+        // own tabs. The first two messages were recorded from Plainbase 0.7.
         let message = |pattern: &str| IgnoreGlob::new(pattern).unwrap_err().to_string();
         assert_eq!(message("[a-"), "Missing '] near index 3\n[a-");
         assert_eq!(
@@ -575,7 +591,7 @@ mod tests {
 
     #[test]
     fn named_character_escapes_refuse_the_entire_pattern() {
-        // Recorded deviation: JDK accepts named escapes (and quotes them in other positions).
+        // Recorded deviation: Plainbase 0.7 accepted named escapes (and quoted them elsewhere).
         // Refuse every occurrence instead of maintaining a Unicode-name table or silently matching.
         let mut count = 0;
         for line in ORACLE.lines().filter(|line| !line.starts_with('#')) {
@@ -597,9 +613,9 @@ mod tests {
 
     #[test]
     fn canonical_equivalence_and_linux_code_point_semantics() {
-        // Recorded macOS JDK 25 deviations: * refuses both q + U+0303 and woman-ZWJ-laptop;
-        // ?? refuses q + U+0303 and ??? refuses woman-ZWJ-laptop. Linux semantics accept them.
-        // These CANON_EQ segmentation effects are intentionally replaced by NFC equivalence.
+        // Recorded deviations of Plainbase 0.7 on macOS: * refused both q + U+0303 and
+        // woman-ZWJ-laptop; ?? refused q + U+0303 and ??? refused woman-ZWJ-laptop. Its Linux
+        // semantics accept them. Those segmentation effects are intentionally replaced by NFC.
         let mut count = 0;
         for line in ORACLE.lines().filter(|line| !line.starts_with('#')) {
             let fields: Vec<_> = line.split('\t').collect();

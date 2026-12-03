@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/ConfigInputProvenance.kt`.
+//! Records which input supplied each configuration value, without retaining secret values.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -110,10 +110,10 @@ pub enum InputValue {
         value_type: Option<String>,
     },
     Absent,
-    /// Kotlin compares the values as an ordered list.
+    /// Equality compares the values as an ordered list.
     TextList(Vec<String>),
-    /// Kotlin compares the values as a map, ignoring order, as `IndexMap` equality does.
-    // Iteration keeps insertion order, matching the JVM server's copied map.
+    /// Equality compares the values as a map, ignoring order, as `IndexMap` equality does.
+    // Iteration keeps insertion order.
     Labels(IndexMap<String, String>),
 }
 
@@ -127,8 +127,7 @@ pub struct ConfigInputRecord {
 }
 
 impl ConfigInputRecord {
-    /// Refuses a raw value for a secret or endpoint input. Kotlin defaults `path_base` to [`InputPathBase::None`] and
-    /// `ignored_reason` to null.
+    /// Refuses a raw value for a secret or endpoint input.
     // When loading for a command, the config loader prints a construction error as "<command>: <message>".
     pub fn new(
         input: ConfigInput,
@@ -187,7 +186,7 @@ impl ConfigInputRecord {
     }
 }
 
-/// Kotlin's bare `require` in `ConfigInputRecord.init`, whose message is the same for both.
+/// A raw value refused for a secret or endpoint input. Both variants print the same message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum ConfigInputRecordError {
     /// A secret input records only its presence.
@@ -198,9 +197,9 @@ pub enum ConfigInputRecordError {
     EndpointValue,
 }
 
-/// The fields stay private, as Kotlin exposes read-only snapshots: the required environment names are derived from
-/// the records once, at construction.
-// The JVM server compares provenance by identity, so do not derive value equality here.
+/// The fields stay private so the snapshot is read-only: the required environment names are derived from the
+/// records once, at construction.
+// Provenance has identity semantics only, so do not derive value equality here.
 #[derive(Debug)]
 pub struct ConfigInputProvenance {
     records: Vec<ConfigInputRecord>,
@@ -212,7 +211,6 @@ pub struct ConfigInputProvenance {
 }
 
 impl ConfigInputProvenance {
-    /// Kotlin defaults `roots` to an empty list.
     pub fn new(
         records: Vec<ConfigInputRecord>,
         verification: InputVerification,
@@ -220,7 +218,7 @@ impl ConfigInputProvenance {
         path_mode: String,
         roots: Vec<ConfigRootProvenance>,
     ) -> Self {
-        // Names keep the order of their first contributing record, as the JVM server does.
+        // Names keep the order of their first contributing record.
         let required_environment_names = records
             .iter()
             .filter(|record| record.contributing() && record.source == InputSource::Environment)
@@ -272,13 +270,13 @@ pub struct ConfigRootProvenance {
     pub declared_primary: bool,
 }
 
-// The JVM server compares decoded configurations by identity, so do not derive value equality here.
+// A decoded configuration has identity semantics only, so do not derive value equality here.
 pub struct DecodedConfiguration {
     pub config: PlainbaseConfig,
     pub provenance: ConfigInputProvenance,
 }
 
-// Kotlin's toString names only the provenance: the config holds secrets such as the proxy secret and the S3 keys.
+// Debug names only the provenance: the config holds secrets such as the proxy secret and the S3 keys.
 impl fmt::Debug for DecodedConfiguration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DecodedConfiguration")
@@ -333,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn secret_and_endpoint_inputs_refuse_raw_values_like_the_jvm_dump() {
+    fn secret_and_endpoint_inputs_refuse_raw_values_like_the_oracle_dump() {
         let rows = rows("record");
         assert_eq!(rows.len(), 70);
         for (label, expected) in rows {
@@ -354,7 +352,7 @@ mod tests {
 
     /// Each spec is the oracle's `records`: "<input id>/<SOURCE>/<IGNORED_REASON or ->" entries joined by ','.
     #[test]
-    fn required_environment_names_keep_contributing_environment_settings_in_first_order_like_the_jvm_dump()
+    fn required_environment_names_keep_contributing_environment_settings_in_first_order_like_the_oracle_dump()
      {
         let rows = rows("required");
         assert_eq!(rows.len(), 5);
@@ -402,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn enum_names_and_declaration_order_match_the_jvm_dump() {
+    fn enum_names_and_declaration_order_match_the_oracle_dump() {
         let names = |entries: &[&str]| entries.join(",");
         let expected = [
             (
@@ -427,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn labels_equality_ignores_order_and_text_list_equality_keeps_it_like_the_jvm_dump() {
+    fn labels_equality_ignores_order_and_text_list_equality_keeps_it_like_the_oracle_dump() {
         let labels = InputValue::Labels(IndexMap::from([
             ("a".to_owned(), "1".to_owned()),
             ("b".to_owned(), "2".to_owned()),

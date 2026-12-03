@@ -162,7 +162,7 @@ impl PrecomputeWorld {
     ) -> Result<DiscussionId, Box<dyn Error + Send + Sync>> {
         let id = DiscussionWorld::discussion_id(number)?;
         let raw = fs::read(self.root_path.join(page.path.value()))?;
-        // The capture is persisted in UTF-8 byte offsets. The fixture's JVM inputs are ASCII.
+        // The capture is persisted in UTF-8 byte offsets. The fixture's inputs are ASCII.
         let start = std::str::from_utf8(&raw)?
             .find(quote)
             .ok_or_else(|| io::Error::other("fixture quote missing from page"))?;
@@ -351,7 +351,7 @@ pub struct DiscussionWorld {
     pub database_path: PathBuf,
     /// The real database, including the row writer lock and reader pool.
     pub db: Arc<DiscussionDb>,
-    /// Unwrapped JDBC-style adapter for inspecting durable state and seeding controls.
+    /// Unwrapped row adapter for inspecting durable state and seeding controls.
     pub rows: Arc<SqliteDiscussionRows>,
     /// Successful row applies made through the fixture services.
     pub row_observer: Arc<DiscussionRowObserver>,

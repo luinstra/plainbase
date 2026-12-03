@@ -1,14 +1,14 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/PageIdColumnAdapter.kt`.
+//! The PageId column mapping: a 16-byte big-endian BLOB.
 
 use plainbase_domain::page::{PageId, PageIdError};
 
 /// The repository boundary's single PageId-to-BLOB mapping: 16 bytes, msb then lsb, big-endian.
 /// Domain and API code keep typed ids or canonical lowercase text. Delegating to PageId keeps the
-/// storage policy in one place without reflection.
+/// storage policy in one place.
 pub struct PageIdColumnAdapter;
 
 impl PageIdColumnAdapter {
-    // PageId preserves the JVM server's exact 16-byte UUID acceptance and big-endian byte layout.
+    // PageId accepts exactly 16 bytes, in the big-endian layout existing databases store.
     // The checkpoint repository handles corrupt BLOBs with a warning and empty checkpoint.
     // An uncaught request-path decode failure becomes REST internal_error or MCP internal;
     // keep the typed error for callers to handle. Other callers' handling has not been verified.

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/AgentDirectCommitDecision.kt`.
+//! The agent direct-commit decision and its `agentDirectCommit` glob matcher.
 
 use crate::compat;
 use crate::content::{Nfc, TreePath};
@@ -8,14 +8,15 @@ use crate::root::RootName;
 /// The PURE decision core for an agent's `PUT /api/v1/pages/{id}` write: does a COMMIT-capable agent's write to
 /// `target_path` land DIRECTLY (it falls inside `agentDirectCommit.globs`), or DEGRADE to a human-reviewed proposal?
 ///
-/// Domain-pure (no IO, no clock, no repo; covered by `DomainPurityTest`), and deliberately NOT a port: it is a total
-/// function over its three inputs. `GuardedMutatingFacade` consults it on the agent DIRECT_PUT path only; the match
+/// Domain-pure (no IO, no clock, no repo), and deliberately NOT a port: it is a total
+/// function over its four inputs. `GuardedMutatingFacade` consults it on the agent DIRECT_PUT path only; the match
 /// target is the SERVER-RESOLVED `current.path` the pipeline writes (never a client-supplied path), so "passes a glob
-/// iff the pipeline writes there" is true BY CONSTRUCTION (the `target_path` identity).
+/// iff the pipeline writes there" is true BY CONSTRUCTION (the facade decides on the same resolved page it writes).
 ///
 /// Fail-safe direction: every ambiguity resolves to [`AgentWriteDecision::DegradeToProposal`]. A wrong degrade is an
 /// unnecessary human review (safe); a wrong direct-commit is an unreviewed privileged write (escalation).
-// Both arms borrow the caller's path so the decision preserves reference identity, as the JVM server does.
+// Both arms borrow the caller's path, so the decision carries the very path it matched (reference identity, pinned
+// by the no-divergence test).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AgentWriteDecision<'a> {
     /// The write to `target_path` lands directly (a COMMIT agent, `target_path` inside an `agentDirectCommit` glob).
@@ -26,8 +27,8 @@ pub enum AgentWriteDecision<'a> {
 
 /// The decision: a [`AgentMode::Commit`] agent whose `target_path` matches SOME `globs` entry declared for
 /// `target_root` commits directly; every other case (`PROPOSE`/`READ_ONLY`, COMMIT out-of-glob, no glob for this
-/// root, or empty `globs`) degrades to a proposal. Both arms carry `target_path` so the facade can assert reference
-/// identity against the WriteIntent's path on either branch.
+/// root, or empty `globs`) degrades to a proposal. Both arms borrow `target_path`, so either decision carries the very
+/// path it matched (reference identity).
 ///
 /// The root filter is what makes the per-root glob block an AUTHORIZATION boundary rather than a naming
 /// convention: a pattern declared for main authorizes nothing in an extra root, and vice versa (ADR-0011).
@@ -37,7 +38,6 @@ pub fn agent_write_decision<'a>(
     target_root: &RootName,
     target_path: &'a TreePath,
 ) -> AgentWriteDecision<'a> {
-    // The Kotlin `it.matches` is `CommitGlob.matches`, the hand-written matcher below, not `Regex.matches`.
     if mode == AgentMode::Commit
         && globs
             .iter()
@@ -49,8 +49,7 @@ pub fn agent_write_decision<'a>(
     }
 }
 
-/// Why [`CommitGlob::parse`] refused a pattern. Kotlin throws `IllegalArgumentException` with these messages, each
-/// naming the bad pattern.
+/// Why [`CommitGlob::parse`] refused a pattern. Each message names the bad pattern.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum CommitGlobError {
     #[error("agentDirectCommit glob must not be blank: '{0}'")]
@@ -64,7 +63,7 @@ pub enum CommitGlobError {
 /// A parsed, validated, NFC-normalized `agentDirectCommit.globs` pattern with a hand-rolled, case-SENSITIVE matcher
 /// over [`TreePath::segments`].
 ///
-/// Hand-rolled, NOT `java.nio.file.PathMatcher` (the security crux): PathMatcher carries the OS-default FileSystem's
+/// Hand-rolled, NOT a platform path matcher (the security crux): one carries the OS filesystem's
 /// case + separator semantics (case-INSENSITIVE on macOS, `\` on Windows), a platform-variant surface on a privilege
 /// gate. Matching over the SAME `/`-separated NFC segments the content tree uses keeps the gate deterministic across
 /// platforms and identical to the path the pipeline writes. No glob/path dependency (the allowlist gate forbids it).
@@ -76,7 +75,7 @@ pub enum CommitGlobError {
 ///    (zero segments), `docs/a.md` (one), and `docs/a/b.md` (two);
 ///  - a plain segment matches a path segment iff byte-equal (post-NFC).
 ///
-/// A "char" above is a Kotlin `Char`, one UTF-16 unit (see `segment_matches`).
+/// A "char" above is one UTF-16 code unit, not a Rust `char` (see `segment_matches`).
 ///
 /// **`root` comes from WHICH CONFIG KEY declared the pattern, never from the pattern text** (ADR-0011, and this
 /// is a security property, not a style choice). A colon is a legal `TreePath` segment character AND a legal glob
@@ -87,7 +86,6 @@ pub enum CommitGlobError {
 /// charset, so the root arrives STRUCTURALLY instead: `auth.agentDirectCommit.globs` is main's list (unchanged
 /// meaning, forever) and `auth.agentDirectCommit.roots.<name>` is the ONLY way to grant an extra root. A pattern is
 /// never split on any character but the path separator.
-// Kotlin's `CommitGlob` is a plain class with identity equality, so no `PartialEq` is derived.
 #[derive(Debug, Clone)]
 pub struct CommitGlob {
     segments: Vec<String>,
@@ -134,7 +132,7 @@ impl CommitGlob {
     }
 
     /// Within-ONE-segment wildcard match (`*` = zero+ chars, `?` = one char, else literal); no `/` ever appears here.
-    // Match UTF-16 units to preserve the JVM server's privilege boundary: an astral character needs
+    // Match UTF-16 code units, the privilege boundary existing globs were written against: an astral character needs
     // `??`, a lone `?` cannot match it, and `*` may stop between surrogate halves. Code-point matching
     // would let an agent commit more paths without review.
     #[must_use]
@@ -172,20 +170,18 @@ impl CommitGlob {
     /// REJECTED. Each surviving segment is NFC-normalized (so an operator's NFD-form glob matches the always-NFC
     /// [`TreePath::value`]); the wildcard metacharacters stay literal in the segment.
     ///
-    /// `root` is the root the DECLARING config key names. Kotlin defaults it to [`RootName::PRIMARY`] so the grammar,
-    /// the matcher and every call site written before per-root globs existed stay byte-identical, and an existing
-    /// `globs` list keeps meaning exactly what it means today. Rust has no default arguments, so callers pass it.
+    /// `root` is the root the DECLARING config key names: [`RootName::PRIMARY`] for the main `globs` list, so an
+    /// existing `globs` list keeps meaning exactly what it means today.
     // Invalid patterns fail configuration decoding. The command loader prints `<command>: <message>`
     // and refuses to run. Wiring reparses only lists already accepted during decoding. The desktop
     // serve command loads configuration outside that command loader.
     pub fn parse(raw: &str, root: RootName) -> Result<CommitGlob, CommitGlobError> {
-        // Use the JVM server's blank check: U+001C to U+001F count as whitespace, U+0085 does not.
+        // Unlike `str::trim().is_empty()`, U+001C to U+001F count as whitespace and U+0085 does not.
         if compat::is_blank(raw) {
             return Err(CommitGlobError::Blank(raw.to_owned()));
         }
-        // Kotlin `removePrefix("/")` strips one slash; `split("/")` keeps empty and trailing parts, as `str::split` does.
+        // Strip one leading slash only; `split` keeps empty and trailing parts.
         let mut parts: Vec<&str> = raw.strip_prefix('/').unwrap_or(raw).split('/').collect();
-        // Kotlin's `size` and `lastIndex` here count list parts, not UTF-16 units, and `isEmpty` is the same on both.
         if parts.len() > 1 && parts.last().is_some_and(|last| last.is_empty()) {
             parts.pop(); // a single trailing '/'
         }
@@ -196,7 +192,7 @@ impl CommitGlob {
             return Err(CommitGlobError::DotSegment(raw.to_owned()));
         }
         Ok(CommitGlob {
-            // Both servers use Unicode 16.0: `docs/caf\u{e9}*` does not match
+            // NFC uses Unicode 16.0: `docs/caf\u{e9}*` does not match
             // `docs/cafe\u{1AEB}\u{301}.md`, so the write degrades to a proposal.
             segments: parts.into_iter().map(Nfc::normalize).collect(),
             root,
@@ -242,7 +238,7 @@ mod tests {
         assert!(!matches("docs/guide.md", "docs/guide.md/extra"));
     }
 
-    /// Kotlin: "`*` matches within ONE segment and NEVER crosses `/`".
+    /// `*` matches within ONE segment and NEVER crosses `/`.
     #[test]
     fn matches_within_one_segment_and_never_crosses() {
         assert!(matches("docs/*", "docs/a.md"));
@@ -251,7 +247,7 @@ mod tests {
         assert!(!matches("docs/*", "docs")); // * needs a segment to match
     }
 
-    /// Kotlin: "`?` matches exactly one non-`/` char".
+    /// `?` matches exactly one non-`/` char.
     #[test]
     fn matches_exactly_one_non_char() {
         assert!(matches("docs/?.md", "docs/a.md"));
@@ -259,7 +255,7 @@ mod tests {
         assert!(!matches("docs/?.md", "docs/.md"));
     }
 
-    /// Kotlin: "`**` matches ZERO OR MORE whole segments - both directions".
+    /// `**` matches ZERO OR MORE whole segments - both directions.
     #[test]
     fn matches_zero_or_more_whole_segments_both_directions() {
         assert!(matches("docs/**", "docs")); // ZERO segments (PINNED)
@@ -268,7 +264,7 @@ mod tests {
         assert!(!matches("docs/**", "other/a.md"));
     }
 
-    /// Kotlin: "`**/foo.md` matches foo.md at root AND nested".
+    /// `**/foo.md` matches foo.md at root AND nested.
     #[test]
     fn foo_md_matches_foo_md_at_root_and_nested() {
         assert!(matches("**/foo.md", "foo.md")); // ** absorbs zero segments
@@ -276,7 +272,7 @@ mod tests {
         assert!(!matches("**/foo.md", "a/foo.md.bak"));
     }
 
-    /// Kotlin: "a `**` in the middle absorbs zero-or-more segments".
+    /// A `**` in the middle absorbs zero-or-more segments.
     #[test]
     fn a_in_the_middle_absorbs_zero_or_more_segments() {
         assert!(matches("docs/**/x.md", "docs/x.md"));
@@ -292,14 +288,14 @@ mod tests {
 
     // ---- parse normalization (leading/trailing slash, NFC) ----
 
-    /// Kotlin: "a leading `/` is stripped at parse (equivalent to the slash-free glob)".
+    /// A leading `/` is stripped at parse (equivalent to the slash-free glob).
     #[test]
     fn a_leading_is_stripped_at_parse_equivalent_to_the_slash_free_glob() {
         assert!(matches("/docs/**", "docs/a.md"));
         assert!(matches("/docs/**", "docs"));
     }
 
-    /// Kotlin: "a single trailing `/` drops the empty trailing segment".
+    /// A single trailing `/` drops the empty trailing segment.
     #[test]
     fn a_single_trailing_drops_the_empty_trailing_segment() {
         assert!(matches("docs/", "docs"));
@@ -323,7 +319,7 @@ mod tests {
 
     // ---- parse rejections (fail-fast, naming the bad pattern) ----
 
-    /// Kotlin: "a blank, empty, `..`, `.`, or empty-interior-segment glob is rejected naming the pattern".
+    /// A blank, empty, `..`, `.`, or empty-interior-segment glob is rejected naming the pattern.
     #[test]
     fn a_blank_empty_or_empty_interior_segment_glob_is_rejected_naming_the_pattern() {
         assert!(parse_message("").contains("blank"));
@@ -336,7 +332,7 @@ mod tests {
 
     // ---- the decision truth table ----
 
-    /// Kotlin: "agentWriteDecision: COMMIT in-glob -> DirectCommit; everything else -> DegradeToProposal".
+    /// `agent_write_decision`: COMMIT in-glob -> DirectCommit; everything else -> DegradeToProposal.
     #[test]
     fn agent_write_decision_commit_in_glob_direct_commit_everything_else_degrade_to_proposal() {
         let globs = [glob("docs/**")];
@@ -366,10 +362,9 @@ mod tests {
         ));
     }
 
-    /// Kotlin: "no-divergence: the decision's targetPath is the SAME object passed in (reference identity, WI-3)".
+    /// No divergence: the decision's `target_path` is the SAME object passed in (reference identity).
     #[test]
-    fn no_divergence_the_decisions_target_path_is_the_same_object_passed_in_reference_identity_wi_3()
-     {
+    fn no_divergence_the_decisions_target_path_is_the_same_object_passed_in_reference_identity() {
         let target = path("docs/a.md");
         let decision = agent_write_decision(
             AgentMode::Commit,
@@ -380,12 +375,11 @@ mod tests {
         let AgentWriteDecision::DirectCommit { target_path } = decision else {
             panic!("expected DirectCommit, got {decision:?}");
         };
-        // The facade builds the WriteIntent from decision.targetPath, so identity here means matched path is written
-        // path.
+        // Identity here means the decision names the very path it matched.
         assert!(std::ptr::eq(target_path, &target));
     }
 
-    // ---- ported from frameworks/config/DirectCommitGlobConfigTest.kt ----
+    // ---- the pattern grammar never names a root ----
 
     #[test]
     fn a_colon_is_a_literal_in_the_pattern_grammar_a_glob_is_never_split_on_anything_but_the_path_separator()
@@ -395,11 +389,11 @@ mod tests {
         assert!(!glob.matches(&TreePath::require("2024/plan.md").unwrap()));
     }
 
-    // ---- behavior the Kotlin tests leave implicit ----
+    // ---- UTF-16 units, segment shapes, exact messages, Unicode 16 NFC, per-root globs, the oracle replay ----
 
-    /// Expected values from the compiled Kotlin `CommitGlob` (kotlin-stdlib 2.4.20, JDK 25.0.2).
+    /// Expected values recorded from Plainbase 0.7.
     #[test]
-    fn matcher_agrees_with_the_kotlin_oracle_on_utf16_units_and_segment_shapes() {
+    fn matcher_agrees_with_recorded_values_on_utf16_units_and_segment_shapes() {
         let cases: &[(&str, &str, bool)] = &[
             ("?", ASTRAL, false),
             ("??", ASTRAL, true),
@@ -451,9 +445,9 @@ mod tests {
         }
     }
 
-    /// Expected messages from the compiled Kotlin `CommitGlob.parse`.
+    /// Expected messages recorded from Plainbase 0.7.
     #[test]
-    fn parse_rejections_carry_the_kotlin_messages() {
+    fn parse_rejections_carry_the_recorded_messages() {
         let cases: &[(&str, CommitGlobError, &str)] = &[
             (
                 "//docs",
@@ -501,12 +495,12 @@ mod tests {
             assert_eq!(&refused, error, "{raw:?}");
             assert_eq!(refused.to_string(), *message, "{raw:?}");
         }
-        // U+0085 is not Kotlin whitespace, so it is a one-segment glob, not a blank one.
+        // U+0085 is not whitespace to the blank check, so it is a one-segment glob, not a blank one.
         assert!(CommitGlob::parse("\u{0085}", RootName::PRIMARY).is_ok());
     }
 
-    /// NFC must use Unicode 16, as the JVM server does. Unicode 18 reorders U+1AEB before U+0301, letting `e` plus
-    /// U+0301 compose to the glob's precomposed U+00E9 and grant a direct commit that should require review.
+    /// NFC must use Unicode 16, as existing globs and paths do. Unicode 18 reorders U+1AEB before U+0301, letting `e`
+    /// plus U+0301 compose to the glob's precomposed U+00E9 and grant a direct commit that should require review.
     #[test]
     fn a_mark_unassigned_in_unicode_16_does_not_widen_a_direct_commit_glob() {
         let globs = [CommitGlob::parse("docs/caf\u{e9}*", RootName::PRIMARY).unwrap()];
@@ -517,8 +511,9 @@ mod tests {
         ));
     }
 
-    /// The decision half of `RootPolicyAuthzMatrixTest` test 7, on its inputs: a pattern declared for the primary
-    /// authorizes nothing in the extra root `open`, and the same pattern under `open`'s key does.
+    /// The decision half of test 7 in the testkit's `conformance/root_policy_authz_matrix.rs`, on its inputs: a
+    /// pattern declared for the primary authorizes nothing in the extra root `open`, and the same pattern under
+    /// `open`'s key does.
     #[test]
     fn a_glob_authorizes_only_the_root_whose_key_declared_it() {
         let open = RootName::require("open").unwrap();
@@ -545,18 +540,18 @@ mod tests {
         ));
     }
 
-    /// Replays a file the JVM differential harness wrote by running the compiled Kotlin `CommitGlob.parse`,
-    /// `CommitGlob.matches` and `agentWriteDecision` on fixed, exhaustive and seeded random inputs. Set
+    /// Replays a file a differential harness recorded from Plainbase 0.7's glob parse, glob match and write decision
+    /// on fixed, exhaustive and seeded random inputs. Set
     /// `PLAINBASE_TEST_COMMIT_GLOB_ORACLE` to the file; without it this test checks nothing. Lines, tab-separated,
     /// strings as hex UTF-8:
     ///
     /// `M glob path (ok | err:<message>) (ok | invalid) (1 | 0 | -)` and
     /// `D MODE targetRoot path k (root glob){k} (direct | degrade)`.
     #[test]
-    #[ignore = "needs a Kotlin oracle file named by PLAINBASE_TEST_COMMIT_GLOB_ORACLE"]
-    fn matcher_and_decision_replay_the_kotlin_oracle_file() {
+    #[ignore = "needs an oracle file named by PLAINBASE_TEST_COMMIT_GLOB_ORACLE"]
+    fn matcher_and_decision_replay_the_recorded_oracle_file() {
         let file = std::env::var_os("PLAINBASE_TEST_COMMIT_GLOB_ORACLE")
-            .expect("PLAINBASE_TEST_COMMIT_GLOB_ORACLE must name the Kotlin oracle file");
+            .expect("PLAINBASE_TEST_COMMIT_GLOB_ORACLE must name the oracle file");
         let text = std::fs::read_to_string(file).expect("oracle file");
         let unhex = |field: &str| -> String {
             let bytes: Vec<u8> = (0..field.len())

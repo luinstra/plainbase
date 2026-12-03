@@ -1,6 +1,5 @@
-//! The discussion commit of the git history provider over a real `git`: the commit and ref-update reconciliation tests
-//! of `server/src/test/kotlin/com/plainbase/frameworks/git/DiscussionCommitTest.kt`, with git shims standing in for a
-//! refused, uncertain or unreadable step, read back through the raw-git oracle.
+//! The discussion commit of the git history provider over a real `git`: commit and ref-update reconciliation, with
+//! git shims standing in for a refused, uncertain or unreadable step, read back through the raw-git oracle.
 
 #[path = "support/discussion.rs"]
 pub mod discussion;
@@ -72,8 +71,8 @@ fn puts_and_deletes_land_in_one_commit() {
     let oracle = GitOracle::open(repo.root());
     let original_head = head(&repo);
     let original_count = oracle.head_commits().len();
-    // Beyond the JVM suite: the page commits put both files in the live index, so the discussion commit's live-index
-    // sync has a path to remove.
+    // The page commits put both files in the live index, so the discussion commit's live-index sync has a path to
+    // remove.
     assert_eq!(
         live_index_paths(repo.root()),
         [removed.value(), page.value()]
@@ -121,7 +120,7 @@ fn puts_and_deletes_land_in_one_commit() {
         oracle.blob_bytes(newest, &added.value()),
         Some(b"comment\n".to_vec())
     );
-    // Beyond the JVM suite: the live index follows the commit, the deleted file gone and the comment staged.
+    // The live index follows the commit, the deleted file gone and the comment staged.
     assert_eq!(live_index_paths(repo.root()), [added.value(), page.value()]);
 }
 
@@ -323,8 +322,8 @@ fn a_failed_ref_reread_makes_an_update_ref_outcome_unknown() {
     assert!(landed.exists());
 }
 
-// Not in the Kotlin suite: an unarmed resolver refuses before anything is staged, so the commit is known not to have
-// landed and the writer can undo its files.
+// An unarmed resolver refuses before anything is staged, so the commit is known not to have landed and the writer can
+// undo its files.
 #[test]
 fn a_failing_resolver_is_not_committed_and_leaves_head_and_no_temp_index() {
     let repo = GitRepo::new();
@@ -348,7 +347,7 @@ fn a_failing_resolver_is_not_committed_and_leaves_head_and_no_temp_index() {
     assert_eq!(temp_indexes(repo.home()), Vec::<String>::new());
 }
 
-// Not in the Kotlin suite: a panic before the ref update is the same known refusal as an error there.
+// A panic before the ref update is the same known refusal as an error there.
 #[test]
 fn a_panic_before_the_ref_update_is_not_committed_and_leaves_head_and_no_temp_index() {
     let repo = GitRepo::new();
@@ -370,8 +369,7 @@ fn a_panic_before_the_ref_update_is_not_committed_and_leaves_head_and_no_temp_in
     assert_eq!(temp_indexes(repo.home()), Vec::<String>::new());
 }
 
-// Not in the Kotlin suite: a panic after the ref update (here the maintenance hook's) keeps the landed commit
-// Committed, hydrated and on HEAD.
+// A panic after the ref update (here the maintenance hook's) keeps the landed commit Committed, hydrated and on HEAD.
 #[test]
 fn a_panic_after_the_ref_update_keeps_the_landed_commit_committed() {
     let repo = GitRepo::new();

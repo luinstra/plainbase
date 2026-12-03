@@ -1,8 +1,6 @@
-//! The discussion commit of the git history provider on an unborn HEAD, and a HEAD read that fails on a born one: the
-//! unborn tests of `server/src/test/kotlin/com/plainbase/frameworks/git/DiscussionCommitTest.kt` and the commit tests of
-//! the native suite `server/src/nativeTest/kotlin/com/plainbase/frameworks/git/DiscussionGitCommitNativeTest.kt`, run as
-//! ordinary tests over a real `git`, with git shims standing in for a failing or refused step. Stored commits, refs,
-//! trees and blobs are read back through the raw-git oracle.
+//! The discussion commit of the git history provider on an unborn HEAD, and a HEAD read that fails on a born one,
+//! over a real `git`, with git shims standing in for a failing or refused step. Stored commits, refs, trees and blobs
+//! are read back through the raw-git oracle.
 
 #[path = "support/discussion.rs"]
 pub mod discussion;
@@ -62,8 +60,8 @@ fn failed_combined_head_read_shim(repo: &GitRepo, update_ref_tally: &Path) -> Pa
     )
 }
 
-/// A command failure as the port carries it, whose source is the adapter's failed git step: Kotlin's
-/// `GitCommandException`, the unknown-revision failure included.
+/// A command failure as the port carries it, whose source is the adapter's failed git step, the unknown-revision
+/// failure included.
 fn is_git_command_failure(failure: &HistoryError) -> bool {
     matches!(failure, HistoryError::Command(_))
         && matches!(

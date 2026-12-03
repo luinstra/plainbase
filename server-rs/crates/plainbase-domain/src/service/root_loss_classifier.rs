@@ -1,7 +1,6 @@
 //! Backend failure classification against root availability.
 //!
-//! Besides the classifier, the Rust-only [`RootLossCandidate`] trait says which port failures the classifier
-//! re-probes; Kotlin decides that by exception type in its catch arms.
+//! Besides the classifier, the [`RootLossCandidate`] trait says which port failures the classifier re-probes.
 
 use std::sync::Arc;
 
@@ -93,8 +92,7 @@ impl RootLossClassifier {
     /// This is what a request-serving surface wants. A rebuild instead wants to SKIP and carry the root's last-good
     /// section, so it uses [`RootLossClassifier::mark_if_gone`] behind its own classifier rather than this.
     ///
-    /// `O: From<RootStoreError>` carries the probe's own failure: Kotlin lets a throwing `available()` out of the
-    /// catch arm, replacing the call's failure.
+    /// `O: From<RootStoreError>` carries the probe's own failure: a failing `available()` replaces the call's failure.
     pub fn guarding<T, E, O>(
         &self,
         root: &RootName,
@@ -230,7 +228,6 @@ mod tests {
         RootStoreError::Io(std::io::Error::other(message.to_owned()))
     }
 
-    // Not in the Kotlin suite.
     #[test]
     fn a_root_store_failure_is_a_candidate_only_when_it_is_io() {
         let unavailable = RootStoreError::Unavailable(RootUnavailable {
@@ -242,7 +239,6 @@ mod tests {
         assert!(!RootStoreError::Other("parser bug".into()).is_root_loss_candidate());
     }
 
-    // Not in the Kotlin suite.
     #[test]
     fn a_history_failure_is_a_candidate_when_it_is_a_command_failure_or_io() {
         let command = HistoryError::Command(HistoryCommandException::new("git exited 128"));

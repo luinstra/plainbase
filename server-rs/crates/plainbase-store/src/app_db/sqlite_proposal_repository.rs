@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteProposalRepository.kt`.
+//! Proposal rows and their status transitions in the app database.
 
 use std::sync::Arc;
 
@@ -36,8 +36,7 @@ impl SqliteProposalRepository {
         Self { db }
     }
 
-    // Callers handle SQL and decode failures as REST internal_error, MCP internal or startup failure,
-    // as the JVM server does.
+    // Callers handle SQL and decode failures as REST internal_error, MCP internal or startup failure.
     // Keep StoreError until those callers choose containment.
     fn execute(&self, label: &str, parameters: &[(&str, &dyn ToSql)]) -> Result<usize, StoreError> {
         self.db.autocommit(|connection| {
@@ -140,7 +139,7 @@ impl ProposalRepository for SqliteProposalRepository {
     }
 
     fn reconcile_applying_to_pending(&self) -> Result<i32, StoreError> {
-        // Match the JVM server's integer narrowing: keep the low 32 bits rather than refusing overflow.
+        // Narrow to the low 32 bits rather than refusing overflow.
         Ok(self.execute("reconcileApplyingToPending", &[])? as i32)
     }
 
@@ -242,7 +241,7 @@ impl ProposalRead<'_> {
     }
 
     fn optional_text(&self, column: &str) -> Result<Option<String>, StoreError> {
-        rows::xerial_text(self.connection, self.row, column)
+        rows::coerced_text(self.connection, self.row, column)
     }
 
     fn text(&self, column: &str) -> Result<String, StoreError> {
@@ -263,15 +262,15 @@ impl ProposalRead<'_> {
         rows::optional_long(self.connection, self.row, column).map_err(store_error)
     }
 
-    // Read ValueRef before adapting: JDBC coerces wrong storage classes instead of rejecting them.
-    // The domain column adapters retain the JVM server's UUID, path and root acceptance rules.
-    // TreePath's adapter performs the same NFC normalization as the JVM server.
+    // Read ValueRef before adapting: wrong storage classes are coerced instead of rejected.
+    // The domain column adapters keep their UUID, path and root acceptance rules.
+    // TreePath's adapter performs the domain's NFC normalization.
     fn to_summary(&self) -> Result<ProposalSummaryRow, StoreError> {
         let operation = self.text("operation")?;
         let status = self.text("status")?;
         Ok(ProposalSummaryRow {
             id: ProposalIdColumnAdapter::decode(&self.bytes("id")?).map_err(store_error)?,
-            // Preserve the JVM enum class name in both enum failure messages.
+            // Both enum failure messages keep Plainbase 0.7's qualified enum name.
             operation: ProposalOperation::value_of(&operation).ok_or_else(|| {
                 StoreError::new(format!(
                     "No enum constant com.plainbase.domain.repository.ProposalOperation.{operation}"
@@ -996,7 +995,7 @@ mod tests {
         assert!(repo.claim_applying(row().id).unwrap());
         let applying = repo.all_applying().unwrap().pop().unwrap();
         assert_eq!(applying.proposed_content, got.proposed_content);
-        // A TEXT primary key is decodable by JDBC; blob-bound lookup still does not match it.
+        // A TEXT primary key still decodes; blob-bound lookup does not match it.
         update(&repo, "UPDATE proposals SET id = 'abcdefghijklmnop'");
         assert!(repo.find_by_id(row().id).unwrap().is_none());
         let id = ProposalIdColumnAdapter::decode(b"abcdefghijklmnop").unwrap();
@@ -1009,7 +1008,7 @@ mod tests {
     }
 
     #[test]
-    fn jdbc_wrong_storage_class_conversions_match_the_xerial_oracle() {
+    fn wrong_storage_class_conversions_match_the_recorded_oracle() {
         let cases = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/proposals/jdbc.tsv"

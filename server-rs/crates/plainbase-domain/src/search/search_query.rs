@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/search/SearchQuery.kt`.
+//! Search queries, hits and highlight ranges.
 
 use indexmap::IndexSet;
 
@@ -9,7 +9,7 @@ use crate::root::RootName;
 /// the caller), a `limit`/`offset` page window, and an optional `status_filter` restricting hits to documents
 /// whose `status` is in the set. The filter is port-level only: the REST `status` parameter is deliberately
 /// left out of the frozen API surface.
-// `limit` and `offset` are Kotlin `Int`s stored as given; the type neither clamps nor rejects them.
+// `limit` and `offset` are stored as given; the type neither clamps nor rejects them.
 // SearchService rejects out-of-range values before it builds a query, and the FTS5 adapter binds both unchanged.
 // No Hash: `IndexSet` does not implement `Hash`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,14 +17,13 @@ pub struct SearchQuery {
     pub text: String,
     pub limit: i32,
     pub offset: i32,
-    // Kotlin `setOf` keeps insertion order and `Set` equality ignores it. `IndexSet` keeps the order
-    // and its equality ignores it too.
+    // `IndexSet` keeps insertion order, and its equality ignores that order.
     pub status_filter: Option<IndexSet<String>>,
     pub root_filter: Option<RootName>,
 }
 
 impl SearchQuery {
-    /// The Kotlin constructor with `statusFilter` and `rootFilter` at their `null` defaults.
+    /// A query with no status or root filter.
     pub fn new(text: String, limit: i32, offset: i32) -> Self {
         Self {
             text,
@@ -63,14 +62,14 @@ pub struct SearchHit {
     /// Ascending, non-overlapping, never splitting a surrogate pair. May be empty.
     pub highlights: Vec<Highlight>,
     /// Finite; higher is more relevant; values are engine-scaled, never comparable across engines. The type does not
-    /// enforce finiteness, as the Kotlin type does not; the engine adapter is responsible for it.
-    // SearchService sends the score on the wire as a JSON number, and
-    // kotlinx.serialization and serde_json print doubles differently, so the protocol unit owns its text.
+    /// enforce finiteness; the engine adapter is responsible for it.
+    // SearchService sends the score on the wire as a JSON number in the double text clients of Plainbase 0.7
+    // saw, which serde_json does not print, so the protocol unit owns its text.
     pub score: f64,
 }
 
-// Kotlin's data-class `equals` compares a `Double` property with `Double.compare`, so every NaN equals
-// every NaN and `0.0` differs from `-0.0`. IEEE `==` does neither, so the score is compared with those rules here.
+// Score equality: every NaN equals every NaN, and `0.0` differs from `-0.0`. IEEE `==` does neither, so the
+// score is compared with those rules here.
 impl PartialEq for SearchHit {
     fn eq(&self, other: &Self) -> bool {
         self.page_id == other.page_id
@@ -94,7 +93,7 @@ fn same_double(a: f64, b: f64) -> bool {
 }
 
 /// A highlight range: UTF-16 code-unit offsets into the snippet, half-open `[start, end)`.
-// The offsets count UTF-16 code units, as Kotlin's `String` indexes do. They reach the wire (the REST
+// The offsets count UTF-16 code units. They reach the wire (the REST
 // highlight DTO copies them unchanged), so they stay in UTF-16 units and the engine adapter converts its byte
 // positions before it builds a hit.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -120,15 +119,15 @@ mod tests {
     }
 
     #[test]
-    fn score_equality_follows_kotlin_double_compare() {
-        // Same NaN payload with the sign bit flipped: still NaN, and Kotlin's `Double.compare` calls it equal.
+    fn score_equality_treats_every_nan_as_equal_and_signed_zeros_as_distinct() {
+        // Same NaN payload with the sign bit flipped: still NaN, so the score rule calls it equal.
         let other_nan = f64::from_bits(f64::NAN.to_bits() ^ (1u64 << 63));
         assert_eq!(hit(f64::NAN), hit(other_nan));
         assert_eq!(hit(1.5), hit(1.5));
         assert_ne!(hit(0.0), hit(-0.0));
     }
 
-    // Each pair differs in one field and the compiled Kotlin `SearchHit.equals` calls every one of them unequal.
+    // Each pair differs in one field, and every pair is unequal.
     #[test]
     fn hit_equality_compares_every_field() {
         let base = || SearchHit {

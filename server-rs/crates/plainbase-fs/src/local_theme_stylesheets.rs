@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/LocalThemeStylesheets.kt`.
+//! Reads the selected theme stylesheets from local files, falling back to the built-in themes.
 
 use plainbase_domain::theming::{
     THEMES_DIRECTORY, ThemeBuiltins, ThemeFormat, ThemeLeaf, ThemeMode, ThemeSelection,
@@ -183,7 +183,7 @@ impl LocalThemeStylesheets {
         let now = (self.nano_time)();
         // Compare-and-exchange elects just one warning across concurrent readers.
         let next = self.next_warning_at.load(Ordering::SeqCst);
-        // Preserve JVM wrapping subtraction and addition, including a monotonic-clock rollover.
+        // Wrapping i64 subtraction and addition keep working across a monotonic-clock rollover.
         now.wrapping_sub(next) >= 0
             && self
                 .next_warning_at
@@ -277,11 +277,11 @@ impl LocalThemeStylesheets {
         } else {
             0
         };
-        // Match the JVM server's strict UTF-8 decoding and removal of a single BOM.
+        // Strict UTF-8 decoding, after removing a single BOM.
         if std::str::from_utf8(&bytes[bom_length..]).is_err() {
             return failure(ThemeReadFailure::InvalidUtf8);
         }
-        // CSS defines exactly these five whitespace bytes, unlike JVM or Unicode trimming.
+        // CSS whitespace is exactly `u8::is_ascii_whitespace`; `str::trim` would also strip Unicode spaces.
         if bytes[bom_length..]
             .iter()
             .all(|byte| matches!(byte, 0x09 | 0x0a | 0x0c | 0x0d | 0x20))
@@ -303,7 +303,7 @@ impl ThemeStylesheets for LocalThemeStylesheets {
         let Some(leaf) = self.selection.leaf(mode) else {
             return self.builtins.definition(mode).to_vec();
         };
-        // Enum names are ASCII, so ASCII lowercase matches the JVM server's spelling.
+        // Enum names are ASCII, so ASCII lowercase spells the mode as the `theme.*` keys do.
         let subject = format!(
             "theme.{} {}",
             mode.name().to_ascii_lowercase(),
@@ -463,7 +463,7 @@ mod tests {
     }
 
     // SHA-256 f6f5a7f3a28a3c305a021328b32a8849ca76cfce3da340dc2c1e69f3cbd8bc17:
-    // this existing upstream fixture is byte-identical to the pinned Kotlin corpus's base16/dracula.yaml.
+    // this existing upstream fixture is byte-identical to base16/dracula.yaml in the pinned scheme corpus.
     fn dracula() -> String {
         fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1772,7 +1772,7 @@ mod tests {
     }
 
     #[test]
-    fn warning_deadlines_and_suppression_wrap_like_jvm_longs() {
+    fn warning_deadlines_and_suppression_wrap_like_i64_arithmetic() {
         let data = data_dir();
         let start = i64::MAX - SECOND;
         let clock = Arc::new(AtomicI64::new(start));

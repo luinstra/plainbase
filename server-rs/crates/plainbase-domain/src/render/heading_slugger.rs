@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/render/HeadingSlugger.kt`.
+//! PB-SLUG-1: heading ids, URL segment slugs and per-page heading-id dedup.
 
 use std::collections::{HashMap, HashSet};
 
@@ -44,9 +44,8 @@ impl HeadingSlugger {
     /// is returned when the transform yields an empty string (`section` for headings, `page`/`folder` for
     /// URLs). Output is always NFC and never contains U+0020.
     pub fn slugify(text: &str, empty_fallback: &str) -> String {
-        // Kotlin's `lowercase()` is the JDK's root-locale lowercase and `Nfc` is
-        // `java.text.Normalizer`, both on Unicode 16.0; `compat::lowercase` (final sigma included) and `Nfc`
-        // reproduce them.
+        // Root-locale lowercase with the word-based final sigma, then NFC, both on Unicode 16.0:
+        // `compat::lowercase`, not `str::to_lowercase`, because stored heading ids and slugs carry it.
         let slug: String = Nfc::normalize(&compat::lowercase(text))
             .chars()
             .filter_map(|c| {
@@ -66,16 +65,15 @@ impl HeadingSlugger {
     }
 }
 
-/// Step 3 predicate: the Unicode `White_Space` property, **pinned by data, not by the JDK's tables**.
-/// Neither `Character.isWhitespace` nor `Character.isSpaceChar` matches the property exactly:
-///  - U+0085 (NEL) IS White_Space but BOTH JDK predicates return false: they would delete it;
-///  - U+001C to U+001F (Cc) are NOT White_Space but `Character.isWhitespace` returns true: it would map
-///    them to space, then hyphenate them, where the spec deletes them (not in step 4's keep-set).
+/// Step 3 predicate: the Unicode `White_Space` property, **pinned by data, not by any library's tables**.
+/// `compat::is_whitespace`, the trimming set, does not match the property:
+///  - U+0085 (NEL) IS White_Space but `compat::is_whitespace` excludes it: it would be deleted;
+///  - U+001C to U+001F (Cc) are NOT White_Space but `compat::is_whitespace` includes them: they would be
+///    hyphenated, where the spec deletes them (not in step 4's keep-set).
 ///
 /// The explicit frozen set below is the Unicode `White_Space=Yes` code points (`PropList.txt`), the 25 of
 /// them and nothing else. Data-pinned so Unicode-table drift can never move the boundary.
-// Kotlin holds this in a `Set` used for membership only, so its order is never observed.
-// Deliberately neither `compat::is_whitespace` nor `char::is_whitespace`.
+// Deliberately neither `compat::is_whitespace` nor `char::is_whitespace` (the toolchain's Unicode version).
 fn is_white_space(c: char) -> bool {
     matches!(
         c,
@@ -101,7 +99,7 @@ fn is_kept(c: char) -> bool {
     if c == '-' || c == '_' {
         return true;
     }
-    // `Character.getType` on Unicode 16.0, as JDK 25 has it.
+    // The general category on the pinned Unicode 16.0 data.
     matches!(
         compat::character_get_type(c),
         GeneralCategory::UppercaseLetter
@@ -126,7 +124,7 @@ fn is_kept(c: char) -> bool {
 /// and preserves the naive probe's exact sequence. Deterministic, order-dependent and amortized linear.
 #[derive(Debug, Clone, Default)]
 pub struct HeadingIdAllocator {
-    // Membership only, never iterated, so a `HashSet` keeps Kotlin's behavior.
+    // Membership only, never iterated, so `HashSet` order is never observed.
     used: HashSet<String>,
     next_suffix: HashMap<String, u64>,
 }
@@ -146,7 +144,6 @@ impl HeadingIdAllocator {
         if self.used.insert(candidate.to_owned()) {
             return candidate.to_owned();
         }
-        // Kotlin's `Int` counter would wrap only after 2^31 recorded probes, which no page reaches.
         let suffix = self.next_suffix.entry(candidate.to_owned()).or_insert(1);
         loop {
             let probe = format!("{candidate}-{suffix}");
@@ -291,10 +288,10 @@ mod tests {
         );
     }
 
-    // ---- HeadingIdsGoldenTest: golden/heading-ids.tsv -------------------------------------------------
+    // ---- golden/heading-ids.tsv --------------------------------------------------------------------------
 
-    /// Port of the Kotlin test helper `GoldenTsv.load`: skips blank and `#` lines, splits the rest on tabs
-    /// and unescapes `\u{XXXX}` (1 to 6 hex digits) and then the two-character `\t` inside each field.
+    /// Loads a golden TSV: skips blank and `#` lines, splits the rest on tabs and unescapes `\u{XXXX}`
+    /// (1 to 6 hex digits) and then the two-character `\t` inside each field.
     fn load_golden(name: &str) -> Vec<Vec<String>> {
         let path = format!(
             "{}/../../../server/src/test/resources/golden/{name}",
@@ -308,7 +305,8 @@ mod tests {
             .collect()
     }
 
-    /// Kotlin `Regex("""\\u\{([0-9A-Fa-f]{1,6})}""")` replaced left to right, then `replace("\\t", "\t")`.
+    /// Replaces each `\u{X}` escape of 1 to 6 hex digits, left to right, then each two-character `\t` with a
+    /// TAB. Anything else stays literal.
     fn unescape(field: &str) -> String {
         let mut out = String::with_capacity(field.len());
         let mut rest = field;
@@ -320,8 +318,8 @@ mod tests {
                 .filter(|d| (1..=6).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_hexdigit()))
             {
                 Some(digits) => {
-                    // The pattern admits only 1 to 6 hex digits, so `from_str_radix` never meets
-                    // the sign it would accept and Kotlin's `toInt(16)` never sees one either.
+                    // Only 1 to 6 hex digits reach here, so `from_str_radix` never meets the sign it
+                    // would accept.
                     let cp = u32::from_str_radix(digits, 16).expect("validated hex digits");
                     out.push(char::from_u32(cp).expect("golden escapes name scalar values"));
                     rest = &tail[digits.len() + 1..];
@@ -343,8 +341,8 @@ mod tests {
         assert_eq!(load_golden("heading-ids.tsv").len(), 27);
     }
 
-    /// The Kotlin test generates one test per golden row, named `[$group] "$text" -> $expected`. Rows sharing
-    /// a group go in document order through ONE allocator, so the dedup rows exercise suffix collisions.
+    /// One check per golden row, labelled `[group] "text" -> expected`. Rows sharing a group go in document
+    /// order through ONE allocator, so the dedup rows exercise suffix collisions.
     #[test]
     fn group_text_expected() {
         let mut allocators: HashMap<String, HeadingIdAllocator> = HashMap::new();
@@ -361,22 +359,22 @@ mod tests {
     }
 
     #[test]
-    fn unescape_matches_the_kotlin_golden_loader() {
+    fn unescape_decodes_only_code_point_and_tab_escapes() {
         assert_eq!(unescape("re\\u{0301}union"), "re\u{0301}union");
         assert_eq!(unescape("Tabs\\tin"), "Tabs\tin");
         assert_eq!(unescape("\\u{1F680}x\\u{41}"), "\u{1F680}xA");
-        // Not an escape: seven digits, no digits, a non-hex digit, no closing brace.
-        for literal in ["\\u{1234567}", "\\u{}", "\\u{12G}", "\\u{12"] {
+        // Not an escape: seven digits, no digits, a non-hex digit, no closing brace, a `\n`.
+        for literal in ["\\u{1234567}", "\\u{}", "\\u{12G}", "\\u{12", "\\n"] {
             assert_eq!(unescape(literal), literal);
         }
     }
 
-    // ---- HeadingSluggerPropertyTest --------------------------------------------------------------------
+    // ---- properties --------------------------------------------------------------------------------------
 
     /// A generator that mixes ASCII, whitespace/punctuation, non-BMP letters (surrogate pairs in UTF-16) and
     /// combining marks, the categories PB-SLUG-1's steps must each handle. It deliberately exercises the
-    /// White_Space boundary: U+0085 (NEL, White_Space the JDK predicates miss) and a U+001C control (NOT
-    /// White_Space but `Character.isWhitespace` returns true), plus a ccc-220 mark (U+0323, below-attached)
+    /// White_Space boundary: U+0085 (NEL, White_Space but not in `compat::is_whitespace`) and a U+001C control
+    /// (NOT White_Space but in `compat::is_whitespace`), plus a ccc-220 mark (U+0323, below-attached)
     /// alongside U+0301 (ccc-230) so step 6's final NFC pass sees a canonical-reordering seam.
     const SPICY_CODEPOINTS: [char; 20] = [
         '\u{10437}', // DESERET SMALL LETTER YEE (Lo), a surrogate pair in UTF-16
@@ -393,8 +391,8 @@ mod tests {
         '!',
         '#',
         '\u{00A0}', // NO-BREAK SPACE (White_Space)
-        '\u{0085}', // NEL: White_Space, but BOTH JDK predicates return false
-        '\u{001C}', // FILE SEPARATOR (Cc): NOT White_Space, but isWhitespace returns true
+        '\u{0085}', // NEL: White_Space, but not in `compat::is_whitespace`
+        '\u{001C}', // FILE SEPARATOR (Cc): NOT White_Space, but in `compat::is_whitespace`
         'A',
         'z',
         '5',
@@ -405,10 +403,8 @@ mod tests {
         proptest::collection::vec(chars, 0..=max).prop_map(|v| v.into_iter().collect())
     }
 
-    /// Kotest `Arb.string(0..12, spicy).merge(Arb.string(0..16, az)).merge(Arb.string(0..12, printableAscii))
-    /// .merge(Arb.string(0..10, Arb.codepoints()))`. Each `merge` picks either side evenly, hence the
-    /// weights. Kotest's `codepoints()` also yields lone surrogates, which a Rust `String` cannot hold, so
-    /// the last arm draws scalar values only.
+    /// Strings of up to 12 spicy code points, 16 lowercase ASCII letters, 12 printable ASCII characters or 10
+    /// arbitrary scalar values, weighted 1:1:2:4.
     fn spicy_strings() -> impl Strategy<Value = String> {
         prop_oneof![
             1 => string_of(proptest::sample::select(SPICY_CODEPOINTS.to_vec()), 12),
@@ -438,7 +434,7 @@ mod tests {
     }
 
     proptest! {
-        // Kotest's `checkAll` runs 1000 iterations by default; the Kotlin test sets no seed.
+        // 1000 cases with no fixed seed.
         #![proptest_config(ProptestConfig::with_cases(1000))]
 
         #[test]
@@ -477,20 +473,20 @@ mod tests {
         }
     }
 
-    // White_Space property pinned by data, not the JDK's tables. Source-pinned with literal \u escapes (NOT
-    // golden bytes) so they cannot be lost to file-byte mangling. They lock the two divergences the JDK
-    // predicates produced.
+    // White_Space property pinned by data. Source-pinned with literal \u escapes (NOT golden bytes) so they
+    // cannot be lost to file-byte mangling. They lock the two places `compat::is_whitespace` and White_Space
+    // disagree.
 
     #[test]
     fn u_0085_nel_is_white_space_maps_to_space_hyphen() {
-        // Both Character.isWhitespace and isSpaceChar return false for U+0085; the data-pinned set
-        // recognises it, so it becomes a hyphen between the letters rather than being deleted.
+        // `compat::is_whitespace` excludes U+0085; the data-pinned set recognises it, so it becomes a hyphen
+        // between the letters rather than being deleted.
         assert_eq!(HeadingSlugger::heading_id("a\u{0085}b"), "a-b");
     }
 
     #[test]
     fn u_001c_file_separator_is_not_white_space_deleted_not_hyphenated() {
-        // Character.isWhitespace returns true for U+001C to U+001F, but they are Cc and NOT in the Unicode
+        // `compat::is_whitespace` includes U+001C to U+001F, but they are Cc and NOT in the Unicode
         // White_Space property, so step 3 leaves them; step 4 deletes them (not in keep-set).
         assert_eq!(HeadingSlugger::heading_id("a\u{001C}b"), "ab");
     }
@@ -512,19 +508,18 @@ mod tests {
         assert_eq!(HeadingSlugger::heading_id("A!\u{0301}"), "\u{00E1}");
     }
 
-    // ---- Rust-only pins -----------------------------------------------------------------------------------
+    // ---- case mapping ------------------------------------------------------------------------------------
 
     #[test]
-    fn slugs_match_the_jdk_on_case_mapping_and_unassigned_code_points() {
-        // Expected values from the compiled Kotlin `HeadingSlugger.slugify(text, "page")` on GraalVM CE
-        // 25.3.4.1 (JDK 25.0.4.1, Unicode 16.0).
+    fn slugs_follow_unicode_16_case_mapping_and_delete_unassigned_code_points() {
+        // Expected values recorded from Plainbase 0.7's `slugify(text, "page")` (Unicode 16.0).
         let cases: &[(&str, &str)] = &[
             // U+0130 lowercases to i + U+0307, and the mark survives step 4.
             ("\u{0130}stanbul", "i\u{0307}stanbul"),
             // U+1ACF is new in Unicode 17, so Unicode 16 calls it unassigned and step 4 deletes it; the
             // stranded acute then composes with the a.
             ("a\u{1ACF}\u{0301}", "\u{00E1}"),
-            // U+A7D2 is a capital letter only from Unicode 17; to the JDK it is unassigned, so it is deleted.
+            // U+A7D2 is a capital letter only from Unicode 17; Unicode 16 calls it unassigned, so it is deleted.
             ("x\u{A7D2}", "x"),
             // Full lowercase: U+1E9E capital sharp s maps to U+00DF.
             ("STRA\u{1E9E}E", "stra\u{00DF}e"),
@@ -541,11 +536,11 @@ mod tests {
     }
 
     #[test]
-    fn greek_capital_sigma_slugs_like_the_jdk() {
-        // Expected values from the compiled Kotlin `HeadingSlugger.slugify(text, "page")` on GraalVM CE
-        // 25.3.4.1 (JDK 25.0.4.1): `compat::lowercase` ships the JDK's final-sigma rule. Unicode's Final_Sigma
-        // would give `οδος-αθηνας`, `οδος_αθηνας`, `α1σ` and `ας1α` for the first four, so these rows go red
-        // if the rule is ever swapped. The last three are controls where both rules agree.
+    fn greek_capital_sigma_takes_the_word_based_final_form() {
+        // Expected values recorded from Plainbase 0.7's `slugify(text, "page")`: `compat::lowercase` ships its
+        // word-based final-sigma rule. Unicode's Final_Sigma would give `οδος-αθηνας`, `οδος_αθηνας`, `α1σ` and
+        // `ας1α` for the first four, so these rows go red if the rule is ever swapped. The last three are
+        // controls where both rules agree.
         let cases: &[(&str, &str)] = &[
             ("ΟΔΟΣ-ΑΘΗΝΑΣ", "οδοσ-αθηνας"),
             ("ΟΔΟΣ_ΑΘΗΝΑΣ", "οδοσ_αθηνας"),

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/DiscussionRecords.kt`.
+//! Decoded discussion marker and comment records, and the unknown frontmatter they carry through.
 
 use time::OffsetDateTime;
 
@@ -6,14 +6,13 @@ use super::{
     Actor, Anchor, Author, CommentId, DiscussionId, DiscussionStatus, PageRef, Reattachment,
 };
 
-/// Built only through [`DiscussionRecord::new`], which checks the Kotlin `init` rule.
+/// Built only through [`DiscussionRecord::new`], which refuses a page anchor with a reattachment.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DiscussionRecord {
     fields: DiscussionRecordFields,
 }
 
-/// The Kotlin constructor parameters of `DiscussionRecord`, in order. They are a struct because nine arguments exceed
-/// Clippy's argument limit.
+/// The fields of a [`DiscussionRecord`]. They are a struct because nine arguments exceed Clippy's argument limit.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DiscussionRecordFields {
     pub id: DiscussionId,
@@ -27,7 +26,7 @@ pub struct DiscussionRecordFields {
     pub extras: FrontmatterExtras,
 }
 
-/// The `require` failure of `DiscussionRecord`, with the Kotlin message.
+/// Why a [`DiscussionRecord`] was refused, with the Plainbase 0.7 message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DiscussionRecordError {
     /// A page anchor carries a reattachment.
@@ -36,7 +35,7 @@ pub enum DiscussionRecordError {
 }
 
 impl DiscussionRecord {
-    /// Kotlin throws `IllegalArgumentException` from `init`; this returns the error instead.
+    /// Refuses a page anchor with a reattachment.
     // The codec rejects page anchors with reattachments before construction and maps any constructor
     // failure to a bad value. The writer creates records without reattachments and checks for a page anchor
     // before adding one, so production construction already satisfies this rule.
@@ -77,14 +76,14 @@ pub struct Retraction {
 }
 
 /// Unknown frontmatter retained in one backing string; `leading_length` locates its leading continuation prefix.
-// This offset stays in memory. Rust slices at the leading text's byte length, while the JVM uses UTF-16 units.
+// This offset stays in memory and is the leading text's byte length.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FrontmatterExtras {
     content: String,
     leading_length: usize,
 }
 
-/// The `require` failure of `FrontmatterExtras`, with the Kotlin message.
+/// Why [`FrontmatterExtras::new`] was refused, with the Plainbase 0.7 message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FrontmatterExtrasError {
     /// `leading_length` is past the end of `content`, or inside a character.
@@ -98,9 +97,7 @@ impl FrontmatterExtras {
         leading_length: 0,
     };
 
-    /// Kotlin throws `IllegalArgumentException` from `init`; this returns the error instead. Kotlin accepts an index
-    /// between the two units of a surrogate pair; a byte offset inside a character has no Rust string to slice, so it
-    /// is refused too.
+    /// Refuses a `leading_length` past the end of `content` or inside a character.
     pub fn new(content: String, leading_length: usize) -> Result<Self, FrontmatterExtrasError> {
         if !content.is_char_boundary(leading_length) {
             return Err(FrontmatterExtrasError::LeadingLength);
@@ -120,7 +117,7 @@ impl FrontmatterExtras {
         }
     }
 
-    /// The Kotlin secondary constructor: `leading` verbatim, then each trailing block with exactly one final newline.
+    /// `leading` verbatim, then each trailing block with exactly one final newline.
     pub fn from_parts(leading: Option<&str>, trailing: &[&str]) -> Self {
         let mut content = leading.unwrap_or_default().to_owned();
         for block in trailing {
@@ -129,7 +126,7 @@ impl FrontmatterExtras {
         }
         Self {
             content,
-            // Kotlin's `leading?.length` counts UTF-16 units; this byte length is the offset `new` expects.
+            // A byte length, the offset `new` expects.
             leading_length: leading.map_or(0, str::len),
         }
     }
@@ -161,7 +158,6 @@ mod tests {
     use crate::page::PageId;
     use crate::principal::SubjectKey;
 
-    // Not in the Kotlin suite.
     #[test]
     fn extras_split_at_a_byte_offset_and_refuse_one_inside_a_character() {
         let extras =
@@ -194,7 +190,6 @@ mod tests {
         assert!(FrontmatterExtras::new("ab".to_owned(), 2).is_ok());
     }
 
-    // Not in the Kotlin suite.
     #[test]
     fn a_page_anchor_with_a_reattachment_is_refused() {
         let actor = Actor {

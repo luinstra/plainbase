@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/CreateGates.kt`.
+//! Read-only gates a page create must pass before anything is written to a local root.
 
 use std::collections::VecDeque;
 use std::io;
@@ -531,7 +531,7 @@ mod tests {
     // APFS refuses undecodable UTF-8 filenames; byte-preserving Unix filesystems can expose them.
     #[cfg(target_os = "linux")]
     #[test]
-    fn undecodable_parent_names_are_reused_with_the_jvm_replacement_spelling() {
+    fn undecodable_parent_names_are_reused_with_the_replacement_character_spelling() {
         use std::os::unix::ffi::OsStringExt;
         let root = tempfile::tempdir().unwrap();
         let corpus = include_str!("../tests/fixtures/store-read/undecodable.hex");
@@ -547,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn effective_paths_use_the_jvm_replacement_spelling_for_undecodable_components() {
+    fn effective_paths_use_the_replacement_character_spelling_for_undecodable_components() {
         use std::os::unix::ffi::OsStringExt;
         let corpus = include_str!("../tests/fixtures/store-read/undecodable.hex");
         assert_eq!(corpus.lines().count(), 1);

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/ConfigValuePolicy.kt`.
+//! Config diagnostics and URL predicates derived from an already-loaded configuration.
 
 use plainbase_domain::compat;
 use plainbase_domain::root::RootName;
@@ -18,7 +18,7 @@ impl ConfigValuePolicy {
             .rejections
             .iter()
             .map(|rejection| {
-                // Kotlin string templates render a null value type as "null".
+                // A rejection without a value type renders it as "null".
                 let found = rejection.value_type.as_deref().unwrap_or("null");
                 let reason = match rejection.reason {
                     ThemeRejectionReason::NotABlock => {
@@ -58,7 +58,7 @@ impl ConfigValuePolicy {
             .agent_direct_commit_globs
             .iter()
             .map(|raw| CommitGlob::parse(raw, RootName::PRIMARY));
-        // Keep the declared root order, as the JVM server does.
+        // Keep the declared root order.
         let by_root = config
             .auth
             .agent_direct_commit_globs_by_root
@@ -134,19 +134,18 @@ impl ConfigValuePolicy {
 
     /// True iff `value` is an absolute HTTP(S) URL with a host.
     pub fn is_absolute_http_url(value: &str) -> bool {
-        JdkUri::parse(value).is_some_and(|uri| {
+        Rfc2396Uri::parse(value).is_some_and(|uri| {
             matches!(uri.scheme.as_deref(), Some("http" | "https")) && uri.host.is_some()
         })
     }
 
     /// True iff `value` has an HTTPS scheme.
     pub fn is_https_url(value: &str) -> bool {
-        JdkUri::parse(value).is_some_and(|uri| uri.scheme.as_deref() == Some("https"))
+        Rfc2396Uri::parse(value).is_some_and(|uri| uri.scheme.as_deref() == Some("https"))
     }
 }
 
-/// Kotlin `ConfigSource.name.lowercase()`.
-// The enum names are ASCII, so the JDK's Unicode case mapping reduces to these fixed spellings.
+/// The source's name in lowercase, as warnings spell it.
 fn lowercase_name(source: ConfigSource) -> &'static str {
     match source {
         ConfigSource::Env => "env",
@@ -155,20 +154,23 @@ fn lowercase_name(source: ConfigSource) -> &'static str {
     }
 }
 
-/// What `java.net.URI(String)` exposes to the two URL predicates: whether the string parses, its scheme and its host.
-// A hand port of the JDK 25 `java.net.URI.Parser` (RFC 2396 with the JDK's deviations), not a URL crate,
-// so the accepted set, registry-versus-server authority and a null host match the JDK exactly. A URL crate follows
-// the WHATWG rules: it accepts an underscore in a host, which the JDK reads as a registry authority without a host.
-struct JdkUri {
+/// What the two URL predicates read from a URI reference: whether it parses, its scheme and its host.
+// A hand-written RFC 2396 parser, not a URL crate, with deliberate departures from strict RFC 2396: unescaped
+// visible non-ASCII is accepted (`scan_escape`), a port must fit an i32 but has no range check, an IPv6 literal may
+// carry a `%` scope id (`parse_server`), plus those noted on other `UriParser` methods. The differential corpus
+// test is the contract, not RFC 2396: the accepted set, registry-versus-server authority and a missing host stay
+// exactly what existing configs were checked against. A URL crate follows the WHATWG rules: it accepts an underscore
+// in a host, which RFC 2396 reads as a registry authority without a host.
+struct Rfc2396Uri {
     scheme: Option<String>,
     host: Option<String>,
 }
 
-impl JdkUri {
-    /// `None` where the JDK throws `URISyntaxException`.
-    fn parse(value: &str) -> Option<JdkUri> {
-        // The JDK scans UTF-16 units; an astral character is two visible units, each accepted where
-        // unescaped non-ASCII is.
+impl Rfc2396Uri {
+    /// `None` when `value` is not a URI reference under this grammar.
+    fn parse(value: &str) -> Option<Rfc2396Uri> {
+        // The grammar runs over UTF-16 units: a supplementary character is two surrogate units, each accepted
+        // where unescaped visible non-ASCII is.
         let input: Vec<u16> = value.encode_utf16().collect();
         let mut parser = UriParser {
             input: &input,
@@ -181,21 +183,21 @@ impl JdkUri {
             // A successful parse records scheme and host ranges only over ASCII grammar.
             String::from_utf16(&input[start..end]).expect("a URI scheme or host is ASCII")
         };
-        Some(JdkUri {
+        Some(Rfc2396Uri {
             scheme: parser.scheme.map(text),
             host: parser.host.map(text),
         })
     }
 }
 
-/// The JDK throws `URISyntaxException` with a reason and index; only the throw itself is observable here.
+/// A parse failure. Only the failure itself is observable, so it carries no reason or position.
 struct UriSyntaxError;
 
 type Parsed<T> = Result<T, UriSyntaxError>;
 
-// Character-class masks, copied from `java.net.URI`: bit `c` of the low mask admits char `c` below 64, bit `c - 64`
-// of the high mask admits char `c` from 64 to 127. Bit 0 of a low mask (`L_ESCAPED`) admits `%XX` escapes and
-// visible non-ASCII, as `URI.Parser.scan` does.
+// Character-class masks for the RFC 2396 productions: bit `c` of the low mask admits char `c` below 64, bit `c - 64`
+// of the high mask admits char `c` from 64 to 127. Bit 0 of a low mask (`L_ESCAPED`) makes `UriParser::scan` also
+// admit `%XX` escapes and visible non-ASCII.
 const L_DIGIT: u64 = 0x3FF000000000000;
 const H_DIGIT: u64 = 0;
 const L_ALPHA: u64 = 0;
@@ -235,7 +237,7 @@ const H_SCHEME: u64 = H_ALPHA | H_DIGIT;
 const L_SCOPE_ID: u64 = L_ALPHANUM | 0x400000000000;
 const H_SCOPE_ID: u64 = H_ALPHANUM | 0x80000000;
 
-/// `URI.match`: NUL has no mask slot and never matches; nothing at or above 128 matches a mask.
+/// NUL has no mask slot and never matches; nothing at or above 128 matches a mask.
 fn mask_matches(unit: u16, low: u64, high: u64) -> bool {
     match unit {
         0 => false,
@@ -245,9 +247,9 @@ fn mask_matches(unit: u16, low: u64, high: u64) -> bool {
     }
 }
 
-/// `Character.isSpaceChar(char)`: general category Zs, Zl or Zp. A surrogate half is Cs, so it is not a space.
-// The JDK reads its own Unicode tables and this reads ICU4X's Unicode 16; the invisible-units test pins
-// `is_space_char` or `is_iso_control` against JDK 25 for every unit from U+0080 to U+FFFF.
+/// A space separator: general category Zs, Zl or Zp. A surrogate half is Cs, so it is not a space.
+// Categories come from ICU4X's Unicode 16 tables; the invisible-units test pins `is_space_char` or `is_iso_control`
+// against the recorded set for every unit from U+0080 to U+FFFF.
 fn is_space_char(unit: u16) -> bool {
     char::from_u32(u32::from(unit)).is_some_and(|c| {
         let category = compat::character_get_type(c);
@@ -258,13 +260,13 @@ fn is_space_char(unit: u16) -> bool {
     })
 }
 
-/// `Character.isISOControl(char)`.
+/// A C0 control, DEL or a C1 control.
 fn is_iso_control(unit: u16) -> bool {
     unit <= 0x1F || (0x7F..=0x9F).contains(&unit)
 }
 
-/// `java.net.URI.Parser` for `URI(String)`, which never requires a server-based authority. Positions are UTF-16
-/// indexes; `[start, end)` ranges as in the JDK. Only the components the predicates read are kept.
+/// An RFC 2396 URI-reference parser that never requires a server-based authority. Positions are UTF-16 indexes and
+/// ranges are `[start, end)`. Only the components the predicates read are kept.
 struct UriParser<'a> {
     input: &'a [u16],
     scheme: Option<(usize, usize)>,
@@ -277,12 +279,12 @@ impl UriParser<'_> {
         self.input[index]
     }
 
-    /// `at(start, end, char)`.
+    /// Whether `[start, end)` begins with `c`.
     fn at(&self, start: usize, end: usize, c: char) -> bool {
         start < end && u32::from(self.unit(start)) == u32::from(c)
     }
 
-    /// `at(start, end, String)` for an ASCII `s`.
+    /// Whether `[start, end)` begins with the ASCII string `s`.
     fn at_str(&self, start: usize, end: usize, s: &str) -> bool {
         end.checked_sub(start).is_some_and(|room| s.len() <= room)
             && s.bytes()
@@ -294,7 +296,7 @@ impl UriParser<'_> {
         chars.bytes().any(|b| u16::from(b) == unit)
     }
 
-    /// `scan(start, end, char)`.
+    /// Skips one `c` at `start`, if present.
     fn scan_char(&self, start: usize, end: usize, c: char) -> usize {
         if self.at(start, end, c) {
             start + 1
@@ -303,7 +305,7 @@ impl UriParser<'_> {
         }
     }
 
-    /// `scan(start, end, err, stop)`: `None` where the JDK returns -1 for a char of `err` before any of `stop`.
+    /// Scans to the first char of `stop`, or `end`; `None` if a char of `err` comes first.
     fn scan_err_stop(&self, start: usize, end: usize, err: &str, stop: &str) -> Option<usize> {
         let mut p = start;
         while p < end {
@@ -319,7 +321,7 @@ impl UriParser<'_> {
         Some(p)
     }
 
-    /// `scan(start, end, stop)`.
+    /// Scans to the first char of `stop`, or `end`.
     fn scan_stop(&self, start: usize, end: usize, stop: &str) -> usize {
         let mut p = start;
         while p < end && !Self::is_one_of(self.unit(p), stop) {
@@ -328,7 +330,7 @@ impl UriParser<'_> {
         p
     }
 
-    /// `scanEscape`: a `%XX` pair, or one visible non-ASCII unit; a `%` without two hex digits throws.
+    /// An escape at `start`: a `%XX` pair, or one visible non-ASCII unit; a `%` without two hex digits fails.
     fn scan_escape(&self, start: usize, end: usize, first: u16) -> Parsed<usize> {
         if first == u16::from(b'%') {
             if start + 3 <= end
@@ -339,14 +341,14 @@ impl UriParser<'_> {
             }
             return Err(UriSyntaxError);
         }
-        // The JDK compares with `> 128`, not `>= 128`; U+0080 is a control either way.
+        // U+0080 is a control, so `> 128` and `>= 128` agree here.
         if first > 128 && !is_space_char(first) && !is_iso_control(first) {
             return Ok(start + 1);
         }
         Ok(start)
     }
 
-    /// `scan(start, end, lowMask, highMask)`.
+    /// Scans over chars the masks admit, and over escapes when `low` admits them.
     fn scan(&self, start: usize, end: usize, low: u64, high: u64) -> Parsed<usize> {
         let mut p = start;
         while p < end {
@@ -367,7 +369,7 @@ impl UriParser<'_> {
         Ok(p)
     }
 
-    /// `checkChars`.
+    /// Fails unless the masks admit every char of `[start, end)`.
     fn check_chars(&self, start: usize, end: usize, low: u64, high: u64) -> Parsed<()> {
         if self.scan(start, end, low, high)? < end {
             return Err(UriSyntaxError);
@@ -375,7 +377,7 @@ impl UriParser<'_> {
         Ok(())
     }
 
-    /// `parse`: `[<scheme>:]<scheme-specific-part>[#<fragment>]`.
+    /// `[<scheme>:]<scheme-specific-part>[#<fragment>]`.
     fn parse(&mut self) -> Parsed<()> {
         let n = self.input.len();
         let mut p = match self.scan_err_stop(0, n, "/?#", ":") {
@@ -411,8 +413,8 @@ impl UriParser<'_> {
         Ok(())
     }
 
-    /// `parseHierarchical`: `[//authority]<path>[?<query>]`. As in the JDK, an empty authority is allowed before a
-    /// nonempty path, query or fragment (so `file:///foo` parses), and a relative path may be empty.
+    /// `[//authority]<path>[?<query>]`. An empty authority is allowed before a nonempty path, query or fragment (so
+    /// `file:///foo` parses), and a relative path may be empty.
     fn parse_hierarchical(&mut self, start: usize, n: usize) -> Parsed<usize> {
         let mut p = start;
         if self.at(p, n, '/') && self.at(p + 1, n, '/') {
@@ -436,13 +438,13 @@ impl UriParser<'_> {
         Ok(p)
     }
 
-    /// `parseAuthority`: `server | reg_name`. An authority that does not parse completely as a server is a registry
-    /// name, which has no host, when every char is a reg_name char, and a syntax error otherwise. The JDK keeps the
-    /// server parse's exception only to choose its message, so both failures collapse to one error here.
+    /// `server | reg_name`. An authority that does not parse completely as a server is a registry name, which has no
+    /// host, when every char is a reg_name char, and a syntax error otherwise. The server parse's own failure would
+    /// only choose an error message, so both failures collapse to one error here.
     fn parse_authority(&mut self, start: usize, n: usize) -> Parsed<usize> {
         let p = start;
-        // The JDK admits a bare '%' among server chars unless the authority begins with ']' (which never parses as a
-        // server), not only when it holds an IPv6 literal as its comment says.
+        // A bare '%' counts among server chars unless the authority begins with ']' (which never parses as a
+        // server).
         let server_chars = if self.scan_stop(p, n, "]") > p {
             self.scan(p, n, L_SERVER_PERCENT, H_SERVER_PERCENT)? == n
         } else {
@@ -453,8 +455,8 @@ impl UriParser<'_> {
             return Ok(n);
         }
         if server_chars {
-            // A registry fallback is possible exactly when every char is a reg_name char, so the JDK lets the server
-            // parse stop early instead of throwing.
+            // A registry fallback is possible exactly when every char is a reg_name char, so the server parse may
+            // stop early instead of failing.
             if let Ok(end) = self.parse_server(p, n, reg_chars)
                 && end == n
             {
@@ -469,7 +471,7 @@ impl UriParser<'_> {
         }
     }
 
-    /// `parseServer`: `[<userinfo>@]<host>[:<port>]`.
+    /// `[<userinfo>@]<host>[:<port>]`.
     fn parse_server(
         &mut self,
         start: usize,
@@ -515,8 +517,8 @@ impl UriParser<'_> {
             let q = self.scan_stop(p, n, "/");
             if q > p {
                 self.check_chars(p, q, L_DIGIT, H_DIGIT)?;
-                // Match JDK integer parsing over ASCII digits (checked above); a value past `Int.MAX_VALUE`
-                // is "Malformed port number". No range check beyond that: port 99999 parses.
+                // The ASCII digits (checked above) must fit an i32, or the port is malformed. No range check
+                // beyond that: port 99999 parses.
                 let fits = self.input[p..q].iter().try_fold(0i32, |value, &unit| {
                     value
                         .checked_mul(10)?
@@ -536,7 +538,7 @@ impl UriParser<'_> {
         Ok(p)
     }
 
-    /// `scanByte`: decimal digits whose value fits in a byte, leading zeros allowed.
+    /// Decimal digits whose value fits in a byte, leading zeros allowed.
     fn scan_byte(&self, start: usize, n: usize) -> Parsed<usize> {
         let p = start;
         let q = self.scan(p, n, L_DIGIT, H_DIGIT)?;
@@ -560,8 +562,8 @@ impl UriParser<'_> {
         Ok(if value > 255 { p } else { q })
     }
 
-    /// `scanIPv4Address`: `Some(end)` for an address; strict mode requires the address to fill `[start, n)` and throws
-    /// on a malformed one, lenient mode only requires it to start there.
+    /// `Some(end)` for an IPv4 address; strict mode requires the address to fill `[start, n)` and returns
+    /// an error on a malformed one, lenient mode only requires it to start there.
     fn scan_ipv4_address(&self, start: usize, n: usize, strict: bool) -> Parsed<Option<usize>> {
         let mut p = start;
         let m = self.scan(p, n, L_DIGIT | L_DOT, H_DIGIT | H_DOT)?;
@@ -596,7 +598,7 @@ impl UriParser<'_> {
         Ok(None)
     }
 
-    /// `takeIPv4Address`.
+    /// A strict IPv4 address that must fill `[start, n)`.
     fn take_ipv4_address(&self, start: usize, n: usize) -> Parsed<usize> {
         match self.scan_ipv4_address(start, n, true)? {
             Some(p) if p > start => Ok(p),
@@ -604,9 +606,9 @@ impl UriParser<'_> {
         }
     }
 
-    /// `parseIPv4Address`: an address that may be followed only by `:<port>`; the host is recorded on success.
+    /// An IPv4 address that may be followed only by `:<port>`; the host is recorded on success.
     fn parse_ipv4_address(&mut self, start: usize, n: usize) -> Option<usize> {
-        // The JDK catches every exception here; lenient scanning never throws anyway.
+        // Any failure here only means "not an IPv4 host"; lenient scanning never fails anyway.
         let p = self.scan_ipv4_address(start, n, false).ok().flatten()?;
         if p > start && p < n && self.unit(p) != u16::from(b':') {
             return None;
@@ -617,7 +619,7 @@ impl UriParser<'_> {
         Some(p)
     }
 
-    /// `parseHostname`: `domainlabel [ "." ] | 1*( domainlabel "." ) toplabel [ "." ]`.
+    /// `domainlabel [ "." ] | 1*( domainlabel "." ) toplabel [ "." ]`.
     fn parse_hostname(
         &mut self,
         start: usize,
@@ -666,8 +668,8 @@ impl UriParser<'_> {
         Ok(p)
     }
 
-    /// `parseIPv6Reference`, RFC 2373 with the JDK's revised grammar (`::12.34.56.78` allowed): an address without
-    /// compressed zeros holds exactly 16 bytes, one with them fewer.
+    /// An IPv6 address, RFC 2373 with a revised grammar that allows `::12.34.56.78`: an address without compressed
+    /// zeros holds exactly 16 bytes, one with them fewer.
     fn parse_ipv6_reference(&mut self, start: usize, n: usize) -> Parsed<usize> {
         let mut p = start;
         let mut compressed_zeros = false;
@@ -694,7 +696,7 @@ impl UriParser<'_> {
         Ok(p)
     }
 
-    /// `scanHexPost`: `hexseq | hexseq ":" IPv4address | IPv4address`, or nothing.
+    /// `hexseq | hexseq ":" IPv4address | IPv4address`, or nothing.
     fn scan_hex_post(&mut self, start: usize, n: usize) -> Parsed<usize> {
         let mut p = start;
         if p == n {
@@ -713,7 +715,8 @@ impl UriParser<'_> {
         Ok(p)
     }
 
-    /// `scanHexSeq`: `hex4 *( ":" hex4 )`, stopping before `::` or an IPv4 tail; `None` where the JDK returns -1.
+    /// `hex4 *( ":" hex4 )`, stopping before `::` or an IPv4 tail; `None` when no hex group starts at `start` or
+    /// the first group begins an IPv4 tail.
     fn scan_hex_seq(&mut self, start: usize, n: usize) -> Parsed<Option<usize>> {
         let mut p = start;
         let q = self.scan(p, n, L_HEX, H_HEX)?;
@@ -749,7 +752,8 @@ impl UriParser<'_> {
     }
 }
 
-/// Reads the frozen JVM output in `tests/fixtures/config-policy/`; `ConfigPolicyOracle.kt` there regenerates it.
+/// Reads the output recorded from Plainbase 0.7 in `tests/fixtures/config-policy/`; `ConfigPolicyOracle.kt` there
+/// regenerates it.
 #[cfg(test)]
 pub(crate) mod fixture {
     pub fn unhex(hex: &str) -> String {
@@ -760,7 +764,7 @@ pub(crate) mod fixture {
         String::from_utf8(bytes).unwrap()
     }
 
-    /// `config-policy-jvm.tsv` rows of one kind as (label, result), where a `None` result is Kotlin null.
+    /// The fixture's rows of one kind as (label, result), where `None` is a recorded null result.
     pub fn rows(kind: &str) -> Vec<(String, Option<String>)> {
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -862,7 +866,7 @@ mod tests {
     }
 
     #[test]
-    fn http_url_predicates_and_the_uri_parse_match_the_jvm_differential_corpus() {
+    fn http_url_predicates_and_the_uri_parse_match_the_differential_corpus() {
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/config-policy/http-url-corpus.tsv"
@@ -884,7 +888,7 @@ mod tests {
                     optional(columns[4]),
                     optional(columns[5]),
                 );
-                let parsed = JdkUri::parse(&input);
+                let parsed = Rfc2396Uri::parse(&input);
                 let actual = (
                     ConfigValuePolicy::is_absolute_http_url(&input),
                     ConfigValuePolicy::is_https_url(&input),
@@ -909,7 +913,7 @@ mod tests {
     }
 
     #[test]
-    fn unescaped_non_ascii_is_refused_for_exactly_the_jdk_space_and_control_units() {
+    fn unescaped_non_ascii_is_refused_for_exactly_the_space_and_control_units() {
         let invisible: HashSet<u16> = rows("invisible")
             .into_iter()
             .map(|(unit, _)| u16::from_str_radix(&unit, 16).unwrap())
@@ -926,17 +930,17 @@ mod tests {
     }
 
     #[test]
-    fn theme_warnings_match_the_jvm_dump() {
-        // The JVM example used HOCON block syntax; the TOML configuration shows the table form instead.
-        const JVM_EXAMPLE: &str = "theme { light = \"<name>.css\" }";
+    fn theme_warnings_match_the_oracle_dump() {
+        // The recorded example used HOCON block syntax; the TOML configuration shows the table form instead.
+        const HOCON_EXAMPLE: &str = "theme { light = \"<name>.css\" }";
         const TOML_EXAMPLE: &str = "[theme] with light = \"<name>.css\"";
         let rows = rows("theme");
         assert_eq!(rows.len(), 50);
         let mut examples = 0;
         for (spec, expected) in rows {
             let expected = expected.map(|text| {
-                examples += text.matches(JVM_EXAMPLE).count();
-                text.replace(JVM_EXAMPLE, TOML_EXAMPLE)
+                examples += text.matches(HOCON_EXAMPLE).count();
+                text.replace(HOCON_EXAMPLE, TOML_EXAMPLE)
             });
             let mut config = base_config();
             config.theme.rejections = non_empty(&spec, ';')
@@ -969,7 +973,7 @@ mod tests {
     }
 
     #[test]
-    fn storage_warnings_match_the_jvm_dump() {
+    fn storage_warnings_match_the_oracle_dump() {
         let rows = rows("storage");
         assert_eq!(rows.len(), 18);
         for (spec, expected) in rows {
@@ -990,7 +994,7 @@ mod tests {
     }
 
     #[test]
-    fn ignored_content_dir_warning_matches_the_jvm_dump() {
+    fn ignored_content_dir_warning_matches_the_oracle_dump() {
         let rows = rows("contentdir");
         assert_eq!(rows.len(), 6);
         for (spec, expected) in rows {
@@ -1021,7 +1025,7 @@ mod tests {
     /// Includes a non-editable main whose globs sit only in the primary list (`docs:F,archive:T;**;`), which a walk of
     /// the by-root map would miss, and a by-root map that names `docs` itself.
     #[test]
-    fn editable_glob_warnings_match_the_jvm_dump() {
+    fn editable_glob_warnings_match_the_oracle_dump() {
         let rows = rows("editable");
         assert_eq!(rows.len(), 10);
         for (spec, expected) in rows {
@@ -1031,7 +1035,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_direct_commit_globs_keep_primary_then_by_root_order_and_refuse_like_the_jvm_dump() {
+    fn agent_direct_commit_globs_keep_primary_then_by_root_order_and_refuse_like_the_oracle_dump() {
         let rows = rows("globs");
         assert_eq!(rows.len(), 11);
         for (spec, expected) in rows {

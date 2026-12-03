@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/SearchIndexer.kt`.
+//! Keeps the search engine in step with the published page index: full sync, rebuild and targeted page upserts.
 
 use std::sync::Arc;
 
@@ -14,13 +14,13 @@ use crate::search::{
     PageDocuments, PageStreamError, RebuildError, SearchProvider, SectionDocument,
 };
 
-/// Kotlin `retiredUnboundIds`: the durable whole-set retirement authority, read once per operation.
+/// The durable whole-set retirement authority, read once per operation.
 type RetiredUnboundIds = Box<dyn Fn() -> Result<IndexSet<RootedPageId>, StoreError> + Send + Sync>;
 
-/// Kotlin `isRetiredUnbound`: the durable point authority for one identity.
+/// The durable point authority for one identity.
 type IsRetiredUnbound = Box<dyn Fn(&RootedPageId) -> Result<bool, StoreError> + Send + Sync>;
 
-/// Why a sync or a targeted upsert failed. Kotlin throws from each of these, and the callers catch them.
+/// Why a sync or a targeted upsert failed. The callers contain each of these.
 #[derive(Debug, thiserror::Error)]
 pub enum SearchIndexError {
     #[error(transparent)]
@@ -305,7 +305,7 @@ impl SearchIndexer {
             .filter(|page| self.accepts(page, &retired))
             .collect();
         let scanned = retired.len();
-        // Kotlin `retired + hidden`: the retired entries first, then the hidden ones not already present.
+        // The set union: the retired entries first, then the hidden ones not already present.
         let mut swap = retired;
         swap.extend(hidden);
         let mut pages = accepted.iter().map(|page| {
@@ -449,14 +449,14 @@ mod tests {
         .expect("valid snapshot")
     }
 
-    /// Kotlin `allowAllPolicies()`: the primary root under `ContentPathPolicy.ALL`.
+    /// The primary root under `ContentPathPolicy::all()`.
     fn allow_all() -> IndexMap<RootName, Arc<ContentPathPolicy>> {
         IndexMap::from([(RootName::PRIMARY, ContentPathPolicy::all())])
     }
 
-    /// Which engine calls reach the shared call log. The Kotlin tests install a hook on exactly the calls they check in
-    /// order, so each test names its calls here. The splitter's own `split:<id>` entries land in the same log while a
-    /// test has spied on splits, so the log is one ordered sequence of the engine calls and the splits.
+    /// Which engine calls reach the shared call log. Each test names here exactly the calls whose order it checks.
+    /// The splitter's own `split:<id>` entries land in the same log while a test has spied on splits, so the log is
+    /// one ordered sequence of the engine calls and the splits.
     #[derive(Clone, Copy, Default)]
     struct Trace {
         indexed_state: bool,
@@ -475,7 +475,7 @@ mod tests {
 
     #[derive(Default)]
     struct Calls {
-        /// Mutations only, as Kotlin's `operations` list records them.
+        /// Mutations only.
         operations: Vec<&'static str>,
         index_batches: Vec<Vec<PageDocuments>>,
         index_batch_page_bytes: Vec<Vec<usize>>,
@@ -514,7 +514,7 @@ mod tests {
         }
     }
 
-    /// Kotlin `indexed.captured.single()`: the one document the provider received.
+    /// The one document the provider received.
     fn single_indexed(provider: &RecordingProvider) -> PageDocuments {
         let indexed = provider.indexed();
         let [only] = indexed.as_slice() else {
@@ -1208,8 +1208,7 @@ mod tests {
         assert_eq!(deleted, IndexSet::from([rooted(id_b()), rooted(id_c())]));
         let indexed: Vec<PageId> = provider.indexed().iter().map(|d| d.page_id).collect();
         assert_eq!(indexed, [id_a()]);
-        // Kotlin `verify(exactly = 1) { split(id == A) }` and `verify(exactly = 0) { split(id != A) }`: the one split
-        // in the sequence is A's, and it comes after the engine read and before its index call.
+        // The one split in the sequence is A's, and it comes after the engine read and before its index call.
         assert_eq!(
             call_log::take(),
             [
@@ -1266,7 +1265,7 @@ mod tests {
         );
         assert_eq!(calls.rebuild_retired, Some(retired_ids));
         drop(calls);
-        // Kotlin `verify(exactly = 0) { split(retired) }`: B never appears, because the stream never yields it.
+        // No split of the retired page: B never appears, because the stream never yields it.
         assert_eq!(
             call_log::take(),
             [
@@ -1310,7 +1309,7 @@ mod tests {
         assert_eq!(calls.indexed_state_calls, 0);
         assert_eq!(calls.rebuild_calls, 0);
         drop(calls);
-        // Kotlin `verify(exactly = 0) { split(any()) }`: nothing was split, and the rebuild was never entered.
+        // No split: nothing was split, and the rebuild was never entered.
         assert!(call_log::take().is_empty());
     }
 
@@ -1371,7 +1370,7 @@ mod tests {
         assert_eq!(reads.load(Ordering::SeqCst), 1);
         assert_eq!(provider.calls().indexed_state_calls, 0);
         assert!(provider.operations().is_empty());
-        // Kotlin `verify(exactly = 0) { split(any()) }`: no engine read, no split, no index.
+        // No engine read, no split, no index.
         assert!(call_log::take().is_empty());
     }
 
@@ -1408,7 +1407,7 @@ mod tests {
         );
         assert_eq!(provider.calls().indexed_state_calls, 0);
         assert!(provider.operations().is_empty());
-        // Kotlin `verify(exactly = 0) { split(any()) }`: the refusal comes before the split.
+        // No split: the refusal comes before it.
         assert!(call_log::take().is_empty());
     }
 
@@ -1440,7 +1439,7 @@ mod tests {
         assert_eq!(point_reads.load(Ordering::SeqCst), 1);
         assert_eq!(provider.calls().indexed_state_calls, 0);
         assert!(provider.operations().is_empty());
-        // Kotlin `verify(exactly = 0) { split(any()) }`: the failed read comes before the split.
+        // No split: the failed read comes before it.
         assert!(call_log::take().is_empty());
     }
 
@@ -1477,14 +1476,14 @@ mod tests {
         assert_eq!(provider.calls().indexed_state_calls, 0);
         assert_eq!(provider.operations(), ["index"]);
         assert_eq!(single_indexed(&provider).page_id, id_a());
-        // Kotlin `verify(exactly = 1) { split(id == A) }`: one split, then the one index call.
+        // Exactly one split, A's, then the one index call.
         assert_eq!(
             call_log::take(),
             [format!("split:{}", id_a()), "index".to_owned()]
         );
     }
 
-    /// Rust-only. A split failure on the second page must reach the provider as a producer error after the first page
+    /// A split failure on the second page must reach the provider as a producer error after the first page
     /// has been yielded, not panic. A rebuild that collected every page before calling the provider would split both
     /// pages and then enter `rebuild`, so the log would read `split:A` and `split:B` before `rebuild`.
     #[test]

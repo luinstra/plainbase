@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/DiscussionWriter.kt`.
+//! Applies discussion commands to the discussion files, commits them and republishes the index.
 
 use std::error::Error;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -43,7 +43,7 @@ pub enum DiscussionCommand {
     PurgeComment(PurgeComment),
 }
 
-/// Kotlin `DiscussionCommand.Start`.
+/// Start a discussion on a page.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Start {
     pub root: RootName,
@@ -53,7 +53,7 @@ pub struct Start {
     pub body: String,
 }
 
-/// Kotlin `DiscussionCommand.AddComment`.
+/// Add a comment to a discussion.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AddComment {
     pub root: RootName,
@@ -62,7 +62,7 @@ pub struct AddComment {
     pub body: String,
 }
 
-/// Kotlin `DiscussionCommand.EditComment`.
+/// Edit a comment's body.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EditComment {
     pub root: RootName,
@@ -72,7 +72,7 @@ pub struct EditComment {
     pub body: String,
 }
 
-/// Kotlin `DiscussionCommand.RetractComment`.
+/// Retract a comment.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RetractComment {
     pub root: RootName,
@@ -81,7 +81,7 @@ pub struct RetractComment {
     pub comment_id: CommentId,
 }
 
-/// Kotlin `DiscussionCommand.SetStatus`.
+/// Resolve or reopen a discussion.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SetStatus {
     pub root: RootName,
@@ -90,7 +90,7 @@ pub struct SetStatus {
     pub target: DiscussionStatus,
 }
 
-/// Kotlin `DiscussionCommand.Reattach`.
+/// Reattach a discussion to a new quote.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Reattach {
     pub root: RootName,
@@ -99,7 +99,7 @@ pub struct Reattach {
     pub anchor: Quote,
 }
 
-/// Kotlin `DiscussionCommand.PurgeComment`.
+/// Purge a comment's entry.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PurgeComment {
     pub root: RootName,
@@ -133,7 +133,7 @@ impl DiscussionCommand {
         }
     }
 
-    /// Kotlin's extension `DiscussionCommand.action()`: the gate action that authorizes this command.
+    /// The gate action that authorizes this command.
     pub fn action(&self) -> DiscussionAction {
         match self {
             Self::Start(_) => DiscussionAction::Start,
@@ -151,7 +151,7 @@ impl DiscussionCommand {
 }
 
 /// The identities a discussion grant's ownership check relied on: the comment `author` or the discussion `starter`
-/// the gate matched the caller against. Kotlin defaults both to null; [`ReliedOn::default`] is that `ReliedOn()`.
+/// the gate matched the caller against. [`ReliedOn::default`] relies on neither.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct ReliedOn {
     pub author: Option<SubjectKey>,
@@ -159,7 +159,7 @@ pub struct ReliedOn {
 }
 
 /// A refused discussion request: the HTTP `status`, the wire `code`, and the authorized roots a client may retry
-/// under. Kotlin defaults `candidateRoots` to empty; callers here pass it explicitly.
+/// under (often none).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DiscussionRefusal {
     pub status: i32,
@@ -178,16 +178,15 @@ pub enum DiscussionWriteOutcome {
     Refused(DiscussionRefusal),
 }
 
-/// What [`DiscussionWriter::new`] wires together. Kotlin's constructor arguments become fields, because that many
-/// positional parameters fail the `too_many_arguments` lint. Kotlin's defaulted `hasher` is
-/// [`DiscussionWriter::with_hasher`].
+/// What [`DiscussionWriter::new`] wires together: a struct, because that many positional parameters fail the
+/// `too_many_arguments` lint. The page hasher is set with [`DiscussionWriter::with_hasher`].
 pub struct DiscussionWriterPorts {
     /// Shared with the write pipeline: page saves and discussion writes serialize on it.
     pub monitor: Arc<ContentWriteMonitor>,
     pub store: Arc<dyn DiscussionStore>,
     pub pages: Arc<dyn DiscussionPageSource>,
-    /// Kotlin `(RootName) -> HistoryProvider`. Production passes the per-root providers' lookup, which panics on an
-    /// unregistered root; `commit` contains that panic as Kotlin contains the throw.
+    /// The root's history provider. Production passes the per-root providers' lookup, which panics on an
+    /// unregistered root; `commit` contains that panic as not committed.
     pub histories: Histories,
     pub index: Arc<dyn DiscussionIndex>,
     pub ids: Arc<dyn DiscussionIdProvider>,
@@ -230,7 +229,7 @@ enum UndoPlan {
         name: EntryName,
         bytes: Vec<u8>,
     },
-    /// Kotlin's `Purge` also carries the entry path, but the undo never reads it: it restores `stored.tombstone`.
+    /// The undo restores `stored.tombstone`, so it needs no entry path.
     Purge,
 }
 
@@ -254,7 +253,7 @@ impl DiscussionWriter {
         self.ports.pages.as_ref()
     }
 
-    /// A writer hashing page bytes with [`CitationFactory::content_hash`], Kotlin's default `hasher`.
+    /// A writer hashing page bytes with [`CitationFactory::content_hash`].
     pub fn new(ports: DiscussionWriterPorts) -> Self {
         Self {
             ports,
@@ -262,7 +261,7 @@ impl DiscussionWriter {
         }
     }
 
-    /// Replaces the page hasher, Kotlin's `hasher` argument.
+    /// Replaces the page hasher.
     pub fn with_hasher(self, hasher: Hasher) -> Self {
         Self { hasher, ..self }
     }
@@ -438,7 +437,7 @@ impl DiscussionWriter {
         if files.marker.value.fields().status == DiscussionStatus::Resolved {
             return Ok(refused(409, "discussion_resolved"));
         }
-        // Kotlin compares two `Int`s; a negative count is below the cap there too.
+        // A negative count is below the cap.
         if usize::try_from(comment_count).is_ok_and(|count| count >= MAX_COMMENT_ENTRIES) {
             return Ok(refused(409, "discussion_full"));
         }
@@ -473,7 +472,7 @@ impl DiscussionWriter {
         self.persist(&command.root, mutation, write)
     }
 
-    /// Kotlin's `editComment` and `retractComment`, which differ only in the rewritten record and the action.
+    /// Edits or retracts a comment; the two differ only in the rewritten record and the action.
     fn rewrite_comment(
         &self,
         target: Target<'_>,
@@ -917,7 +916,7 @@ impl DiscussionWriter {
                     "purged discussion comment {} remains as a tombstone for {}: {}",
                     tombstone.entry.name.file_name(),
                     id.value(),
-                    kotlin_text(Some(&result))
+                    store_answer_text(Some(&result))
                 );
                 return Ok(());
             }
@@ -962,7 +961,7 @@ impl DiscussionWriter {
             name: name.clone(),
         };
         let mut failed_write: Option<StoreWrite> = None;
-        // Kotlin's `all { .. }` stops at the first step that fails.
+        // Stop at the first step that fails.
         let success = match &mutation.undo {
             UndoPlan::Create(names) => {
                 let mut success = true;
@@ -1016,7 +1015,7 @@ impl DiscussionWriter {
         Ok((!success).then(|| {
             format!(
                 "store undo did not complete: {}",
-                kotlin_text(failed_write.as_ref())
+                store_answer_text(failed_write.as_ref())
             )
             .into()
         }))
@@ -1058,10 +1057,10 @@ impl DiscussionWriter {
         Ok(result)
     }
 
-    /// The clock's instant in whole milliseconds, as Kotlin's `Instant.fromEpochMilliseconds(toEpochMilliseconds())`.
+    /// The clock's instant floored to whole milliseconds.
     /// The codec writes milliseconds, so a finer instant would fail the read-back check in `encode_*`.
     fn now(&self) -> Result<OffsetDateTime, ServiceError> {
-        // Kotlin's `toEpochMilliseconds` floors: an instant's nanoseconds of the second are never negative.
+        // `div_euclid` floors, also for an instant before the epoch.
         let millis = self
             .ports
             .clock
@@ -1095,7 +1094,7 @@ fn loaded_read(
     }
 }
 
-/// Kotlin's `DiscussionAssembly.assemble(id, read)`, keeping every comment.
+/// Assembles `read`, keeping every comment.
 fn assemble(id: &DiscussionId, read: &mut EntriesRead) -> Result<DiscussionRead, RootStoreError> {
     Ok(DiscussionAssembly::assemble(
         id,
@@ -1143,8 +1142,8 @@ fn page_failure(
     }
 }
 
-/// Kotlin re-runs the record's `init` on construction and `copy`. No write can fail it (only a page anchor with a
-/// reattachment does, and `reattach` refuses page anchors first), but Kotlin would answer it as an internal error.
+/// Re-validates the record. No write can fail it (only a page anchor with a reattachment does, and `reattach`
+/// refuses page anchors first); a failure would be an internal error.
 fn record(fields: DiscussionRecordFields) -> Result<DiscussionRecord, ServiceError> {
     DiscussionRecord::new(fields).map_err(|failure| ServiceError::Internal(Box::new(failure)))
 }
@@ -1208,8 +1207,8 @@ fn refused(status: i32, code: &str) -> DiscussionWriteOutcome {
     })
 }
 
-/// Runs `body`, turning a panic into an error carrying the panic's text. A Kotlin `catch (failure: Exception)` also
-/// takes a bug-class RuntimeException, which a panic stands for.
+/// Runs `body`, turning a panic into an error carrying the panic's text, so a bug-class panic is handled like any
+/// other failure.
 fn contained<T>(body: impl FnOnce() -> T) -> Result<T, BoxError> {
     catch_unwind(AssertUnwindSafe(body)).map_err(|payload| {
         let text = super::support::panic_text(&*payload, "a panic without a message");
@@ -1217,8 +1216,9 @@ fn contained<T>(body: impl FnOnce() -> T) -> Result<T, BoxError> {
     })
 }
 
-/// The JVM server's generated store-answer text (`null` for none), interpolated in discard and undo messages.
-fn kotlin_text(write: Option<&StoreWrite>) -> String {
+/// The store answer's display text (`null` for none), interpolated in discard and undo messages. The
+/// `Name(field=value)` form is the one Plainbase 0.7 logged.
+fn store_answer_text(write: Option<&StoreWrite>) -> String {
     let version = |version: &EntryVersion| format!("EntryVersion(token={})", version.token);
     let name = |name: &EntryName| match name {
         EntryName::Marker => "Marker".to_owned(),
@@ -1239,7 +1239,7 @@ fn kotlin_text(write: Option<&StoreWrite>) -> String {
                 failed.cause, failed.residual
             )
         }
-        // Preserve the store's insertion order when formatting the map, matching the JVM server.
+        // Preserve the store's insertion order when formatting the map.
         Some(StoreWrite::Written(written)) => {
             let versions: Vec<String> = written
                 .versions
@@ -1289,8 +1289,7 @@ mod tests {
     use crate::principal::discussion_grant_for_tests;
     use crate::service::{AbsenceUnverified, GrantMint};
 
-    // These tests drive the writer through fake ports using the same inputs as the JVM writer fixture,
-    // whose tests use the filesystem store.
+    // These tests drive the writer through fake ports.
 
     const PAGE_BYTES: &[u8] = b"# Setup\n\nRun make.\n";
 
@@ -1335,7 +1334,7 @@ mod tests {
         person("u-1", "Ada")
     }
 
-    /// Kotlin's `WRITER_NOW`, `2026-09-25T12:34:56.789123Z`: finer than a millisecond on purpose.
+    /// `2026-09-25T12:34:56.789123Z`: finer than a millisecond on purpose.
     fn writer_now() -> OffsetDateTime {
         let date = Date::from_calendar_date(2026, Month::September, 25).unwrap();
         PrimitiveDateTime::new(date, Time::from_hms_micro(12, 34, 56, 789_123).unwrap())
@@ -1650,7 +1649,7 @@ mod tests {
         Panics,
     }
 
-    /// Kotlin's `FakeDiscussionIndex`: the page count is the seed plus the publications naming the page, each count
+    /// A fake discussion index: the page count is the seed plus the publications naming the page, each count
     /// read is timed so overlapping reads show, and `publish` assembles the read before it records or fails.
     /// `count_fails` makes every count fail as an unsynced root's does.
     #[derive(Default)]
@@ -1763,7 +1762,7 @@ mod tests {
         committer: CommitIdentity,
     }
 
-    /// Kotlin's `WriterHistory`: records each commit request and answers it as scripted.
+    /// Records each commit request and answers it as scripted.
     struct FakeHistory {
         script: CommitScript,
         requests: Mutex<Vec<CommitRequest>>,
@@ -1857,7 +1856,7 @@ mod tests {
         }
     }
 
-    /// Kotlin's `FixedDiscussionIds`: one discussion id, the listed comment ids, then numbered ones from 200.
+    /// One discussion id, the listed comment ids, then numbered ones from 200.
     struct FixedIds {
         discussion: DiscussionId,
         comments: Mutex<VecDeque<CommentId>>,
@@ -1901,7 +1900,7 @@ mod tests {
         )
     }
 
-    /// Kotlin's `WriterFixture`, over fakes.
+    /// The writer's ports, over fakes.
     struct Fixture {
         store: Arc<FakeStore>,
         index: Arc<FakeIndex>,
@@ -1956,7 +1955,7 @@ mod tests {
         }
     }
 
-    /// Kotlin's `DiscussionWriterTestSupport.write`: a rooted test grant for the command's own action.
+    /// Writes `command` with a rooted test grant for the command's own action.
     fn write(
         writer: &DiscussionWriter,
         command: DiscussionCommand,
@@ -2139,8 +2138,7 @@ mod tests {
         }
     }
 
-    // DiscussionWriterTest: page absence is classified. Kotlin's fixture builds the filesystem store, but no arm here
-    // reaches it; the fake store logs any call, and none is made.
+    // Page absence is classified. No arm here reaches the store; the fake store logs any call, and none is made.
     #[test]
     fn page_absence_is_classified() {
         let mut fixture = Fixture::new();
@@ -2171,7 +2169,7 @@ mod tests {
         assert!(fixture.store.calls().is_empty());
     }
 
-    // DiscussionWriterTest: unreadable discussions count toward the page cap. No store call is reached.
+    // Unreadable discussions count toward the page cap. No store call is reached.
     #[test]
     fn unreadable_discussions_count_toward_the_page_cap() {
         let fixture = Fixture::new();
@@ -2206,7 +2204,7 @@ mod tests {
     // Commit message, identity, entry paths and change order are observable through Git; record times
     // use whole milliseconds.
     #[test]
-    fn a_start_commits_one_change_set_with_the_kotlin_message_identity_and_entry_paths() {
+    fn a_start_commits_one_change_set_with_the_frozen_message_identity_and_entry_paths() {
         let mut fixture = Fixture::new();
         fixture.ids = Arc::new(FixedIds::new(start_id(), vec![comment_id()]));
 
@@ -2301,8 +2299,8 @@ mod tests {
         ));
     }
 
-    // Not in the Kotlin suite: Kotlin's `toEpochMilliseconds` floors, so an instant just before the epoch keeps
-    // 23:59:59.999 of the day before; truncating toward zero would give the epoch itself.
+    // The clock floors to the millisecond, so an instant just before the epoch keeps 23:59:59.999 of the day before;
+    // truncating toward zero would give the epoch itself.
     #[test]
     fn the_clock_is_floored_to_the_millisecond_before_the_epoch() {
         let mut fixture = Fixture::new();
@@ -2382,8 +2380,8 @@ mod tests {
         }
     }
 
-    // Undoing a refused commit restores exact prior bytes, including CRLF and unknown keys, matching
-    // the JVM filesystem-store test. `load_replacement` rebuilds the entry so assembly can take its
+    // Undoing a refused commit restores exact prior bytes, including CRLF and unknown keys.
+    // `load_replacement` rebuilds the entry so assembly can take its
     // bytes again instead of failing because they were already consumed.
     #[test]
     fn a_refused_commit_writes_back_the_exact_prior_comment_bytes() {
@@ -2461,7 +2459,7 @@ mod tests {
         }
     }
 
-    // Each undo exit retains the JVM server's store-answer text, including the text asserted in its logs.
+    // Each undo exit keeps the store-answer text, including the text its log lines carry.
     #[test]
     fn undo_returns_the_failure_that_stopped_it_and_only_a_lost_root_as_err() {
         let fixture = Fixture::new();
@@ -3160,9 +3158,8 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite: records over a cap are refused before any store call or commit, after
-    // DiscussionWriterTest's "a comment with oversized escaped identities is refused before storage" and "a start under
-    // a heading larger than the marker cap writes nothing".
+    // Records over a cap are refused before any store write or commit: an oversized comment, and a start under a
+    // heading larger than the marker cap.
     #[test]
     fn oversized_records_are_refused_before_storage() {
         let fixture = Fixture::new();
@@ -3194,8 +3191,8 @@ mod tests {
         assert_eq!(fixture.requests(), 0);
     }
 
-    // Read-back validation refuses an unreadable record as an internal error before any write,
-    // matching the JVM server's invalid-anchor-commit behavior.
+    // Read-back validation refuses an unreadable record, here one with an invalid anchor commit, as an internal error
+    // before any write.
     #[test]
     fn a_record_that_cannot_be_read_back_is_an_internal_error_before_any_write() {
         let fixture = Fixture::new();
@@ -3260,9 +3257,8 @@ mod tests {
         assert_eq!(fixture.requests(), 0);
     }
 
-    // Not in the Kotlin suite: writes serialize on the shared monitor, so of concurrent starts at 199 discussions only
-    // the first is admitted and no two page counts overlap, after DiscussionWriterTest's "fifty concurrent starts at 199
-    // admit exactly one".
+    // Writes serialize on the shared monitor, so of fifty concurrent starts at 199 discussions only the first is
+    // admitted and no two page counts overlap.
     #[test]
     fn concurrent_starts_at_199_admit_exactly_one() {
         let fixture = Fixture::new();
@@ -3302,10 +3298,10 @@ mod tests {
         assert_eq!(fixture.index.max_counts.load(Ordering::SeqCst), 1);
     }
 
-    // Not in the Kotlin suite: the store answers the discard and undo messages interpolate render as Kotlin's
-    // data-class `toString`, including the two strings DiscussionWriterTest asserts in its logs (:1363, :1407).
+    // The store answers the discard and undo messages interpolate render in their Plainbase 0.7 display text,
+    // including the two strings its log lines carried.
     #[test]
-    fn store_answers_render_as_the_kotlin_data_class_text() {
+    fn store_answers_render_as_their_display_text() {
         let tombstone = Tombstone {
             entry: EntryPath {
                 id: id(),
@@ -3355,7 +3351,7 @@ mod tests {
             ),
         ];
         for (write, expected) in cases {
-            assert_eq!(kotlin_text(write.as_ref()), expected);
+            assert_eq!(store_answer_text(write.as_ref()), expected);
         }
     }
 }

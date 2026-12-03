@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/ManagedRootsFile.kt`.
+//! Writes the managed roots file atomically and verifies the bytes landed.
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -74,7 +74,7 @@ impl ManagedRootsFile {
             field(RootField::Backend, &toml_string("local")?);
             field(RootField::Path, &toml_string(path)?);
             field(RootField::Editable, &root.editable);
-            // The mode names are ASCII, so ASCII lowercasing is the JVM's lowercase.
+            // The mode names are ASCII, so ASCII lowercasing is their full lowercase.
             field(
                 RootField::History,
                 &toml_string(&root.history.name().to_ascii_lowercase())?,
@@ -93,7 +93,7 @@ impl ManagedRootsFile {
                 field(RootField::Excludes, &toml_list(&root.excludes)?);
             }
             if !root.folder_labels.is_empty() {
-                // Sorted by UTF-16 code units, the JVM's string order, not by the map's insertion order.
+                // Sorted by UTF-16 code units, not by the map's insertion order.
                 let mut labels: Vec<_> = root.folder_labels.iter().collect();
                 labels.sort_by(|(left, _), (right, _)| compat::cmp_utf16(left, right));
                 let entries = labels
@@ -149,7 +149,7 @@ impl ManagedRootsFile {
             .to_os_string();
         prefix.push(".");
         fs::create_dir_all(parent)?;
-        // Unique sibling with private permissions, matching the JVM's createTempFile default.
+        // Unique sibling with private (owner-only) permissions.
         let (mut file, temp) = tempfile::Builder::new()
             .prefix(&prefix)
             .suffix(".tmp")
@@ -191,7 +191,7 @@ impl ManagedRootsFile {
         // Meaning was checked before publication. Verify bytes, never introduce a second parser.
         let landed = fs::read(path)?;
         if landed != expected {
-            // Diagnostics count UTF-16 characters, as the JVM server's operator message does.
+            // The operator message counts UTF-16 code units.
             let landed = compat::decode_to_string_strict(&landed).map_err(|length| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -236,7 +236,7 @@ impl ManagedRootsFile {
 /// `value` as a TOML string the loader reads back exactly. An ISO control character is refused rather than
 /// round-tripped cleverly: a path with a newline in it is not something to be smart about.
 fn toml_string(value: &str) -> Result<Value, ManagedRootsSerializeError> {
-    // The Cc category is exactly the JVM's ISO control set: C0, DEL and C1.
+    // The Cc category is exactly the ISO control set: C0, DEL and C1.
     if value.chars().any(char::is_control) {
         return Err(ManagedRootsSerializeError::ControlCharacter {
             value: value.to_owned(),
@@ -766,7 +766,8 @@ mod tests {
 
     #[test]
     fn serialized_bytes_match_the_toml_golden_and_the_golden_loads_back() {
-        // No JVM writes this format, so the golden is checked by loading it through the real loader as well.
+        // No reference implementation writes this format, so the golden is checked by loading it through the
+        // real loader as well.
         let roots = fixture_roots();
         assert_eq!(ManagedRootsFile::serialize(&roots).unwrap(), SERIALIZED);
         assert_managed_roots(&load_candidate(SERIALIZED), &roots);

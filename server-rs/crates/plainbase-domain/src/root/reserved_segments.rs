@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/root/ReservedSegments.kt`.
+//! The top-level segments a root may not take: reserved words, product prefixes and the version shape.
 
 use std::sync::LazyLock;
 
@@ -28,19 +28,19 @@ use crate::root::RootName;
 #[derive(Debug)]
 pub struct ReservedSegments;
 
-// Kotlin `setOf` keeps insertion order and `words` is public, so the order is observable. An IndexSet
-// keeps the declaration order that a HashSet would scramble.
+// `words` is public, so its order is observable. An IndexSet keeps the declaration order that a HashSet would
+// scramble.
 static WORDS: LazyLock<IndexSet<&'static str>> = LazyLock::new(|| {
     IndexSet::from([
-        // Live non-SPA top-level routes, enforced by FrontendBundleTest via ServerTopLevel.
+        // Live non-SPA top-level routes, enforced by the `frontend_bundle` tests via ServerTopLevel.
         "api",
         "assets",
         "browse",
         "healthz",
         "p",
-        // The embedded bundle's fonts directory, enforced by FrontendBundleTest's bundle reservation row.
+        // The embedded bundle's fonts directory, enforced by the `frontend_bundle` tests' bundle-entry check.
         "fonts",
-        // Live SPA top-level routes, enforced by FrontendBundleTest via SpaTopLevel.
+        // Live SPA top-level routes, enforced by the `frontend_bundle` tests via SpaTopLevel.
         "admin",
         "discussions",
         "new",
@@ -122,7 +122,7 @@ impl ReservedSegments {
     }
 }
 
-/// Java `Regex("v[0-9]+").matches(value)`, hand-written: the whole string must be a `v` followed by one or more
+/// A whole-string match of `v[0-9]+`, hand-written: the whole string must be a `v` followed by one or more
 /// ASCII digits. `[0-9]` is an explicit ASCII range, so Arabic-Indic and fullwidth digits do not match, and
 /// `is_ascii_digit` rejects every byte of a multi-byte character. The bare `v` fails because the digit run is empty.
 ///
@@ -133,7 +133,7 @@ impl ReservedSegments {
 ///
 /// Loosening a reservation later is additive and breaks nothing; tightening one boot-refuses an install that
 /// already took the name, so this is claimed now rather than argued about later.
-// `VERSION.matches` is a whole-string match. A search for `v[0-9]+` would reserve `dev1`.
+// A whole-string match: a search for `v[0-9]+` would reserve `dev1`.
 fn is_version_shape(value: &str) -> bool {
     value
         .strip_prefix('v')
@@ -225,9 +225,8 @@ mod tests {
     }
 
     #[test]
-    fn version_matcher_agrees_with_java_regex_matches() {
-        // Expected values from `java.util.regex.Pattern.compile("v[0-9]+").matcher(s).matches()` on JDK 25, the same
-        // whole-input match Kotlin's `Regex.matches` makes.
+    fn version_matcher_agrees_with_a_whole_input_regex_match() {
+        // Expected values are a whole-input match of `v[0-9]+`, recorded from Plainbase 0.7.
         let cases: &[(&str, bool)] = &[
             ("", false),
             ("v", false),
@@ -276,14 +275,13 @@ mod tests {
     }
 
     #[test]
-    fn prefixes_are_the_two_kotlin_prefixes_in_order() {
+    fn prefixes_are_the_two_product_prefixes_in_order() {
         assert_eq!(ReservedSegments::PREFIXES, ["pb-", "plainbase-"]);
     }
 
     #[test]
-    fn words_keep_the_kotlin_set_order_and_size() {
-        // Iteration order of the compiled Kotlin `ReservedSegments.words` (57 entries), read by reflection on
-        // kotlin-stdlib 2.4.20 and the server classes.
+    fn words_keep_their_declaration_order_and_size() {
+        // The iteration order of Plainbase 0.7's reserved words (57 entries).
         let expected = [
             "api",
             "assets",

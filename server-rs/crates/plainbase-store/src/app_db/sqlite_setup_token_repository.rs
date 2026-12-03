@@ -1,8 +1,8 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteSetupTokenRepository.kt`.
+//! One-time setup and reset token rows in the app database.
 
 use super::sqlite_transaction_runner::{
-    epoch_milliseconds, execute, instant, named_bytes, named_text, optional_stored_instant,
-    read_one, xerial_text,
+    coerced_text, epoch_milliseconds, execute, instant, named_bytes, named_text,
+    optional_stored_instant, read_one,
 };
 use super::{AppDb, Bound};
 use plainbase_domain::repository::{
@@ -70,8 +70,8 @@ impl SetupTokenRepository for Bound<'_> {
             named_params! { ":tokenHash": hash },
             |r| {
                 let name = named_text(self.connection, r, "purpose")?;
-                // Match the JVM server's exact enum names; do not fold case or accept aliases.
-                // Preserve the JVM enum class name in the failure text without reflection.
+                // Match the exact stored enum names; do not fold case or accept aliases.
+                // The failure text keeps Plainbase 0.7's qualified enum name, written out rather than reflected.
                 // The HTTP layer answers corrupt stored purposes with internal_error.
                 let purpose = SetupTokenPurpose::value_of(&name).ok_or_else(|| {
                     StoreError::new(format!(
@@ -81,7 +81,7 @@ impl SetupTokenRepository for Bound<'_> {
                 Ok(SetupTokenRow {
                     token_hash: named_bytes(self.connection, r, "token_hash")?,
                     purpose,
-                    user_id: xerial_text(self.connection, r, "user_id")?,
+                    user_id: coerced_text(self.connection, r, "user_id")?,
                     created_at: instant(self.connection, r, "created_at")?,
                     expires_at: instant(self.connection, r, "expires_at")?,
                     used_at: optional_stored_instant(self.connection, r, "used_at")?,

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/theming/ThemeStylesheets.kt`.
+//! The port that reads theme definitions and the fixed override stylesheet.
 
 use super::{ThemeBuiltins, ThemeMode};
 

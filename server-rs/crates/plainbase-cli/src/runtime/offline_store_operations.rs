@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/OfflineStoreOperations.kt`.
+//! Store construction and mirror hydration shared by the offline commands.
 
 use std::fmt;
 use std::path::PathBuf;

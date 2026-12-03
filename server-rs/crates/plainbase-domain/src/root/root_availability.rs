@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/root/RootAvailability.kt`.
+//! Runtime availability of the configured roots: a sticky, first-cause-wins unavailable mark per root.
 
 use std::fmt;
 use std::sync::Arc;
@@ -44,7 +44,7 @@ pub enum UnavailableCause {
 }
 
 impl UnavailableCause {
-    /// Declaration order, as Kotlin `UnavailableCause.entries`.
+    /// Every cause in declaration order.
     pub const ENTRIES: [UnavailableCause; 5] = [
         UnavailableCause::MissingAtBoot,
         UnavailableCause::Vanished,
@@ -53,7 +53,7 @@ impl UnavailableCause {
         UnavailableCause::Detached,
     ];
 
-    /// The Kotlin enum name. The health wire and the 503 messages send it lowercased, so it is a wire spelling.
+    /// The cause's upper-snake name. The health wire and the 503 messages send it lowercased, so it is a wire spelling.
     pub const fn name(self) -> &'static str {
         match self {
             UnavailableCause::MissingAtBoot => "MISSING_AT_BOOT",
@@ -65,7 +65,7 @@ impl UnavailableCause {
     }
 }
 
-/// Kotlin `toString`, which for an enum is its name.
+/// Displays the cause's upper-snake name.
 impl fmt::Display for UnavailableCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
@@ -87,13 +87,12 @@ pub struct Unavailable {
 /// never probed, so it has no entry and this answers a vacuous `true`. Every row-sourced root name
 /// must therefore go through `PageRootResolver::status_of`, which checks DETACHED first - never through
 /// here.
-// Kotlin `Snapshot` is a plain class, so its `==` is identity. Deriving `PartialEq` here would make
-// `==` compare values, which no Kotlin caller does; identity callers use `Arc::ptr_eq` on `RootAvailability::current`.
+// Deriving `PartialEq` would make `==` compare values, which no caller wants; identity callers use `Arc::ptr_eq`
+// on `RootAvailability::current`.
 #[derive(Debug)]
 pub struct Snapshot {
-    // Kotlin `Map + pair` keeps insertion order (a singleton map, then a `LinkedHashMap`), so entries
-    // iterate in the order the marks landed.
-    // `IndexMap` keeps that order; its keys reach `RetirementRepository.applyProofs` through `unavailableNow`.
+    // Entries iterate in the order the marks landed, so this is an `IndexMap`; its keys reach
+    // `RetirementRepository::apply_proofs` through `unavailable_now`.
     unavailable: IndexMap<RootName, Unavailable>,
 }
 
@@ -102,7 +101,7 @@ impl Snapshot {
         Snapshot { unavailable }
     }
 
-    /// Kotlin `Snapshot.unavailable`: every marked root, in the order the marks landed.
+    /// Every marked root, in the order the marks landed.
     pub fn unavailable(&self) -> &IndexMap<RootName, Unavailable> {
         &self.unavailable
     }
@@ -113,11 +112,11 @@ impl Snapshot {
 }
 
 /// Runtime AVAILABILITY of the configured roots - the mutable companion the immutable
-/// [`RootRegistry`](crate::root::RootRegistry) deliberately excludes (`RootRegistry` KDoc). One holder, one
+/// [`RootRegistry`](crate::root::RootRegistry) deliberately excludes (see its docs). One holder, one
 /// immutable published [`Snapshot`] behind a compare-and-set reference (the `IndexBuilder` house pattern), so every
 /// reader observes a complete, consistent map, old or new, never torn.
 ///
-/// Kotlin publishes through an `AtomicReference` (never `@Volatile`, never j.u.c); `ArcSwap` keeps readers lock-free.
+/// `ArcSwap` publishes the snapshot and keeps readers lock-free.
 ///
 /// **Monotonic and sticky-until-restart**: a root is marked at most ONCE - the first
 /// writer's [`UnavailableCause`] wins - and NEVER flips back. A root whose path REAPPEARS mid-run stays
@@ -129,8 +128,8 @@ impl Snapshot {
 /// publishes no page snapshot still invalidates the cached `available: true`.
 pub struct RootAvailability {
     clock: Arc<dyn compat::Clock>,
-    // Kotlin `AtomicReference<Snapshot>`. `load` is a volatile read and `compareAndSet` an identity CAS,
-    // so a reader sees a whole snapshot and every mark that completed before the read. `ArcSwap` preserves this.
+    // A reader sees a whole snapshot and every mark that completed before the read; `compare_and_set` is an
+    // identity CAS.
     holder: ArcSwap<Snapshot>,
 }
 
@@ -164,15 +163,15 @@ impl RootAvailability {
     ///
     /// A mark does not revoke any freshness token. A revoke transaction on this loss path would take the BEGIN IMMEDIATE
     /// write lock in front of request and write threads and burn the busy budget, so safety stays in the late read of
-    /// `RetirementRepository::apply_proofs`'s `unavailableNow` inside its transaction.
+    /// `RetirementRepository::apply_proofs`'s `unavailable_now` inside its transaction.
     /// That late read catches a mark that lands after evidence is gathered even though neither freshness stamp moves. It
     /// works only because marks are MONOTONIC and STICKY-until-restart: a late read is guaranteed to see every mark that
     /// landed since the pass began gathering evidence.
     ///
     /// If marks could be cleared during recovery, a root that is lost and recovers WITHIN one
     /// pass becomes invisible again: the late read sees no mark, a bindless on-disk restore moves no `binding_epoch`, and
-    /// the mark moved no `observation_id`. That is the exact durable-loss shape the `unavailableNow` gate exists to close,
-    /// reborn, and it reaps a page whose file is back on disk plus its `dirty_page` recovery row - real user content.
+    /// the mark moved no `observation_id`. That is the exact durable-loss shape the `unavailable_now` gate exists to
+    /// close, reborn, and it reaps a page whose file is back on disk plus its `dirty_page` recovery row - real user content.
     ///
     /// So whoever builds recovery must FIRST make availability transitions DURABLE (a per-root event/generation counter
     /// the apply compares), not merely re-publishable in this in-memory snapshot. Removing stickiness without that is a
@@ -184,8 +183,8 @@ impl RootAvailability {
                 return; // first writer's cause wins; no flip-back
             }
             let mut unavailable = current.unavailable.clone();
-            // The clock is read on every attempt, as Kotlin reads it inside its CAS loop, and before
-            // `compare_and_set`, so `since` is the instant of the attempt that published.
+            // The clock is read on every attempt, inside the CAS loop and before `compare_and_set`, so `since` is
+            // the instant of the attempt that published.
             unavailable.insert(
                 root.clone(),
                 Unavailable {
@@ -199,10 +198,9 @@ impl RootAvailability {
         }
     }
 
-    /// Kotlin `holder.compareAndSet(expectedValue, newValue)`: publishes `next` only if `expected` is still the
-    /// published snapshot.
+    /// Publishes `next` only if `expected` is still the published snapshot.
     fn compare_and_set(&self, expected: &Arc<Snapshot>, next: Arc<Snapshot>) -> bool {
-        // Kotlin's `compareAndSet` compares references (`===`), never `equals`.
+        // Compares by identity, never by value.
         Arc::ptr_eq(&self.holder.compare_and_swap(expected, next), expected)
     }
 }
@@ -534,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn cause_names_are_the_kotlin_constants() {
+    fn cause_names_are_the_upper_snake_constants() {
         assert_eq!(UnavailableCause::MissingAtBoot.name(), "MISSING_AT_BOOT");
         assert_eq!(UnavailableCause::Vanished.name(), "VANISHED");
         assert_eq!(UnavailableCause::WatcherFailed.name(), "WATCHER_FAILED");
@@ -542,9 +540,9 @@ mod tests {
         assert_eq!(UnavailableCause::Detached.name(), "DETACHED");
     }
 
-    // Names and order are the compiled Kotlin `UnavailableCause.entries`, with each constant's `toString()`.
+    // Names and order were recorded from Plainbase 0.7's causes, with each cause's display text.
     #[test]
-    fn cause_entries_and_display_are_the_kotlin_constants_in_declaration_order() {
+    fn cause_entries_and_display_are_the_upper_snake_constants_in_declaration_order() {
         let shown: Vec<String> = UnavailableCause::ENTRIES
             .iter()
             .map(ToString::to_string)

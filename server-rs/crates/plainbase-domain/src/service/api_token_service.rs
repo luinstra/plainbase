@@ -67,9 +67,8 @@ impl ApiTokenService {
             mode,
             created_at: now,
             last_used_at: None,
-            // Unlike the JVM server, this addition panics past year 9999. JVM Instant can exceed that year and an
-            // infinite duration clamps to Instant.MAX (stdlib 2.4.20). Admin HTTP, CLI and native spike callers pass no
-            // TTL. std::time::Duration cannot represent the JVM's negative durations.
+            // This addition panics past year 9999. Admin HTTP, CLI and native spike callers pass no TTL, and a
+            // `std::time::Duration` cannot be negative.
             expires_at: ttl.map(|ttl| now + ttl),
             revoked_at: None,
         })?;
@@ -330,7 +329,7 @@ mod tests {
     }
 
     fn start() -> OffsetDateTime {
-        // Kotlin `Instant.fromEpochMilliseconds(1_700_000_000_000)`.
+        // 1_700_000_000_000 epoch milliseconds.
         OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap()
     }
 

@@ -1,5 +1,3 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/principal/Grants.kt`.
-//!
 //! Unforgeable typed authorization grants, the compile-time floor. A mutating domain operation (the write pipeline's
 //! `write` and `create`, `ContentStore::write_asset_exclusive`, the gated `IndexBuilder::rebuild_managed`, the proposal
 //! status transitions `ProposalService::propose_edit`, `propose_create` and `reject`) takes one of these as a leading
@@ -7,11 +5,10 @@
 //! carry no payload; [`DiscussionGrant`] carries the rooted action and the relied-on identity facts.
 //!
 //! Unforgeability: every grant has a private field, so a struct literal outside this file does not compile, and every
-//! constructor takes a [`GrantMint`], which only `service::policy_service` can build. Kotlin's grants are plain classes,
-//! never data classes, because `copy()` would reopen forgery; here no grant derives `Clone` (or anything but
-//! `Debug`, as `Supersession` in `repository/id_map_repository.rs` derives nothing for the same reason: a plain class
-//! compared by identity). The `*_for_tests` factories are the one deliberate test seam, compiled only for this crate's
-//! tests and under the `test-mint` feature.
+//! constructor takes a [`GrantMint`], which only `service::policy_service` can build. No grant derives `Clone` (or
+//! anything but `Debug`), because a copy would reopen forgery; `Supersession` in `repository/id_map_repository.rs`
+//! derives nothing for the same reason. The `*_for_tests` factories are the one deliberate test seam, compiled only
+//! for this crate's tests and under the `test-mint` feature.
 
 use crate::root::RootName;
 use crate::service::{DiscussionAction, GrantMint, ReliedOn};
@@ -128,7 +125,7 @@ pub fn approve_grant_for_tests() -> ApproveGrant {
     ApproveGrant::new(&GrantMint::for_tests())
 }
 
-/// Kotlin defaults `reliedOn` to `ReliedOn()`; pass [`ReliedOn::default`] for that.
+/// Pass [`ReliedOn::default`] when no identity facts are relied on.
 #[cfg(any(test, feature = "test-mint"))]
 pub fn discussion_grant_for_tests(
     root: RootName,
@@ -182,7 +179,7 @@ mod tests {
         assert!(grant.ownership_required());
     }
 
-    // Not in the Kotlin suite. The four payload-free factories each build their grant through the mint.
+    // The four payload-free factories each build their grant through the mint.
     #[test]
     fn the_payload_free_test_factories_build_their_grants() {
         let _: EditGrant = grant_for_tests();

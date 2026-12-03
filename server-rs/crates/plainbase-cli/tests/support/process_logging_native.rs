@@ -1,4 +1,4 @@
-//! Port of `server/src/nativeTest/kotlin/com/plainbase/ProcessLoggingNativeTest.kt`.
+//! Process logging through the shipped sinks and the configured levels.
 
 use std::error::Error;
 use std::fmt;
