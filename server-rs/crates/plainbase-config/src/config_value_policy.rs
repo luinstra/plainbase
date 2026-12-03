@@ -134,14 +134,14 @@ impl ConfigValuePolicy {
 
     /// True iff `value` is an absolute HTTP(S) URL with a host.
     pub fn is_absolute_http_url(value: &str) -> bool {
-        Rfc2396Uri::parse(value).is_some_and(|uri| {
+        Uri::parse(value).is_some_and(|uri| {
             matches!(uri.scheme.as_deref(), Some("http" | "https")) && uri.host.is_some()
         })
     }
 
     /// True iff `value` has an HTTPS scheme.
     pub fn is_https_url(value: &str) -> bool {
-        Rfc2396Uri::parse(value).is_some_and(|uri| uri.scheme.as_deref() == Some("https"))
+        Uri::parse(value).is_some_and(|uri| uri.scheme.as_deref() == Some("https"))
     }
 }
 
@@ -161,14 +161,14 @@ fn lowercase_name(source: ConfigSource) -> &'static str {
 // test is the contract, not RFC 2396: the accepted set, registry-versus-server authority and a missing host stay
 // exactly what existing configs were checked against. A URL crate follows the WHATWG rules: it accepts an underscore
 // in a host, which RFC 2396 reads as a registry authority without a host.
-struct Rfc2396Uri {
+struct Uri {
     scheme: Option<String>,
     host: Option<String>,
 }
 
-impl Rfc2396Uri {
+impl Uri {
     /// `None` when `value` is not a URI reference under this grammar.
-    fn parse(value: &str) -> Option<Rfc2396Uri> {
+    fn parse(value: &str) -> Option<Uri> {
         // The grammar runs over UTF-16 units: a supplementary character is two surrogate units, each accepted
         // where unescaped visible non-ASCII is.
         let input: Vec<u16> = value.encode_utf16().collect();
@@ -183,7 +183,7 @@ impl Rfc2396Uri {
             // A successful parse records scheme and host ranges only over ASCII grammar.
             String::from_utf16(&input[start..end]).expect("a URI scheme or host is ASCII")
         };
-        Some(Rfc2396Uri {
+        Some(Uri {
             scheme: parser.scheme.map(text),
             host: parser.host.map(text),
         })
@@ -888,7 +888,7 @@ mod tests {
                     optional(columns[4]),
                     optional(columns[5]),
                 );
-                let parsed = Rfc2396Uri::parse(&input);
+                let parsed = Uri::parse(&input);
                 let actual = (
                     ConfigValuePolicy::is_absolute_http_url(&input),
                     ConfigValuePolicy::is_https_url(&input),
