@@ -9,8 +9,10 @@ resolved URLs directly when comparing authorities.
 
 `LocationOracle.java` generated `userinfo.tsv` and `malformed-locations.tsv`. `userinfo.tsv` records
 eight absolute and scheme-relative references onto URLs with userinfo. Omitted fields inherit, so
-an explicit username alone preserves the current password. `malformed-locations.tsv` records the
-diagnostics for 19 redirects with invalid ports.
+an explicit username alone preserves the current password. `malformed-locations.tsv` records 19
+redirects with invalid ports. The generator chose the inputs and which port failures are not numbers
+and which are out of range. The diagnostic column holds this server's own messages, not the
+generator's JVM text.
 
 The localhost certificate and key are public test-only material. Regenerate both from the
 worktree root with OpenSSL:

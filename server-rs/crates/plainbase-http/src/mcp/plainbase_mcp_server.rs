@@ -549,8 +549,8 @@ fn string_arg(args: Option<&JsonTree>, name: &'static str) -> Result<Option<Stri
         // The primitive's content includes literals such as numbers and booleans, with their original spelling.
         Some(JsonTree::String(value) | JsonTree::Literal(value)) => Ok(Some(wire_utf8(value))),
         None | Some(JsonTree::Null) => Ok(None),
-        Some(JsonTree::Array(_)) => Err(ToolFailure::NonPrimitiveArgument("JsonArray")),
-        Some(JsonTree::Object(_)) => Err(ToolFailure::NonPrimitiveArgument("JsonObject")),
+        Some(JsonTree::Array(_)) => Err(ToolFailure::NonPrimitiveArgument(name, "an array")),
+        Some(JsonTree::Object(_)) => Err(ToolFailure::NonPrimitiveArgument(name, "an object")),
     }
 }
 
@@ -567,9 +567,9 @@ type ToolExecution = Result<CallToolResult, ToolFailure>;
 enum ToolFailure {
     #[error("MCP tool is missing {0}")]
     MissingContext(&'static str),
-    // Preserve the diagnostic for containers rejected before a facade call.
-    #[error("Element class kotlinx.serialization.json.{0} is not a JsonPrimitive")]
-    NonPrimitiveArgument(&'static str),
+    /// A string argument held an array or object; it is refused before any facade call.
+    #[error("Argument '{0}' must be a string, number or boolean, not {1}")]
+    NonPrimitiveArgument(&'static str, &'static str),
     #[error("Discussion facade is not wired")]
     DiscussionUnwired,
     #[error(transparent)]

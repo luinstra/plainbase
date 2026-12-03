@@ -112,7 +112,7 @@ pub fn run_server(
             .history
             .by_root
             .get(primary)
-            .ok_or_else(|| format!("Key {primary} is missing in the map."))?;
+            .ok_or_else(|| format!("no history provider for root '{primary}'"))?;
         if let Some(warning) = object_mode_git_disabled_warning(config, history.provider().as_ref())
         {
             tracing::warn!("{warning}");
@@ -1033,7 +1033,7 @@ impl fmt::Display for RootGateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Availability(failure) => fmt::Display::fmt(failure, f),
-            Self::MissingProbe(root) => write!(f, "Key {root} is missing in the map."),
+            Self::MissingProbe(root) => write!(f, "no availability probe for root '{root}'"),
         }
     }
 }
@@ -2489,7 +2489,7 @@ mod tests {
     }
 
     #[test]
-    fn a_root_without_a_probe_stops_the_loop_with_the_missing_key_message() {
+    fn a_root_without_a_probe_stops_the_loop_naming_the_root() {
         let registry = RootRegistry::of(vec![
             local_root(
                 RootName::PRIMARY,
@@ -2505,7 +2505,10 @@ mod tests {
         let failure = root_gate_verdicts(&registry, &probes).unwrap_err();
 
         assert!(matches!(&failure, RootGateError::MissingProbe(root) if *root == extra()));
-        assert_eq!(failure.to_string(), "Key extra is missing in the map.");
+        assert_eq!(
+            failure.to_string(),
+            "no availability probe for root 'extra'"
+        );
         assert_eq!(*lock(&calls), ["docs:available", "docs:gate"]);
     }
 

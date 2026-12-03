@@ -734,7 +734,7 @@ mod tests {
 
     // A mint for a root the pass did not stamp panics with this message; the pass never asks for one.
     #[test]
-    #[should_panic(expected = "Key extra is missing in the map.")]
+    #[should_panic(expected = "no entry for extra in a map built from the same keys")]
     fn a_mint_for_a_root_the_pass_did_not_stamp_is_a_broken_pass() {
         let _ = AbsenceProof::git(&stamps(), extra(), gone(&[id(X)]));
     }

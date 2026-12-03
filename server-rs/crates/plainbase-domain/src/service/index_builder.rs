@@ -374,7 +374,7 @@ impl IndexBuilder {
         let _monitor = self.monitor();
         let Some(indexer) = &self.search_indexer else {
             return Err(ServiceError::Internal(
-                "rebuildSearchIndex() needs a SearchIndexer; none was wired into this IndexBuilder"
+                "a search index rebuild needs a search indexer, and none was wired into this index builder"
                     .into(),
             ));
         };
@@ -2885,7 +2885,7 @@ mod tests {
         match builder.rebuild_search_index() {
             Err(ServiceError::Internal(cause)) => assert_eq!(
                 cause.to_string(),
-                "rebuildSearchIndex() needs a SearchIndexer; none was wired into this IndexBuilder"
+                "a search index rebuild needs a search indexer, and none was wired into this index builder"
             ),
             other => panic!("expected Internal, got {other:?}"),
         }

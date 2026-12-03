@@ -1077,7 +1077,7 @@ mod tests {
             let port = endpoint.rsplit(':').next().unwrap();
             assert_eq!(
                 error.to_string(),
-                format!("Port must be between 0 and 65535, or 0 if not set. Provided: {port}")
+                format!("port {port} is outside 0 to 65535")
             );
         }
     }
@@ -1093,13 +1093,10 @@ mod tests {
         let client = throttle_client(config(&peer), &io, &sleeps);
         let error = io.run(client.get("key", None)).unwrap_err();
         assert!(matches!(error, ClientError::UrlParser { .. }), "{error:?}");
-        assert_eq!(
-            error.to_string(),
-            "Fail to parse url: http://127.0.0.1:99999/x"
-        );
+        assert_eq!(error.to_string(), "Invalid URL: http://127.0.0.1:99999/x");
         assert_eq!(
             std::error::Error::source(&error).unwrap().to_string(),
-            "Port must be between 0 and 65535, or 0 if not set. Provided: 99999"
+            "port 99999 is outside 0 to 65535"
         );
         assert_eq!(peer.requests.lock().unwrap().len(), 1);
         assert!(sleeps.lock().unwrap().is_empty());

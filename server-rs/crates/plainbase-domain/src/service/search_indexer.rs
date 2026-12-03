@@ -1519,7 +1519,7 @@ mod tests {
 
         assert!(matches!(
             &error,
-            RebuildError::Producer(source) if source.to_string() == "Key gone is missing in the map."
+            RebuildError::Producer(source) if source.to_string() == "a section names heading 'gone', which the page does not have"
         ));
         assert_eq!(
             call_log::take(),

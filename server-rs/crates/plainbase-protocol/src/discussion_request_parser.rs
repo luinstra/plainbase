@@ -706,7 +706,8 @@ fn field<'a>(fields: &'a IndexMap<JsonText, JsonTree>, name: &str) -> Option<&'a
 
 /// Read a key guaranteed by the preceding field check.
 fn required<'a>(fields: &'a IndexMap<JsonText, JsonTree>, name: &str) -> &'a JsonTree {
-    field(fields, name).unwrap_or_else(|| panic!("Key {name} is missing in the map."))
+    field(fields, name)
+        .unwrap_or_else(|| panic!("required field '{name}' is missing after the field check"))
 }
 
 fn string(element: &JsonTree) -> Result<&JsonText, DiscussionRequestInvalid> {

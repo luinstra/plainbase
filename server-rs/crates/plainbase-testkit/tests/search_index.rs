@@ -919,7 +919,7 @@ fn batch_sync_skips_a_split_failure_and_indexes_both_neighbours() -> TestResult 
                 assert!(matches!(&error, SearchIndexError::Split(_)));
                 assert_eq!(
                     error.to_string(),
-                    "Key missing-heading is missing in the map."
+                    "a section names heading 'missing-heading', which the page does not have"
                 );
                 let state = provider.indexed_state()?;
                 let mut paths: Vec<_> = state.values().map(|row| row.path.value()).collect();

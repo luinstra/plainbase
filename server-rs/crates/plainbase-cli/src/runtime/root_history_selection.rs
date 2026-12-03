@@ -62,7 +62,10 @@ impl fmt::Display for RootHistorySelectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NativeRootNotLocal => f.write_str("a native-history root must be local-backed"),
-            Self::MissingRepoPath(name) => write!(f, "Key {name} is missing in the map."),
+            Self::MissingRepoPath(name) => write!(
+                f,
+                "no repository path resolver for native-history root '{name}'"
+            ),
         }
     }
 }

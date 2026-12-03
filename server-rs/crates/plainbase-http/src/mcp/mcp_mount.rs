@@ -350,7 +350,7 @@ async fn prepare_post(request: &mut Request) -> Result<(), McpPostError> {
     }
     if matches!(tree, JsonTree::Array(_)) {
         return Err(McpPostError::BadRequest(format!(
-            "Error handling message {raw}: Element class kotlinx.serialization.json.JsonArray is not a JsonObject"
+            "Error handling message {raw}: JSON-RPC batch requests are not supported"
         )));
     }
     request

@@ -22,7 +22,7 @@ pub struct LocalAuthority(pub SocketAddr);
 pub(super) const NO_REQUEST_AUTHORITY: (&str, i32) = ("\0", 0);
 
 #[derive(Debug, thiserror::Error)]
-#[error("For input string: \"{0}\"")]
+#[error("invalid port \"{0}\" in the request authority")]
 pub(super) struct InvalidHostPort(String);
 
 pub(super) fn request_authority(

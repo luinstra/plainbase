@@ -368,9 +368,7 @@ fn smoke_construction_error_exits_one_and_prints_once_with_logging_off() {
         let stderr = std::str::from_utf8(&result.stderr).unwrap();
         assert!(stderr.starts_with("s3-smoke failed: "), "{level}: {stderr}");
         assert_eq!(
-            stderr
-                .matches("Port must be between 0 and 65535, or 0 if not set. Provided: 99999")
-                .count(),
+            stderr.matches("port 99999 is outside 0 to 65535").count(),
             1,
             "{level}: {stderr}"
         );

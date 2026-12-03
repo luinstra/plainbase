@@ -318,7 +318,7 @@ impl TintedSchemes {
                 // Every fixed fallback is a Base16 slot, which validation requires in both systems.
                 palette
                     .get(fallback)
-                    .unwrap_or_else(|| panic!("Key {fallback} is missing in the map."))
+                    .unwrap_or_else(|| panic!("palette has no Base16 fallback slot {fallback}"))
             });
             css.push_str("  ");
             css.push_str(input);
@@ -2739,7 +2739,7 @@ mod tests {
             fn required(&self, key: &str) -> &Json {
                 self.object()
                     .get(key)
-                    .unwrap_or_else(|| panic!("Key {key} is missing in the map."))
+                    .unwrap_or_else(|| panic!("JSON object has no key {key}"))
             }
 
             fn string(&self, key: &str) -> &str {

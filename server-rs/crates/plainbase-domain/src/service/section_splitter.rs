@@ -123,7 +123,7 @@ impl SectionSplitter {
 // allocator under the same heading rules as the renderer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SplitError {
-    #[error("Key {key} is missing in the map.")]
+    #[error("a section names heading '{key}', which the page does not have")]
     MissingHeading { key: String },
 }
 
@@ -503,6 +503,9 @@ mod tests {
         let sections = vec![section(Some("nope"), "orphan")];
         let error = split_page(Vec::new(), sections, Frontmatter::empty(), "Title")
             .expect_err("the heading is missing");
-        assert_eq!(error.to_string(), "Key nope is missing in the map.");
+        assert_eq!(
+            error.to_string(),
+            "a section names heading 'nope', which the page does not have"
+        );
     }
 }

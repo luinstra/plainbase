@@ -238,7 +238,7 @@ pub type WatchCallbackResult = Result<(), Box<dyn Error + Send + Sync>>;
 /// The four callbacks of [`ContentStore::watch`]. They run on the watcher's own threads.
 pub struct WatchCallbacks {
     pub on_change: Box<dyn Fn(&TreePath) -> WatchCallbackResult + Send + Sync>,
-    /// The worker's failure: `Io` for an `IOException` from the watch service, `Other` for anything else.
+    /// The worker's failure: `Io` for an I/O error from the watch service, `Other` for anything else.
     pub on_failure: Box<dyn Fn(RootStoreError) -> WatchCallbackResult + Send + Sync>,
     pub on_coverage: Box<dyn Fn(WatchCoverage) -> WatchCallbackResult + Send + Sync>,
     pub on_break: Box<dyn Fn(BreakCause) -> WatchCallbackResult + Send + Sync>,

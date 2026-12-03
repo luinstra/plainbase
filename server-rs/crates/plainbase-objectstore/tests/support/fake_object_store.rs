@@ -506,7 +506,7 @@ impl ObjectStoreClient for FakeObjectStore {
                 let (etag, size, declare) = {
                     let state = self.lock();
                     let object = state.objects.get(&key).ok_or_else(|| {
-                        ClientError::Protocol(format!("Key {key} is missing in the map."))
+                        ClientError::Protocol(format!("no object for key '{key}'"))
                     })?;
                     (
                         object.etag.clone(),

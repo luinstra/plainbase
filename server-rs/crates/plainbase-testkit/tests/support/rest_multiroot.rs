@@ -206,7 +206,7 @@ impl MultiRootRestHarness {
         self.stores_by_root.get(&root).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("Key {root} is missing in the map."),
+                format!("no content store for root '{root}'"),
             )
             .into()
         })

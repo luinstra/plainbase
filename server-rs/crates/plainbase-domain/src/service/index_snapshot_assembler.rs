@@ -20,9 +20,12 @@ use crate::service::{CitationFactory, Draft, Identity, SourceScan};
 pub enum SnapshotAssemblyError {
     #[error(transparent)]
     Index(#[from] PageIndexError),
-    /// A scanned page with no resolved identity; the message names the missing key in its display text.
-    #[error("Key {0} is missing in the map.")]
-    MissingKey(String),
+    /// A scanned page with no resolved identity.
+    #[error("no resolved identity for page '{path}' in root '{root}'")]
+    MissingIdentity { root: String, path: String },
+    /// A scanned page with no URL assignment.
+    #[error("no URL assignment for page '{0}'")]
+    MissingUrl(String),
 }
 
 /// Builds a snapshot of source and render metadata from scans and resolved identities.
@@ -67,11 +70,10 @@ impl IndexSnapshotAssembler {
                             path: draft.file.path.clone(),
                         };
                         let identity = identities.get(&key).ok_or_else(|| {
-                            // The key prints in its Plainbase 0.7 display text, `RootedPath(root=.., path=..)`.
-                            SnapshotAssemblyError::MissingKey(format!(
-                                "RootedPath(root={}, path={})",
-                                key.root, key.path
-                            ))
+                            SnapshotAssemblyError::MissingIdentity {
+                                root: key.root.to_string(),
+                                path: key.path.to_string(),
+                            }
                         })?;
                         Ok(Arc::new(self.provisional_page(scan, draft, identity)?))
                     })
@@ -177,7 +179,7 @@ impl IndexSnapshotAssembler {
             .urls
             .by_page
             .get(&draft.file.path)
-            .ok_or_else(|| SnapshotAssemblyError::MissingKey(draft.file.path.value()))?;
+            .ok_or_else(|| SnapshotAssemblyError::MissingUrl(draft.file.path.value()))?;
         Ok(IndexedPage {
             id: identity.id,
             root: scan.root.clone(),
@@ -531,10 +533,9 @@ mod tests {
         assert!(renders.lock().unwrap().is_empty());
     }
 
-    // Missing resolved identity or URL assignment returns an error with the missing-key message
-    // before rendering anything.
+    // A missing resolved identity or URL assignment returns an error naming the page before rendering anything.
     #[test]
-    fn a_missing_identity_or_url_assignment_is_the_get_value_failure() {
+    fn a_missing_identity_or_url_assignment_is_an_assembly_error() {
         let renders = Renders::default();
         let scans = vec![scan(
             extra(),
@@ -548,7 +549,7 @@ mod tests {
                 .assemble(scans, &IndexMap::new(), &[extra()], &PageIndex::empty())
                 .unwrap_err()
                 .to_string(),
-            "Key RootedPath(root=extra, path=a.md) is missing in the map."
+            "no resolved identity for page 'a.md' in root 'extra'"
         );
 
         let failure = assembler(&renders)
@@ -556,9 +557,9 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             failure,
-            SnapshotAssemblyError::MissingKey("a.md".to_owned())
+            SnapshotAssemblyError::MissingUrl("a.md".to_owned())
         );
-        assert_eq!(failure.to_string(), "Key a.md is missing in the map.");
+        assert_eq!(failure.to_string(), "no URL assignment for page 'a.md'");
         assert!(renders.lock().unwrap().is_empty());
     }
 

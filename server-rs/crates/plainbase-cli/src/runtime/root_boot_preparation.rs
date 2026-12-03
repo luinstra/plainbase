@@ -90,7 +90,10 @@ impl fmt::Display for RootBootPreparationError {
                 f,
                 "no prepared LOCAL store for root '{root}': the required LOCAL input was omitted"
             ),
-            Self::MissingKey(root) => write!(f, "Key {root} is missing in the map."),
+            Self::MissingKey(root) => write!(
+                f,
+                "no boot input for root '{root}' in a per-root map built from the registry"
+            ),
             Self::History(failure) => fmt::Display::fmt(failure, f),
         }
     }

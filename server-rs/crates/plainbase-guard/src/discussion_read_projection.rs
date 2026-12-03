@@ -116,7 +116,8 @@ impl DiscussionReadProjection {
             .map(|summary| {
                 projected.remove(&summary.id).ok_or_else(|| {
                     ServiceError::Internal(
-                        format!("Key {} is missing in the map.", summary.id.value()).into(),
+                        format!("no projected summary for discussion {}", summary.id.value())
+                            .into(),
                     )
                 })
             })

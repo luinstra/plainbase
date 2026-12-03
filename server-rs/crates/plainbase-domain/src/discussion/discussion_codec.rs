@@ -1257,7 +1257,8 @@ fn any_present(keys: &[&str], values: &Values) -> bool {
 
 fn string<'a>(values: &'a Values, key: &str) -> &'a str {
     // Callers check the required keys or the entire optional group. The parser rejects other kinds for these keys.
-    str_value(values, key).unwrap_or_else(|| panic!("Key {key} is missing in the map."))
+    str_value(values, key)
+        .unwrap_or_else(|| panic!("required key '{key}' is missing after the key check"))
 }
 
 /// The string at `key`, or `None` when it is absent or another kind.

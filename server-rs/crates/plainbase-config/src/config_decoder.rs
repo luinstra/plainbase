@@ -1653,7 +1653,7 @@ pub enum DecoderInputError {
     #[error("Required value was null.")]
     RequiredValue,
     /// The caller skipped path selection before recording provenance.
-    #[error("Key {key} is missing in the map.")]
+    #[error("no resolved base path for {key}: state path selection has not run")]
     MissingPathBase { key: &'static str },
     /// Root ranks need to fit in the provenance format.
     #[error("Root rank is outside the 32-bit integer range.")]
