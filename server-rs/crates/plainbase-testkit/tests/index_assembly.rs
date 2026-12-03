@@ -1792,7 +1792,7 @@ impl IdentityRefusal {
             error.to_string(),
             format!(
                 "identity resolution awarded {id} to b.md in 'docs', and the bind REFUSED it: \
-             held by RootedPath(root=docs, path=z-anchor.md). The resolver and the bind gate disagree about who owns that id \
+             held by 'z-anchor.md' in root 'docs'. The resolver and the bind gate disagree about who owns that id \
              - no supersession is safe under that."
             )
         );

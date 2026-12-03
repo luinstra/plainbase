@@ -1842,8 +1842,8 @@ mod tests {
             outcome.unwrap(),
             WriteOutcome::WrittenButUnindexed {
                 new_hash: hash(&saved),
-                cause: "reindex(RootedPath(root=docs, path=doc.md)): page not in the published snapshot \u{2014} \
-                        a save-path invariant violation"
+                cause: "reindex of 'doc.md' in root 'docs': page not in the published snapshot - a save-path \
+                        invariant violation"
                     .to_owned(),
             }
         );

@@ -335,13 +335,11 @@ async fn prepare_post(request: &mut Request) -> Result<(), McpPostError> {
         .map_err(|error| {
             let detail = match error {
                 JsonTreeError::Syntax(position) if position == compat::utf16_len(raw) => {
-                    "Cannot read Json element because of unexpected end of the input at path: $"
+                    "unexpected end of the JSON input"
                 }
-                _ => "Cannot read Json element at path: $",
+                _ => "invalid JSON",
             };
-            McpPostError::BadRequest(format!(
-                "Error handling message {raw}: {detail}\nJSON input: {raw}"
-            ))
+            McpPostError::BadRequest(format!("Error handling message {raw}: {detail}"))
         })?;
     if exceeds_depth(&tree, 1) {
         return Err(McpPostError::BadRequest(

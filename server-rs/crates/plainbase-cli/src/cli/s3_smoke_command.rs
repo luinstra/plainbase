@@ -594,7 +594,7 @@ async fn soak(
         )?,
         Err(error) => output.result(
             &format!(
-                "soak: FAILED (non-blocking for v1, record it: TLS instability = C0 FAIL) - {}",
+                "soak: FAILED (non-blocking, may point to TLS or connection-reuse trouble) - {}",
                 error.chain()
             ),
             true,
@@ -1445,7 +1445,7 @@ mod tests {
         let peer = Peer::new(Mode::SoakFailure);
         let output = Output::default();
         assert_eq!(S3SmokeCommand::run(&[], &peer.env(2), &output).unwrap(), 0);
-        assert!(output.stdout().contains("soak: FAILED (non-blocking for v1, record it: TLS instability = C0 FAIL) - soak GET #1 found no object"));
+        assert!(output.stdout().contains("soak: FAILED (non-blocking, may point to TLS or connection-reuse trouble) - soak GET #1 found no object"));
         assert!(peer.state.lock().unwrap().objects.is_empty());
         let peer = Peer::new(Mode::Good);
         let output = Output::default();

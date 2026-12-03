@@ -24,7 +24,7 @@ pub struct ConfigBootInspector;
 pub enum ConfigBootInspectionError {
     #[error("{0}")]
     Refused(String),
-    #[error("Required value was null.")]
+    #[error("a declared root has no local path")]
     MissingLocalPath,
     #[error(transparent)]
     Io(#[from] io::Error),

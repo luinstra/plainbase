@@ -429,7 +429,7 @@ impl Drop for MultiRootRestHarness {
 
 fn local_path(root: &Root) -> io::Result<&Path> {
     root.local_path()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Required value was null."))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "root has no local path"))
 }
 
 struct LocalBootProbe {

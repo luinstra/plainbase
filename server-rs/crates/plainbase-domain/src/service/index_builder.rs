@@ -404,12 +404,11 @@ impl IndexBuilder {
         let _monitor = self.monitor();
         let previous = self.current();
         let Some(page) = previous.by_path().get(target) else {
-            // Keep the `RootedPath(root=.., path=..)` diagnostic format.
             return Err(ServiceError::Internal(
                 format!(
-                    "reindex(RootedPath(root={}, path={})): page not in the published snapshot \u{2014} a save-path \
-                     invariant violation",
-                    target.root, target.path
+                    "reindex of '{}' in root '{}': page not in the published snapshot - a save-path invariant \
+                     violation",
+                    target.path, target.root
                 )
                 .into(),
             ));
@@ -417,9 +416,9 @@ impl IndexBuilder {
         let Some(source) = self.source(&target.root) else {
             return Err(ServiceError::Internal(
                 format!(
-                    "reindex(RootedPath(root={}, path={})): no source for root '{}' - the snapshot outran this \
-                     builder's wiring",
-                    target.root, target.path, target.root
+                    "reindex of '{}' in root '{}': no source for root '{}' - the snapshot outran this builder's \
+                     wiring",
+                    target.path, target.root, target.root
                 )
                 .into(),
             ));
@@ -436,8 +435,8 @@ impl IndexBuilder {
             ContentRead::ConfirmedAbsent | ContentRead::AbsenceUnknown => {
                 return Err(ServiceError::Internal(
                     format!(
-                        "reindex(RootedPath(root={}, path={})): {} unreadable just after a CAS write",
-                        target.root, target.path, target.path
+                        "reindex of '{}' in root '{}': {} unreadable just after a CAS write",
+                        target.path, target.root, target.path
                     )
                     .into(),
                 ));
@@ -2815,8 +2814,8 @@ mod tests {
         builder.rebuild().unwrap();
         assert_eq!(
             internal_message(builder.reindex(&rooted(docs(), "gone.md"))),
-            "reindex(RootedPath(root=docs, path=gone.md)): page not in the published snapshot \u{2014} a save-path \
-             invariant violation"
+            "reindex of 'gone.md' in root 'docs': page not in the published snapshot - a save-path invariant \
+             violation"
         );
 
         world
@@ -2847,7 +2846,7 @@ mod tests {
         unread.publish(snapshot.clone());
         assert_eq!(
             internal_message(unread.reindex(&rooted(docs(), "a.md"))),
-            "reindex(RootedPath(root=docs, path=a.md)): a.md unreadable just after a CAS write"
+            "reindex of 'a.md' in root 'docs': a.md unreadable just after a CAS write"
         );
         let down = IndexBuilder::new(
             vec![vanished_world.local(
@@ -2872,8 +2871,8 @@ mod tests {
         unwired.publish(snapshot);
         assert_eq!(
             internal_message(unwired.reindex(&rooted(docs(), "a.md"))),
-            "reindex(RootedPath(root=docs, path=a.md)): no source for root 'docs' - the snapshot outran this \
-             builder's wiring"
+            "reindex of 'a.md' in root 'docs': no source for root 'docs' - the snapshot outran this builder's \
+             wiring"
         );
     }
 

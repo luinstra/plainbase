@@ -1127,7 +1127,7 @@ impl SearchRetirementWorld {
         for root in registry.roots() {
             let path = root
                 .local_path()
-                .ok_or_else(|| io::Error::other("Required value was null."))?;
+                .ok_or_else(|| io::Error::other("a registry root has no local path"))?;
             let store = Arc::new(ScanRecordingStore {
                 delegate: LocalContentStore::new(path.to_owned())?
                     .with_root_name(root.name.clone()),

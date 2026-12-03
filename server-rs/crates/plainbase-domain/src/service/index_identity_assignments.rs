@@ -209,16 +209,15 @@ impl IndexIdentityAssignments {
                 held_by, retired, ..
             } = outcome
             {
-                // The holder prints in its Plainbase 0.7 display text, `RootedPath(root=.., path=..)`.
                 return Err(IdentityAssignmentError::BindRefused(format!(
-                    "identity resolution awarded {} to {} in '{}', and the bind REFUSED it: held by \
-                     RootedPath(root={}, path={}){}. The resolver and the bind gate disagree about who owns that id \
-                     - no supersession is safe under that.",
+                    "identity resolution awarded {} to {} in '{}', and the bind REFUSED it: held by '{}' in root \
+                     '{}'{}. The resolver and the bind gate disagree about who owns that id - no supersession is \
+                     safe under that.",
                     assignment.id.value(),
                     path.path.value(),
                     path.root,
-                    held_by.root,
                     held_by.path,
+                    held_by.root,
                     if retired { " (retired)" } else { "" },
                 )));
             }
@@ -717,8 +716,8 @@ mod tests {
                 failure.to_string(),
                 format!(
                     "identity resolution awarded {ID_OTHER} to b.md in 'docs', and the bind REFUSED it: held by \
-                     RootedPath(root=docs, path=z-anchor.md){suffix}. The resolver and the bind gate disagree about \
-                     who owns that id - no supersession is safe under that."
+                     'z-anchor.md' in root 'docs'{suffix}. The resolver and the bind gate disagree about who owns \
+                     that id - no supersession is safe under that."
                 )
             );
             assert_eq!(id_map.events(), ["bound:docs:a.md"]);

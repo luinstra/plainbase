@@ -1650,7 +1650,7 @@ pub enum DecoderInputError {
     #[error(transparent)]
     Path(#[from] StatePathsError),
     /// The requested setting has no file key, or state selection has not run.
-    #[error("Required value was null.")]
+    #[error("a required config value is missing")]
     RequiredValue,
     /// The caller skipped path selection before recording provenance.
     #[error("no resolved base path for {key}: state path selection has not run")]

@@ -436,8 +436,8 @@ fn reindex_returns_an_internal_error_when_the_save_path_is_absent_from_the_snaps
     assert!(matches!(error, ServiceError::Internal(_)));
     assert_eq!(
         error.to_string(),
-        "reindex(RootedPath(root=docs, path=gone.md)): page not in the published snapshot \
-         \u{2014} a save-path invariant violation",
+        "reindex of 'gone.md' in root 'docs': page not in the published snapshot - a save-path \
+         invariant violation",
     );
     h.index.close()
 }

@@ -314,7 +314,7 @@ impl TintedSchemes {
         {
             let hex = palette.get(*slot).unwrap_or_else(|| {
                 // Base16 slots are required in both systems. Every mapping outside Base16 has a fixed fallback.
-                let fallback = fallback.expect("Required value was null.");
+                let fallback = fallback.expect("a mapping outside Base16 has a fallback slot");
                 // Every fixed fallback is a Base16 slot, which validation requires in both systems.
                 palette
                     .get(fallback)

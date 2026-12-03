@@ -1055,8 +1055,7 @@ fn a_bind_refusal_after_identity_resolution_aborts_instead_of_improvising_a_diff
             other => panic!("expected the bind refusal, got {other:?}"),
         };
         assert!(message.contains("the bind REFUSED it"), "{message}");
-        assert!(message.contains("root=other"), "{message}");
-        assert!(message.contains("path=held.md"), "{message}");
+        assert!(message.contains("'held.md' in root 'other'"), "{message}");
         assert!(h.id_map.bindings()?.is_empty());
         Ok(())
     })

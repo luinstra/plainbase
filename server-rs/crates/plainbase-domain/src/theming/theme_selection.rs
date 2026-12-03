@@ -295,8 +295,8 @@ mod tests {
 
     #[test]
     fn selection_resolves_each_mode_and_bundled_selections_have_no_leaf() {
-        let light = ThemeLeaf::of("paper.css").expect("Required value was null.");
-        let dark = ThemeLeaf::of("night.css").expect("Required value was null.");
+        let light = ThemeLeaf::of("paper.css").expect("paper.css is a valid theme leaf");
+        let dark = ThemeLeaf::of("night.css").expect("night.css is a valid theme leaf");
         let selection = ThemeSelection {
             light: Some(light.clone()),
             dark: Some(dark.clone()),

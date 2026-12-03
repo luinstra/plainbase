@@ -675,17 +675,16 @@ impl AdoptionPass {
                 .id_map
                 .bind(&target, page.id, id_in_file, &plan.supersession)?;
             if let BindOutcome::Refused { held_by, .. } = outcome {
-                // A conflicting binding returns an error; the CLI lets it propagate. The holder prints in its
-                // Plainbase 0.7 display text, `RootedPath(root=.., path=..)`.
+                // A conflicting binding returns an error; the CLI lets it propagate.
                 return Err(AdoptionPassError::BindRefused(format!(
-                    "adoption resolved {} for {} in '{}', and the bind REFUSED it (RootedPath(root={}, path={}) still \
-                     holds it). The resolver and the bind gate disagree about who owns that id; adopt aborts rather \
-                     than improvise a supersession neither of them authorized.",
+                    "adoption resolved {} for {} in '{}', and the bind REFUSED it ('{}' in root '{}' still holds \
+                     it). The resolver and the bind gate disagree about who owns that id; adopt aborts rather than \
+                     improvise a supersession neither of them authorized.",
                     page.id.value(),
                     page.path.value(),
                     page.root,
-                    held_by.root,
                     held_by.path,
+                    held_by.root,
                 )));
             }
             if let Some(planned) = plan.write_for(&target) {
@@ -2186,9 +2185,9 @@ mod tests {
         assert_eq!(
             refusal.to_string(),
             format!(
-                "adoption resolved {} for plain.md in 'docs', and the bind REFUSED it (RootedPath(root=other, \
-                 path=held.md) still holds it). The resolver and the bind gate disagree about who owns that id; adopt \
-                 aborts rather than improvise a supersession neither of them authorized.",
+                "adoption resolved {} for plain.md in 'docs', and the bind REFUSED it ('held.md' in root 'other' \
+                 still holds it). The resolver and the bind gate disagree about who owns that id; adopt aborts \
+                 rather than improvise a supersession neither of them authorized.",
                 minted(1).value()
             )
         );
