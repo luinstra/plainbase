@@ -7,8 +7,8 @@ on:
 
 jobs:
   # ---- Frontend and Rust workspace checks ----
-  build-test:
-    name: Build + test (frontend and Rust)
+  frontend:
+    name: Frontend build and tests
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -21,6 +21,60 @@ jobs:
           java-version: "25"
 
       # Keep the existing Actions-cache provider instead of adopting the new commercial default.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Build and test the frontend
+        run: ./gradlew :frontend:build --console=plain
+
+  rust-lint:
+    name: Rust format and Clippy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Install pinned Rust toolchain
+        working-directory: server-rs
+        run: |
+          channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*(#.*)?$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
+
+      # Caches the registry and compiled dependencies per job, keyed on the toolchain and lockfile. The action does not
+      # hash the workspace root manifest, which holds the build profiles, so it is added to the key.
+      - name: Cache Cargo downloads and build output
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: server-rs -> target
+          key: ${{ hashFiles('server-rs/Cargo.toml') }}
+
+      - name: Check Rust formatting and Clippy lints
+        run: ./gradlew :server-rs:cargoLint --console=plain
+
+  rust-test:
+    name: Rust workspace tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic
@@ -44,8 +98,8 @@ jobs:
         working-directory: server-rs
         run: cargo fetch --locked
 
-      - name: Build and run frontend and Rust checks
-        run: ./gradlew :frontend:build :server-rs:cargoCheck --console=plain
+      - name: Run Rust workspace tests
+        run: ./gradlew :server-rs:cargoTest --console=plain
 
   rust-production-dist:
     name: Rust production distribution
@@ -271,7 +325,9 @@ jobs:
     name: CI gate
     if: always()
     needs:
-      - build-test
+      - frontend
+      - rust-lint
+      - rust-test
       - rust-production-dist
       - multi-root-smoke
       - docker-image

@@ -51,10 +51,12 @@ before running a command that needs the state lock.
 
 ## What CI checks
 
-The [PR and main workflow](../.github/workflows/ci.yml) runs `./gradlew build`, including the Cargo
-checks, and `:server-rs:productionDistCheck`. The enforced-auth, server-home, multi-root, startup,
-Playwright and Docker smokes run against the Rust release executable. Kotlin native checks cover
-the frozen `server/` tree until it is removed. The Dockerfile copies the Rust executable from
+The [PR and main workflow](../.github/workflows/ci.yml) runs its checks as parallel jobs: `frontend`
+runs `:frontend:build`, `rust-lint` runs `:server-rs:cargoLint` for formatting and Clippy,
+`rust-test` runs `:server-rs:cargoTest`, `rust-production-dist` runs
+`:server-rs:productionDistCheck`, `rust-deny` runs cargo-deny and `converter-test` runs the config
+converter tests. The enforced-auth, server-home, multi-root, startup, Playwright and
+Docker smokes run against the Rust release executable. The Dockerfile copies the Rust executable from
 `dist/docker/plainbase`. For a local image, stage it with the checkout's script.
 
 ```sh

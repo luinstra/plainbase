@@ -49,7 +49,7 @@ for these hosts:
 
 Hosts outside these three pins, including Intel macOS, cannot run
 `./gradlew build`: the gate fails there by design. Local acceptance uses macOS
-arm64; Linux x64 is the CI `build-test` witness. No arm64 CI job was added, and
+arm64; Linux x64 is the CI `frontend` witness. No arm64 CI job was added, and
 the Linux arm64 binary's glibc floor remains unverified.
 
 The builder's tool license is GPL-3.0-only. It is executed as a separate process

@@ -103,12 +103,19 @@ abstract class RustCargoTask : DefaultTask() {
     }
 }
 
-@DisableCachingByDefault(because = "Cargo runs the workspace verification.")
-abstract class VerifyRustWorkspace : RustCargoTask() {
+@DisableCachingByDefault(because = "Cargo checks formatting and lints the workspace.")
+abstract class LintRustWorkspace : RustCargoTask() {
     @TaskAction
     fun verify() {
         cargo("fmt", "--all", "--check")
         cargo("clippy", "--workspace", "--all-targets", "--", "-D", "warnings")
+    }
+}
+
+@DisableCachingByDefault(because = "Cargo runs the workspace tests.")
+abstract class TestRustWorkspace : RustCargoTask() {
+    @TaskAction
+    fun verify() {
         cargo("test", "--workspace")
     }
 }
@@ -233,10 +240,23 @@ tasks.withType<RustCargoTask>().configureEach {
     rustcExecutable.set(rustCompiler)
 }
 
-tasks.register<VerifyRustWorkspace>("cargoCheck") {
+val cargoLint = tasks.register<LintRustWorkspace>("cargoLint") {
+    group = "verification"
+    description = "Checks formatting and lints all targets of the Rust workspace."
+    frontendDist.set(fixtureDist)
+}
+
+val cargoTest = tasks.register<TestRustWorkspace>("cargoTest") {
+    group = "verification"
+    description = "Tests the Rust workspace."
+    frontendDist.set(fixtureDist)
+    mustRunAfter(cargoLint)
+}
+
+tasks.register("cargoCheck") {
     group = "verification"
     description = "Checks formatting, lints all targets, and tests the Rust workspace."
-    frontendDist.set(fixtureDist)
+    dependsOn(cargoLint, cargoTest)
 }
 
 val releaseBinary = tasks.register<BuildRustRelease>("releaseBinary") {
