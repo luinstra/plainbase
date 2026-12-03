@@ -7,8 +7,8 @@ on:
 
 jobs:
   # ---- Frontend and Rust workspace checks ----
-  build-test:
-    name: Build + test (frontend and Rust)
+  frontend:
+    name: Frontend build and tests
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -25,27 +25,115 @@ jobs:
         with:
           cache-provider: basic
 
+      - name: Build and test the frontend
+        run: ./gradlew :frontend:build --console=plain
+
+  rust-lint:
+    name: Rust format and Clippy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
       - name: Install pinned Rust toolchain
         working-directory: server-rs
         run: |
           channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*(#.*)?$/\1/p' rust-toolchain.toml)
           rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
+          # rust-cache hashes every installed toolchain into its key, so the image's own Rust would turn caches cold
+          # whenever the runner image updates. Keep only the pinned one, as the default so a bare `rustc` still works.
+          rustup default "$channel"
+          rustup toolchain list --quiet | grep -v "^$channel-" | xargs -r -n1 rustup toolchain uninstall
 
       # Caches the registry and compiled dependencies per job, keyed on the toolchain and lockfile. The action does not
-      # hash the workspace root manifest, which holds the build profiles, so it is added to the key.
+      # hash the workspace root manifest, which holds the build profiles, so the key adds it without its version line:
+      # every release bump rewrites that line, which would otherwise turn the next run cold.
+      - name: Hash the workspace manifest without its version
+        id: manifest
+        # Explicit bash adds pipefail, so a failed grep fails the step instead of hashing empty input.
+        shell: bash
+        working-directory: server-rs
+        run: |
+          test "$(grep -c '^version = ' Cargo.toml)" -eq 1
+          hash=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -c1-16)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
       - name: Cache Cargo downloads and build output
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server-rs -> target
-          key: ${{ hashFiles('server-rs/Cargo.toml') }}
+          key: ${{ steps.manifest.outputs.hash }}
+
+      - name: Check Rust formatting and Clippy lints
+        run: ./gradlew :server-rs:cargoLint --console=plain
+
+  rust-test:
+    name: Rust workspace tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # Line tables keep backtrace file:line and cut link time. A job env, unlike a custom --profile,
+    # reaches Cargo runs inside tests and rust-cache's key.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Install pinned Rust toolchain
+        working-directory: server-rs
+        run: |
+          channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*(#.*)?$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
+          # rust-cache hashes every installed toolchain into its key, so the image's own Rust would turn caches cold
+          # whenever the runner image updates. Keep only the pinned one, as the default so a bare `rustc` still works.
+          rustup default "$channel"
+          rustup toolchain list --quiet | grep -v "^$channel-" | xargs -r -n1 rustup toolchain uninstall
+
+      # Caches the registry and compiled dependencies per job, keyed on the toolchain and lockfile. The action does not
+      # hash the workspace root manifest, which holds the build profiles, so the key adds it without its version line:
+      # every release bump rewrites that line, which would otherwise turn the next run cold.
+      - name: Hash the workspace manifest without its version
+        id: manifest
+        # Explicit bash adds pipefail, so a failed grep fails the step instead of hashing empty input.
+        shell: bash
+        working-directory: server-rs
+        run: |
+          test "$(grep -c '^version = ' Cargo.toml)" -eq 1
+          hash=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -c1-16)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Cargo downloads and build output
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: server-rs -> target
+          key: ${{ steps.manifest.outputs.hash }}
 
       # The release-graph test runs an offline `cargo tree --target all`, which needs every platform's crates.
       - name: Fetch Cargo dependencies for every target
         working-directory: server-rs
         run: cargo fetch --locked
 
-      - name: Build and run frontend and Rust checks
-        run: ./gradlew :frontend:build :server-rs:cargoCheck --console=plain
+      - name: Run Rust workspace tests
+        run: ./gradlew :server-rs:cargoTest --console=plain
 
   rust-production-dist:
     name: Rust production distribution
@@ -68,14 +156,29 @@ jobs:
         run: |
           channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*(#.*)?$/\1/p' rust-toolchain.toml)
           rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
+          # rust-cache hashes every installed toolchain into its key, so the image's own Rust would turn caches cold
+          # whenever the runner image updates. Keep only the pinned one, as the default so a bare `rustc` still works.
+          rustup default "$channel"
+          rustup toolchain list --quiet | grep -v "^$channel-" | xargs -r -n1 rustup toolchain uninstall
 
       # Caches the registry and compiled dependencies per job, keyed on the toolchain and lockfile. The action does not
-      # hash the workspace root manifest, which holds the build profiles, so it is added to the key.
+      # hash the workspace root manifest, which holds the build profiles, so the key adds it without its version line:
+      # every release bump rewrites that line, which would otherwise turn the next run cold.
+      - name: Hash the workspace manifest without its version
+        id: manifest
+        # Explicit bash adds pipefail, so a failed grep fails the step instead of hashing empty input.
+        shell: bash
+        working-directory: server-rs
+        run: |
+          test "$(grep -c '^version = ' Cargo.toml)" -eq 1
+          hash=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -c1-16)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
       - name: Cache Cargo downloads and build output
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server-rs -> target
-          key: ${{ hashFiles('server-rs/Cargo.toml') }}
+          key: ${{ steps.manifest.outputs.hash }}
 
       - name: Build and verify the Rust release distribution
         run: ./gradlew :server-rs:productionDistCheck --console=plain
@@ -271,7 +374,9 @@ jobs:
     name: CI gate
     if: always()
     needs:
-      - build-test
+      - frontend
+      - rust-lint
+      - rust-test
       - rust-production-dist
       - multi-root-smoke
       - docker-image

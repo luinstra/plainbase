@@ -9,6 +9,8 @@ pub mod rest_auth;
 mod application_failure_handoff;
 #[path = "server_lifecycle/companion_readiness.rs"]
 mod companion_readiness;
+#[path = "server_lifecycle/rest_callback.rs"]
+mod rest_callback;
 #[path = "server_lifecycle/start_stop_ordering.rs"]
 mod start_stop_ordering;
 

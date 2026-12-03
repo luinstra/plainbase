@@ -25,7 +25,7 @@ invocation separate.
 
 The native gate requires GraalVM CE **25.3.4.1 / JDK 25.0.4.1** on `JAVA_HOME`/`GRAALVM_HOME`;
 the application toolchain is Java 25. Use the official `graal-25.3.4.1` archive, and verify the selected
-binary. The Kotlin CI lane pins `setup-graalvm` to `version: 25.3.4.1`, `java-version: 25`.
+binary.
 The asdf 25.0.2 entry is a JVM-only fallback. Machine-specific install paths are not project defaults.
 
 ## Prove execution, not just discovery
