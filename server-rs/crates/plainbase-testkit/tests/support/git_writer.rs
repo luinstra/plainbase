@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::{self, Clock};
 use plainbase_domain::content::{ContentRead, TreePath};
 use plainbase_domain::discussion::{
     Actor, Anchor, AnchorSelection, Author, AuthorKind, CommentId, DiscussionAssembly,
@@ -25,7 +26,6 @@ use plainbase_domain::discussion::{
 use plainbase_domain::history::{
     Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
 };
-use plainbase_domain::kt::{self, Clock};
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::{SubjectKey, discussion_grant_for_tests};
 use plainbase_domain::root::RootName;
@@ -139,7 +139,7 @@ pub fn expect_done(action: &str, outcome: Result<DiscussionWriteOutcome, Service
         Ok(DiscussionWriteOutcome::Refused(refusal)) => {
             panic!("{action} was refused: {refusal:?}")
         }
-        Err(failure) => panic!("{action} failed: {}", kt::error_chain(&failure)),
+        Err(failure) => panic!("{action} failed: {}", compat::error_chain(&failure)),
     }
 }
 
@@ -148,7 +148,7 @@ pub fn expect_refused(outcome: Result<DiscussionWriteOutcome, ServiceError>) -> 
     match outcome {
         Ok(DiscussionWriteOutcome::Refused(refusal)) => refusal,
         Ok(done) => panic!("expected a refusal, got {done:?}"),
-        Err(failure) => panic!("expected a refusal, got {}", kt::error_chain(&failure)),
+        Err(failure) => panic!("expected a refusal, got {}", compat::error_chain(&failure)),
     }
 }
 
@@ -202,7 +202,7 @@ impl GitWriterHarness {
             let tree = raw_git(repo.root(), &["ls-tree", "-r", "--name-only", "HEAD"]);
             assert!(tree.status.success(), "git ls-tree HEAD failed: {tree:?}");
             assert_eq!(
-                kt::decode_to_string(&tree.stdout),
+                compat::decode_to_string(&tree.stdout),
                 paths.join("\n") + "\n",
                 "the seed commit must contain every fixture page"
             );
@@ -411,7 +411,7 @@ pub fn raw_git(root: &Path, args: &[&str]) -> Output {
 pub fn porcelain_status(root: &Path) -> String {
     let output = raw_git(root, &["status", "--porcelain"]);
     assert!(output.status.success(), "git status failed: {output:?}");
-    kt::decode_to_string(&output.stdout)
+    compat::decode_to_string(&output.stdout)
 }
 
 /// Always answers [`discussion_id`]`(1)` for a discussion, and comment ids counting up from 101.

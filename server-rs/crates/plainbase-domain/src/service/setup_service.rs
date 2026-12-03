@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use time::OffsetDateTime;
 
-use crate::kt::Clock;
+use crate::compat::Clock;
 use crate::principal::{
     HashCookie, MintedSetupToken, PasswordHasher, SetupTokenMinter, TokenSecretHasher,
 };
@@ -334,7 +334,7 @@ pub(super) mod tests {
     use sha2::{Digest, Sha256};
 
     use super::*;
-    use crate::kt::SystemClock;
+    use crate::compat::SystemClock;
     use crate::principal::{CredentialError, MintedSession, SessionTokenMinter};
     use crate::repository::{
         RoleRepository, SessionRepository, SessionRow, SubjectRoleRow, TransactionBody, UnitOfWork,

@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::{self, SystemClock};
 use plainbase_domain::content::{
     CasResult, ContentEntry, ContentStat, ContentStore, CreateResult, ScanResult, StoreRead,
     TreePath, WatchCallbacks, WatchHandle,
@@ -23,7 +24,6 @@ use plainbase_domain::discussion::{
 use plainbase_domain::history::{
     Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
 };
-use plainbase_domain::kt::{self, SystemClock};
 use plainbase_domain::page::{
     Frontmatter, FrontmatterParser, IndexedPage, PageId, PageIndex, PageIndexView,
 };
@@ -77,8 +77,8 @@ fn golden_url_set_the_complete_fixture_page_url_map_matches_a4_construction() ->
         env!("CARGO_MANIFEST_DIR"),
         "/../../../server/src/test/resources/golden/canonical-urls.tsv"
     ));
-    let expected: BTreeMap<_, _> = kt::lines(golden)
-        .filter(|line| !(kt::is_blank(line) || line.starts_with('#')))
+    let expected: BTreeMap<_, _> = compat::lines(golden)
+        .filter(|line| !(compat::is_blank(line) || line.starts_with('#')))
         .map(|line| {
             let (path, url) = line
                 .split_once('\t')

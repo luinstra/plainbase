@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 
+use crate::compat;
 use crate::content::{
     CasResult, ContentPathPolicy, ContentRead, ContentStore, TreePath, allows_rooted_file,
 };
-use crate::kt;
 use crate::model::{IdentityIssue, PatchRefused};
 use crate::page::PageId;
 use crate::repository::{BindOutcome, IdMapRepository, StoreError, Supersession};
@@ -785,7 +785,7 @@ impl AdoptionPass {
                         .map(|path| (path.value(), path))
                         .collect();
                     // Sort stably by UTF-16 path units, as the JVM server does.
-                    pages.sort_by(|(a, _), (b, _)| kt::cmp_utf16(a, b));
+                    pages.sort_by(|(a, _), (b, _)| compat::cmp_utf16(a, b));
                     let mut drafts = Vec::with_capacity(pages.len());
                     for (_, path) in pages {
                         // CLASSIFIED, not `checkNotNull` (the indexing reader's classified-read rule, which this had
@@ -1276,7 +1276,7 @@ mod tests {
                 id_map: Arc::new(configure(IdMap::new(&log))),
                 log,
                 roots: roots.to_vec(),
-                availability: Arc::new(RootAvailability::new(Arc::new(kt::SystemClock))),
+                availability: Arc::new(RootAvailability::new(Arc::new(compat::SystemClock))),
             }
         }
 

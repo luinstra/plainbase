@@ -7,7 +7,7 @@ use super::{
     DiscussionRowData, EntriesRead, EntryBytesConsumed, EntryName, EntryRowData, EntryVersion,
     IdentityDigest, IdentityDigestError, RowUpdate, Stored, Upsert,
 };
-use crate::kt::epoch_millis;
+use crate::compat::epoch_millis;
 use crate::service::RootStoreError;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -221,6 +221,7 @@ mod tests {
     use time::{Date, Month};
 
     use super::*;
+    use crate::compat;
     use crate::content::TreePath;
     use crate::discussion::{
         Actor, AnchorSelection, Author, AuthorKind, Comment, CommentId, DiscussionCodec,
@@ -228,7 +229,6 @@ mod tests {
         PageRef, Quote, QuoteCapture, QuoteCaptureFields, RawEntry, Reattachment, Retraction,
         StatusChange, TooMany,
     };
-    use crate::kt;
     use crate::page::PageId;
     use crate::principal::SubjectKey;
 
@@ -548,7 +548,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_marker_keeps_the_peeked_page_id_and_reason() {
-        let bytes = kt::decode_to_string(
+        let bytes = compat::decode_to_string(
             &DiscussionCodec::encode_discussion(&record(marker_fields())).unwrap(),
         )
         .replace("status: \"open\"", "status: \"closed\"")

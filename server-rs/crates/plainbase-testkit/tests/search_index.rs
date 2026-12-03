@@ -12,11 +12,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat;
 use plainbase_domain::content::{
     CasResult, ContentEntry, ContentPathPolicy, ContentStat, ContentStore, CreateResult,
     ScanResult, StoreRead, TreePath, WatchCallbacks, WatchHandle,
 };
-use plainbase_domain::kt;
 use plainbase_domain::model::WriteOutcome;
 use plainbase_domain::page::{IndexedPage, IndexedRender, PageId, PageIndex, PageIndexView};
 use plainbase_domain::principal::EditGrant;
@@ -71,8 +71,8 @@ fn demo_docs() -> &'static Path {
 /// The golden data rows: blank and `#` lines are skipped, and every other line splits on tabs, keeping trailing empty
 /// fields. Each field then unescapes `\u{XXXX}` code points and the two-character `\t`.
 fn golden_rows(text: &str) -> Vec<Vec<String>> {
-    kt::lines(text)
-        .filter(|line| !kt::is_blank(line) && !line.starts_with('#'))
+    compat::lines(text)
+        .filter(|line| !compat::is_blank(line) && !line.starts_with('#'))
         .map(|line| line.split('\t').map(unescape).collect())
         .collect()
 }

@@ -15,6 +15,7 @@ use std::time::Duration;
 use git_oracle::GitOracle;
 use indexmap::{IndexMap, IndexSet};
 use plainbase_config::ConfigLoader;
+use plainbase_domain::compat::Clock;
 use plainbase_domain::content::{ContentRead, TreePath};
 use plainbase_domain::discussion::{
     Actor, Anchor, Author, AuthorKind, BootTombstone, CollectionVisit, Comment, CommentId,
@@ -26,7 +27,6 @@ use plainbase_domain::history::{
     Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
     HistoryProviders,
 };
-use plainbase_domain::kt::Clock;
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::{SubjectKey, discussion_grant_for_tests};
 use plainbase_domain::root::{RootAvailability, RootName, RootRegistry};

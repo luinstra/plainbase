@@ -8,8 +8,8 @@ use std::sync::{Arc, OnceLock};
 
 use indexmap::IndexMap;
 use plainbase_config::{PlainbaseConfig, StorageBackend};
+use plainbase_domain::compat;
 use plainbase_domain::history::{CommitIdentity, HistoryProvider};
-use plainbase_domain::kt;
 use plainbase_domain::root::{HistoryMode, Root, RootName, RootRegistry};
 use plainbase_git::{
     GitCliHistoryProvider, GitExecutor, GitRepoLocks, MaintenanceHook, NoOpHistoryProvider,
@@ -264,7 +264,7 @@ pub fn git_enabled(config: &PlainbaseConfig, content_root: &Path, exec: &GitExec
     }
     let inside_work_tree = exec.run(&["rev-parse", "--is-inside-work-tree"], &[], None, None);
     // Keep uncertain detection enabled so the startup gate can report the actionable fault.
-    if inside_work_tree.ok() && kt::trim(&inside_work_tree.stdout_text()) == "false" {
+    if inside_work_tree.ok() && compat::trim(&inside_work_tree.stdout_text()) == "false" {
         return false;
     }
     true
@@ -295,7 +295,7 @@ fn git_provider(
         git_home,
         identity.clone(),
         identity,
-        Arc::new(kt::SystemClock),
+        Arc::new(compat::SystemClock),
     )
 }
 
@@ -729,8 +729,8 @@ mod tests {
         ];
         let home = exec.run(&probe, &[], None, None);
         (
-            PathBuf::from(kt::trim(&top.stdout_text())),
-            PathBuf::from(kt::trim(&home.stdout_text())),
+            PathBuf::from(compat::trim(&top.stdout_text())),
+            PathBuf::from(compat::trim(&home.stdout_text())),
         )
     }
 

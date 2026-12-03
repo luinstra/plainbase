@@ -629,6 +629,7 @@ mod tests {
 
     use indexmap::{IndexMap, IndexSet};
     use plainbase_domain::{
+        compat::SystemClock,
         content::{
             CasResult, ContentEntry, ContentPathPolicy, ContentStat, ContentStore, CreateResult,
             ScanResult, StoreRead, WatchCallbacks, WatchHandle,
@@ -641,7 +642,6 @@ mod tests {
             Present, Quote, QuoteCapture, RawEntry, Reattachment, Retraction, RowUpdate, Stamp,
             StoreWrite, Tombstone, Upsert,
         },
-        kt::SystemClock,
         page::{Frontmatter, RootSection},
         principal::{EditGrant, SubjectKey},
         repository::{IdMapRepository, Supersession},

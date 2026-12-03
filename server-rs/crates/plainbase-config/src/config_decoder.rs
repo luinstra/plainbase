@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 use plainbase_domain::{
+    compat,
     content::{Nfc, TreePath},
     discussion::is_reserved_top_segment,
-    kt,
     page::PageId,
     root::{HistoryMode, ReservedSegments, Root, RootBackend, RootName},
     service::{CommitGlob, CommitGlobError},
@@ -152,7 +152,7 @@ fn theme_leaf(
         .value();
     let (reason, value_type) = match value {
         // The JVM server's blank check includes whitespace that Rust's does not.
-        TomlValue::String(raw) if kt::is_blank(raw) => (ThemeRejectionReason::Blank, None),
+        TomlValue::String(raw) if compat::is_blank(raw) => (ThemeRejectionReason::Blank, None),
         // Report the reserved override name before general leaf validation rejects it.
         TomlValue::String(raw) if ThemeLeaf::names_override(raw) => {
             (ThemeRejectionReason::OverrideName, None)
@@ -255,7 +255,7 @@ fn build_auth(
                 |inputs| inputs.string(ProxyIdentityHeader),
                 "",
             )?;
-            let header = kt::trim(raw);
+            let header = compat::trim(raw);
             if header.is_empty() {
                 PlainbaseConfig::DEFAULT_PROXY_IDENTITY_HEADER.to_owned()
             } else {
@@ -345,7 +345,7 @@ fn build_storage(
         |inputs| inputs.string(S3Bucket),
         "",
     )?;
-    if kt::is_blank(bucket) {
+    if compat::is_blank(bucket) {
         return Err(DecoderInputError::MissingObjectBucket);
     }
     // Credentials are environment-only. Record their source without entering a file getter.
@@ -356,7 +356,7 @@ fn build_storage(
         |_| Ok(None),
         "",
     )?;
-    if kt::is_blank(access_key_id) || kt::is_blank(secret_access_key) {
+    if compat::is_blank(access_key_id) || compat::is_blank(secret_access_key) {
         return Err(DecoderInputError::MissingObjectCredentials);
     }
     let prefix = inputs.pick(
@@ -1162,7 +1162,7 @@ impl RootsConfigParser {
             prefix: &prefix,
             selected: IndexSet::new(),
         };
-        let backend = fields.string(Backend)?.map_or("local", kt::trim);
+        let backend = fields.string(Backend)?.map_or("local", compat::trim);
         // None of the letters in "local" have non-ASCII JVM case equivalents.
         if !backend.eq_ignore_ascii_case("local") {
             return Err(DecoderInputError::UnknownRootBackend {
@@ -1172,7 +1172,7 @@ impl RootsConfigParser {
         }
         let raw = fields
             .string(Path)?
-            .filter(|raw| !kt::is_blank(raw))
+            .filter(|raw| !compat::is_blank(raw))
             .ok_or_else(|| DecoderInputError::MissingRootPath(key.to_owned()))?;
         let is_primary = name == RootName::PRIMARY;
         let history =
@@ -1216,7 +1216,7 @@ impl RootsConfigParser {
         key: &str,
         raw: Option<&str>,
     ) -> Result<Option<HistoryMode>, DecoderInputError> {
-        let Some(token) = raw.map(kt::trim).filter(|token| !token.is_empty()) else {
+        let Some(token) = raw.map(compat::trim).filter(|token| !token.is_empty()) else {
             return Ok(None);
         };
         let mode = HistoryMode::ENTRIES.into_iter().find(|mode| {
@@ -1348,7 +1348,7 @@ impl RootsConfigParser {
         if raw.chars().any(char::is_control) {
             return Err(DecoderInputError::DisplayNameControls(key.to_owned()));
         }
-        let value = kt::trim(raw);
+        let value = compat::trim(raw);
         if value.is_empty() {
             return Err(DecoderInputError::BlankDisplayName(key.to_owned()));
         }
@@ -1400,7 +1400,7 @@ impl<'a> RootInputs<'a> {
 /// Splits environment list syntax, preserving member order and duplicates.
 fn to_comma_list(raw: &str) -> Vec<String> {
     raw.split(',')
-        .map(kt::trim)
+        .map(compat::trim)
         .filter(|item| !item.is_empty())
         .map(str::to_owned)
         .collect()
@@ -1409,7 +1409,7 @@ fn to_comma_list(raw: &str) -> Vec<String> {
 /// Validates a boolean token with a caller-supplied diagnostic label.
 fn parse_boolean(raw: &str, label: &str) -> Result<bool, DecoderInputError> {
     // Use the JVM whitespace set and Unicode case mapping before checking the exact four tokens.
-    match kt::lowercase(kt::trim(raw)).as_str() {
+    match compat::lowercase(compat::trim(raw)).as_str() {
         "1" | "true" => Ok(true),
         "0" | "false" => Ok(false),
         _ => Err(DecoderInputError::InvalidBoolean {

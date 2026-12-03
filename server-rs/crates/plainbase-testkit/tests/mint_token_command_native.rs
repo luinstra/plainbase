@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use plainbase_cli::cli::AdminCommand;
 use plainbase_config::PlainbaseConfig;
-use plainbase_domain::kt::{self, SystemClock};
+use plainbase_domain::compat::{self, SystemClock};
 use plainbase_domain::principal::Principal;
 use plainbase_domain::repository::ApiTokenRepository;
 use plainbase_domain::service::ApiTokenService;
@@ -40,7 +40,7 @@ fn admin_mint_token_prints_a_recoverable_token_whose_plaintext_is_never_persiste
         );
         assert_eq!(exit.expect("capture admin mint-token output"), 0);
     });
-    let token = kt::lines(&out)
+    let token = compat::lines(&out)
         .find(|line| line.starts_with("pb_"))
         .expect("printed API token");
     assert!(Regex::new(r"^pb_[A-Za-z0-9_-]+_[A-Za-z0-9_-]+$")?.is_match(token));

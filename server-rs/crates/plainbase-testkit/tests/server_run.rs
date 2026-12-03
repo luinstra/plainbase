@@ -24,8 +24,8 @@ use plainbase_cli::{RunFailureSource, RunOutcome, ServingObjectStore, exit_code,
 use plainbase_config::{
     AuthMode, ConfigLoader, ManagedRootsFile, PlainbaseConfig, RootsConfig, RootsOrigin,
 };
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt;
 use plainbase_domain::page::{PageId, PageIndex, ProposalId};
 use plainbase_domain::principal::{Agent, MintedToken, Principal};
 use plainbase_domain::repository::{
@@ -332,11 +332,11 @@ pub fn read_raw_http_response(reader: &mut impl BufRead) -> io::Result<RawHttpRe
             .split_once(':')
             .filter(|(name, _)| !name.is_empty())
             .ok_or_else(|| invalid_data(format!("malformed raw HTTP header: {line}")))?;
-        headers.insert(kt::lowercase(name), kt::trim(value).to_owned());
+        headers.insert(compat::lowercase(name), compat::trim(value).to_owned());
     }
     let length = headers
         .get("content-length")
-        .and_then(|value| kt::to_int_or_null(value))
+        .and_then(|value| compat::to_int_or_null(value))
         .ok_or_else(|| invalid_data("raw HTTP response has no Content-Length"))?;
     let length = usize::try_from(length)
         .map_err(|_| invalid_data("raw HTTP response has a negative Content-Length"))?;
@@ -353,7 +353,7 @@ pub fn read_raw_http_response(reader: &mut impl BufRead) -> io::Result<RawHttpRe
         .split_once(' ')
         .map_or(status.as_str(), |(_, code)| code);
     let code = code.split_once(' ').map_or(code, |(code, _)| code);
-    let status_code = kt::to_int_or_null(code)
+    let status_code = compat::to_int_or_null(code)
         .ok_or_else(|| invalid_data(format!("invalid HTTP status: {status}")))?;
     Ok(RawHttpResponse {
         status_code,
@@ -674,7 +674,7 @@ pub fn tree_fingerprint(root: &Path) -> io::Result<Option<String>> {
         let relative = path
             .strip_prefix(root)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        digest.update(kt::decode_to_string(
+        digest.update(compat::decode_to_string(
             relative.as_os_str().as_encoded_bytes(),
         ));
         digest.update([u8::from(!path.is_dir())]);
@@ -2991,7 +2991,7 @@ fn a_migration_refusal_escapes_as_the_original_failure_and_does_not_become_an_en
                         .close()
                         .map_err(|(_, error)| store_error(error))?;
                     DatabaseFactory::create_driver(path).inspect_err(|error| {
-                        *lock(&migration_failure) = Some(kt::error_chain(error));
+                        *lock(&migration_failure) = Some(compat::error_chain(error));
                     })
                 }
             }),
@@ -3038,7 +3038,7 @@ fn a_migration_refusal_escapes_as_the_original_failure_and_does_not_become_an_en
         );
         assert_eq!(
             *lock(&migration_failure),
-            Some(kt::error_chain(failure.as_ref()))
+            Some(compat::error_chain(failure.as_ref()))
         );
         assert!(
             failure
@@ -3180,7 +3180,7 @@ fn an_opener_error_reaches_the_run_owner_with_its_type_and_message() -> FixtureR
             );
         };
         assert!(failure.is::<StoreError>(), "{failure:?}");
-        assert_eq!(kt::error_chain(failure.as_ref()), FAILURE);
+        assert_eq!(compat::error_chain(failure.as_ref()), FAILURE);
         require_lock_available(data)?;
         Ok(())
     })
@@ -3236,7 +3236,7 @@ fn a_server_start_failure_remains_primary_while_shared_cleanup_still_runs() -> F
             );
         };
         assert!(failure.is::<io::Error>(), "{failure:?}");
-        assert_eq!(kt::error_chain(failure.as_ref()), START_FAILURE);
+        assert_eq!(compat::error_chain(failure.as_ref()), START_FAILURE);
         let events = lock(&events);
         assert_eq!(events.iter().filter(|event| *event == "driver").count(), 1);
         assert_eq!(events.iter().filter(|event| *event == "search").count(), 1);

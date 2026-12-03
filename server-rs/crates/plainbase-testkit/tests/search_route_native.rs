@@ -13,7 +13,7 @@ use tower::ServiceExt;
 #[path = "support/read_assertions.rs"]
 pub mod read_assertions;
 pub mod support;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use read_assertions::primitive_content;
 use support::rest::{BoxError, NativeRestOptions, with_rest_services};
 use support::rest_module::rest_module_client;
@@ -58,7 +58,7 @@ fn search_endpoint_serves_assembled_hits_and_the_invalid_query_envelope_natively
                     assert_eq!(body["engine"], "embedded");
                     assert_eq!(body["query"], "capacitor");
                     let total = primitive_content(body.get("total").expect("total"));
-                    assert_eq!(kt::to_int_or_null(&total), Some(1));
+                    assert_eq!(compat::to_int_or_null(&total), Some(1));
 
                     let hits = body["hits"].as_array().expect("hits array");
                     assert_eq!(hits.len(), 1);

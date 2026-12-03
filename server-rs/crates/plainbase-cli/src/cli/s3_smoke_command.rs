@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use clap::{CommandFactory, Parser};
 use plainbase_config::ConfigValuePolicy;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_fs::close_file;
 use plainbase_objectstore::{
     ClientError, ListResponseParser, ObjectIo, ObjectStoreClient, PutCondition, PutOutcome,
@@ -51,8 +51,8 @@ impl S3SmokeCommand {
         let env = std::env::vars_os()
             .map(|(key, value)| {
                 (
-                    kt::decode_to_string(key.as_bytes()),
-                    kt::decode_to_string(value.as_bytes()),
+                    compat::decode_to_string(key.as_bytes()),
+                    compat::decode_to_string(value.as_bytes()),
                 )
             })
             .collect();
@@ -629,7 +629,7 @@ fn config_from(
 ) -> Result<Option<S3ClientConfig>, S3SmokeError> {
     let missing: Vec<_> = REQUIRED
         .iter()
-        .filter(|name| env.get(**name).is_none_or(|value| kt::is_blank(value)))
+        .filter(|name| env.get(**name).is_none_or(|value| compat::is_blank(value)))
         .copied()
         .collect();
     if !missing.is_empty() {
@@ -698,7 +698,7 @@ fn soak_gets_from(
     // usage error, the same strict stance as the endpoint and addressing checks: never a silent
     // coerce to 100, and never a negative that quietly skips.
     // Accept the JVM server's optional '+' and BMP decimal digits, with checked i32 overflow.
-    if let Some(value) = kt::to_int_or_null(raw).filter(|value| *value >= 0) {
+    if let Some(value) = compat::to_int_or_null(raw).filter(|value| *value >= 0) {
         return Ok(Some(value));
     }
     output.error(&format!(
@@ -712,8 +712,12 @@ fn insecure_http_override(env: &HashMap<String, String>) -> bool {
     // The same PLAINBASE_INSECURE_HTTP override the bind guard honors, never a smoke-specific knob;
     // a value that does not trim and lowercase to 1 or true fails safe to false.
     // JVM whitespace and case mapping differ from Rust's for non-ASCII environment values.
-    env.get("PLAINBASE_INSECURE_HTTP")
-        .is_some_and(|value| matches!(kt::lowercase(kt::trim(value)).as_str(), "1" | "true"))
+    env.get("PLAINBASE_INSECURE_HTTP").is_some_and(|value| {
+        matches!(
+            compat::lowercase(compat::trim(value)).as_str(),
+            "1" | "true"
+        )
+    })
 }
 
 fn pass(name: &str, detail: &str, output: &dyn CommandOutput) -> Result<(), S3SmokeError> {

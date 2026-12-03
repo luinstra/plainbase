@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use indexmap::IndexSet;
 
+use crate::compat::epoch_millis;
 use crate::content::TreePath;
 use crate::discussion::{
     Accumulator, Anchor, CollectionVisit, Comment, CommentId, CommentRecord, DiscussionAssembly,
@@ -15,7 +16,6 @@ use crate::discussion::{
     IdentityDigest, PageAttachment, PageAttachmentError, Present, RawEntry, RowDerivation,
     RowReadError, RowUpdate, Stored, UnreadableReason, discussion_limit,
 };
-use crate::kt::epoch_millis;
 use crate::page::{IndexedPage, PageId, PageIndex};
 use crate::root::{RootAvailability, RootName, RootedPageId};
 use crate::service::{
@@ -1333,13 +1333,13 @@ mod tests {
     use time::{Date, Month, OffsetDateTime};
 
     use super::*;
+    use crate::compat::SystemClock;
     use crate::discussion::{
         Actor, Author, AuthorKind, BootTombstone, CachedMatch, DiscussionCodec, DiscussionIdError,
         DiscussionPersistenceFailure, DiscussionRecord, DiscussionRecordFields, DiscussionStatus,
         EntryPath, EntryPut, EntryRow, EntryVersion, FrontmatterExtras, IdentityDigestError,
         PageRef, RowWriterBody, Stamp, StoreWrite, Symlinked, Tombstone,
     };
-    use crate::kt::SystemClock;
     use crate::page::{Frontmatter, RootSection};
     use crate::principal::SubjectKey;
     use crate::root::UnavailableCause;

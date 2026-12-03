@@ -12,9 +12,9 @@ use arc_swap::ArcSwap;
 use indexmap::{IndexMap, IndexSet};
 
 use super::rebuild_scheduler::panic_message;
+use crate::compat::error_chain;
 use crate::content::{ContentPathPolicy, ContentRead, ContentStore, TreePath, allows_rooted_file};
 use crate::history::{HistoryError, HistoryProvider};
-use crate::kt::error_chain;
 use crate::model::{IdentityIssue, RedirectConflict};
 use crate::page::{FrontmatterParser, IndexedPage, IndexedRender, PageIndex, RootSection};
 use crate::principal::ManageGrant;
@@ -1099,12 +1099,12 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::compat;
     use crate::content::{
         CasResult, ContentEntry, ContentStat, CreateResult, ScanResult, StoreRead, WatchCallbacks,
         WatchHandle,
     };
     use crate::history::{Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange};
-    use crate::kt;
     use crate::page::{Frontmatter, Heading, PageId, PageIndexView};
     use crate::principal::EditGrant;
     use crate::render::MarkdownRenderer;
@@ -1695,8 +1695,8 @@ mod tests {
 
     impl MarkdownRenderer for PlainRenderer {
         fn render(&self, source_path: &TreePath, source: &[u8]) -> RenderedPage {
-            let text = kt::decode_to_string(source);
-            let headings = kt::lines(&text)
+            let text = compat::decode_to_string(source);
+            let headings = compat::lines(&text)
                 .filter_map(|line| line.strip_prefix("# "))
                 .map(|heading| Heading {
                     id: heading.to_owned(),
@@ -1766,7 +1766,7 @@ mod tests {
                 }),
                 checkpoints: Arc::default(),
                 aliases: Arc::default(),
-                availability: Arc::new(RootAvailability::new(Arc::new(kt::SystemClock))),
+                availability: Arc::new(RootAvailability::new(Arc::new(compat::SystemClock))),
                 limbo: Arc::default(),
                 epochs,
                 events,

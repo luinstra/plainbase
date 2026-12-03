@@ -13,8 +13,8 @@ use super::{
     HeadingPath, MAX_COMMENT_BYTES, MAX_MARKER_BYTES, PageRef, Quote, QuoteCapture,
     QuoteCaptureFields, Reattachment, Retraction, StatusChange,
 };
+use crate::compat;
 use crate::content::TreePath;
-use crate::kt;
 use crate::page::{Detection, FrontmatterBlock, PageId};
 use crate::principal::SubjectKey;
 
@@ -430,7 +430,7 @@ impl DiscussionCodec {
         };
         // Blank uses the JVM server's whitespace set, including its control and non-breaking spaces.
         if all_present(RETRACTION_GROUP, &values)
-            && kt::is_blank(string(&values, "retracted_by_id"))
+            && compat::is_blank(string(&values, "retracted_by_id"))
         {
             return bad("retraction actor id is blank").into();
         }
@@ -592,7 +592,8 @@ fn discussion_fields(values: &Values) -> Decoded<DiscussionFields> {
         return bad("invalid starter").into();
     };
     // Blank uses the JVM server's whitespace set, including its control and non-breaking spaces.
-    if all_present(STATUS_GROUP, values) && kt::is_blank(string(values, "status_changed_by_id")) {
+    if all_present(STATUS_GROUP, values) && compat::is_blank(string(values, "status_changed_by_id"))
+    {
         return bad("status actor id is blank").into();
     }
     let status_change = match optional_actor_group(
@@ -1217,7 +1218,7 @@ fn quote(value: &str) -> String {
 }
 
 /// Kotlin's private `splitLines`: splits on `\n` only, keeping a CR as text, and empty text has no lines.
-// Split only at ASCII LF, preserving the same pieces as the JVM server's UTF-16 slices. kt::lines
+// Split only at ASCII LF, preserving the same pieces as the JVM server's UTF-16 slices. compat::lines
 // would also split CR, which must remain text here.
 fn split_lines(text: &str) -> Vec<&str> {
     if text.is_empty() {
@@ -1248,7 +1249,7 @@ fn valid_eols(bytes: &[u8], start: usize, end: usize) -> bool {
 // Match the JVM server's strict decoder acceptance set, retaining a leading U+FEFF. Malformed input
 // becomes None rather than an error response.
 fn strict_decode_or_null(bytes: &[u8]) -> Option<String> {
-    kt::decode_to_string_strict(bytes).ok()
+    compat::decode_to_string_strict(bytes).ok()
 }
 
 fn first_missing(required: &[&'static str], values: &Values) -> Option<&'static str> {
@@ -1714,7 +1715,7 @@ mod tests {
 
     /// Kotlin `ByteArray.decodeToString()`.
     fn text(bytes: &[u8]) -> String {
-        kt::decode_to_string(bytes)
+        compat::decode_to_string(bytes)
     }
 
     fn ok<T>(result: Decoded<T>) -> T {
@@ -2745,7 +2746,7 @@ mod tests {
             let bytes = encode_comment(&record);
             let encoded = text(&bytes);
             // Kotlin `lineSequence().single { ... }`: exactly one line, split as Kotlin splits lines.
-            let lines: Vec<&str> = kt::lines(&encoded)
+            let lines: Vec<&str> = compat::lines(&encoded)
                 .filter(|it| it.starts_with("author_label: "))
                 .collect();
             assert_eq!(lines, [format!("author_label: {scalar}")]);

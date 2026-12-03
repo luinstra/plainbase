@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::root::Root;
 use plainbase_fs::{FileAtomics, close_file};
 use toml_edit::{Array, Key, Value};
@@ -95,7 +95,7 @@ impl ManagedRootsFile {
             if !root.folder_labels.is_empty() {
                 // Sorted by UTF-16 code units, the JVM's string order, not by the map's insertion order.
                 let mut labels: Vec<_> = root.folder_labels.iter().collect();
-                labels.sort_by(|(left, _), (right, _)| kt::cmp_utf16(left, right));
+                labels.sort_by(|(left, _), (right, _)| compat::cmp_utf16(left, right));
                 let entries = labels
                     .into_iter()
                     .map(|(path, label)| {
@@ -178,7 +178,7 @@ impl ManagedRootsFile {
             // The name is already visible. A directory fsync failure can only warn that it
             // might not survive a power cut; it cannot undo the published file.
             if let Err(error) = atomics.fsync(parent) {
-                tracing::warn!(error = %kt::error_chain(&error), "could not fsync {}: {} is written, but its directory entry is not flushed", parent.display(), path.display());
+                tracing::warn!(error = %compat::error_chain(&error), "could not fsync {}: {} is written, but its directory entry is not flushed", parent.display(), path.display());
             }
             Ok(())
         })();
@@ -192,13 +192,13 @@ impl ManagedRootsFile {
         let landed = fs::read(path)?;
         if landed != expected {
             // Diagnostics count UTF-16 characters, as the JVM server's operator message does.
-            let landed = kt::decode_to_string_strict(&landed).map_err(|length| {
+            let landed = compat::decode_to_string_strict(&landed).map_err(|length| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("Input length = {length}"),
                 )
             })?;
-            let expected = kt::decode_to_string_strict(expected).map_err(|length| {
+            let expected = compat::decode_to_string_strict(expected).map_err(|length| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("Input length = {length}"),
@@ -207,8 +207,8 @@ impl ManagedRootsFile {
             return Err(io::Error::other(format!(
                 "{} did not land as written ({} chars on disk, {} promoted): the write reported success and the filesystem disagrees, so the promote is not trustworthy",
                 path.display(),
-                kt::utf16_len(&landed),
-                kt::utf16_len(&expected),
+                compat::utf16_len(&landed),
+                compat::utf16_len(&expected),
             )));
         }
         Ok(())

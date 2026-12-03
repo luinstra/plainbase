@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 
 use crate::{GitExecutor, GitResult};
 
@@ -50,7 +50,7 @@ fn top_level_failure(exec: &GitExecutor, declared_root: &Path, prefix: &str) -> 
 
     let stdout = result.stdout_text();
     // Keep the JVM server's whitespace rules when interpreting Git's path text.
-    let top_level = kt::trim(&stdout);
+    let top_level = compat::trim(&stdout);
     // Git can discover an ancestor's repository. Compare real paths to also accept aliases such
     // as macOS /tmp and /private/tmp when they resolve to the same root.
     let actual = real_path(git_path(top_level));
@@ -83,7 +83,7 @@ fn superproject_failure(exec: &GitExecutor, prefix: &str) -> Option<String> {
     }
 
     let stdout = result.stdout_text();
-    let superproject = kt::trim(&stdout);
+    let superproject = compat::trim(&stdout);
     if superproject.is_empty() {
         return None;
     }
@@ -115,8 +115,8 @@ fn common_directory_failure(
 
     let stdout = result.stdout_text();
     // The JVM server accepts bare CR separators and takes the first two nonblank paths.
-    let mut lines = kt::lines(&stdout)
-        .map(kt::trim)
+    let mut lines = compat::lines(&stdout)
+        .map(compat::trim)
         .filter(|line| !line.is_empty());
     let git_dir = lines.next();
     let (Some(git_dir), Some(common_dir)) = (git_dir, lines.next()) else {
@@ -164,7 +164,7 @@ fn real_path(path: &Path) -> Option<PathBuf> {
 }
 
 fn path_text(path: &Path) -> String {
-    let mut text = kt::decode_to_string(path.as_os_str().as_encoded_bytes());
+    let mut text = compat::decode_to_string(path.as_os_str().as_encoded_bytes());
     // Java's Unix Path collapses repeated separators and preserves a bare root slash.
     let mut after_slash = false;
     text.retain(|character| {
@@ -185,7 +185,7 @@ fn path_text_or_null(path: Option<&Path>) -> String {
 
 fn rev_parse_failure(prefix: &str, args: &str, check: u8, result: GitResult) -> String {
     // Preserve nonblank stderr verbatim, including its whitespace and line endings.
-    let reason = if kt::is_blank(&result.stderr) {
+    let reason = if compat::is_blank(&result.stderr) {
         format!("exit {}", result.exit_code)
     } else {
         result.stderr
@@ -309,7 +309,7 @@ mod tests {
             let top_level = exec.run(&["rev-parse", "--show-toplevel"], &[], None, None);
             assert!(top_level.ok(), "{top_level:?}");
             assert_eq!(
-                Path::new(kt::trim(&top_level.stdout_text()))
+                Path::new(compat::trim(&top_level.stdout_text()))
                     .canonicalize()
                     .unwrap(),
                 root.canonicalize().unwrap()
@@ -333,10 +333,10 @@ mod tests {
             assert!(
                 result.status.success(),
                 "{}\n{}",
-                kt::decode_to_string(&result.stdout),
-                kt::decode_to_string(&result.stderr)
+                compat::decode_to_string(&result.stdout),
+                compat::decode_to_string(&result.stderr)
             );
-            assert!(kt::decode_to_string(&result.stdout).contains("1 passed"));
+            assert!(compat::decode_to_string(&result.stdout).contains("1 passed"));
         });
     }
 

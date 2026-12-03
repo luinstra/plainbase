@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 
 use crate::PlainbaseConfig;
 
@@ -30,7 +30,7 @@ impl StorageBackend {
     // The config loader reports errors as "<command>: <message>" for commands.
     pub fn parse(raw: Option<&str>) -> Result<Self, StorageBackendError> {
         // Trim uses the JVM server's whitespace set, which differs from Rust's.
-        let token = kt::trim(raw.unwrap_or(""));
+        let token = compat::trim(raw.unwrap_or(""));
         if token.is_empty() {
             return Ok(Self::Local);
         }

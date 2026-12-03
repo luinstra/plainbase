@@ -117,12 +117,12 @@ mod tests {
     use super::*;
     use indexmap::{IndexMap, IndexSet};
 
+    use crate::compat;
     use crate::content::{ContentPathPolicy, ContentStore};
     use crate::history::{
         Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryError,
         HistoryProvider,
     };
-    use crate::kt;
     use crate::page::{Frontmatter, FrontmatterParser, PageId, PageIndexView, RootSection};
     use crate::render::{MarkdownRenderer, RenderedPage};
     use crate::repository::{
@@ -266,7 +266,7 @@ mod tests {
             listeners: Vec::new(),
             page_listeners: Vec::new(),
             search_indexer: None,
-            availability: Arc::new(RootAvailability::new(Arc::new(kt::SystemClock))),
+            availability: Arc::new(RootAvailability::new(Arc::new(compat::SystemClock))),
             retirements: retirements.clone(),
             limbo: Arc::new(RootLimbo::default()),
             epochs: Arc::new(ObservationEpoch::new(

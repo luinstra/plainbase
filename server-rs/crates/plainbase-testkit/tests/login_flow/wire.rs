@@ -4,7 +4,7 @@ use std::net::{Ipv4Addr, TcpStream};
 use std::time::Duration;
 
 use indexmap::IndexMap;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct WireResponse {
@@ -80,12 +80,12 @@ fn read_wire_response(socket: TcpStream, require_content_length: bool) -> io::Re
     for field in fields.split("\r\n").filter(|line| !line.is_empty()) {
         let (name, value) = field.split_once(':').unwrap_or((field, field));
         headers
-            .entry(kt::lowercase(name))
+            .entry(compat::lowercase(name))
             .or_default()
-            .push(kt::trim(value).to_owned());
+            .push(compat::trim(value).to_owned());
     }
     let length = match headers.get("content-length").map(Vec::as_slice) {
-        Some([length]) => kt::to_int_or_null(length)
+        Some([length]) => compat::to_int_or_null(length)
             .and_then(|length| usize::try_from(length).ok())
             .filter(|length| *length <= 65_536)
             .ok_or_else(|| {
@@ -114,7 +114,7 @@ fn read_wire_response(socket: TcpStream, require_content_length: bool) -> io::Re
     let status = status_line
         .split(' ')
         .nth(1)
-        .and_then(kt::to_int_or_null)
+        .and_then(compat::to_int_or_null)
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -124,6 +124,6 @@ fn read_wire_response(socket: TcpStream, require_content_length: bool) -> io::Re
     Ok(WireResponse {
         status,
         headers,
-        body: kt::decode_to_string(&body),
+        body: compat::decode_to_string(&body),
     })
 }

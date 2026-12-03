@@ -23,6 +23,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::discussion::{
     Anchor, Comment, CommentId, CommentRecord, DiscussionCodec, DiscussionId, DiscussionRead,
@@ -30,7 +31,6 @@ use plainbase_domain::discussion::{
     FrontmatterExtras, PageRef, StoreWrite,
 };
 use plainbase_domain::history::{CommitOutcome, HistoryChange, HistoryError, HistoryProvider};
-use plainbase_domain::kt;
 use plainbase_domain::model::WriteOutcome;
 use plainbase_domain::principal::grant_for_tests;
 use plainbase_domain::repository::DirtyPageRepository;
@@ -287,7 +287,7 @@ fn each_action_is_one_prefixed_commit_touching_only_its_discussion() -> TestResu
     ];
     for (commit, (action, paths)) in additions.iter().rev().zip(expected) {
         assert_eq!(
-            kt::trim_end(&kt::decode_to_string(&commit.message)),
+            compat::trim_end(&compat::decode_to_string(&commit.message)),
             format!("discussion: {action} {}", id.value())
         );
         assert_eq!(oracle.changed_paths(commit), paths, "{action}");
@@ -441,7 +441,7 @@ fn a_refused_edit_restores_raw_bytes_and_leaves_head_unchanged() -> TestResult {
         .comment_id
         .expect("a start writes its first comment");
     let comment_path = discussion_path(&started.id, &comment_entry(&started_comment));
-    let rewritten = kt::decode_to_string(&fs::read(env.root().join(&comment_path))?)
+    let rewritten = compat::decode_to_string(&fs::read(env.root().join(&comment_path))?)
         .replacen("format:", "x_mood: \"calm\"\nformat:", 1)
         .replace('\n', "\r\n");
     write_page(env.root(), &comment_path, &rewritten)?;
@@ -505,7 +505,7 @@ fn a_page_save_cannot_land_inside_a_discussion_commit() -> TestResult {
     let pipeline = env.pipeline();
     let page = env.page_ref(0);
     let page_bytes = env.page_bytes(0);
-    let edited = kt::decode_to_string(&page_bytes)
+    let edited = compat::decode_to_string(&page_bytes)
         .replace("# Page 0", "# Edited 0")
         .into_bytes();
     let save_intent = WriteIntent {
@@ -584,7 +584,7 @@ fn concurrent_page_saves_and_discussion_comments_all_commit() -> TestResult {
             root: ROOT,
             path: page.path.clone(),
             base_hash: CitationFactory.content_hash(&bytes),
-            bytes: kt::decode_to_string(&bytes)
+            bytes: compat::decode_to_string(&bytes)
                 .replace(&format!("# Page {index}"), &format!("# Saved {index}"))
                 .into_bytes(),
             author: None,
@@ -631,8 +631,8 @@ fn concurrent_page_saves_and_discussion_comments_all_commit() -> TestResult {
         match result {
             Saved::Page(Ok(outcome)) => pages.push(outcome),
             Saved::Comment(Ok(outcome)) => comments.push(outcome),
-            Saved::Page(Err(failure)) => failures.push(kt::error_chain(&failure)),
-            Saved::Comment(Err(failure)) => failures.push(kt::error_chain(&failure)),
+            Saved::Page(Err(failure)) => failures.push(compat::error_chain(&failure)),
+            Saved::Comment(Err(failure)) => failures.push(compat::error_chain(&failure)),
         }
     }
     assert_eq!(failures, Vec::<String>::new());

@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use indexmap::IndexSet;
 
+use crate::compat::error_chain;
 use crate::discussion::{
     ApplicableUpdate, CollectionVisit, DiscussionId, DiscussionPersistenceFailure,
     DiscussionRowWriter, DiscussionRows, DiscussionStore, EntriesRead, RowDerivation, RowReadError,
     RowUpdate, RowWriteError, Stamp,
 };
-use crate::kt::error_chain;
 use crate::root::RootName;
 use crate::service::{DiscussionFullReads, RootStoreError, RootUnavailable, ServiceError};
 

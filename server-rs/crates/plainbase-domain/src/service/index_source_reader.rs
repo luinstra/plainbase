@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use indexmap::IndexSet;
 
+use crate::compat::{self, error_chain};
 use crate::content::{ContentFile, ContentRead, ContentStore, ScanIssue, TreePath};
 use crate::history::{HistoryCommandException, HistoryError, HistoryProvider};
-use crate::kt::{self, error_chain};
 use crate::model::{IdentityIssue, PathCollision};
 use crate::page::FrontmatterParser;
 use crate::root::{Root, RootAvailability, RootName, RootedPath, UnavailableCause};
@@ -181,7 +181,7 @@ impl IndexSourceReader {
             .map(|file| (file.path.value(), file))
             .collect();
         // Sort stably by UTF-16 path units, as the JVM server does.
-        pages.sort_by(|(a, _), (b, _)| kt::cmp_utf16(a, b));
+        pages.sort_by(|(a, _), (b, _)| compat::cmp_utf16(a, b));
         let mut drafts = Vec::with_capacity(pages.len());
         for (value, file) in pages {
             // An uncertain read is buffered as unread and stays in limbo; a confirmed absence only withholds read
@@ -353,7 +353,7 @@ mod tests {
             frontmatter.values.insert(
                 "echo".to_owned(),
                 FrontmatterValue::Scalar(Scalar {
-                    value: kt::decode_to_string(source),
+                    value: compat::decode_to_string(source),
                 }),
             );
             frontmatter
@@ -572,7 +572,7 @@ mod tests {
 
     /// The reader and the availability holder it marks, over `id_map`.
     fn reader_over(id_map: Arc<MemIdMap>) -> (IndexSourceReader, Arc<RootAvailability>) {
-        let availability = Arc::new(RootAvailability::new(Arc::new(kt::SystemClock)));
+        let availability = Arc::new(RootAvailability::new(Arc::new(compat::SystemClock)));
         let absence = Arc::new(AbsenceClassifier::new(
             id_map,
             IndexMap::from([(notes(), ContentPathPolicy::all())]),

@@ -25,7 +25,7 @@ impl ProposalIdProvider for UuidV7ProposalIdProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kt;
+    use crate::compat;
     use std::cmp::Ordering;
 
     #[test]
@@ -41,7 +41,7 @@ mod tests {
         let second = UuidV7ProposalIdProvider.next();
         assert_ne!(first, second);
         assert_ne!(
-            kt::cmp_utf16(&first.value(), &second.value()),
+            compat::cmp_utf16(&first.value(), &second.value()),
             Ordering::Greater
         );
     }

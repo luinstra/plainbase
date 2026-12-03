@@ -9,8 +9,8 @@ use std::time::Instant;
 use indexmap::{IndexMap, IndexSet};
 
 use super::rebuild_scheduler::panic_message;
+use crate::compat::error_chain;
 use crate::discussion::{DiscussionId, DiscussionWatchSink, RowWriteError};
-use crate::kt::error_chain;
 use crate::root::{RootAvailability, RootName};
 use crate::service::{
     Alarm, AlarmAction, DiscussionReparser, DiscussionSyncState, DiscussionSyncStateError,
@@ -1566,7 +1566,7 @@ mod tests {
         fn with(store: Store, alarm: TestAlarm, rows: Rows) -> Self {
             Self {
                 sync: Arc::new(DiscussionSyncState::new([root()])),
-                availability: Arc::new(RootAvailability::new(Arc::new(crate::kt::SystemClock))),
+                availability: Arc::new(RootAvailability::new(Arc::new(crate::compat::SystemClock))),
                 now: Arc::clone(&alarm.now),
                 alarm: Arc::new(alarm),
                 store: Arc::new(store),

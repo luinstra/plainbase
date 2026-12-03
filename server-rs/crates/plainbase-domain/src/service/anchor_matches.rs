@@ -5,12 +5,12 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use indexmap::IndexSet;
 
+use crate::compat::error_chain;
 use crate::discussion::{
     AnchorMatch, DiscussionAssembly, DiscussionId, DiscussionRead, DiscussionRecord, DiscussionRow,
     DiscussionRows, DiscussionStore, EntryName, PageBytes, Reanchor, Stored, UnreadableReason,
     effective_anchor,
 };
-use crate::kt::error_chain;
 use crate::page::PageId;
 use crate::root::RootName;
 use crate::service::{

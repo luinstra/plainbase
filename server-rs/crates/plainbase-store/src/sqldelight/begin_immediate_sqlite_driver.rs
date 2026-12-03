@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 
-use plainbase_domain::kt::error_chain;
+use plainbase_domain::compat::error_chain;
 use plainbase_domain::repository::StoreError;
 use rusqlite::{Connection, Statement, TransactionBehavior};
 

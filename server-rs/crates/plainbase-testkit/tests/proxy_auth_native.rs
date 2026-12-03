@@ -9,7 +9,7 @@ use axum::{
 };
 use http::{Request, StatusCode, header};
 use plainbase_config::AuthMode;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_http::{LocalAuthority, PROXY_SECRET_HEADER};
 use regex::Regex;
 use tower::ServiceExt;
@@ -57,7 +57,7 @@ fn proxy_identity_authenticates_the_double_submit_csrf_round_trips_natively() ->
             )
             .await?;
         assert_eq!(session.status(), StatusCode::OK);
-        let body = kt::decode_to_string(&to_bytes(session.into_body(), usize::MAX).await?);
+        let body = compat::decode_to_string(&to_bytes(session.into_body(), usize::MAX).await?);
         assert!(
             body.contains("\"authenticated\":true"),
             "proxy human should be authenticated"
@@ -90,7 +90,7 @@ fn proxy_identity_authenticates_the_double_submit_csrf_round_trips_natively() ->
             )
             .await?;
         assert_eq!(mint.status(), StatusCode::CREATED);
-        let body = kt::decode_to_string(&to_bytes(mint.into_body(), usize::MAX).await?);
+        let body = compat::decode_to_string(&to_bytes(mint.into_body(), usize::MAX).await?);
         assert!(body.contains("pb_"), "mint returns the one-time plaintext");
         Ok(())
     })

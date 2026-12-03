@@ -7,8 +7,8 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
+use plainbase_domain::compat::Clock;
 use plainbase_domain::history::{CommitIdentity, HistoryError};
-use plainbase_domain::kt::Clock;
 use plainbase_git::{
     GitCliHistoryProvider, GitError, GitExecutor, MaintenanceHook, RepoPathResolver,
 };

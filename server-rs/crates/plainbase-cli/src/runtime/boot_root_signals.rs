@@ -182,7 +182,7 @@ impl BootRootSignals {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plainbase_domain::kt;
+    use plainbase_domain::compat;
     use std::io;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
@@ -195,8 +195,8 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/boot-root-signals/events.tsv"
         ));
-        assert_eq!(kt::lines(fixture).count(), 6);
-        let (_, events) = kt::lines(fixture)
+        assert_eq!(compat::lines(fixture).count(), 6);
+        let (_, events) = compat::lines(fixture)
             .filter_map(|line| line.split_once('\t'))
             .find(|(name, _)| *name == case)
             .expect("fixture case exists");

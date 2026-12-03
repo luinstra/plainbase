@@ -11,8 +11,8 @@ use axum::{Router, body::Body, response::Response};
 use http::{HeaderValue, Method, Request, StatusCode, header};
 use indexmap::IndexMap;
 use plainbase_domain::{
+    compat,
     content::TreePath,
-    kt,
     page::PageId,
     repository::Supersession,
     root::{RootName, RootedPath},
@@ -284,7 +284,7 @@ fn get_api_v1_pages_id_html_matches_the_frozen_golden_html_markup_itself_is_non_
         .await?;
         // Pin rendered anchors, rooted links and source markers while allowing markup to evolve.
         let html = primitive_content(field(&body, "html")?)?;
-        assert!(!kt::is_blank(&html));
+        assert!(!compat::is_blank(&html));
         for fragment in [
             r#"id="deploy-guide""#,
             r#"id="prerequisites""#,
@@ -342,8 +342,8 @@ fn tree_child_ordering_matches_the_documented_not_frozen_collation_updatable_wit
         for root in array(field(&body, "roots")?)? {
             walk(field(root, "tree")?, &mut served)?;
         }
-        let expected: Vec<_> = kt::lines(TREE_ORDER)
-            .filter(|line| !kt::is_blank(line) && !line.starts_with('#'))
+        let expected: Vec<_> = compat::lines(TREE_ORDER)
+            .filter(|line| !compat::is_blank(line) && !line.starts_with('#'))
             .collect();
         assert_eq!(served, expected);
         Ok(())

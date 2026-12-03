@@ -26,7 +26,7 @@ pub enum PageIdError {
     #[error("not a valid UUID: '{0}'")]
     InvalidUuid(String),
     /// `from_byte_array` was given other than 16 bytes. The payload is the Kotlin stdlib's message, from
-    /// `kt::uuid_from_byte_array`.
+    /// `compat::uuid_from_byte_array`.
     #[error("{0}")]
     WrongByteCount(String),
 }
@@ -103,7 +103,7 @@ mod tests {
     }
 
     // The tests below are not in the Kotlin suite. The acceptance set and the stdlib messages are tested
-    // where they are implemented, in `kt`; these pin that `PageId` passes them through.
+    // where they are implemented, in `compat`; these pin that `PageId` passes them through.
 
     #[test]
     fn errors_carry_the_kotlin_messages() {

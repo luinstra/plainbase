@@ -5,7 +5,7 @@ use std::sync::Arc;
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::principal::{CredentialError, PasswordHasher};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -187,7 +187,7 @@ struct Phc {
 #[must_use]
 fn parse_phc(encoded: &str) -> Option<Phc> {
     // The PHC length limit counts UTF-16 units, as the JVM server does, not UTF-8 bytes.
-    if kt::utf16_len(encoded) > MAX_PHC_CHARS {
+    if compat::utf16_len(encoded) > MAX_PHC_CHARS {
         return None;
     }
     let parts: Vec<_> = encoded.split('$').collect();
@@ -197,7 +197,7 @@ fn parse_phc(encoded: &str) -> Option<Phc> {
     }
     // Version numbers accept a leading '+' and BMP Unicode decimal digits for JVM compatibility.
     // The literal v= prefix is required; a bare 19 must never pass.
-    if kt::to_int_or_null(parts[2].strip_prefix("v=")?)? != PHC_VERSION {
+    if compat::to_int_or_null(parts[2].strip_prefix("v=")?)? != PHC_VERSION {
         return None;
     }
     let [memory_kb, iterations, parallelism] = parse_params(parts[3])?;
@@ -239,7 +239,7 @@ fn parse_params(segment: &str) -> Option<[i32; 3]> {
             return None;
         }
         // Preserve JVM signed-integer parsing, including Unicode digits and overflow refusal.
-        params[index] = Some(kt::to_int_or_null(value)?);
+        params[index] = Some(compat::to_int_or_null(value)?);
     }
     Some([params[0]?, params[1]?, params[2]?])
 }
@@ -761,7 +761,7 @@ mod tests {
         ] {
             assert!(hasher.verify(&plain, &encoded).unwrap(), "{encoded}");
         }
-        let remaining = MAX_PHC_CHARS - kt::utf16_len(ASCII_PHC);
+        let remaining = MAX_PHC_CHARS - compat::utf16_len(ASCII_PHC);
         let prefix = format!(
             "{}{}",
             "🚀".repeat(remaining / 2),

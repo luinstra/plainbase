@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 
 use crate::{
     ConfigLoadError, ConfigLoader, DecodedConfiguration, PlainbaseConfig, StatePathsError,
@@ -89,7 +89,7 @@ fn environment_text(value: OsString) -> String {
     // The JVM exposes environment bytes as text, replacing malformed UTF-8.
     value
         .into_string()
-        .unwrap_or_else(|value| kt::decode_to_string(value.as_encoded_bytes()))
+        .unwrap_or_else(|value| compat::decode_to_string(value.as_encoded_bytes()))
 }
 
 impl fmt::Debug for InvocationInputs {

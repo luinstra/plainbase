@@ -210,9 +210,9 @@ mod tests {
     use indexmap::IndexSet;
 
     use super::*;
+    use crate::compat;
     use crate::content::{ContentFile, ContentFolder};
     use crate::history::{Commit, CommitIdentity};
-    use crate::kt;
     use crate::model::{LinkOutcome, PageLink};
     use crate::page::{FrontmatterValue, Heading, PageId, PageIndexView, Scalar};
     use crate::render::{MarkdownRenderer, RenderedPage, RenderedSection};
@@ -231,8 +231,8 @@ mod tests {
 
     impl MarkdownRenderer for ResolvingRenderer<'_> {
         fn render(&self, source_path: &TreePath, source: &[u8]) -> RenderedPage {
-            let text = kt::decode_to_string(source);
-            let headings = kt::lines(&text)
+            let text = compat::decode_to_string(source);
+            let headings = compat::lines(&text)
                 .filter_map(|line| line.strip_prefix("# "))
                 .map(|heading| Heading {
                     id: heading.to_owned(),

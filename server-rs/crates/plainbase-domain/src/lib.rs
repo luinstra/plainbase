@@ -4,10 +4,10 @@
 // fields are private.
 #![forbid(unsafe_code)]
 
+pub mod compat;
 pub mod content;
 pub mod discussion;
 pub mod history;
-pub mod kt;
 #[cfg(test)]
 #[path = "../../plainbase-testkit/tests/support/log_capture.rs"]
 mod log_capture;

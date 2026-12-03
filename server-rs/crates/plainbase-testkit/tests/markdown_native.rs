@@ -7,7 +7,7 @@ use axum::{
 };
 use http::{HeaderName, Request, StatusCode, header};
 use indexmap::IndexMap;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -27,7 +27,7 @@ pub fn has_header_token(response: &Response, name: HeaderName, expected: &str) -
         .get_all(name)
         .iter()
         .flat_map(|value| value.to_str().expect("text header value").split(','))
-        .any(|token| kt::trim(token).eq_ignore_ascii_case(expected))
+        .any(|token| compat::trim(token).eq_ignore_ascii_case(expected))
 }
 
 fn with_raw_pages<T>(

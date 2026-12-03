@@ -361,7 +361,7 @@ fn seed_repository(fixture: &HookFixture) -> HookResult<()> {
         if !output.status.success() {
             return Err(io::Error::other(format!(
                 "could not seed Git repository: {}",
-                kt::decode_to_string(&output.stderr)
+                compat::decode_to_string(&output.stderr)
             ))
             .into());
         }

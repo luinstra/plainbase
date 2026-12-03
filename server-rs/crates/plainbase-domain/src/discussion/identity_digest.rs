@@ -44,7 +44,7 @@ mod tests {
     use std::error::Error;
 
     use super::*;
-    use crate::kt;
+    use crate::compat;
     use crate::principal::{Agent, Human, Principal};
 
     // DiscussionCodecNativeTest.
@@ -87,7 +87,7 @@ mod tests {
         let second = IdentityDigest::of(&SubjectKey::new("a", "b\u{0000}c")?)?;
 
         assert!(first.starts_with("sha256:"));
-        assert_eq!(kt::utf16_len(&first), 71);
+        assert_eq!(compat::utf16_len(&first), 71);
         assert_ne!(first, second);
         Ok(())
     }

@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
 
+use plainbase_domain::compat::{Clock, error_chain};
 use plainbase_domain::content::{TreePath, TreePathError};
 use plainbase_domain::discussion::{
     BootTombstone, COLLECTION_DIR, CollectionVisit, DiscussionId, DiscussionPersistenceFailure,
@@ -16,7 +17,6 @@ use plainbase_domain::history::{
     CommitIdentity, CommitOutcome, HistoryChange, HistoryError, HistoryProvider, HistoryProviders,
     MissingHistoryProvider,
 };
-use plainbase_domain::kt::{Clock, error_chain};
 use plainbase_domain::root::{RootAvailability, RootName, RootRegistry};
 use plainbase_domain::service::{
     ContentWriteMonitor, DiscussionFullReads, DiscussionReparser, DiscussionSyncState,

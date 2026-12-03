@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
 use http::{Request, StatusCode, header};
-use plainbase_domain::kt::{decode_to_string, error_chain};
+use plainbase_domain::compat::{decode_to_string, error_chain};
 use plainbase_domain::repository::Role;
 use plainbase_domain::service::LoginOutcome;
 use plainbase_http::routes::EmbeddedFrontend;

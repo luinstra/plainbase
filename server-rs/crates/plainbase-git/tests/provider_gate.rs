@@ -14,9 +14,9 @@ use std::fs;
 use std::path::Path;
 
 use git_repo::{GitRepo, executor_running, install_git, page};
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::HistoryError;
-use plainbase_domain::kt;
 use plainbase_git::{GitError, GitExecutor};
 use provider::{provider_over, unavailable_message};
 
@@ -233,7 +233,7 @@ fn blob_id_equals_hash_object_for_sha1_and_sha256_repositories() {
     let hash_object = |exec: &GitExecutor| {
         let result = exec.run(&["hash-object", "--stdin"], &[], Some(bytes), None);
         assert!(result.ok(), "git hash-object failed: {}", result.stderr);
-        kt::trim(&result.stdout_text()).to_owned()
+        compat::trim(&result.stdout_text()).to_owned()
     };
 
     let repo = GitRepo::new();

@@ -19,9 +19,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use discussion::{commit_page, head, install_shim, put, shim_executor};
 use git_oracle::GitOracle;
 use git_repo::{GitRepo, page, raw_git, temp_indexes};
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{CommitIdentity, CommitOutcome, HistoryChange};
-use plainbase_domain::kt;
 use plainbase_git::{GitCliHistoryProvider, GitExecutor, RepoPathError};
 use provider::{ProviderOver, provider_over};
 
@@ -155,7 +155,7 @@ fn a_real_cas_refusal_is_reconciled_to_not_committed() {
     let CommitOutcome::NotCommitted { cause } = outcome else {
         panic!("expected NotCommitted, got {outcome:?}");
     };
-    assert!(!kt::is_blank(&cause.to_string()));
+    assert!(!compat::is_blank(&cause.to_string()));
     assert_ne!(head(&repo), old_head);
     assert_eq!(tally_lines(&merge_base_tally), 1);
 }

@@ -11,8 +11,8 @@ use plainbase_cli::runtime::{
     IndexRuntimeFactory, IndexRuntimeInputs, IndexSupport, ObservedIndexInputs,
 };
 use plainbase_cli::{checkpoint_module, index_module};
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::history::HistoryProvider;
-use plainbase_domain::kt::SystemClock;
 use plainbase_domain::repository::{NoRetirements, NoTopology};
 use plainbase_domain::root::{
     BindingLatch, ObservationEpoch, RootAvailability, RootConvergence, RootLimbo, RootStoreEntry,

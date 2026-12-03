@@ -5,7 +5,7 @@
 
 use std::ops::RangeInclusive;
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::repository::StoreError;
 use rusqlite::Connection;
 
@@ -329,7 +329,7 @@ fn inspect(connection: &Connection, version: i64) -> rusqlite::Result<bool> {
             keys.push(names.join(","));
         }
         // Sort key strings by UTF-16 units, including unexpected stored identifiers, as the JVM server does.
-        keys.sort_by(|left, right| kt::cmp_utf16(left, right));
+        keys.sort_by(|left, right| compat::cmp_utf16(left, right));
         if columns != table.columns || keys.join("|") != table.unique_keys {
             return Ok(false);
         }

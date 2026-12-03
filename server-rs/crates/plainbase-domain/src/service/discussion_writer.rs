@@ -7,6 +7,7 @@ use std::sync::Arc;
 use indexmap::IndexSet;
 use time::OffsetDateTime;
 
+use crate::compat::{self, error_chain};
 use crate::content::{ContentRead, TreePath};
 use crate::discussion::{
     Anchor, Author, Comment, CommentId, CommentRecord, Decoded, DiscussionAssembly,
@@ -17,7 +18,6 @@ use crate::discussion::{
     Reattachment, Retraction, StatusChange, StoreWrite, Stored, Tombstone, Written,
 };
 use crate::history::{CommitIdentity, CommitOutcome, HistoryChange, HistoryProvider};
-use crate::kt::{self, error_chain};
 use crate::principal::{DiscussionGrant, SubjectKey};
 use crate::root::{RootName, UnavailableCause};
 use crate::service::{
@@ -191,7 +191,7 @@ pub struct DiscussionWriterPorts {
     pub histories: Histories,
     pub index: Arc<dyn DiscussionIndex>,
     pub ids: Arc<dyn DiscussionIdProvider>,
-    pub clock: Arc<dyn kt::Clock>,
+    pub clock: Arc<dyn compat::Clock>,
 }
 
 impl std::fmt::Debug for DiscussionWriterPorts {
@@ -1887,7 +1887,7 @@ mod tests {
 
     struct FixedClock(OffsetDateTime);
 
-    impl kt::Clock for FixedClock {
+    impl compat::Clock for FixedClock {
         fn now(&self) -> OffsetDateTime {
             self.0
         }

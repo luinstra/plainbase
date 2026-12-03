@@ -11,7 +11,7 @@ use std::time::Duration;
 use axum::body::{Body, to_bytes};
 use http::{Request, StatusCode, header};
 use plainbase_config::AuthMode;
-use plainbase_domain::kt::{Clock, SystemClock, decode_to_string, error_chain};
+use plainbase_domain::compat::{Clock, SystemClock, decode_to_string, error_chain};
 use plainbase_domain::principal::{CredentialError, PasswordHasher, Principal};
 use plainbase_domain::repository::{AgentMode, Role, RoleRepository, UserRepository, UserRow};
 use plainbase_domain::service::{IdProvider, UuidV7IdProvider};

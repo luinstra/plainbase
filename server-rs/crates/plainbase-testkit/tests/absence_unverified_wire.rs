@@ -13,8 +13,8 @@ use axum::{
 };
 use http::{Request, StatusCode, header};
 use indexmap::IndexSet;
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{RetirementRepository, Supersession};
 use plainbase_domain::root::{
@@ -53,7 +53,7 @@ async fn json_object(response: Response) -> Result<Map<String, Value>, BoxError>
     let text = if response.headers().contains_key(header::CONTENT_TYPE) {
         body_as_text(response).await?
     } else {
-        kt::decode_to_string(&to_bytes(response.into_body(), usize::MAX).await?)
+        compat::decode_to_string(&to_bytes(response.into_body(), usize::MAX).await?)
     };
     Ok(serde_json::from_str(&text)?)
 }

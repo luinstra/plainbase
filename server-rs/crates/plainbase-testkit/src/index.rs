@@ -9,9 +9,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::content::{ContentPathPolicy, ContentStore, TreePath};
 use plainbase_domain::history::{CommitIdentity, HistoryError, HistoryProvider};
-use plainbase_domain::kt::{Clock, SystemClock};
 use plainbase_domain::page::{FrontmatterParser, PageIndex, PageIndexView};
 use plainbase_domain::render::MarkdownRenderer;
 use plainbase_domain::repository::{

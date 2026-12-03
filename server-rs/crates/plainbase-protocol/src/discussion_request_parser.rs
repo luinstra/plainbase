@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 
 use indexmap::IndexMap;
+use plainbase_domain::compat;
 use plainbase_domain::discussion::{
     Agent, AnchorLimits, CommentId, DiscussionId, SelectionRequest, Spa, strict_utf8,
 };
-use plainbase_domain::kt;
 use plainbase_domain::page::PageId;
 use plainbase_domain::root::RootName;
 use plainbase_domain::service::{DiscussionAnchorRequest, DiscussionReads, Quote};
@@ -272,7 +272,7 @@ impl DiscussionRequestParser {
         }
         // The shared parser also accepts signs and non-ASCII digits, already refused above;
         // only its overflow refusal remains.
-        let value = kt::to_int_or_null(token)
+        let value = compat::to_int_or_null(token)
             .ok_or_else(|| invalid(400, ErrorCodes::INVALID_QUERY, "Limit is out of range"))?;
         if !(1..=maximum).contains(&value) {
             return Err(invalid(
@@ -659,7 +659,7 @@ fn comment_body(value: &JsonText) -> Result<String, DiscussionRequestInvalid> {
     let value = utf8(value)?;
     let size = strict_utf8(&value).len();
     // The whitespace set for blank comments includes U+001C through U+001F and excludes U+0085.
-    if kt::is_blank(&value) {
+    if compat::is_blank(&value) {
         return Err(invalid(
             422,
             ErrorCodes::COMMENT_EMPTY,

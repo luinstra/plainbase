@@ -1,7 +1,7 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/TransportSecurityPolicy.kt`.
 
 use indexmap::IndexSet;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 
 use crate::{AuthMode, PlainbaseConfig, net::RemoteAddress};
 
@@ -15,7 +15,7 @@ impl TransportSecurityPolicy {
         let bind_refusal = if config.auth.mode == AuthMode::Proxy
             && (config.auth.trusted_proxy_cidrs.is_empty()
                 // JVM whitespace includes the ASCII separators but excludes U+0085.
-                || config.auth.proxy_secret.as_deref().is_none_or(kt::is_blank))
+                || config.auth.proxy_secret.as_deref().is_none_or(compat::is_blank))
         {
             // Proxy completeness must precede loopback and insecure admission.
             Some("auth.mode=proxy requires both a trusted-proxy allowlist and a shared secret. Remedies: set PLAINBASE_TRUSTED_PROXY to the proxy's /32; set PLAINBASE_PROXY_SECRET to a shared value the proxy stamps.".to_owned())

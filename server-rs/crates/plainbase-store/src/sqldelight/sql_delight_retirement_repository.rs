@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
-use plainbase_domain::kt::{Clock, SystemClock};
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::repository::{RetirementRepository, StoreError};
 use plainbase_domain::root::{
     AbsenceProof, BindingEpoch, BindingRef, GitCheckpointAdvance, ObservationId, ProofSource,

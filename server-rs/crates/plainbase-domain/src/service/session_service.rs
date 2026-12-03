@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::kt::Clock;
+use crate::compat::Clock;
 use crate::principal::{HashCookie, Human, MintedSession, SessionTokenMinter, TokenSecretHasher};
 use crate::repository::{SessionRepository, SessionRow, StoreError};
 
@@ -216,7 +216,7 @@ mod tests {
     use time::OffsetDateTime;
 
     use super::*;
-    use crate::kt::SystemClock;
+    use crate::compat::SystemClock;
     use crate::service::setup_service::tests::{FakeSessionMinter, FakeStore, Sha256Hasher};
 
     const HOUR: Duration = Duration::from_secs(60 * 60);

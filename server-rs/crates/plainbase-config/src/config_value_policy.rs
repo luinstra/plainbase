@@ -1,6 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/ConfigValuePolicy.kt`.
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::root::RootName;
 use plainbase_domain::service::{CommitGlob, CommitGlobError};
 
@@ -250,11 +250,11 @@ fn mask_matches(unit: u16, low: u64, high: u64) -> bool {
 // `is_space_char` or `is_iso_control` against JDK 25 for every unit from U+0080 to U+FFFF.
 fn is_space_char(unit: u16) -> bool {
     char::from_u32(u32::from(unit)).is_some_and(|c| {
-        let category = kt::character_get_type(c);
+        let category = compat::character_get_type(c);
         // One sample per separator category, since the category enum belongs to the domain's Unicode tables.
         [' ', '\u{2028}', '\u{2029}']
             .into_iter()
-            .any(|sample| kt::character_get_type(sample) == category)
+            .any(|sample| compat::character_get_type(sample) == category)
     })
 }
 

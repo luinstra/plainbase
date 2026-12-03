@@ -20,9 +20,9 @@ use std::path::{Path, PathBuf};
 use discussion::{head, install_shim, shim_executor};
 use git_oracle::GitOracle;
 use git_repo::{GitRepo, test_identity};
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{CommitOutcome, HistoryChange, HistoryError};
-use plainbase_domain::kt;
 use plainbase_git::{GitError, GitExecutor};
 use provider::provider_over;
 
@@ -175,7 +175,7 @@ fn a_delete_on_an_unborn_head_creates_a_root_audit_commit() {
     let commit = GitOracle::open(repo.root()).commit(&sha);
     // The subject line, as `git show -s --format=%s` prints it for a one-line message.
     assert_eq!(
-        kt::trim(&kt::decode_to_string(&commit.message)),
+        compat::trim(&compat::decode_to_string(&commit.message)),
         "discussion: purge id"
     );
     assert_eq!(commit.parents.len(), 0);

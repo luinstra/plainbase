@@ -1,7 +1,7 @@
 use super::*;
 use plainbase_domain::{
+    compat,
     content::TreePath,
-    kt,
     page::{FrontmatterBlock, PageIndexView},
     render::{MarkdownRenderer, RenderedPage},
 };
@@ -175,10 +175,10 @@ impl PageIndexView for FixtureIndex {
         format!("/assets/docs/{}", PercentCoding::encode_path(&path.value()))
     }
     fn case_insensitive_matches(&self, path: &TreePath) -> Vec<TreePath> {
-        let target = kt::lowercase(&path.value());
+        let target = compat::lowercase(&path.value());
         self.kinds
             .keys()
-            .filter(|key| kt::lowercase(key) == target && **key != path.value())
+            .filter(|key| compat::lowercase(key) == target && **key != path.value())
             .map(|key| TreePath::require(key).unwrap())
             .collect()
     }

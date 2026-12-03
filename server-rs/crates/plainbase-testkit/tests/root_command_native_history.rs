@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 use plainbase_cli::boot_gate_for;
 use plainbase_cli::cli::RootCommand;
 use plainbase_config::{InvocationInputs, PlainbaseConfig};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::root::HistoryMode;
 use plainbase_fs::close_file;
 
@@ -73,7 +73,7 @@ pub fn git(dir: &Path, args: &[impl AsRef<OsStr>]) -> io::Result<()> {
         "git {} failed in {}: {}",
         args.join(" "),
         dir.display(),
-        kt::decode_to_string(&output)
+        compat::decode_to_string(&output)
     )))
 }
 

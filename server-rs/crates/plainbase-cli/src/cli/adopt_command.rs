@@ -12,8 +12,8 @@ use std::sync::Arc;
 use clap::Parser;
 use indexmap::IndexSet;
 use plainbase_config::{ConfigLoader, InvocationInputs, PlainbaseConfig, StorageBackend};
+use plainbase_domain::compat::{SystemClock, error_chain};
 use plainbase_domain::content::ContentStore;
-use plainbase_domain::kt::{SystemClock, error_chain};
 use plainbase_domain::model::IdentityIssue;
 use plainbase_domain::root::{
     BindingEpoch, Root, RootAvailability, RootName, RootRegistry, RootStores, RootedPath,

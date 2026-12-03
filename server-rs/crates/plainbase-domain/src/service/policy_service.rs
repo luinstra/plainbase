@@ -8,12 +8,12 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::compat::Clock;
 use crate::discussion::{
     DiscussionCountError, DiscussionPersistenceFailure, IdentityDigest, IdentityDigestError,
     RowReadError,
 };
 use crate::history::HistoryError;
-use crate::kt::Clock;
 use crate::principal::{
     ApproveGrant, CreateGrant, CredentialError, DiscussionGrant, EditGrant, ManageGrant, Principal,
     SubjectKey,

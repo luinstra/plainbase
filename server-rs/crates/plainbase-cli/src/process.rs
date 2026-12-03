@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use plainbase_config::PlainbaseConfig;
-use plainbase_domain::kt::{Clock, SystemClock};
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_lifecycle::{LifecycleFailure, SignalIntake, TerminationSignal};
 use tracing::{Event, Subscriber, level_filters::LevelFilter};
 use tracing_subscriber::{

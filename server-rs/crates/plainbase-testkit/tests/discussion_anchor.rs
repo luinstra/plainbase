@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use indexmap::IndexSet;
+use plainbase_domain::compat::Clock;
 use plainbase_domain::content::{ContentRead, TreePath};
 use plainbase_domain::discussion::{
     Actor, Anchor, AnchorMatch, AnchorSelection, Author, AuthorKind, CachedMatch, CommentId,
@@ -14,7 +15,6 @@ use plainbase_domain::discussion::{
     EntryName, EntryPath, EntryPut, EntryRow, EntryVersion, FrontmatterExtras, MatchRange,
     PageBytes, PageRef, Quote, QuoteCapture, RowReadError, RowWriterBody, StoreWrite,
 };
-use plainbase_domain::kt::Clock;
 use plainbase_domain::page::{PageId, PageIndex};
 use plainbase_domain::principal::{SubjectKey, discussion_grant_for_tests};
 use plainbase_domain::repository::{IdMapRepository, RetirementRepository, Supersession};

@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use plainbase_cli::{BootstrapError, bootstrap};
-use plainbase_domain::kt::error_chain;
+use plainbase_domain::compat::error_chain;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;

@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 
 use indexmap::{IndexMap, IndexSet};
 use plainbase_config::{ConfigLoader, PlainbaseConfig};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::root::{BindingEpoch, RowsAtStart};
 use plainbase_domain::service::{Alarm, AlarmAction};
 use plainbase_fs::{DataDirLock, IgnoreRules, Marker};
@@ -1046,7 +1046,7 @@ impl Graph {
         raw_git(&self.mirror_root, &["bundle", "verify"], &target);
         let heads = raw_git(&self.mirror_root, &["bundle", "list-heads"], &target);
         assert!(
-            kt::lines(&heads).any(|line| kt::trim(line).starts_with(head)),
+            compat::lines(&heads).any(|line| compat::trim(line).starts_with(head)),
             "{name} did not contain HEAD {head}: {heads}"
         );
     }
@@ -1075,7 +1075,7 @@ fn raw_git(root: &Path, args: &[&str], target: &Path) -> String {
         .output()
         .unwrap();
     assert!(output.status.success(), "git {args:?} failed: {output:?}");
-    kt::decode_to_string(&output.stdout)
+    compat::decode_to_string(&output.stdout)
 }
 
 // The admitted scheduled ship's upload is held inside the client. Close waits the worker's shortened grace, warns

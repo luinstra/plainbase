@@ -21,7 +21,7 @@ use plainbase_cli::lifecycle::ServerRunControl;
 use plainbase_cli::runtime::ServerOpeners;
 use plainbase_cli::{RunFailureSource, RunOutcome, run_owned_server, run_server};
 use plainbase_config::{InvocationInputs, PlainbaseConfig};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_fs::{DataDirLock, Marker, close_file};
 use plainbase_http::{EngineFailureOwner, HttpServer, HttpServerControl, HttpStartError};
 use plainbase_lifecycle::{LifecycleFailure, StopCause};
@@ -624,7 +624,7 @@ fn ordinary_reader_exceptions_after_ready_keep_diagnostic_context_and_status_aft
                     assert!(reader.explicitly_released());
                     assert_observed_drain(&server, data)?;
                     assert_eq!(
-                        kt::lines(&diagnostics.text()?)
+                        compat::lines(&diagnostics.text()?)
                             .filter(|line| line.starts_with("desktop-serve:"))
                             .collect::<Vec<_>>(),
                         [format!("desktop-serve: {message}")]
@@ -1217,7 +1217,7 @@ fn recorded_stdin_failure_is_reported_after_exceptional_boot_cleanup_without_rep
                         expected.push(format!("desktop-serve: {primary}: primary inner detail"));
                         format!("Construction: {primary}: primary inner detail")
                     };
-                    let mut reports = kt::lines(&report);
+                    let mut reports = compat::lines(&report);
                     assert_eq!(reports.next(), Some(primary_report.as_str()));
                     let reader_report = format!("Finalization: {secondary}");
                     assert_eq!(reports.next(), Some(reader_report.as_str()));
@@ -1412,7 +1412,7 @@ fn installed_shutdown_hook_releases_the_stdin_park_and_reaches_the_main_finally(
                             );
                             let port = primitive_content(&frame, &[], "port")?;
                             let port = u16::try_from(
-                                kt::to_int_or_null(&port).ok_or("invalid ready port")?,
+                                compat::to_int_or_null(&port).ok_or("invalid ready port")?,
                             )?;
                             let host = format!("Host: 127.0.0.1:{port}");
                             assert!(
@@ -1456,7 +1456,7 @@ fn installed_shutdown_hook_releases_the_stdin_park_and_reaches_the_main_finally(
 }
 
 fn desktop_lines(diagnostics: &str) -> Vec<&str> {
-    kt::lines(diagnostics)
+    compat::lines(diagnostics)
         .filter(|line| line.starts_with("desktop-serve:"))
         .collect()
 }

@@ -9,7 +9,7 @@ use axum::routing::any;
 use http::header::HeaderValue;
 use http::{StatusCode, header};
 use plainbase_config::PlainbaseConfig;
-use plainbase_domain::{kt, root::ServerTopLevel};
+use plainbase_domain::{compat, root::ServerTopLevel};
 use plainbase_protocol::ErrorCodes;
 use serde::Serialize;
 
@@ -73,7 +73,7 @@ fn read_health(inputs: &RouteInputs, request: &Request, instance_id: Option<&str
             .unwrap_or_else(|error| respond_unhandled_route_error(method, uri, &error)),
         Ok(false) => StatusCode::NOT_ACCEPTABLE.into_response(),
         Err(error) => {
-            tracing::debug!(error = %kt::error_chain(&error), "rejected undecodable request {uri}");
+            tracing::debug!(error = %compat::error_chain(&error), "rejected undecodable request {uri}");
             respond_error(
                 method,
                 StatusCode::BAD_REQUEST,
@@ -132,14 +132,14 @@ fn accepts_json(accept: Option<&HeaderValue>) -> Result<bool, InvalidAccept> {
     };
     let field = match std::str::from_utf8(accept.as_bytes()) {
         Ok(text) => Cow::Borrowed(text),
-        Err(_) => Cow::Owned(kt::decode_to_string(accept.as_bytes())),
+        Err(_) => Cow::Owned(compat::decode_to_string(accept.as_bytes())),
     };
     let mut rest = field.as_ref();
     let mut matches = rest.is_empty();
     // The single JSON converter uses the first field. Parameters such as q only rank converters,
     // so even q=0 qualifies here. Keep parsing after a match because it rejects a malformed range anywhere.
     while !rest.is_empty() {
-        let media = kt::trim(take_media_range(&mut rest, |_, _| {}));
+        let media = compat::trim(take_media_range(&mut rest, |_, _| {}));
         if matches!(media, "" | "*") {
             matches = true;
             continue;
@@ -149,7 +149,7 @@ fn accepts_json(accept: Option<&HeaderValue>) -> Result<bool, InvalidAccept> {
             cause: BadMediaType(media.to_owned()),
         };
         let (media_type, subtype) = media.split_once('/').ok_or_else(invalid)?;
-        let (media_type, subtype) = (kt::trim(media_type), kt::trim(subtype));
+        let (media_type, subtype) = (compat::trim(media_type), compat::trim(subtype));
         if media_type.is_empty()
             || subtype.is_empty()
             || media_type.contains(' ')

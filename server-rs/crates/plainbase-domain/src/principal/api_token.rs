@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 use super::CredentialError;
-use crate::kt;
+use crate::compat;
 
 // The `pb_<id>_<secret>` agent-token value types. Pure domain: the wire format and its parse live here, while the
 // CSPRNG mint lives in the security adapter, because reading randomness is I/O. The public id (8 random bytes) is the
@@ -82,7 +82,7 @@ pub fn parse_token(raw: &str) -> Option<ParsedToken> {
     let at = body.find('_').filter(|&at| at > 0 && at + 1 < body.len())?;
     let (id, encoded) = (&body[..at], &body[at + 1..]);
     // Kotlin `Regex("[0-9a-f]{16}").matches`, a whole-string match. Hand-written instead of a regex.
-    if !is_token_id(id) || kt::utf16_len(encoded) != SECRET_BASE64_LENGTH {
+    if !is_token_id(id) || compat::utf16_len(encoded) != SECRET_BASE64_LENGTH {
         return None;
     }
     // The Kotlin acceptance set is the URL-safe alphabet, no padding, and zero pad bits. The crate
@@ -98,7 +98,8 @@ pub fn parse_token(raw: &str) -> Option<ParsedToken> {
 
 /// The minter's lowercase-hex id exactly (no Unicode, overlong or uppercase id), since it is the lookup key.
 fn is_token_id(id: &str) -> bool {
-    kt::utf16_len(id) == ID_HEX_LENGTH && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    compat::utf16_len(id) == ID_HEX_LENGTH
+        && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Encodes the public id bytes as lowercase hex, the `_`-free id alphabet.

@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 
+use crate::compat;
 use crate::content::{ContentFolder, RawByteOrder, TreePath};
-use crate::kt;
 use crate::model::PathSlugCollision;
 use crate::render::HeadingSlugger;
 use crate::root::RootName;
@@ -167,7 +167,7 @@ impl CanonicalUrlBuilder {
     /// remains.
     pub fn redirect_url_path(value: &str) -> Option<TreePath> {
         // Use the JVM server's whitespace set for trimming.
-        let trimmed = kt::trim(value);
+        let trimmed = compat::trim(value);
         // Kotlin's `removePrefix` drops one leading `/`, and its `split('/')` keeps empty parts, as here.
         let parts: Vec<&str> = trimmed
             .strip_prefix('/')
@@ -745,8 +745,8 @@ mod tests {
         let path = repo_path(&format!("server/src/test/resources/golden/{name}"));
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("golden resource not found: {}: {e}", path.display()));
-        kt::lines(&text)
-            .filter(|line| !(kt::is_blank(line) || line.starts_with('#')))
+        compat::lines(&text)
+            .filter(|line| !(compat::is_blank(line) || line.starts_with('#')))
             .map(|line| line.split('\t').map(unescape).collect())
             .collect()
     }
@@ -818,9 +818,9 @@ mod tests {
             return None;
         };
         let inner = std::str::from_utf8(&bytes[block.inner_start..block.inner_end]).unwrap();
-        kt::lines(inner)
+        compat::lines(inner)
             .find_map(|line| line.strip_prefix("slug:"))
-            .map(|value| kt::trim(value).to_owned())
+            .map(|value| compat::trim(value).to_owned())
     }
 
     #[test]

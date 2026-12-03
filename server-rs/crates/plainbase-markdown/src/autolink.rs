@@ -9,7 +9,7 @@
     )
 )]
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use std::ops::Range;
 
 pub(crate) struct Autolink {
@@ -102,7 +102,7 @@ pub(crate) fn find(text: &str) -> Vec<Autolink> {
             || text
                 .get(..cursor)
                 .and_then(|prefix| prefix.chars().next_back())
-                .is_some_and(|c| kt::is_whitespace(c) || matches!(c, '*' | '_' | '~' | '('));
+                .is_some_and(|c| compat::is_whitespace(c) || matches!(c, '*' | '_' | '~' | '('));
         let prefix = if boundary {
             [("https://", ""), ("http://", ""), ("www.", "http://")]
                 .into_iter()
@@ -119,7 +119,7 @@ pub(crate) fn find(text: &str) -> Vec<Autolink> {
             if domain.valid(start, false, bytes) {
                 let mut end = domain.end;
                 while let Some(c) = text.get(end..).and_then(|rest| rest.chars().next()) {
-                    if kt::is_whitespace(c) || c == '<' {
+                    if compat::is_whitespace(c) || c == '<' {
                         break;
                     }
                     end += c.len_utf8();

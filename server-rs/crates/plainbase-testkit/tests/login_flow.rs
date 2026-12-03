@@ -15,7 +15,7 @@ use axum::middleware::{Next, from_fn};
 use axum::response::Response;
 use http::{StatusCode, header};
 use plainbase_config::AuthMode;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::principal::{CredentialError, PasswordHasher};
 use plainbase_domain::repository::Role;
 use plainbase_http::routes::EmbeddedFrontend;
@@ -93,7 +93,8 @@ fn login_refuses_label_before_password_work_or_session_creation() -> Result<(), 
                 .request(Request::get("/api/v1/session").body(Body::empty())?)
                 .await?;
             let session_body = to_bytes(session.into_body(), usize::MAX).await?;
-            let anonymous = kt::decode_to_string(&session_body).contains("\"authenticated\":false");
+            let anonymous =
+                compat::decode_to_string(&session_body).contains("\"authenticated\":false");
             assert_eq!(
                 response.status(),
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -106,7 +107,7 @@ fn login_refuses_label_before_password_work_or_session_creation() -> Result<(), 
             assert_eq!(after, before, "{label}");
             assert_eq!(hasher.verifies(), 0, "{label}");
             let body = to_bytes(response.into_body(), usize::MAX).await?;
-            let body = kt::decode_to_string(&body);
+            let body = compat::decode_to_string(&body);
             assert_eq!(
                 primitive_content(body.as_bytes(), &["error"], "code")?,
                 "unsupported_media_type",
@@ -238,9 +239,8 @@ fn login_preserves_label_with_the_valid_chosen_form_credentials() -> Result<(), 
                 response
                     .headers()
                     .get(header::SET_COOKIE)
-                    .is_some_and(
-                        |cookie| kt::decode_to_string(cookie.as_bytes()).contains("pb_session=")
-                    ),
+                    .is_some_and(|cookie| compat::decode_to_string(cookie.as_bytes())
+                        .contains("pb_session=")),
                 "{label}"
             );
 
@@ -249,7 +249,7 @@ fn login_preserves_label_with_the_valid_chosen_form_credentials() -> Result<(), 
                 .await?;
             let body = to_bytes(session.into_body(), usize::MAX).await?;
             assert!(
-                kt::decode_to_string(&body).contains("\"authenticated\":true"),
+                compat::decode_to_string(&body).contains("\"authenticated\":true"),
                 "{label}"
             );
             Ok(())
@@ -277,7 +277,7 @@ fn accepted_json_media_preserves_the_label_400_contract() -> Result<(), BoxError
                 let (parts, body) = response.into_parts();
                 let body = to_bytes(body, usize::MAX).await?;
                 assert!(
-                    kt::decode_to_string(&body).contains("invalid_auth_request"),
+                    compat::decode_to_string(&body).contains("invalid_auth_request"),
                     "{label}"
                 );
                 assert!(parts.headers.get(header::SET_COOKIE).is_none(), "{label}");
@@ -309,7 +309,7 @@ fn insecure_credential_refusal_precedes_the_login_media_boundary() -> Result<(),
         assert_eq!(response.status().as_u16(), 421);
         let (parts, body) = response.into_parts();
         let body = to_bytes(body, usize::MAX).await?;
-        assert!(kt::decode_to_string(&body).contains("transport_insecure"));
+        assert!(compat::decode_to_string(&body).contains("transport_insecure"));
         assert!(parts.headers.get(header::SET_COOKIE).is_none());
         assert_eq!(harness.session_count_for_test()?, 0);
         Ok(())
@@ -355,7 +355,7 @@ fn correct_credentials_set_a_pb_session_cookie_return_a_csrf_token_the_next_requ
                 .headers()
                 .get(header::SET_COOKIE)
                 .ok_or("no Set-Cookie")?;
-            let cookie = kt::decode_to_string(cookie.as_bytes());
+            let cookie = compat::decode_to_string(cookie.as_bytes());
             assert!(cookie.contains("pb_session="));
             assert!(cookie.contains("HttpOnly"));
             assert!(cookie.contains("SameSite=Lax"));
@@ -393,9 +393,8 @@ fn a_wrong_password_401_invalid_credentials_with_no_cookie() -> Result<(), BoxEr
                 !response
                     .headers()
                     .get(header::SET_COOKIE)
-                    .is_some_and(
-                        |cookie| kt::decode_to_string(cookie.as_bytes()).contains("pb_session=")
-                    )
+                    .is_some_and(|cookie| compat::decode_to_string(cookie.as_bytes())
+                        .contains("pb_session="))
             );
             assert_eq!(
                 response_primitive(response, &["error"], "code").await?,
@@ -484,7 +483,7 @@ async fn response_primitive(
 ) -> Result<String, BoxError> {
     let body = to_bytes(response.into_body(), usize::MAX).await?;
     Ok(primitive_content(
-        kt::decode_to_string(&body).as_bytes(),
+        compat::decode_to_string(&body).as_bytes(),
         parents,
         field,
     )?)

@@ -3,11 +3,11 @@ use std::fs;
 use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{
     Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
 };
-use plainbase_domain::kt::SystemClock;
 use plainbase_domain::page::{PageId, PageIndexView};
 use plainbase_domain::render::MarkdownRenderer;
 use plainbase_domain::repository::{

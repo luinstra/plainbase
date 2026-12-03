@@ -6,7 +6,7 @@ pub mod source_scan;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use regex::Regex;
 
 const REINDEX: &str = "plainbase-cli/src/cli/reindex_command.rs";
@@ -44,7 +44,7 @@ fn source(path: &str) -> &str {
     let code = PRODUCTION
         .get(path)
         .unwrap_or_else(|| panic!("missing production file {path}"));
-    assert!(!kt::is_blank(code), "empty production file {path}");
+    assert!(!compat::is_blank(code), "empty production file {path}");
     code
 }
 

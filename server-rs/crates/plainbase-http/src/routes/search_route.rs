@@ -7,7 +7,7 @@ use axum::extract::{Request, State};
 use axum::response::Response;
 use axum::routing::any;
 use http::{StatusCode, Uri, request::Parts};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::principal::Principal;
 use plainbase_domain::root::{RootName, ServerTopLevel};
 use plainbase_domain::service::Outcome;
@@ -115,9 +115,9 @@ fn prepare_search(
             .take(1000)
             .filter_map(|field| field.split_once('='))
             .find_map(|(key, value)| {
-                kt::trim(key)
+                compat::trim(key)
                     .eq_ignore_ascii_case(name)
-                    .then(|| kt::trim(value))
+                    .then(|| compat::trim(value))
             });
         raw.map(|value| decode_query_component(value, true))
             .transpose()

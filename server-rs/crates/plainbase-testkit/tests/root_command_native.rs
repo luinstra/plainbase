@@ -12,7 +12,7 @@ use plainbase_cli::cli::RootCommand;
 use plainbase_config::{
     ConfigLoader, InvocationInputs, ManagedRootsFile, PlainbaseConfig, RootsConfig, RootsOrigin,
 };
-use plainbase_domain::{kt, root::RootName};
+use plainbase_domain::{compat, root::RootName};
 use plainbase_fs::close_file;
 
 #[path = "support/command.rs"]
@@ -207,7 +207,7 @@ fn removing_the_last_managed_root_with_a_regular_backup_refuses_and_preserves_bo
             loaded.roots.origin,
             root_names(&loaded.roots)
         ),
-        Err(failure) => format!("failure:{}", kt::error_chain(failure)),
+        Err(failure) => format!("failure:{}", compat::error_chain(failure)),
     };
     let live_bytes_after = live_after
         .as_ref()
@@ -218,7 +218,9 @@ fn removing_the_last_managed_root_with_a_regular_backup_refuses_and_preserves_bo
     );
     assert_eq!(stdout, "");
     assert_eq!(
-        kt::lines(&stderr).filter(|line| !line.is_empty()).last(),
+        compat::lines(&stderr)
+            .filter(|line| !line.is_empty())
+            .last(),
         Some(
             "root remove: Resolve the old roots.conf.bak backup before removing the last managed root."
         )

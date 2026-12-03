@@ -7,7 +7,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::Request;
 use axum::response::Response;
 use indexmap::IndexMap;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_protocol::{JsonText, JsonTree};
 use plainbase_testkit::{with_temp_tree, write_page};
 use tower::ServiceExt;
@@ -32,7 +32,7 @@ const THIEF: &str = include_str!(concat!(
 
 async fn json_body(response: Response) -> Result<JsonTree, Box<dyn Error + Send + Sync>> {
     let body = to_bytes(response.into_body(), usize::MAX).await?;
-    Ok(JsonTree::parse(&kt::decode_to_string(&body))?)
+    Ok(JsonTree::parse(&compat::decode_to_string(&body))?)
 }
 
 fn json_object(value: &JsonTree) -> &IndexMap<JsonText, JsonTree> {
@@ -57,7 +57,7 @@ fn primitive_content(value: &JsonTree) -> String {
 }
 
 fn primitive_boolean(value: &JsonTree) -> bool {
-    match kt::uppercase(&primitive_content(value)).as_str() {
+    match compat::uppercase(&primitive_content(value)).as_str() {
         "TRUE" => true,
         "FALSE" => false,
         _ => panic!("expected boolean content, found {value:?}"),

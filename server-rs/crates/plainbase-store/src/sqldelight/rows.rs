@@ -1,4 +1,4 @@
-use plainbase_domain::{kt, repository::StoreError};
+use plainbase_domain::{compat, repository::StoreError};
 use rusqlite::{
     Connection, Row,
     types::{ToSqlOutput, Type, ValueRef},
@@ -70,11 +70,11 @@ pub(crate) fn optional_text(
     row: &Row<'_>,
     name: &str,
 ) -> rusqlite::Result<Option<String>> {
-    Ok(optional_bytes(c, row, name)?.map(|bytes| kt::decode_to_string(&bytes)))
+    Ok(optional_bytes(c, row, name)?.map(|bytes| compat::decode_to_string(&bytes)))
 }
 
 pub(crate) fn column_text(c: &Connection, row: &Row<'_>, name: &str) -> rusqlite::Result<String> {
-    Ok(kt::decode_to_string(&column_bytes(c, row, name)?))
+    Ok(compat::decode_to_string(&column_bytes(c, row, name)?))
 }
 
 pub(crate) fn column_long(c: &Connection, row: &Row<'_>, name: &str) -> rusqlite::Result<i64> {

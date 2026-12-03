@@ -8,8 +8,8 @@ use std::error::Error;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use plainbase_domain::compat::Clock;
 use plainbase_domain::discussion::IdentityDigest;
-use plainbase_domain::kt::Clock;
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::{
     Agent, CredentialError, Human, MintedToken, Principal, SubjectKey, TokenMinter,

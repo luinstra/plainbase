@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use axum::{body::to_bytes, response::Response};
 use http::header;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_http::routes::take_media_range;
 use serde_json::{Value, value::RawValue};
 
@@ -75,11 +75,11 @@ pub fn assert_utf8_media_type(response: &Response, expected_type: &str, expected
     let (media, parameters) = media_type(header);
     let (kind, subtype) = media.split_once('/').expect("media type and subtype");
     assert!(
-        kt::trim(kind).eq_ignore_ascii_case(expected_type),
+        compat::trim(kind).eq_ignore_ascii_case(expected_type),
         "{header}"
     );
     assert!(
-        kt::trim(subtype).eq_ignore_ascii_case(expected_subtype),
+        compat::trim(subtype).eq_ignore_ascii_case(expected_subtype),
         "{header}"
     );
     assert_eq!(parameters, [("charset".into(), "utf-8".into())]);
@@ -95,7 +95,7 @@ pub async fn body_as_text(
         .map_or("utf-8", |(_, value)| value);
     let bytes = to_bytes(response.into_body(), usize::MAX).await?;
     let text = match charset {
-        "utf-8" | "utf8" => kt::decode_to_string(&bytes),
+        "utf-8" | "utf8" => compat::decode_to_string(&bytes),
         "iso-8859-1" | "iso8859-1" | "latin1" => bytes.iter().copied().map(char::from).collect(),
         "us-ascii" | "ascii" => bytes
             .iter()

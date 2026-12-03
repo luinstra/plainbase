@@ -4,7 +4,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::routing::get;
 use http::{Request, StatusCode};
-use plainbase_domain::{kt, principal::Principal};
+use plainbase_domain::{compat, principal::Principal};
 use plainbase_http::extract_anonymous_principal;
 use tower::ServiceExt;
 
@@ -28,7 +28,7 @@ async fn a_credential_less_request_resolves_to_anonymous() -> Result<(), BoxErro
         .await?;
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await?;
-    assert_eq!(kt::decode_to_string(&body), "anonymous");
+    assert_eq!(compat::decode_to_string(&body), "anonymous");
     Ok(())
 }
 

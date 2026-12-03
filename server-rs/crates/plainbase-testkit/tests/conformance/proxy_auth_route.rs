@@ -10,7 +10,7 @@ use axum::{Extension, Router};
 use http::request::Builder;
 use http::{Request, StatusCode};
 use plainbase_config::AuthMode;
-use plainbase_domain::{kt, repository::Role};
+use plainbase_domain::{compat, repository::Role};
 use plainbase_http::{LocalAuthority, PROXY_SECRET_HEADER};
 use tower::ServiceExt;
 
@@ -71,7 +71,7 @@ fn a_control_char_identity_400_invalid_proxy_identity() -> Result<(), BoxError> 
         )
         .await?;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let text = kt::decode_to_string(&to_bytes(response.into_body(), usize::MAX).await?);
+        let text = compat::decode_to_string(&to_bytes(response.into_body(), usize::MAX).await?);
         assert_eq!(
             primitive_content(text.as_bytes(), &["error"], "code")?,
             "invalid_proxy_identity"

@@ -19,7 +19,7 @@ use plainbase_cli::ServingObjectStore;
 use plainbase_cli::cli::{CommandOutput, CommandOutputError, WriteIntent};
 use plainbase_cli::runtime::ServerOpeners;
 use plainbase_config::{ConfigLoader, PlainbaseConfig};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::service::{Alarm, AlarmAction};
 use plainbase_fs::close_file;
@@ -1007,7 +1007,7 @@ impl OwnershipFixtureRecord {
 }
 
 fn cleanup_rank(label: &str) -> u8 {
-    match kt::lowercase(label).as_str() {
+    match compat::lowercase(label).as_str() {
         "http" | "occupied port" => 0,
         "watcher" | "watchers" => 1,
         "scheduler" => 2,

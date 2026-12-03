@@ -16,8 +16,8 @@ pub fn unified_diff(base: &[u8], proposed: &[u8]) -> String {
     // Decode malformed UTF-8 with the JVM replacement count and preserve a BOM as content. The shared decoder
     // matches the JDK on every one-, two- and three-byte sequence, including ED A0..BF encoded surrogates,
     // which `from_utf8_lossy` replaces per byte.
-    let base_text = crate::kt::decode_to_string(base);
-    let proposed_text = crate::kt::decode_to_string(proposed);
+    let base_text = crate::compat::decode_to_string(base);
+    let proposed_text = crate::compat::decode_to_string(proposed);
     let base_lines = split_lines(&base_text);
     let proposed_lines = split_lines(&proposed_text);
 
@@ -329,7 +329,7 @@ fn split_lines(text: &str) -> Lines<'_> {
         };
     }
     // The final LF occupies one byte and one UTF-16 unit, so suffix removal matches the JVM server.
-    // Split only on LF: a bare CR stays in its line, whereas `kt::lines` would split there.
+    // Split only on LF: a bare CR stays in its line, whereas `compat::lines` would split there.
     let (body, ends_with_newline) = match text.strip_suffix('\n') {
         Some(body) => (body, true),
         None => (text, false),
@@ -621,7 +621,7 @@ mod tests {
     fn assert_canonical(name: &str) {
         let base = golden(&format!("{name}.base"));
         let proposed = golden(&format!("{name}.proposed"));
-        let expected = crate::kt::decode_to_string(&golden(&format!("{name}.diff")));
+        let expected = crate::compat::decode_to_string(&golden(&format!("{name}.diff")));
         assert_eq!(unified_diff(&base, &proposed), expected);
     }
 
@@ -629,8 +629,8 @@ mod tests {
     /// the patch applied to the base reproduces the proposed text.
     fn assert_invariants(base: &[u8], proposed: &[u8]) {
         let diff = unified_diff(base, proposed);
-        let base_decoded = crate::kt::decode_to_string(base);
-        let proposed_decoded = crate::kt::decode_to_string(proposed);
+        let base_decoded = crate::compat::decode_to_string(base);
+        let proposed_decoded = crate::compat::decode_to_string(proposed);
         if base_decoded == proposed_decoded {
             assert_eq!(diff, "");
             return;

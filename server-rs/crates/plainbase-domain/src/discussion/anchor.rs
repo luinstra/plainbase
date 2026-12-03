@@ -3,7 +3,7 @@
 use time::OffsetDateTime;
 
 use super::{Actor, HeadingPath, SourceLines};
-use crate::kt;
+use crate::compat;
 use crate::page::{FrontmatterBlock, Heading};
 
 const UTF8_CONTINUATION_MASK: u8 = 0xC0;
@@ -229,10 +229,10 @@ fn is_continuation(byte: u8) -> bool {
     (byte & UTF8_CONTINUATION_MASK) == UTF8_CONTINUATION_PREFIX
 }
 
-// `kt::decode_to_string_strict` is Kotlin `decodeToString(throwOnInvalidSequence = true)`, checked through
+// `compat::decode_to_string_strict` is Kotlin `decodeToString(throwOnInvalidSequence = true)`, checked through
 // `QuoteCapture.at` on 40,000 random pages with no difference.
 fn decode_strict(bytes: &[u8]) -> Result<String, QuoteCaptureError> {
-    kt::decode_to_string_strict(bytes)
+    compat::decode_to_string_strict(bytes)
         .map_err(|input_length| QuoteCaptureError::Malformed { input_length })
 }
 

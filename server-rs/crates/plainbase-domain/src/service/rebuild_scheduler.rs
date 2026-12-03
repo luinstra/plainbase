@@ -5,7 +5,7 @@ use std::error::Error;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use crate::kt::{self, Clock, error_chain};
+use crate::compat::{self, Clock, error_chain};
 
 /// The work an [`Alarm`] runs once its delay has passed.
 pub type AlarmAction = Box<dyn FnOnce() + Send>;
@@ -240,7 +240,7 @@ impl RebuildScheduler {
 
 /// Kotlin's `System.currentTimeMillis()`: milliseconds since the Unix epoch.
 fn current_time_millis() -> i64 {
-    kt::epoch_millis(kt::SystemClock.now())
+    compat::epoch_millis(compat::SystemClock.now())
 }
 
 /// A caught panic as an error, for the containment points that treat it as Kotlin treats a RuntimeException. The payload

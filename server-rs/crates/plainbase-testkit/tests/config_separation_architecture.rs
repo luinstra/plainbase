@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use command::references_token;
 use command::source_scan::{self, SourceFile};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use regex::Regex;
 
 const CONFIG: &str = "plainbase-config/src/";
@@ -179,7 +179,7 @@ fn config(name: &str) -> &'static str {
     let (_, code) = config_files()
         .find(|(path, _)| *path == name)
         .unwrap_or_else(|| panic!("missing {CONFIG}{name}"));
-    assert!(!kt::is_blank(code), "{CONFIG}{name} is empty");
+    assert!(!compat::is_blank(code), "{CONFIG}{name} is empty");
     code
 }
 

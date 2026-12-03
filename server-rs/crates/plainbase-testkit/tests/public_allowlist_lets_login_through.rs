@@ -7,7 +7,7 @@ use axum::body::{Body, to_bytes};
 use axum::response::Response;
 use http::{Request, StatusCode, header};
 use plainbase_config::AuthMode;
-use plainbase_domain::kt::decode_to_string;
+use plainbase_domain::compat::decode_to_string;
 use tower::ServiceExt;
 
 pub mod support;

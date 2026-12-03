@@ -664,6 +664,7 @@ mod tests {
 
     use arc_swap::ArcSwap;
     use indexmap::IndexSet;
+    use plainbase_domain::compat::SystemClock;
     use plainbase_domain::content::{
         CasResult, ContentEntry, ContentStat, CreateResult, ScanResult, StoreRead, WatchCallbacks,
         WatchHandle,
@@ -671,7 +672,6 @@ mod tests {
     use plainbase_domain::history::{
         CommitIdentity, CommitOutcome, HistoryChange, HistoryCommandException, HistoryError,
     };
-    use plainbase_domain::kt::SystemClock;
     use plainbase_domain::model::{BrokenReason, LinkOutcome, PageLink};
     use plainbase_domain::page::{Frontmatter, PageIndexView, RootSection};
     use plainbase_domain::principal::{EditGrant, Human};

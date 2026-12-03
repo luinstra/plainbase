@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{
     Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryCommandException,
     HistoryError, HistoryProvider,
 };
-use plainbase_domain::kt;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, PrimitiveDateTime, UtcDateTime};
@@ -71,7 +71,7 @@ pub struct GitCliHistoryProvider {
     git_home: PathBuf,
     default_author: CommitIdentity,
     default_committer: CommitIdentity,
-    clock: Arc<dyn kt::Clock>,
+    clock: Arc<dyn compat::Clock>,
     repo_path: RepoPathResolver,
     maintenance: Option<MaintenanceHook>,
     /// The object-mode shared locks, whose `repo_write` keeps a concurrent bundle ship's `bundle create` from tearing a
@@ -123,7 +123,7 @@ impl GitCliHistoryProvider {
         git_home: impl Into<PathBuf>,
         default_author: CommitIdentity,
         default_committer: CommitIdentity,
-        clock: Arc<dyn kt::Clock>,
+        clock: Arc<dyn compat::Clock>,
     ) -> Self {
         Self {
             exec,
@@ -427,7 +427,7 @@ impl GitCliHistoryProvider {
             Ok(Ok(commit)) => Some(commit),
             Ok(Err(failure)) => {
                 tracing::warn!(
-                    error = %kt::error_chain(&failure),
+                    error = %compat::error_chain(&failure),
                     "commit {committed_sha} landed but could not be read back: {failure}"
                 );
                 None
@@ -696,7 +696,7 @@ impl GitCliHistoryProvider {
             None,
             None,
         );
-        if !shallow.ok() || kt::trim(&shallow.stdout_text()) != "false" {
+        if !shallow.ok() || compat::trim(&shallow.stdout_text()) != "false" {
             return None;
         }
         let head = self.exec.run(
@@ -806,7 +806,7 @@ impl GitCliHistoryProvider {
             .exec
             .run(&["symbolic-ref", "-q", "HEAD"], &[], None, None);
         let text = branch.stdout_text();
-        let branch_name = kt::trim(&text);
+        let branch_name = compat::trim(&text);
         let names_a_branch = branch_name
             .strip_prefix("refs/heads/")
             .is_some_and(|name| !name.is_empty());
@@ -856,7 +856,7 @@ impl GitCliHistoryProvider {
             None,
         );
         let text = result.stdout_text();
-        let format = match kt::trim(&text) {
+        let format = match compat::trim(&text) {
             "sha1" if result.ok() => Some(ObjectFormat::Sha1),
             "sha256" if result.ok() => Some(ObjectFormat::Sha256),
             _ => None,
@@ -912,7 +912,7 @@ impl GitCliHistoryProvider {
         let access = self
             .exec
             .run(&["rev-parse", "--is-inside-work-tree"], &[], None, None);
-        if access.ok() && kt::trim(&access.stdout_text()) == "true" {
+        if access.ok() && compat::trim(&access.stdout_text()) == "true" {
             return Ok(());
         }
         let work_tree = self.work_tree.display();
@@ -983,7 +983,7 @@ impl GitCliHistoryProvider {
         let format = self
             .exec
             .run(&["rev-parse", "--show-object-format"], &[], None, None);
-        let sha256 = format.ok() && kt::trim(&format.stdout_text()) == "sha256";
+        let sha256 = format.ok() && compat::trim(&format.stdout_text()) == "sha256";
         "0".repeat(if sha256 {
             SHA256_HEX_LENGTH
         } else {
@@ -1109,7 +1109,7 @@ impl GitCliHistoryProvider {
             RefRead::Resolved(sha) => Err(GitError::Command {
                 step: "rev-parse HEAD --symbolic-full-name HEAD".to_owned(),
                 exit_code: head.exit_code,
-                stderr: if kt::is_blank(&head.stderr) {
+                stderr: if compat::is_blank(&head.stderr) {
                     format!("combined HEAD read failed while HEAD resolves to {sha}")
                 } else {
                     head.stderr.clone()
@@ -1125,7 +1125,7 @@ impl GitCliHistoryProvider {
             "symbolic-ref HEAD",
         )?;
         let text = result.stdout_text();
-        let branch = kt::trim(&text);
+        let branch = compat::trim(&text);
         if branch.is_empty() {
             return Err(GitError::Command {
                 step: "symbolic-ref HEAD".to_owned(),
@@ -1233,7 +1233,7 @@ impl GitCliHistoryProvider {
         }));
         let failure = match outcome {
             Ok(Ok(())) => return,
-            Ok(Err(failure)) => kt::error_chain(&*failure),
+            Ok(Err(failure)) => compat::error_chain(&*failure),
             Err(payload) => panic_text(&*payload, "auto-maintenance panicked").to_owned(),
         };
         tracing::warn!(error = %failure, "auto-maintenance failed; the save still committed (non-fatal)");
@@ -1405,7 +1405,7 @@ fn require_supported_version(version: &GitResult) -> Result<(), GitError> {
             "Git mode is on but the `git --version` banner is unrecognizable ('{}'), so the required version (git >= \
              {MIN_GIT_MAJOR}.{MIN_GIT_MINOR}, for --diff-merges=first-parent, used by Plainbase history reads) cannot be \
              established. Point PATH at a real git, or set PLAINBASE_GIT_ENABLED=false to run without history.",
-            kt::trim(&banner)
+            compat::trim(&banner)
         )));
     };
     if major < MIN_GIT_MAJOR || (major == MIN_GIT_MAJOR && minor < MIN_GIT_MINOR) {
@@ -1436,12 +1436,15 @@ fn parse_git_version(banner: &str) -> Option<(i32, i32)> {
         let minor_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
         (major_len > 0 && minor_len > 0).then(|| (&rest[..major_len], &after_dot[..minor_len]))
     })?;
-    Some((kt::to_int_or_null(major)?, kt::to_int_or_null(minor)?))
+    Some((
+        compat::to_int_or_null(major)?,
+        compat::to_int_or_null(minor)?,
+    ))
 }
 
 /// A failed probe's stderr for an operator message, or its exit code when it printed nothing.
 fn stderr_or_exit(result: &GitResult) -> String {
-    if kt::is_blank(&result.stderr) {
+    if compat::is_blank(&result.stderr) {
         format!("exit {}", result.exit_code)
     } else {
         result.stderr.clone()
@@ -1521,14 +1524,14 @@ fn parse_head_blobs(output: &[u8]) -> Option<IndexMap<TreePath, String>> {
     let mut blobs = IndexMap::new();
     for entry in entries {
         let tab = entry.iter().position(|&byte| byte == b'\t')?;
-        let metadata = kt::decode_to_string(&entry[..tab]);
+        let metadata = compat::decode_to_string(&entry[..tab]);
         let mut fields = metadata.split(' ');
         let (Some(mode), Some(kind), Some(oid), None) =
             (fields.next(), fields.next(), fields.next(), fields.next())
         else {
             return None;
         };
-        let path = kt::decode_to_string_strict(&entry[tab + 1..]).ok()?;
+        let path = compat::decode_to_string_strict(&entry[tab + 1..]).ok()?;
         let path = TreePath::require(&path).ok()?;
         if kind != "blob" || !REGULAR_BLOB_MODES.contains(&mode) {
             continue;
@@ -1655,8 +1658,8 @@ fn parse_head_ref(head: &GitResult, old_head: Option<&str>) -> Option<String> {
         return None;
     }
     let text = head.stdout_text();
-    let line = kt::lines(&text)
-        .map(kt::trim)
+    let line = compat::lines(&text)
+        .map(compat::trim)
         .filter(|line| !line.is_empty() && Some(*line) != old_head)
         .last()?;
     line.starts_with("refs/").then(|| line.to_owned())
@@ -1703,7 +1706,7 @@ fn commit_from(fields: &[&str]) -> Result<Commit, GitError> {
 // Git stores any epoch-seconds time. One outside the years -9999..9999 is pinned to the nearest representable whole
 // second, so a foreign commit dated there is still listed and never fails a history read.
 fn epoch_seconds(field: &str) -> Result<OffsetDateTime, GitError> {
-    let seconds = kt::to_long_or_null(field).ok_or_else(|| {
+    let seconds = compat::to_long_or_null(field).ok_or_else(|| {
         GitError::OutputNotUnderstood(format!("git printed an unreadable commit time '{field}'"))
     })?;
     let nearest = if seconds < 0 {
@@ -1864,7 +1867,7 @@ pub struct NameStatusRecord {
 /// diff either.
 #[must_use]
 pub fn parse_name_status_records(stdout: &[u8]) -> Option<Vec<NameStatusRecord>> {
-    let text = kt::decode_to_string_strict(stdout).ok()?;
+    let text = compat::decode_to_string_strict(stdout).ok()?;
     let tokens: Vec<&str> = text.split('\0').collect();
     // Splitting always yields at least one token.
     let (last, fields) = tokens.split_last()?;
@@ -1941,7 +1944,7 @@ pub enum GitError {
 }
 
 fn stderr_or_placeholder(stderr: &str) -> &str {
-    if kt::is_blank(stderr) {
+    if compat::is_blank(stderr) {
         "<no stderr>"
     } else {
         stderr
@@ -2123,7 +2126,7 @@ mod tests {
         };
         let port = HistoryError::from(failure.clone());
         assert_eq!(
-            plainbase_domain::kt::error_chain(&port),
+            plainbase_domain::compat::error_chain(&port),
             "git diff a..b failed (exit 128): fatal: bad revision 'a..b'\n"
         );
         assert_eq!(

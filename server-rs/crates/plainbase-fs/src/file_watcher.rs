@@ -4,11 +4,11 @@ use crate::{
     FOLDER_META_NAME, IgnoreRules, WatchBackend, WatchChangeKind, WatchEvent, WatchRegistration,
     absolute_normalized, effective_excluded_directories, root_liveness_probe,
 };
+use plainbase_domain::compat::error_chain;
 use plainbase_domain::content::{
     ContentPathPolicy, ContentStore, TreePath, WatchCallbackResult, WatchCallbacks, WatchCoverage,
     WatchHandle,
 };
-use plainbase_domain::kt::error_chain;
 use plainbase_domain::root::BreakCause;
 use plainbase_domain::service::RootStoreError;
 use plainbase_lifecycle::{CleanupWarningState, CompletionWait};
@@ -891,7 +891,7 @@ impl Shared {
                 // These callbacks only schedule a full scan, never resolve or modify the rendered path.
                 use std::os::unix::ffi::OsStrExt;
                 let relative =
-                    plainbase_domain::kt::decode_to_string(relative.as_os_str().as_bytes());
+                    plainbase_domain::compat::decode_to_string(relative.as_os_str().as_bytes());
                 let Some(tree) = TreePath::of(&relative) else {
                     return Ok(());
                 };

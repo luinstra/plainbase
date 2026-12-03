@@ -7,7 +7,7 @@ use arc_swap::ArcSwap;
 use indexmap::IndexMap;
 use time::OffsetDateTime;
 
-use crate::kt;
+use crate::compat;
 use crate::root::RootName;
 
 /// WHY a root is not serving - a FIXED, enumerable vocabulary, because it reaches the
@@ -128,7 +128,7 @@ impl Snapshot {
 /// tree JSON memo keys on `(pageIndex, availabilitySnapshot)` identity, so a watcher-failure flip that
 /// publishes no page snapshot still invalidates the cached `available: true`.
 pub struct RootAvailability {
-    clock: Arc<dyn kt::Clock>,
+    clock: Arc<dyn compat::Clock>,
     // Kotlin `AtomicReference<Snapshot>`. `load` is a volatile read and `compareAndSet` an identity CAS,
     // so a reader sees a whole snapshot and every mark that completed before the read. `ArcSwap` preserves this.
     holder: ArcSwap<Snapshot>,
@@ -141,7 +141,7 @@ impl std::fmt::Debug for RootAvailability {
 }
 
 impl RootAvailability {
-    pub fn new(clock: Arc<dyn kt::Clock>) -> Self {
+    pub fn new(clock: Arc<dyn compat::Clock>) -> Self {
         RootAvailability {
             clock,
             holder: ArcSwap::from_pointee(Snapshot::new(IndexMap::new())),
@@ -236,7 +236,7 @@ mod tests {
         }
     }
 
-    impl kt::Clock for SteppingClock {
+    impl compat::Clock for SteppingClock {
         fn now(&self) -> OffsetDateTime {
             Self::instant(self.calls.fetch_add(1, Ordering::SeqCst) + 1)
         }
@@ -250,7 +250,7 @@ mod tests {
         other: RootName,
     }
 
-    impl kt::Clock for InterleavingClock {
+    impl compat::Clock for InterleavingClock {
         fn now(&self) -> OffsetDateTime {
             let now = self.steps.now();
             if now == SteppingClock::instant(1) {

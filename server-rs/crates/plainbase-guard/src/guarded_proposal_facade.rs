@@ -478,11 +478,11 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use arc_swap::ArcSwap;
+    use plainbase_domain::compat::SystemClock;
     use plainbase_domain::content::{
         CasResult, ContentEntry, ContentStat, ContentStore, CreateResult, ScanResult, StoreRead,
         TreePath, WatchCallbacks, WatchHandle,
     };
-    use plainbase_domain::kt::SystemClock;
     use plainbase_domain::page::{Frontmatter, IndexedPage, PageId, PageIndex, RootSection};
     use plainbase_domain::principal::{Agent, EditGrant, Human};
     use plainbase_domain::repository::{

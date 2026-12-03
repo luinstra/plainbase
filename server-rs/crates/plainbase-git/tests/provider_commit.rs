@@ -20,9 +20,9 @@ use git_repo::{
     FIXED_EPOCH_SECONDS, GitRepo, fixed_clock, install_script, page, raw_git, root_page,
     temp_indexes, test_identity,
 };
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{CommitIdentity, HistoryError};
-use plainbase_domain::kt;
 use plainbase_git::{GitCliHistoryProvider, MaintenanceHook, RepoPathError};
 use provider::{ProviderOver, provider_over};
 
@@ -365,11 +365,11 @@ fn commit_stages_the_raw_on_disk_path_from_the_resolver_not_the_nfc_tree_path_va
     assert!(!paths.contains(&nfc_path.value()));
     // `git log -- <raw path>` finds the commit (history is keyed on the real on-disk path).
     assert_eq!(
-        kt::trim(&raw_git(root, &["log", "--format=%H", "--", raw_repo_path])),
+        compat::trim(&raw_git(root, &["log", "--format=%H", "--", raw_repo_path])),
         committed.sha
     );
     // The live index reflects the raw path too (the sync staged the same string).
-    assert!(kt::lines(&raw_git(root, &["ls-files"])).any(|line| line == raw_repo_path));
+    assert!(compat::lines(&raw_git(root, &["ls-files"])).any(|line| line == raw_repo_path));
     // The commit message uses the raw path (consistency).
     assert_eq!(committed.message, format!("Update {raw_repo_path}"));
 }

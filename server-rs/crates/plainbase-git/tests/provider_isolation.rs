@@ -26,9 +26,9 @@ use git_oracle::GitOracle;
 use git_repo::{
     GitRepo, executor_running, git_ok, git_ok_with, install_script, page, raw_git, real_git,
 };
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::HistoryError;
-use plainbase_domain::kt;
 use plainbase_git::{GitError, GitExecutor};
 use provider::provider_over;
 
@@ -141,7 +141,7 @@ fn external_commit(exec: &GitExecutor, message: &str) {
 
 /// The live index's stage line for `docs/page.md`, trimmed.
 fn live_index_entry(root: &Path) -> String {
-    kt::trim(&raw_git(root, &["ls-files", "--stage", "docs/page.md"])).to_owned()
+    compat::trim(&raw_git(root, &["ls-files", "--stage", "docs/page.md"])).to_owned()
 }
 
 /// The git step a command failure names, read from the adapter error the port carries as its source.
@@ -304,12 +304,12 @@ fn an_unrelated_staged_change_survives_a_commit_the_saved_path_is_coherent_in_th
     // The unrelated file is STILL staged (an added entry in the live index, status A).
     let status = raw_git(root, &["status", "--porcelain"]);
     assert!(
-        kt::lines(&status).any(|line| kt::trim(line) == "A  unrelated.txt"),
+        compat::lines(&status).any(|line| compat::trim(line) == "A  unrelated.txt"),
         "{status}"
     );
     // The saved path is coherent: its live-index entry matches HEAD (no phantom deletion).
     assert_eq!(
-        kt::trim(&raw_git(
+        compat::trim(&raw_git(
             root,
             &["diff-index", "--cached", "HEAD", "--", "docs/page.md"]
         )),

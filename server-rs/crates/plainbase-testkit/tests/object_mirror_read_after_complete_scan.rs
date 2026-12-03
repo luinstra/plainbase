@@ -545,7 +545,7 @@ mod native {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use plainbase_domain::kt::SystemClock;
+    use plainbase_domain::compat::SystemClock;
     use plainbase_domain::root::{
         BindingLatch, HistoryMode, ObservationEpoch, Root, RootAvailability, RootBackend,
         RootConvergence, RowsAtStart,

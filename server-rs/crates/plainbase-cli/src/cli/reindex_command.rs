@@ -12,8 +12,8 @@ use indexmap::{IndexMap, IndexSet};
 use plainbase_config::{
     ConfigBootInspector, ConfigLoader, InvocationInputs, PlainbaseConfig, StorageBackend,
 };
+use plainbase_domain::compat::error_chain;
 use plainbase_domain::content::{ContentPathPolicy, ContentStore};
-use plainbase_domain::kt::error_chain;
 use plainbase_domain::page::PageIndex;
 use plainbase_domain::root::{
     BindingEpoch, Root, RootName, RootRegistry, RootStores, RootedPath, RowsAtStart,

@@ -18,7 +18,7 @@ use plainbase_config::{
     ConfigBootInspector, ConfigLoadError, ConfigLoader, InvocationInputs, ManagedRootsFile,
     ManagedRootsSerializeError, PlainbaseConfig, invocation_path,
 };
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::page::PageId;
 use plainbase_domain::root::{HistoryMode, ReservedSegments, Root, RootBackend, RootName};
 use plainbase_fs::{DataDirLock, Marker, RealFileAtomics, root_is_traversable};
@@ -85,7 +85,7 @@ impl RootCommand {
         match outcome {
             Ok(Ok(status)) => status,
             Ok(Err(error)) => {
-                tracing::error!(error = %kt::error_chain(error.as_ref()), "root failed");
+                tracing::error!(error = %compat::error_chain(error.as_ref()), "root failed");
                 1
             }
             Err(payload) => {
@@ -157,7 +157,7 @@ impl RootCommand {
             Err(error) => {
                 // Keep an operation failure primary if releasing the lock fails too.
                 if let Err(release) = release {
-                    tracing::error!(error = %kt::error_chain(&release), "root lock release failed");
+                    tracing::error!(error = %compat::error_chain(&release), "root lock release failed");
                 }
                 Err(error)
             }
@@ -363,17 +363,17 @@ impl RootCommand {
         let mut widths = [0; 6];
         for row in &rows {
             for (width, cell) in widths.iter_mut().zip(row) {
-                *width = (*width).max(kt::utf16_len(cell));
+                *width = (*width).max(compat::utf16_len(cell));
             }
         }
         for row in rows {
             let cells = row.into_iter().zip(widths).map(|(mut cell, width)| {
-                let padding = width - kt::utf16_len(&cell);
+                let padding = width - compat::utf16_len(&cell);
                 cell.extend(std::iter::repeat_n(' ', padding));
                 cell
             });
             let line = cells.collect::<Vec<_>>().join("  ");
-            output.result(kt::trim_end(&line), true)?;
+            output.result(compat::trim_end(&line), true)?;
         }
         output.result("", true)?;
         output.result(
@@ -475,7 +475,7 @@ impl RootCommand {
                 }
                 // Once made absolute a blank path is the working directory, which could
                 // otherwise be accidentally served and made editable.
-                if path.to_str().is_some_and(kt::is_blank) {
+                if path.to_str().is_some_and(compat::is_blank) {
                     return Err(RootParseRefusal::BlankPath);
                 }
                 RootMutation::Add(RootAdd {
@@ -531,7 +531,7 @@ fn legacy_entry_exists(
 }
 
 fn path_text(path: &Path) -> String {
-    kt::decode_to_string(path.as_os_str().as_encoded_bytes())
+    compat::decode_to_string(path.as_os_str().as_encoded_bytes())
 }
 
 fn on_disk(path: Option<&Path>) -> &'static str {
@@ -592,7 +592,7 @@ fn add_path_index(tail: &[OsString]) -> Result<Option<usize>, RootParseRefusal> 
             _ if token.as_encoded_bytes().starts_with(b"--") => {
                 return Err(format!(
                     "root add: unknown flag '{}'",
-                    kt::decode_to_string(token.as_encoded_bytes())
+                    compat::decode_to_string(token.as_encoded_bytes())
                 )
                 .into());
             }
@@ -610,7 +610,7 @@ fn add_path_index(tail: &[OsString]) -> Result<Option<usize>, RootParseRefusal> 
 
 fn parse_history(raw: &str) -> Result<HistoryMode, String> {
     // Only these modes can be constructed through the command.
-    match kt::lowercase(raw).as_str() {
+    match compat::lowercase(raw).as_str() {
         "off" => Ok(HistoryMode::Off),
         "native" => Ok(HistoryMode::Native),
         _ => Err(format!(

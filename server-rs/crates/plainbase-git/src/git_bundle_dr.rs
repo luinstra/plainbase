@@ -15,8 +15,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use plainbase_domain::compat;
 use plainbase_domain::history::CommitIdentity;
-use plainbase_domain::kt;
 use plainbase_domain::service::{Alarm, RootStoreError};
 use plainbase_fs::{DirectoryStreamError, GlobError, close_file, with_directory_stream_glob};
 use plainbase_lifecycle::CompletionWait;
@@ -47,7 +47,7 @@ pub struct GitBundleDrPorts<C: ObjectStoreClient + ?Sized> {
     /// The server identity, as both author and committer, for the boot reconcile commit; never a human or agent
     /// identity.
     pub identity: CommitIdentity,
-    pub clock: Arc<dyn kt::Clock>,
+    pub clock: Arc<dyn compat::Clock>,
     /// The same raw-on-disk repo-relative path function supplied to the object-history selection.
     pub repo_path: RepoPathResolver,
     /// Where this type's own per-operation temp indexes live (the reconcile commit); created lazily.
@@ -697,11 +697,11 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             None,
         )?;
         let text = result.stdout_text();
-        let reference = kt::lines(&text)
-            .find(|line| !kt::is_blank(line))
+        let reference = compat::lines(&text)
+            .find(|line| !compat::is_blank(line))
             .and_then(|line| {
                 // A whitespace-run split of a trimmed line, so no token is empty.
-                kt::trim(line)
+                compat::trim(line)
                     .split(is_regex_whitespace)
                     .filter(|token| !token.is_empty())
                     .nth(1)
@@ -857,7 +857,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             return None;
         }
         let text = result.stdout_text();
-        let reference = kt::trim(&text);
+        let reference = compat::trim(&text);
         (!reference.is_empty() && reference.starts_with("refs/")).then(|| reference.to_owned())
     }
 
@@ -903,7 +903,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
         } else if self.is_unborn_and_empty() {
             if let Err(failure) = delete_recursively(&git_dir) {
                 tracing::warn!(
-                    error = %kt::error_chain(&failure),
+                    error = %compat::error_chain(&failure),
                     "could not delete the unborn/empty .git before restore; leaving it in place"
                 );
             }
@@ -915,7 +915,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             ));
             if let Err(failure) = move_without_replacing(&git_dir, &renamed_aside) {
                 tracing::warn!(
-                    error = %kt::error_chain(&failure),
+                    error = %compat::error_chain(&failure),
                     "could not rename aside the incomplete .git before restore; deleting it instead"
                 );
                 delete_recursively(&git_dir)?;
@@ -951,7 +951,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             Ok(husks) => husks,
             Err(DirectoryStreamError::Io(failure)) => {
                 tracing::warn!(
-                    error = %kt::error_chain(&failure),
+                    error = %compat::error_chain(&failure),
                     "could not list the mirror to reap pre-restore husks; skipping this reap"
                 );
                 return Ok(());
@@ -967,7 +967,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
         for (_, husk) in husks.into_iter().skip(HUSK_KEEP_COUNT) {
             if let Err(failure) = delete_recursively(&husk) {
                 tracing::warn!(
-                    error = %kt::error_chain(&failure),
+                    error = %compat::error_chain(&failure),
                     "could not reap the pre-restore husk {}; leaving it in place",
                     path_text(&husk)
                 );
@@ -991,8 +991,8 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
         // must be empty: refs can be absent while a crashed fetch left dangling but recoverable objects, which also
         // take the preserve path.
         let clean_no_refs = result.exit_code == 1
-            && kt::is_blank(&result.stdout_text())
-            && kt::is_blank(&result.stderr);
+            && compat::is_blank(&result.stdout_text())
+            && compat::is_blank(&result.stderr);
         clean_no_refs && self.object_database_empty()
     }
 
@@ -1111,7 +1111,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             }
         };
         tracing::warn!(
-            error = %kt::error_chain(&refused),
+            error = %compat::error_chain(&refused),
             "bundle ship dispatch rejected (shutting down?); the graceful-shutdown flush covers the latest state"
         );
         warn_if_unscheduled(unscheduled);
@@ -1181,12 +1181,12 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             };
             if failures >= SHIP_FAILURE_ESCALATION_THRESHOLD {
                 tracing::error!(
-                    error = %kt::error_chain(&**failure),
+                    error = %compat::error_chain(&**failure),
                     "bundle ship failed {failures} times in a row ({failure}); the DR bundle is stale until a ship succeeds"
                 );
             } else {
                 tracing::warn!(
-                    error = %kt::error_chain(&**failure),
+                    error = %compat::error_chain(&**failure),
                     "bundle ship failed ({failure}); the next commit or cadence tick retries"
                 );
             }
@@ -1345,7 +1345,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             GitState::Complete => {
                 if let Some(failure) = failure_of(catch_unwind(AssertUnwindSafe(|| self.ship()))) {
                     tracing::warn!(
-                        error = %kt::error_chain(&*failure),
+                        error = %compat::error_chain(&*failure),
                         "graceful-shutdown bundle ship failed ({failure}); the DR bundle stays as of the last successful ship"
                     );
                 }
@@ -1401,7 +1401,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
 fn warn_if_unscheduled(unscheduled: Option<BoxError>) {
     if let Some(failure) = unscheduled {
         tracing::warn!(
-            error = %kt::error_chain(&*failure),
+            error = %compat::error_chain(&*failure),
             "could not schedule the next bundle ship; the next commit schedules it again"
         );
     }
@@ -1531,17 +1531,17 @@ fn minted_husk_epoch(path: &Path) -> Option<i64> {
     if !shaped {
         return None;
     }
-    kt::to_long_or_null(digits)
+    compat::to_long_or_null(digits)
 }
 
 /// The number on the first `count-objects -v` line that is exactly `<label><ASCII digits>`, or `None` when no line is,
 /// or the number overflows. Git prints this block in ASCII with LF endings.
 fn object_count(text: &str, label: &str) -> Option<i64> {
-    let digits = kt::lines(text).find_map(|line| {
+    let digits = compat::lines(text).find_map(|line| {
         line.strip_prefix(label)
             .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
     })?;
-    kt::to_long_or_null(digits)
+    compat::to_long_or_null(digits)
 }
 
 /// The whitespace of a JVM regex `\s`: space, tab, newline, vertical tab, form feed and carriage return.
@@ -1557,7 +1557,7 @@ fn epoch_millis(now: OffsetDateTime) -> i64 {
 
 // Paths in messages read as the JVM server decoded them.
 fn path_text(path: &Path) -> String {
-    kt::decode_to_string(path.as_os_str().as_encoded_bytes())
+    compat::decode_to_string(path.as_os_str().as_encoded_bytes())
 }
 
 const TMP_BUNDLE_FILENAME: &str = "history.bundle";

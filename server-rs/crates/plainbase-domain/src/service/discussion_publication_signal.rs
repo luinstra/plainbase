@@ -74,9 +74,9 @@ mod tests {
     use indexmap::IndexMap;
 
     use super::*;
+    use crate::compat::SystemClock;
     use crate::content::{ContentPathPolicy, TreePath};
     use crate::discussion::{DiscussionRows, DiscussionStore};
-    use crate::kt::SystemClock;
     use crate::page::{Frontmatter, PageId, RootSection};
     use crate::root::RootAvailability;
     use crate::service::absence_classifier::tests::MemIdMap;

@@ -10,7 +10,7 @@ use http::{Method, StatusCode, Uri, header};
 use http_body_util::BodyExt;
 use plainbase_domain::content::{DecodeResult, PercentCoding, TreePath};
 use plainbase_domain::theming::ThemeBuiltins;
-use plainbase_domain::{kt, root::RootName};
+use plainbase_domain::{compat, root::RootName};
 use plainbase_protocol::ErrorCodes;
 use plainbase_protocol::rest::{BodyTooLargeBody, BodyTooLargeEnvelope};
 
@@ -25,7 +25,7 @@ pub async fn receive_body_capped(
         .headers()
         .get(header::CONTENT_LENGTH)
         .and_then(|value| std::str::from_utf8(value.as_bytes()).ok())
-        .and_then(kt::to_long_or_null);
+        .and_then(compat::to_long_or_null);
     read_body_capped(request.body_mut(), limit, declared_length).await
 }
 
@@ -167,7 +167,7 @@ pub fn decode_query_component(
                         break;
                     }
                 }
-                decoded.push_str(&kt::decode_to_string(&escaped));
+                decoded.push_str(&compat::decode_to_string(&escaped));
                 escaped.clear();
             }
             _ => decoded.push(character),
@@ -180,10 +180,10 @@ fn raw_query_parameters(raw: &str) -> impl Iterator<Item = (&str, Option<&str>)>
     // Empty fields also count toward the server's limit of 1000 query fields.
     raw.split('&').take(1000).filter_map(|field| {
         let (name, value) = match field.split_once('=') {
-            Some((name, value)) => (name, Some(kt::trim(value))),
+            Some((name, value)) => (name, Some(compat::trim(value))),
             None => (field, None),
         };
-        let name = kt::trim(name);
+        let name = compat::trim(name);
         (!name.is_empty()).then_some((name, value))
     })
 }
@@ -441,7 +441,7 @@ pub fn asset_content_type(file_name: &str) -> &'static str {
     let extension = file_name
         .rsplit_once('.')
         .map_or("", |(_, extension)| extension);
-    match kt::lowercase(extension).as_str() {
+    match compat::lowercase(extension).as_str() {
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",

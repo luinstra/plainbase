@@ -142,7 +142,7 @@ mod tests {
     use crate::service::absence_classifier::tests::{FakeContentStore, FakeRead};
 
     fn holder() -> Arc<RootAvailability> {
-        Arc::new(RootAvailability::new(Arc::new(crate::kt::SystemClock)))
+        Arc::new(RootAvailability::new(Arc::new(crate::compat::SystemClock)))
     }
 
     fn notes() -> RootName {

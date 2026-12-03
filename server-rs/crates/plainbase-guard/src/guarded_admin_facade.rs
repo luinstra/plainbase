@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use plainbase_domain::kt::Clock;
+use plainbase_domain::compat::Clock;
 use plainbase_domain::principal::{PasswordHasher, Principal};
 use plainbase_domain::repository::{
     AgentMode, ApiTokenMeta, AuditEntry, AuditRepository, Role, RoleRepository, SubjectRoleRow,
@@ -232,7 +232,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use plainbase_domain::kt::SystemClock;
+    use plainbase_domain::compat::SystemClock;
     use plainbase_domain::principal::{CredentialError, Human};
     use plainbase_domain::repository::{
         ApiTokenRepository, ApiTokenRow, SessionRepository, SessionRow, SetupTokenRepository,

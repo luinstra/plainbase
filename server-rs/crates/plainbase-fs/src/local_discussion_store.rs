@@ -2061,13 +2061,13 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
 
+    use plainbase_domain::compat::SystemClock;
     use plainbase_domain::content::TreePath;
     use plainbase_domain::discussion::{
         Actor, Anchor, Author, AuthorKind, Comment, CommentId, DiscussionAssembly, DiscussionCodec,
         DiscussionRead, DiscussionRecord, DiscussionRecordFields, DiscussionStatus,
         FrontmatterExtras, MAX_COMMENT_BYTES, PageRef,
     };
-    use plainbase_domain::kt::SystemClock;
     use plainbase_domain::page::PageId;
     use plainbase_domain::principal::SubjectKey;
     use plainbase_domain::root::RootAvailability;

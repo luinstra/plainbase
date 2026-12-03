@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::Clock;
 use plainbase_domain::content::{ContentRead, ContentStore, TreePath};
 use plainbase_domain::discussion::{
     Actor, Anchor, AnchorMatch, AnchorSelection, ApplicableUpdate, Author, AuthorKind, CachedMatch,
@@ -19,7 +20,6 @@ use plainbase_domain::discussion::{
     RowWriterBody, Stamp, StoreWrite,
 };
 use plainbase_domain::history::HistoryProvider;
-use plainbase_domain::kt::Clock;
 use plainbase_domain::page::{IndexedPage, PageId, PageIndex};
 use plainbase_domain::principal::{DiscussionGrant, SubjectKey};
 use plainbase_domain::root::{RootAvailability, RootName};

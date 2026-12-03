@@ -3,8 +3,8 @@
 use std::error::Error;
 use std::sync::Arc;
 
+use plainbase_domain::compat::{SystemClock, decode_to_string};
 use plainbase_domain::content::ContentStore;
-use plainbase_domain::kt::{SystemClock, decode_to_string};
 use plainbase_domain::root::{RootAvailability, RootName};
 use plainbase_domain::service::{
     AdoptionPass, AdoptionPassError, AdoptionPassPorts, AdoptionPassSource, CitationFactory,

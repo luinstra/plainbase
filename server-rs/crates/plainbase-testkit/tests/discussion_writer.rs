@@ -14,6 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::Clock;
 use plainbase_domain::content::{ContentRead, TreePath};
 use plainbase_domain::discussion::{
     Actor, Anchor, AnchorSelection, ApplicableUpdate, Author, AuthorKind, BootTombstone,
@@ -29,7 +30,6 @@ use plainbase_domain::discussion::{
 use plainbase_domain::history::{
     Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
 };
-use plainbase_domain::kt::Clock;
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::{Human, Principal, SubjectKey, discussion_grant_for_tests};
 use plainbase_domain::repository::{Role, RoleRepository};

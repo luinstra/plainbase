@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use indexmap::{IndexMap, IndexSet};
 use plainbase_cli::runtime::ContentRepositories;
+use plainbase_domain::compat::Clock;
 use plainbase_domain::content::{ContentPathPolicy, CreateResult, TreePath};
-use plainbase_domain::kt::Clock;
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::{
     Agent, Principal, TokenSecretHasher, grant_for_tests, parse_token,

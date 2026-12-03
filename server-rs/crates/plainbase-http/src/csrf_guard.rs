@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::{HeaderMap, header};
 use plainbase_config::net::RemoteAddress;
-use plainbase_domain::{kt, principal::Principal};
+use plainbase_domain::{compat, principal::Principal};
 use sha2::Sha256;
 use sha2::digest::{CtOutput, Output};
 
@@ -30,12 +30,12 @@ pub(super) fn request_authority(
     local: Option<LocalAuthority>,
 ) -> Result<Option<(String, i32)>, InvalidHostPort> {
     if let Some(value) = headers.get(header::HOST) {
-        let raw = kt::decode_to_string(value.as_bytes());
+        let raw = compat::decode_to_string(value.as_bytes());
         // CIO separates an explicit port at the last colon and otherwise uses the HTTP default.
         let (host, port) = match raw.rsplit_once(':') {
             Some((host, port)) => (
                 host,
-                kt::to_int_or_null(port).ok_or_else(|| InvalidHostPort(port.to_owned()))?,
+                compat::to_int_or_null(port).ok_or_else(|| InvalidHostPort(port.to_owned()))?,
             ),
             None => (raw.as_str(), 80),
         };
@@ -110,14 +110,14 @@ impl CsrfGuard {
         let origin = headers
             .get(header::ORIGIN)
             .or_else(|| headers.get(header::REFERER))
-            .map(|value| kt::decode_to_string(value.as_bytes()));
+            .map(|value| compat::decode_to_string(value.as_bytes()));
         let forwarded_host = headers
             .get("x-forwarded-host")
-            .map(|value| kt::decode_to_string(value.as_bytes()));
+            .map(|value| compat::decode_to_string(value.as_bytes()));
         let forwarded_proto_values: Vec<_> = headers
             .get_all("x-forwarded-proto")
             .iter()
-            .map(|value| kt::decode_to_string(value.as_bytes()))
+            .map(|value| compat::decode_to_string(value.as_bytes()))
             .collect();
         if Self::origin_verdict(
             origin.as_deref(),
@@ -158,7 +158,7 @@ impl CsrfGuard {
             let host = forwarded_host.split(':').next().unwrap_or_default();
             let scheme_ok = forwarded_proto_values.is_empty()
                 || RemoteAddress::forwarded_proto_is_https(forwarded_proto_values) == origin.https;
-            return origin.host == kt::trim(host) && scheme_ok;
+            return origin.host == compat::trim(host) && scheme_ok;
         }
         // A proxy that omits its forwarded host still gets the strict direct check.
         origin.host == request_host && origin.port == request_port
@@ -199,7 +199,7 @@ fn parse_origin(raw: &str) -> Option<Origin<'_>> {
     if raw.starts_with(['?', '#']) && !valid_url_escapes(raw) {
         return None;
     }
-    let raw = kt::trim(raw);
+    let raw = compat::trim(raw);
     let (scheme, rest) = match raw.find([':', '/', '?', '#']) {
         Some(i) if raw.as_bytes()[i] == b':' => {
             let scheme = &raw[..i];
@@ -294,7 +294,7 @@ fn parse_hierarchical_origin<'a>(
         let name = parameter
             .split_once('=')
             .map_or(parameter, |(name, _)| name);
-        kt::is_blank(name) || valid_url_escapes(parameter)
+        compat::is_blank(name) || valid_url_escapes(parameter)
     });
     (valid_url_escapes(path) && query_valid && valid_url_escapes(fragment)).then_some((host, port))
 }
@@ -307,9 +307,10 @@ fn parse_origin_host(authority: &str) -> Option<(&str, i32)> {
     let port = if port.is_empty() {
         0
     } else {
-        kt::to_int_or_null(port)?
+        compat::to_int_or_null(port)?
     };
-    (!host.chars().any(kt::is_whitespace) && (0..=65535).contains(&port)).then_some((host, port))
+    (!host.chars().any(compat::is_whitespace) && (0..=65535).contains(&port))
+        .then_some((host, port))
 }
 
 fn port_colon(authority: &str) -> Option<usize> {

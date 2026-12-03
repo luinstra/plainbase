@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use indexmap::IndexMap;
+use plainbase_domain::compat;
 use plainbase_domain::content::{
     CasResult, ContentEntry, ContentFile, ContentFolder, ContentPathPolicy, ContentStat,
     ContentStore, CreateResult, FolderMeta, RawByteOrder, ScanIssue, ScanResult, StoreRead,
     TreePath, WatchCallbackResult, WatchCallbacks, WatchHandle,
 };
-use plainbase_domain::kt;
 use plainbase_domain::principal::EditGrant;
 use plainbase_domain::root::RootName;
 use plainbase_domain::service::RootStoreError;
@@ -403,7 +403,7 @@ impl LocalContentStore {
             };
             // The JVM server decoded undecodable filenames with replacement characters. Preserve that
             // scan spelling, even though such a path may not resolve back to the original on-disk bytes.
-            let raw_name = kt::decode_to_string(name.as_bytes());
+            let raw_name = compat::decode_to_string(name.as_bytes());
             let relative =
                 dir_path.map_or_else(|| raw_name.clone(), |parent| format!("{parent}/{raw_name}"));
             if raw_name == FOLDER_META_NAME {
@@ -2242,7 +2242,7 @@ mod read_tests {
             .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(kt::decode_to_string(&bytes), "\u{fffd}");
+        assert_eq!(compat::decode_to_string(&bytes), "\u{fffd}");
         let name = std::ffi::OsString::from_vec(bytes);
         fs::write(root.path().join(name), "inaccessible raw name")
             .expect("cannot create undecodable filename fixture");
@@ -2947,7 +2947,7 @@ mod watch_tests {
         let path = TreePath::require("page.md").unwrap();
         let page = bytes("page");
         let fresh = bytes("fresh");
-        let hash = |bytes: &[u8]| plainbase_domain::kt::decode_to_string(bytes);
+        let hash = |bytes: &[u8]| plainbase_domain::compat::decode_to_string(bytes);
         assert!(port.available().unwrap());
         assert_eq!(
             port.create_exclusive(&path, page.as_bytes(), &hash)

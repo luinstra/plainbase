@@ -7,8 +7,8 @@ use std::hash::Hash;
 
 use indexmap::IndexMap;
 
+use crate::compat;
 use crate::content::{ContentFolder, DiagramAsset, PercentCoding, TreePath};
-use crate::kt;
 use crate::page::{IndexedPage, PageId, PageIndex};
 use crate::root::RootName;
 use crate::service::CanonicalUrlBuilder;
@@ -220,10 +220,14 @@ impl Lookups<'_> {
             });
         let mut sortables: Vec<Sortable> = folders.chain(pages).chain(diagrams).collect();
         // Stable ties retain input order. UTF-8 string order is code-point order, and an absent order ties with MAX.
-        // `kt::lowercase` is the JDK's root-locale lowercasing; `str::to_lowercase` differs on the final sigma and
+        // `compat::lowercase` is the JDK's root-locale lowercasing; `str::to_lowercase` differs on the final sigma and
         // on code points the JDK's Unicode tables leave unassigned.
-        sortables
-            .sort_by_cached_key(|it| (it.order.unwrap_or(i32::MAX), kt::lowercase(&it.sort_title)));
+        sortables.sort_by_cached_key(|it| {
+            (
+                it.order.unwrap_or(i32::MAX),
+                compat::lowercase(&it.sort_title),
+            )
+        });
         sortables.into_iter().map(|it| it.node).collect()
     }
 }
@@ -583,11 +587,11 @@ mod tests {
         let mut values = IndexMap::new();
         if let Detection::Present(block) = detection {
             let inner = std::str::from_utf8(&bytes[block.inner_start..block.inner_end]).unwrap();
-            for line in kt::lines(inner) {
+            for line in compat::lines(inner) {
                 for key in ["title", "slug", "status", "updated"] {
                     if let Some(value) = line.strip_prefix(key).and_then(|it| it.strip_prefix(':'))
                     {
-                        values.insert(key.to_owned(), scalar(kt::trim(value)));
+                        values.insert(key.to_owned(), scalar(compat::trim(value)));
                     }
                 }
             }
@@ -598,9 +602,9 @@ mod tests {
             .scalar("title")
             .map(str::to_owned)
             .or_else(|| {
-                kt::lines(body)
+                compat::lines(body)
                     .find_map(|line| line.strip_prefix("# "))
-                    .map(|it| kt::trim(it).to_owned())
+                    .map(|it| compat::trim(it).to_owned())
             })
             .unwrap_or_else(|| stem.to_owned());
         (title, frontmatter)
@@ -644,7 +648,7 @@ mod tests {
                     .iter()
                     .map(|it| shape_dump(it, &format!("{indent}  ")))
                     .collect();
-                children.sort_by(|a, b| kt::cmp_utf16(a, b));
+                children.sort_by(|a, b| compat::cmp_utf16(a, b));
                 std::iter::once(line)
                     .chain(children)
                     .collect::<Vec<_>>()
@@ -677,12 +681,15 @@ mod tests {
         let golden =
             std::fs::read_to_string(repo_path("server/src/test/resources/golden/tree-shape.txt"))
                 .unwrap();
-        let expected = kt::lines(&golden)
+        let expected = compat::lines(&golden)
             .filter(|it| !it.starts_with('#'))
             .collect::<Vec<_>>()
             .join("\n");
         let root = TreeNode::Folder(tree(&demo_docs()));
-        assert_eq!(kt::trim(&shape_dump(&root, "")), kt::trim(&expected));
+        assert_eq!(
+            compat::trim(&shape_dump(&root, "")),
+            compat::trim(&expected)
+        );
     }
 
     #[test]
@@ -731,8 +738,8 @@ mod tests {
             "server/src/test/resources/golden/rest/tree-order.txt",
         ))
         .unwrap();
-        let expected: Vec<&str> = kt::lines(&golden)
-            .filter(|it| !kt::is_blank(it) && !it.starts_with('#'))
+        let expected: Vec<&str> = compat::lines(&golden)
+            .filter(|it| !compat::is_blank(it) && !it.starts_with('#'))
             .collect();
         let mut served = Vec::new();
         walk(&TreeNode::Folder(tree(&demo_docs())), &mut served);
@@ -1215,6 +1222,9 @@ mod tests {
         assert_eq!(compare_code_points("ab", "a"), Ordering::Greater);
         assert_eq!(compare_code_points("", ""), Ordering::Equal);
         assert_eq!(compare_code_points("\u{E000}", "\u{1F600}"), Ordering::Less);
-        assert_eq!(kt::cmp_utf16("\u{E000}", "\u{1F600}"), Ordering::Greater);
+        assert_eq!(
+            compat::cmp_utf16("\u{E000}", "\u{1F600}"),
+            Ordering::Greater
+        );
     }
 }

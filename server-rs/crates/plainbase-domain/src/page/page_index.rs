@@ -6,8 +6,8 @@ use std::sync::{Arc, LazyLock};
 
 use indexmap::{IndexMap, IndexSet};
 
+use crate::compat;
 use crate::content::{ContentFolder, DiagramAsset, PercentCoding, TreePath};
-use crate::kt;
 use crate::model::PageLink;
 use crate::page::{EntryKind, Frontmatter, Heading, PageId, PageIndexView};
 use crate::render::{RenderedPage, RenderedSection, RendererFactory};
@@ -339,7 +339,7 @@ struct SectionView {
 impl SectionView {
     fn rescue_candidates<'a>(&'a self, path: &'a TreePath) -> impl Iterator<Item = &'a TreePath> {
         self.by_lowercase_value
-            .get(&kt::lowercase(&path.value()))
+            .get(&compat::lowercase(&path.value()))
             .into_iter()
             .flatten()
             .filter(move |candidate| *candidate != path)
@@ -367,7 +367,7 @@ impl SectionView {
             // Match the JVM server's full Unicode lowercase mapping, despite the ASCII wording in
             // PageIndexView::case_insensitive_matches.
             by_lowercase_value
-                .entry(kt::lowercase(&path.value()))
+                .entry(compat::lowercase(&path.value()))
                 .or_default()
                 .push(path.clone());
         }
@@ -503,7 +503,7 @@ impl IndexedRender {
             }
             Err(error) => {
                 let source = error.into_bytes();
-                let markdown = kt::decode_to_string(&source);
+                let markdown = compat::decode_to_string(&source);
                 let raw = supports_replay.then(|| source.into_boxed_slice());
                 (markdown, raw)
             }

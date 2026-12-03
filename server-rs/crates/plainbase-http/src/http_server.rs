@@ -27,7 +27,7 @@ use hyper::server::conn::http1;
 use hyper::service::{Service as HyperService, service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use plainbase_config::AuthMode;
-use plainbase_domain::{kt, root::ServerTopLevel};
+use plainbase_domain::{compat, root::ServerTopLevel};
 use plainbase_lifecycle::{CleanupDomain, CompletionWait, FailureSink, StopCause, StopLatch};
 use plainbase_protocol::ErrorCodes;
 use rmcp::ServerHandler;
@@ -99,7 +99,7 @@ impl HttpFailure {
 
     fn diagnostic(&self) -> String {
         match self {
-            Self::Error(error) => kt::error_chain(error.as_ref()),
+            Self::Error(error) => compat::error_chain(error.as_ref()),
             Self::Panic(_) => self.message(),
         }
     }
@@ -286,7 +286,7 @@ impl EngineFailures {
                 match catch_unwind(AssertUnwindSafe(|| {
                     EngineErrorDiagnostic::capture(error.as_ref())
                 })) {
-                    Ok(error) => (kt::error_chain(&error), Box::new(error)),
+                    Ok(error) => (compat::error_chain(&error), Box::new(error)),
                     Err(_) => (
                         "engine failure (formatting its message panicked)".to_owned(),
                         "failure could not be rendered".into(),
@@ -1332,7 +1332,7 @@ async fn redirect_to_primary(state: RouteState, request: Request) -> Response {
     let method = request.method.clone();
     let uri = request.uri.clone();
     let internal = |error: &dyn std::error::Error| {
-        tracing::error!(error = %kt::error_chain(error), "unhandled error serving {uri}");
+        tracing::error!(error = %compat::error_chain(error), "unhandled error serving {uri}");
         respond_error(
             &method,
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1941,7 +1941,7 @@ async fn malformed_target(request: Request, next: Next) -> Response {
     if let Some(query) = uri.query()
         && query.split('&').take(1000).any(|field| {
             let name = field.split_once('=').map_or(field, |(name, _)| name);
-            !kt::is_blank(name) && malformed_escape(field)
+            !compat::is_blank(name) && malformed_escape(field)
         })
     {
         tracing::debug!("rejected undecodable query string {uri}");

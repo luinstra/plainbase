@@ -14,11 +14,11 @@ use plainbase_config::{
     AuthMode, ConfigBootInspectionError, ConfigBootInspector, ConfigValuePolicy, PlainbaseConfig,
     StorageBackend, TransportSecurityPolicy,
 };
+use plainbase_domain::compat;
+use plainbase_domain::compat::Clock as _;
 use plainbase_domain::content::{ContentStore, WatchCallbacks, WatchCoverage, WatchHandle};
 use plainbase_domain::discussion::{DiscussionId, DiscussionWatchSink};
 use plainbase_domain::history::{HistoryProvider, HistoryProviders};
-use plainbase_domain::kt;
-use plainbase_domain::kt::Clock as _;
 use plainbase_domain::repository::NoRetirements;
 use plainbase_domain::root::{
     BindingStatus, BootRefusal, DetachedRoots, Kind, ObservationEpoch, Root, RootAvailability,
@@ -168,7 +168,7 @@ pub fn run_server(
         // The ID map guard needs only app state and runs before touching the bucket or mirror.
         hydrate_object_mode(config, &boot, &content, output, &control, resources)?;
 
-        let now = kt::SystemClock.now();
+        let now = compat::SystemClock.now();
         repositories.sessions.prune(now)?;
         repositories.setup_tokens.prune(now)?;
         let proxy_csrf = proxy_csrf_for_serving(&repositories)?;
@@ -325,7 +325,7 @@ fn start_content_watcher(
     let availability = Arc::clone(&index.availability);
     let name = root.name.clone();
     callbacks.on_failure = Box::new(move |error| {
-        tracing::error!(error = %kt::error_chain(&error), "the watcher for root '{name}' died; marking it unavailable");
+        tracing::error!(error = %compat::error_chain(&error), "the watcher for root '{name}' died; marking it unavailable");
         availability.mark_unavailable(&name, UnavailableCause::WatcherFailed);
         Ok(())
     });
@@ -474,7 +474,7 @@ pub fn start_discussion_watcher(
             match sink() {
                 Ok(sink) => Arc::from(sink),
                 Err(error) => {
-                    tracing::warn!(error = %kt::error_chain(error.as_ref()), "discussion watcher sink could not be created for {}", path.display());
+                    tracing::warn!(error = %compat::error_chain(error.as_ref()), "discussion watcher sink could not be created for {}", path.display());
                     Arc::new(NoOpDiscussionSink)
                 }
             }
@@ -802,7 +802,7 @@ fn boot_operation_refusal(
     diagnostic: &str,
     error: BoxError,
 ) -> BoxError {
-    tracing::error!(error = %kt::error_chain(error.as_ref()), "{diagnostic}");
+    tracing::error!(error = %compat::error_chain(error.as_ref()), "{diagnostic}");
     refuse_serve(output, &error.to_string()).into()
 }
 
@@ -946,7 +946,7 @@ pub fn consume_root_boot_gate(
                     .mark_unavailable(&root, UnavailableCause::MissingAtBoot);
                 // Match the JVM's replacement of malformed path bytes in operator diagnostics.
                 let path =
-                    path.map(|path| kt::decode_to_string(path.as_os_str().as_encoded_bytes()));
+                    path.map(|path| compat::decode_to_string(path.as_os_str().as_encoded_bytes()));
                 let path = path.as_deref().unwrap_or("null");
                 tracing::warn!(
                     "root '{root}' is not available at {path}: it will serve 503 until the path is \
@@ -1164,7 +1164,7 @@ pub fn detached_roots_refusal(
 
 fn sorted_names(roots: &IndexSet<RootName>) -> String {
     let mut names: Vec<_> = roots.iter().map(RootName::value).collect();
-    names.sort_unstable_by(|a, b| kt::cmp_utf16(a, b));
+    names.sort_unstable_by(|a, b| compat::cmp_utf16(a, b));
     names.join(", ")
 }
 
@@ -2174,11 +2174,11 @@ mod tests {
 
     use indexmap::{IndexMap, IndexSet};
     use plainbase_config::{ConfigLoader, RootsConfig, RootsOrigin, StorageConfig};
+    use plainbase_domain::compat;
     use plainbase_domain::content::TreePath;
     use plainbase_domain::history::{
         Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryError,
     };
-    use plainbase_domain::kt;
     use plainbase_domain::root::{HistoryMode, Root, RootBackend};
     use plainbase_git::NoOpHistoryProvider;
     use tracing::Level;
@@ -2382,7 +2382,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/root_boot_preparation/object-env.tsv"
         ));
-        let storage: Vec<(&str, &str)> = kt::lines(fixture)
+        let storage: Vec<(&str, &str)> = compat::lines(fixture)
             .filter_map(|line| line.split_once('\t'))
             .collect();
         assert_eq!(storage.len(), 5);

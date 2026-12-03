@@ -21,7 +21,7 @@ use plainbase_cli::cli::{
 };
 use plainbase_cli::runtime::{OfflineStoreOperations, OpenObject};
 use plainbase_config::{InvocationInputs, PlainbaseConfig};
-use plainbase_domain::kt::{self, SystemClock};
+use plainbase_domain::compat::{self, SystemClock};
 use plainbase_domain::principal::PasswordHasher;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::service::{
@@ -68,7 +68,7 @@ struct CapturedBytes(Arc<Mutex<Vec<u8>>>);
 
 impl CapturedBytes {
     fn text(&self) -> String {
-        kt::decode_to_string(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        compat::decode_to_string(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -273,7 +273,7 @@ impl PathsByteOutput for ProvisionTestOutput {
         self.out
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push_str(&kt::decode_to_string(frame));
+            .push_str(&compat::decode_to_string(frame));
         true
     }
 
@@ -281,14 +281,14 @@ impl PathsByteOutput for ProvisionTestOutput {
         self.err
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push_str(&kt::decode_to_string(frame));
+            .push_str(&compat::decode_to_string(frame));
         true
     }
 }
 
 /// Direct-config fixtures supply their disposable state and content explicitly.
 pub fn fixture_invocation(config: &PlainbaseConfig) -> io::Result<InvocationInputs> {
-    let path_text = |path: &Path| kt::decode_to_string(path.as_os_str().as_encoded_bytes());
+    let path_text = |path: &Path| compat::decode_to_string(path.as_os_str().as_encoded_bytes());
     let mut environment = IndexMap::from([
         ("DATA_DIR".into(), path_text(&config.data_dir)),
         ("CONTENT_DIR".into(), path_text(&config.content_dir)),
@@ -1052,8 +1052,8 @@ impl ProbeOutput {
         };
         let mut chunk = Vec::new();
         while reader.read_until(b'\n', &mut chunk)? != 0 {
-            let text = kt::decode_to_string(&chunk);
-            let mut lines = kt::lines(&text).peekable();
+            let text = compat::decode_to_string(&chunk);
+            let mut lines = compat::lines(&text).peekable();
             while let Some(line) = lines.next() {
                 // CR, LF and CRLF terminate lines. A trailing separator adds no empty line.
                 if line.is_empty() && lines.peek().is_none() && text.ends_with(['\r', '\n']) {

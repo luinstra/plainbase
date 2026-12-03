@@ -5,7 +5,7 @@ use std::fmt;
 
 use indexmap::IndexSet;
 
-use crate::kt;
+use crate::compat;
 use crate::page::PageId;
 
 const MIN_LENGTH: usize = 2;
@@ -50,7 +50,7 @@ impl RootName {
     pub fn of(raw: &str) -> Option<RootName> {
         // Kotlin `length` counts UTF-16 units. The slug is ASCII-only, so this only decides between
         // inputs the slug check already rejects; it is counted the Kotlin way anyway.
-        let length_fits = (MIN_LENGTH..=MAX_LENGTH).contains(&kt::utf16_len(raw));
+        let length_fits = (MIN_LENGTH..=MAX_LENGTH).contains(&compat::utf16_len(raw));
         // The page-id guard is NOT subsumed by the shape rules: "a".repeat(32) satisfies every one of them
         // and is a valid 32-hex page id, so this is the only thing that rejects it.
         (length_fits && is_slug(raw) && PageId::of(raw).is_none()).then(|| RootName {

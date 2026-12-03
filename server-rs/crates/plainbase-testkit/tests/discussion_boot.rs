@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::Clock;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::discussion::{
     AnchorMatch, ApplicableUpdate, BootTombstone, COLLECTION_DIR, CachedMatch, CollectionVisit,
@@ -22,7 +23,6 @@ use plainbase_domain::history::{
     Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryCommandException,
     HistoryError, HistoryProvider, HistoryProviders,
 };
-use plainbase_domain::kt::Clock;
 use plainbase_domain::principal::discussion_grant_for_tests;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::root::{

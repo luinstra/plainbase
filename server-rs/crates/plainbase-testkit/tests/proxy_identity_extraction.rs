@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use http::{HeaderMap, HeaderName};
 use log_capture::{LogCapture, captured};
-use plainbase_domain::kt::SystemClock;
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::principal::{Agent, Human, Principal};
 use plainbase_domain::service::ApiTokenService;
 use plainbase_http::{

@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::content::PercentCoding;
-use plainbase_domain::kt::SystemClock;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{
     IdMapRepository, RetirementRepository, RootTopologyRepository, Supersession,

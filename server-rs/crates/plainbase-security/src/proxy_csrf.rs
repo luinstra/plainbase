@@ -5,7 +5,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit, Mac};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::principal::CredentialError;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
@@ -106,7 +106,7 @@ impl ProxyCsrf {
 fn decode(raw: Option<&str>) -> Option<Vec<u8>> {
     let raw = raw?;
     // Blank uses the JVM server's whitespace set: U+001C to U+001F count, U+0085 does not.
-    if kt::is_blank(raw) {
+    if compat::is_blank(raw) {
         return None;
     }
     // Match the JVM server's rejection of padding, standard-alphabet symbols and nonzero trailing bits.

@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::service::{Alarm, AlarmAction};
 use plainbase_git::{
     GitBundleDr, GitBundleDrError, GitBundleDrPorts, GitExecutor, GitRepoLocks, GitState,
@@ -69,7 +69,7 @@ fn install_fake_git(dir: &Path, script: &str) -> PathBuf {
 fn raw_git(root: &Path, args: &[&OsStr]) -> String {
     let output = raw_git_command(root, args).output().unwrap();
     assert!(output.status.success(), "git {args:?} failed: {output:?}");
-    kt::decode_to_string(&output.stdout)
+    compat::decode_to_string(&output.stdout)
 }
 
 fn porcelain_status(root: &Path) -> String {
@@ -229,7 +229,7 @@ fn restore_a_complete_but_unreadable_mirror_dubious_ownership_aborts_the_boot_ne
 
     assert!(error.to_string().contains("ownership"));
     // Also the whole operator text, which startup prints as its refusal.
-    let mirror_root = kt::decode_to_string(hybrid.mirror_root.as_os_str().as_encoded_bytes());
+    let mirror_root = compat::decode_to_string(hybrid.mirror_root.as_os_str().as_encoded_bytes());
     assert_eq!(
         error.to_string(),
         UNREADABLE_MIRROR_REFUSAL
@@ -277,7 +277,7 @@ fn hole_a_blocking_4_reconcile_force_removes_a_tip_file_absent_from_authority_in
     assert_eq!(oracle.tree_paths(&oracle.commit("HEAD")), ["keep.md"]);
 
     // The live index was resynced after the reconcile's ref mutation, so `git status` shows no phantom differences.
-    assert_eq!(kt::trim(&porcelain_status(&hybrid.mirror_root)), "");
+    assert_eq!(compat::trim(&porcelain_status(&hybrid.mirror_root)), "");
 }
 
 // Not in the Kotlin suite: the restore fetch contains a panic as it contains an error. The stale tmp bundle is

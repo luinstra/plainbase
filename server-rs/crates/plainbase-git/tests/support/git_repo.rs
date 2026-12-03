@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
+use plainbase_domain::compat::{self, Clock};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::CommitIdentity;
-use plainbase_domain::kt::{self, Clock};
 use plainbase_git::GitExecutor;
 use time::OffsetDateTime;
 
@@ -220,7 +220,7 @@ pub fn raw_git_with_home(root: &Path, home: Option<&Path>, args: &[&str]) -> Str
     assert!(
         output.status.success(),
         "git {args:?} failed: {}",
-        kt::decode_to_string(&output.stderr)
+        compat::decode_to_string(&output.stderr)
     );
     String::from_utf8(output.stdout).expect("git printed UTF-8")
 }

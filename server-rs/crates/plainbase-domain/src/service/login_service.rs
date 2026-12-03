@@ -138,7 +138,7 @@ mod tests {
     use time::OffsetDateTime;
 
     use super::*;
-    use crate::kt::{Clock, SystemClock};
+    use crate::compat::{Clock, SystemClock};
     use crate::principal::CredentialError;
     use crate::repository::{UserInsertError, UserRow};
     use crate::service::ServiceError;

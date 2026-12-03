@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::content::{ContentStore, ScanResult, StoreRead, TreePath};
-use plainbase_domain::kt::SystemClock;
 use plainbase_domain::page::{FrontmatterParser, PageId, PageIndex, PageIndexView};
 use plainbase_domain::render::MarkdownRenderer;
 use plainbase_domain::repository::RootTopologyRepository;

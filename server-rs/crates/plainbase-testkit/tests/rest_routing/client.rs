@@ -4,7 +4,7 @@ use axum::{
     response::Response,
 };
 use http::{Request, StatusCode, header};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use tower::ServiceExt;
 
 use super::support::rest::BoxError;
@@ -71,5 +71,5 @@ pub async fn body_as_text(response: Response) -> Result<String, BoxError> {
         return super::read_assertions::body_as_text(response).await;
     }
     let bytes = to_bytes(response.into_body(), usize::MAX).await?;
-    Ok(kt::decode_to_string(&bytes))
+    Ok(compat::decode_to_string(&bytes))
 }

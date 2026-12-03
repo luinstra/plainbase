@@ -110,8 +110,8 @@ mod tests {
     use indexmap::{IndexMap, IndexSet};
 
     use super::*;
+    use crate::compat;
     use crate::content::ContentPathPolicy;
-    use crate::kt;
     use crate::page::{Frontmatter, RootSection};
     use crate::repository::{IdMapRepository, Supersession};
     use crate::root::UnavailableCause;
@@ -176,7 +176,7 @@ mod tests {
     }
 
     fn available() -> Arc<RootAvailability> {
-        Arc::new(RootAvailability::new(Arc::new(kt::SystemClock)))
+        Arc::new(RootAvailability::new(Arc::new(compat::SystemClock)))
     }
 
     /// Kotlin's `testPolicies()`: both scope roots allow every path.

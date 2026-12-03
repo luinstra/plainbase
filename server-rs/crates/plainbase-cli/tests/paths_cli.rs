@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use plainbase_config::PlainbaseConfig;
-use plainbase_domain::kt::decode_to_string;
+use plainbase_domain::compat::decode_to_string;
 use plainbase_fs::{DataDirLock, Marker};
 use serde::Deserialize;
 use serde_json::Value;

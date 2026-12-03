@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use icu_properties::props::GeneralCategory;
 
+use crate::compat;
 use crate::content::Nfc;
-use crate::kt;
 
 /// PB-SLUG-1, the frozen heading-ID algorithm, steps 1 to 6 (the per-page dedup, step 7, lives in
 /// [`HeadingIdAllocator`]).
@@ -45,9 +45,9 @@ impl HeadingSlugger {
     /// URLs). Output is always NFC and never contains U+0020.
     pub fn slugify(text: &str, empty_fallback: &str) -> String {
         // Kotlin's `lowercase()` is the JDK's root-locale lowercase and `Nfc` is
-        // `java.text.Normalizer`, both on Unicode 16.0; `kt::lowercase` (final sigma included) and `Nfc`
+        // `java.text.Normalizer`, both on Unicode 16.0; `compat::lowercase` (final sigma included) and `Nfc`
         // reproduce them.
-        let slug: String = Nfc::normalize(&kt::lowercase(text))
+        let slug: String = Nfc::normalize(&compat::lowercase(text))
             .chars()
             .filter_map(|c| {
                 if is_white_space(c) {
@@ -75,7 +75,7 @@ impl HeadingSlugger {
 /// The explicit frozen set below is the Unicode `White_Space=Yes` code points (`PropList.txt`), the 25 of
 /// them and nothing else. Data-pinned so Unicode-table drift can never move the boundary.
 // Kotlin holds this in a `Set` used for membership only, so its order is never observed.
-// Deliberately neither `kt::is_whitespace` nor `char::is_whitespace`.
+// Deliberately neither `compat::is_whitespace` nor `char::is_whitespace`.
 fn is_white_space(c: char) -> bool {
     matches!(
         c,
@@ -103,7 +103,7 @@ fn is_kept(c: char) -> bool {
     }
     // `Character.getType` on Unicode 16.0, as JDK 25 has it.
     matches!(
-        kt::character_get_type(c),
+        compat::character_get_type(c),
         GeneralCategory::UppercaseLetter
             | GeneralCategory::LowercaseLetter
             | GeneralCategory::TitlecaseLetter
@@ -302,8 +302,8 @@ mod tests {
         );
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("golden resource not found: {path}: {e}"));
-        kt::lines(&text)
-            .filter(|line| !(kt::is_blank(line) || line.starts_with('#')))
+        compat::lines(&text)
+            .filter(|line| !(compat::is_blank(line) || line.starts_with('#')))
             .map(|line| line.split('\t').map(unescape).collect())
             .collect()
     }
@@ -424,7 +424,7 @@ mod tests {
             return true;
         }
         matches!(
-            kt::character_get_type(c),
+            compat::character_get_type(c),
             GeneralCategory::UppercaseLetter
                 | GeneralCategory::LowercaseLetter
                 | GeneralCategory::TitlecaseLetter
@@ -543,7 +543,7 @@ mod tests {
     #[test]
     fn greek_capital_sigma_slugs_like_the_jdk() {
         // Expected values from the compiled Kotlin `HeadingSlugger.slugify(text, "page")` on GraalVM CE
-        // 25.3.4.1 (JDK 25.0.4.1): `kt::lowercase` ships the JDK's final-sigma rule. Unicode's Final_Sigma
+        // 25.3.4.1 (JDK 25.0.4.1): `compat::lowercase` ships the JDK's final-sigma rule. Unicode's Final_Sigma
         // would give `οδος-αθηνας`, `οδος_αθηνας`, `α1σ` and `ας1α` for the first four, so these rows go red
         // if the rule is ever swapped. The last three are controls where both rules agree.
         let cases: &[(&str, &str)] = &[

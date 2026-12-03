@@ -3,7 +3,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use indexmap::IndexMap;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 
 use crate::{ConfigInputCatalog, Setting};
 
@@ -86,7 +86,7 @@ pub fn resolve_state_paths(
     let cwd = normalize_path(invocation_cwd);
     if let Some(explicit) = ConfigInputCatalog::environment(env, Setting::DataDir) {
         // Refuse whitespace-only DATA_DIR using the JVM whitespace set, without trimming paths.
-        if kt::is_blank(explicit) {
+        if compat::is_blank(explicit) {
             return Err(StatePathsError::BlankDataDir);
         }
         // The JVM server's Unix paths reject NUL even though Rust paths accept it without filesystem access.
@@ -102,7 +102,7 @@ pub fn resolve_state_paths(
         });
     }
     let home = ConfigInputCatalog::environment(env, Setting::Home)
-        .filter(|home| !kt::is_blank(home) && !home.contains('\0'))
+        .filter(|home| !compat::is_blank(home) && !home.contains('\0'))
         .ok_or(StatePathsError::InvalidHome)?;
     let path = Path::new(home);
     if !path.is_absolute() {

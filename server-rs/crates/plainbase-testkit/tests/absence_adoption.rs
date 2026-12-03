@@ -17,11 +17,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::{self, SystemClock};
 use plainbase_domain::content::{
     CasResult, ContentEntry, ContentPathPolicy, ContentStat, ContentStore, CreateResult, Nfc,
     ScanResult, StoreRead, TreePath, WatchCallbacks, WatchHandle,
 };
-use plainbase_domain::kt::{self, SystemClock};
 use plainbase_domain::model::{DuplicateId, IdentityIssue, PatchRefused};
 use plainbase_domain::page::{Detection, FrontmatterBlock, PageId, PageIndex, PageIndexView};
 use plainbase_domain::principal::EditGrant;
@@ -464,7 +464,7 @@ fn intent_log_a_simulated_mid_batch_abort_leaves_a_log_from_which_completed_pend
         for intent in &intents {
             let (page, id) = intent;
             let bytes = fs::read(resolve_by_nfc(h.root(), &page.path.value())?)?;
-            if kt::decode_to_string(&bytes).contains(&format!("id: {id}")) {
+            if compat::decode_to_string(&bytes).contains(&format!("id: {id}")) {
                 completed.push(intent);
             } else {
                 pending.push(intent);
@@ -2474,6 +2474,6 @@ fn assert_single_id_insertion(original: &[u8], patched: &[u8], id: PageId) {
     assert!(
         matched,
         "the inserted bytes {:?} are not the id insertion for {id}",
-        kt::decode_to_string(insertion)
+        compat::decode_to_string(insertion)
     );
 }

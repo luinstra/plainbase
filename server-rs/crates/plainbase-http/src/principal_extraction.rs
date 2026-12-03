@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use http::{HeaderMap, header};
 use plainbase_config::net::RemoteAddress;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::principal::{Human, Principal, TOKEN_PREFIX, TokenSecretHasher};
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::service::{ApiTokenService, Authenticated, SessionService};
@@ -135,7 +135,7 @@ pub fn decide_principal_extraction(
     let forwarded_proto_values: Vec<_> = input
         .forwarded_proto_values
         .iter()
-        .map(|value| kt::decode_to_string(value))
+        .map(|value| compat::decode_to_string(value))
         .collect();
     if !is_secure_context(
         input.remote_host,
@@ -234,7 +234,7 @@ fn resolve_proxy_identity(
     let Ok(value) = std::str::from_utf8(raw) else {
         return reject(InvalidUtf8);
     };
-    let value = kt::trim(value);
+    let value = compat::trim(value);
     if value.is_empty() {
         return reject(Blank);
     }
@@ -265,7 +265,7 @@ fn secret_matches(presented_secrets: &[&[u8]], configured_secret: Option<&str>) 
         return false;
     };
     // The empty substitute keeps missing and wrong secrets on the same fixed-digest compare path.
-    let presented = kt::decode_to_string(presented);
+    let presented = compat::decode_to_string(presented);
     TokenHasher.verify(
         presented.as_bytes(),
         Some(&TokenHasher.hash(configured.as_bytes())),
@@ -347,10 +347,10 @@ fn header_values<'a>(headers: &'a HeaderMap, name: &str) -> Vec<&'a [u8]> {
 /// Read the first Authorization value and recognize the Bearer scheme independently of token type.
 #[must_use]
 pub fn bearer_token(headers: &HeaderMap) -> Option<String> {
-    let authorization = kt::decode_to_string(headers.get(header::AUTHORIZATION)?.as_bytes());
-    let authorization = kt::trim(&authorization);
+    let authorization = compat::decode_to_string(headers.get(header::AUTHORIZATION)?.as_bytes());
+    let authorization = compat::trim(&authorization);
     let (prefix, token) = authorization.split_at_checked(BEARER_PREFIX.len())?;
-    let token = kt::trim(token);
+    let token = compat::trim(token);
     (prefix.eq_ignore_ascii_case(BEARER_PREFIX) && !token.is_empty()).then(|| token.to_owned())
 }
 
@@ -364,7 +364,7 @@ pub fn request_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     });
     let mut cookie = None;
     for header in headers.get_all(header::COOKIE) {
-        let value = kt::decode_to_string(header.as_bytes());
+        let value = compat::decode_to_string(header.as_bytes());
         for matching in COOKIE_PAIR
             .captures_iter(&value)
             .filter(|pair| &pair[2] == name)
@@ -401,7 +401,7 @@ pub fn session_cookie(headers: &HeaderMap) -> Result<Option<String>, SessionCook
             byte => byte,
         });
     }
-    Ok(Some(kt::decode_to_string(&decoded)))
+    Ok(Some(compat::decode_to_string(&decoded)))
 }
 
 pub(crate) fn hex_digit(byte: u8) -> Option<u8> {

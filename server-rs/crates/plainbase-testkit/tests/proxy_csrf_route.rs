@@ -11,7 +11,7 @@ use axum::{
 use http::{Request, StatusCode, header, request::Builder};
 use plainbase_config::AuthMode;
 use plainbase_domain::{
-    kt,
+    compat,
     repository::{AgentMode, Role},
 };
 use plainbase_http::PROXY_SECRET_HEADER;
@@ -79,12 +79,16 @@ fn a_proxy_human_get_session_issues_a_token_a_pb_proxy_csrf_cookie_auth_mode_pro
     proxy_test(async |router, _| {
         let response = proxy_session(&mut cookie_client(router)).await?;
         assert_eq!(response.status(), StatusCode::OK);
-        let body = kt::decode_to_string(&to_bytes(response.into_body(), usize::MAX).await?);
+        let body = compat::decode_to_string(&to_bytes(response.into_body(), usize::MAX).await?);
         let body = body.as_bytes();
         assert_eq!(primitive_content(body, &[], "authenticated")?, "true");
         assert_eq!(primitive_content(body, &[], "auth_mode")?, "proxy");
         assert_eq!(primitive_content(body, &[], "username")?, "bob");
-        assert!(!kt::is_blank(&primitive_content(body, &[], "csrf_token")?));
+        assert!(!compat::is_blank(&primitive_content(
+            body,
+            &[],
+            "csrf_token"
+        )?));
         Ok(())
     })
 }
@@ -94,7 +98,7 @@ fn a_proxy_human_mutation_with_the_matching_double_submit_passes_csrf() -> Resul
     proxy_test(async |router, _| {
         let mut client = cookie_client(router);
         let session = proxy_session(&mut client).await?;
-        let body = kt::decode_to_string(&to_bytes(session.into_body(), usize::MAX).await?);
+        let body = compat::decode_to_string(&to_bytes(session.into_body(), usize::MAX).await?);
         let token = primitive_content(body.as_bytes(), &[], "csrf_token")?;
         // The cookie client already has pb_proxy_csrf. Echo the token in the header as well.
         let mint = client.request(mint_request(Some(&token))?).await?;
@@ -110,7 +114,7 @@ fn a_proxy_human_mutation_without_an_x_csrf_token_403_csrf_failed() -> Result<()
         proxy_session(&mut client).await?;
         let mint = client.request(mint_request(None)?).await?;
         assert_eq!(mint.status(), StatusCode::FORBIDDEN);
-        let body = kt::decode_to_string(&to_bytes(mint.into_body(), usize::MAX).await?);
+        let body = compat::decode_to_string(&to_bytes(mint.into_body(), usize::MAX).await?);
         assert_eq!(
             primitive_content(body.as_bytes(), &["error"], "code")?,
             "csrf_failed"

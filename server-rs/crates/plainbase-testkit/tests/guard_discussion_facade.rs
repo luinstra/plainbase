@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use indexmap::IndexMap;
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::discussion::{
     ApplicableUpdate, Comment, DiscussionId, DiscussionIndex, DiscussionRowData, DiscussionRows,
     DiscussionStore, EntryName, MAX_COMMENT_BYTES, RowUpdate, Upsert,
 };
-use plainbase_domain::kt::{Clock, SystemClock};
 use plainbase_domain::principal::{Human, Principal, discussion_grant_for_tests};
 use plainbase_domain::repository::{AuditEntry, AuditRepository, Role, RoleRepository, StoreError};
 use plainbase_domain::root::{RootBackend, RootRegistry, RootStores};

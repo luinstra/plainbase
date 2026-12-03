@@ -7,9 +7,9 @@ use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
+use crate::compat::{self, error_chain};
 use crate::content::{ContentRead, TreePath};
 use crate::history::CommitIdentity;
-use crate::kt::{self, error_chain};
 use crate::model::WriteOutcome;
 use crate::page::{PageId, ProposalId};
 use crate::principal::{ApproveGrant, CreateGrant, EditGrant};
@@ -45,7 +45,7 @@ pub struct ProposalService {
     citations: CitationFactory,
     base_reader: Arc<dyn ProposalBaseReader>,
     proposal_id_provider: Arc<dyn ProposalIdProvider>,
-    clock: Arc<dyn kt::Clock>,
+    clock: Arc<dyn compat::Clock>,
     root_status: Box<dyn Fn(&RootName) -> RootStatus + Send + Sync>,
     proposal_eligibility: ProposalEligibility,
 }
@@ -82,7 +82,7 @@ impl ProposalService {
         citations: CitationFactory,
         base_reader: Arc<dyn ProposalBaseReader>,
         proposal_id_provider: Arc<dyn ProposalIdProvider>,
-        clock: Arc<dyn kt::Clock>,
+        clock: Arc<dyn compat::Clock>,
         root_status: Box<dyn Fn(&RootName) -> RootStatus + Send + Sync>,
         proposal_eligibility: ProposalEligibility,
     ) -> ProposalService {
@@ -1050,7 +1050,7 @@ mod tests {
 
     struct FixedClock;
 
-    impl kt::Clock for FixedClock {
+    impl compat::Clock for FixedClock {
         fn now(&self) -> OffsetDateTime {
             OffsetDateTime::from_unix_timestamp_nanos(1_700_000_000_000 * 1_000_000).unwrap()
         }
@@ -1841,7 +1841,7 @@ mod tests {
             approver_issuer: None,
             approver_external_id: None,
             decision_comment: None,
-            created_at: kt::Clock::now(&FixedClock),
+            created_at: compat::Clock::now(&FixedClock),
             decided_at: None,
             applied_commit: None,
             status_reason: None,
@@ -1871,7 +1871,7 @@ mod tests {
             approver_issuer: None,
             approver_external_id: None,
             decision_comment: None,
-            created_at: kt::Clock::now(&FixedClock),
+            created_at: compat::Clock::now(&FixedClock),
             decided_at: None,
             applied_commit: None,
             status_reason: None,

@@ -10,7 +10,7 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, State};
 use axum::routing::get;
 use http::{HeaderMap, Request, StatusCode, header};
-use plainbase_domain::kt::{SystemClock, decode_to_string};
+use plainbase_domain::compat::{SystemClock, decode_to_string};
 use plainbase_domain::principal::Principal;
 use plainbase_domain::repository::{AgentMode, StoreError};
 use plainbase_domain::service::ApiTokenService;

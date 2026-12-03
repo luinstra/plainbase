@@ -1,7 +1,7 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/service/AgentDirectCommitDecision.kt`.
 
+use crate::compat;
 use crate::content::{Nfc, TreePath};
-use crate::kt;
 use crate::repository::AgentMode;
 use crate::root::RootName;
 
@@ -180,7 +180,7 @@ impl CommitGlob {
     // serve command loads configuration outside that command loader.
     pub fn parse(raw: &str, root: RootName) -> Result<CommitGlob, CommitGlobError> {
         // Use the JVM server's blank check: U+001C to U+001F count as whitespace, U+0085 does not.
-        if kt::is_blank(raw) {
+        if compat::is_blank(raw) {
             return Err(CommitGlobError::Blank(raw.to_owned()));
         }
         // Kotlin `removePrefix("/")` strips one slash; `split("/")` keeps empty and trailing parts, as `str::split` does.

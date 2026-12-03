@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use plainbase_cli::lifecycle::ServerRunControl;
 use plainbase_cli::{exit_code, run_server};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::service::{IndexBuilder, RebuildScheduler};
 use plainbase_lifecycle::scheduling::ExecutorAlarm;
 use plainbase_lifecycle::{StopCause, StopLatch};
@@ -540,7 +540,7 @@ fn a_real_rebuild_remains_live_through_both_alarm_waits_and_retains_data_dir_own
                         .query
                         .get()
                         .expect("scheduled rebuild entered SQLite");
-                    assert!(!kt::is_blank(&query.statement));
+                    assert!(!compat::is_blank(&query.statement));
                     assert_eq!(Some(&query.thread), held.driver.scheduled_thread.get());
                     assert_eq!(probe_data_dir_lock(data, parent, None)?, "AVAILABLE");
                     Ok(())

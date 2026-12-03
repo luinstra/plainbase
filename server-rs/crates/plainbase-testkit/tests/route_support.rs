@@ -11,8 +11,8 @@ use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use hyper::server::conn::http1;
 use plainbase_config::{AuthMode, PlainbaseConfig};
 use plainbase_domain::{
+    compat::{Clock, SystemClock},
     history::HistoryProviders,
-    kt::{Clock, SystemClock},
     principal::Principal,
     repository::{UserRepository, UserRow},
     root::{RootStoreEntry, RootStores},

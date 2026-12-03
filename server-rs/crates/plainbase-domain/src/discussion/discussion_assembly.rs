@@ -5,7 +5,7 @@ use super::{
     EntryBytesConsumed, EntryName, EntryVersion, MARKER_NAME, RawEntry, Unreadable,
     UnreadableReason,
 };
-use crate::kt;
+use crate::compat;
 use crate::page::{FrontmatterBlock, PageId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -228,11 +228,9 @@ impl<'a> Accumulator<'a> {
     fn unreadable(&mut self, name: &EntryName, failure: Unreadable) {
         let file_name = name.file_name();
         // Match the JVM server's UTF-16 string ordering. is_none_or handles the absent value without an unwrap.
-        if self
-            .first_unreadable
-            .as_ref()
-            .is_none_or(|first| kt::cmp_utf16(&file_name, &first.entry) == std::cmp::Ordering::Less)
-        {
+        if self.first_unreadable.as_ref().is_none_or(|first| {
+            compat::cmp_utf16(&file_name, &first.entry) == std::cmp::Ordering::Less
+        }) {
             self.first_unreadable = Some(DiscussionReadUnreadable {
                 reason: failure.reason,
                 entry: file_name,
@@ -247,7 +245,7 @@ impl<'a> Accumulator<'a> {
         if self
             .first_mismatch
             .as_ref()
-            .is_none_or(|first| kt::cmp_utf16(&name, first) == std::cmp::Ordering::Less)
+            .is_none_or(|first| compat::cmp_utf16(&name, first) == std::cmp::Ordering::Less)
         {
             self.first_mismatch = Some(name);
         }
@@ -257,7 +255,7 @@ impl<'a> Accumulator<'a> {
         if !self.marker_present {
             let mut comment_names = self.comment_names;
             // Match the JVM server's UTF-16 string ordering.
-            comment_names.sort_by(|a, b| kt::cmp_utf16(a, b));
+            comment_names.sort_by(|a, b| compat::cmp_utf16(a, b));
             return DiscussionRead::Incomplete { comment_names };
         }
         // A comment that fails before the marker is read records no page id; the marker's, found later, wins.
@@ -280,7 +278,7 @@ impl<'a> Accumulator<'a> {
         };
         let mut comments = self.comments;
         // Keep equal keys stable and compare strings in UTF-16 order, as the JVM server does.
-        comments.sort_by(|a, b| kt::cmp_utf16(&a.name.file_name(), &b.name.file_name()));
+        comments.sort_by(|a, b| compat::cmp_utf16(&a.name.file_name(), &b.name.file_name()));
         DiscussionRead::Ok {
             files: Box::new(DiscussionFiles { marker, comments }),
         }
@@ -578,10 +576,11 @@ mod tests {
 
     #[test]
     fn an_escaped_page_id_survives_the_over_limit_path() {
-        let marker_bytes =
-            kt::decode_to_string(&DiscussionCodec::encode_discussion(&marker_record()).unwrap())
-                .replace(PAGE_TEXT, &format!("\\u0030{}", &PAGE_TEXT[1..]))
-                .into_bytes();
+        let marker_bytes = compat::decode_to_string(
+            &DiscussionCodec::encode_discussion(&marker_record()).unwrap(),
+        )
+        .replace(PAGE_TEXT, &format!("\\u0030{}", &PAGE_TEXT[1..]))
+        .into_bytes();
         let marker = RawEntry::new(
             EntryName::Marker,
             marker_bytes,

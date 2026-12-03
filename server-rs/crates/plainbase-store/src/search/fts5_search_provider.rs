@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::root::{RootName, RootedPageId};
@@ -371,7 +371,7 @@ fn read_hit(connection: &Connection, row: &Row<'_>) -> Result<SearchHit, StoreEr
         .map_err(store_error)?
         .as_bytes()
         .map_err(store_error)?;
-    let (snippet, highlights) = SnippetMarkers::to_highlights(&kt::decode_to_string(marked));
+    let (snippet, highlights) = SnippetMarkers::to_highlights(&compat::decode_to_string(marked));
     Ok(SearchHit {
         page_id: stored_page_id(connection, row)?,
         root: stored_root(connection, row)?,
@@ -394,7 +394,7 @@ fn with_body_fallbacks(
 ) -> Result<Vec<SearchHit>, StoreError> {
     // Blank uses the JVM server's whitespace set: U+001C to U+001F count, U+0085 does not.
     // The SQL trim below deliberately strips only tab, newline and space.
-    if !hits.iter().any(|hit| kt::is_blank(&hit.snippet)) {
+    if !hits.iter().any(|hit| compat::is_blank(&hit.snippet)) {
         return Ok(hits);
     }
     let generation = active_generation(connection)?;
@@ -412,7 +412,7 @@ fn with_body_fallbacks(
         .map_err(store_error)?;
     hits.into_iter()
         .map(|hit| {
-            if !kt::is_blank(&hit.snippet) {
+            if !compat::is_blank(&hit.snippet) {
                 return Ok(hit);
             }
             let key = RootedPageId {
@@ -452,7 +452,7 @@ fn fallback_prefix(
         return Ok(String::new());
     };
     // substr yields TEXT or BLOB; the WHERE clause already refused a NULL body.
-    let mut prefix = kt::decode_to_string(
+    let mut prefix = compat::decode_to_string(
         row.get_ref(0)
             .map_err(store_error)?
             .as_bytes()
@@ -688,7 +688,7 @@ impl MatchExpression {
 
 /// Unicode whitespace, Kotlin's `Regex("(?U)\\s+")`: `(?U)` because plain `\s` is ASCII-only and U+00A0 etc. must
 /// split too. Java's `(?U)\s` is the White_Space property, which is neither `\s` nor Kotlin `isWhitespace`.
-// This set includes U+0085 and excludes U+001C to U+001F, unlike `kt::is_whitespace`. It is JDK 25's set,
+// This set includes U+0085 and excludes U+001C to U+001F, unlike `compat::is_whitespace`. It is JDK 25's set,
 // read from the JDK by the oracle beside `tests/fixtures/fts5/unicode-whitespace.txt`.
 fn is_unicode_white_space(c: char) -> bool {
     matches!(
@@ -1711,7 +1711,7 @@ mod tests {
             let terms: Vec<_> = hit
                 .highlights
                 .iter()
-                .map(|h| kt::lowercase(&substring(&hit.snippet, h)))
+                .map(|h| compat::lowercase(&substring(&hit.snippet, h)))
                 .collect();
             assert_eq!(terms, vec!["rolling"]);
         });
@@ -1740,7 +1740,7 @@ mod tests {
                 assert_well_formed_highlights(hit);
                 for h in &hit.highlights {
                     assert_eq!(
-                        kt::lowercase(&substring(&hit.snippet, h)),
+                        compat::lowercase(&substring(&hit.snippet, h)),
                         term,
                         "term={term} snippet={}",
                         hit.snippet
@@ -3427,7 +3427,10 @@ mod tests {
             assert!(!cluster.snippet.contains(['\u{1}', '\u{2}']));
             assert!(!cluster.highlights.is_empty());
             for h in &cluster.highlights {
-                assert_eq!(kt::lowercase(&substring(&cluster.snippet, h)), "cluster");
+                assert_eq!(
+                    compat::lowercase(&substring(&cluster.snippet, h)),
+                    "cluster"
+                );
             }
             let state = provider.indexed_state().unwrap();
             assert_eq!(state.len(), 2);

@@ -5,7 +5,7 @@ use std::{borrow::Cow, net::IpAddr};
 use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
 use http::{HeaderValue, Method, StatusCode, Uri, header};
-use plainbase_domain::{kt, root::ServerTopLevel};
+use plainbase_domain::{compat, root::ServerTopLevel};
 use plainbase_protocol::ErrorCodes;
 
 use super::page_routes::MissingAdmission;
@@ -200,10 +200,10 @@ fn file_parameter<'a>(
     // Group spellings before decoding values, so a bare key still establishes query order.
     let mut groups: Vec<(&str, Option<&str>)> = Vec::new();
     for field in uri.query().unwrap_or_default().split('&').take(1000) {
-        let (key, value) = field
-            .split_once('=')
-            .map_or((field, None), |(key, value)| (key, Some(kt::trim(value))));
-        let key = kt::trim(key);
+        let (key, value) = field.split_once('=').map_or((field, None), |(key, value)| {
+            (key, Some(compat::trim(value)))
+        });
+        let key = compat::trim(key);
         if !decode_query_component(key, false)?.eq_ignore_ascii_case("file") {
             continue;
         }

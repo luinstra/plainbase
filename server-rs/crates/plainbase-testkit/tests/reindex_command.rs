@@ -26,7 +26,7 @@ use plainbase_domain::repository::{IdMapRepository, StoreError};
 use plainbase_domain::root::{HistoryMode, Root, RootBackend, RootName, RootedPageId};
 use plainbase_domain::search::{SearchProvider, SearchQuery};
 use plainbase_domain::service::RootStoreError;
-use plainbase_domain::{kt, page::PageId};
+use plainbase_domain::{compat, page::PageId};
 use plainbase_fs::{DataDirLock, Marker, close_file};
 use plainbase_store::search::{Fts5SearchProvider, SearchDb, SearchDbConnection};
 use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightIdMapRepository};
@@ -292,7 +292,10 @@ fn search_total(provider: &Fts5SearchProvider, text: &str) -> i64 {
 }
 
 fn assert_summary(output: &str, expected: &str) {
-    assert!(kt::lines(output).any(|line| line == expected), "{output:?}");
+    assert!(
+        compat::lines(output).any(|line| line == expected),
+        "{output:?}"
+    );
 }
 
 fn docs_page(id: PageId) -> RootedPageId {
@@ -694,7 +697,7 @@ fn nested_data_config(config: &PlainbaseConfig, handbook: &Path) -> io::Result<P
         "/tests/fixtures/reindex_command/secret.md"
     ));
     assert_eq!(
-        kt::lines(secret)
+        compat::lines(secret)
             .filter(|line| *line == "not corpus")
             .count(),
         1
@@ -1163,7 +1166,7 @@ fn fixture_records_an_observer_failure_after_closing_every_retained_connection()
             panic!("expected one observer failure, got {cleanup:?}");
         };
         assert_eq!(
-            kt::error_chain(secondary.as_ref()),
+            compat::error_chain(secondary.as_ref()),
             "lock observation failed"
         );
 

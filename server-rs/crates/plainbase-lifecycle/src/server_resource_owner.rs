@@ -8,7 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use plainbase_domain::kt::error_chain;
+use plainbase_domain::compat::error_chain;
 
 use crate::{CleanupWarningState, CompletionWait, Forecast};
 

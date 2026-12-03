@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 
 /// An author or committer line as Git stored it. Name and email stay bytes so identity fidelity is checkable.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,7 +132,7 @@ impl GitOracle {
             .cloned()
             .collect();
         // Kotlin sorts strings by UTF-16 code unit, which differs from byte order past the BMP.
-        paths.sort_by(|left, right| kt::cmp_utf16(left, right));
+        paths.sort_by(|left, right| compat::cmp_utf16(left, right));
         paths
     }
 
@@ -280,5 +280,9 @@ fn utf8(bytes: Vec<u8>) -> String {
 }
 
 fn failure(output: &Output) -> String {
-    format!("{} {}", output.status, kt::decode_to_string(&output.stderr))
+    format!(
+        "{} {}",
+        output.status,
+        compat::decode_to_string(&output.stderr)
+    )
 }

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use clap::{Command, CommandFactory, Parser};
 use plainbase_config::{AuthMode, ConfigLoader, InvocationInputs, PlainbaseConfig};
-use plainbase_domain::kt::{self, Clock, SystemClock};
+use plainbase_domain::compat::{self, Clock, SystemClock};
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::MintedSetupToken;
 use plainbase_domain::repository::{
@@ -168,7 +168,7 @@ impl AdminCommand {
         let Err(error) = outcome else {
             return outcome;
         };
-        let mut chain = kt::error_chain(error.as_ref());
+        let mut chain = compat::error_chain(error.as_ref());
         append_cleanup_errors(error.as_ref(), &mut chain);
         tracing::error!(error = %chain, "admin command failed");
         output.error("admin: unexpected failure")?;
@@ -254,7 +254,7 @@ fn append_cleanup_errors(error: &(dyn Error + 'static), chain: &mut String) {
     }
     if let Some(failure) = error.downcast_ref::<LockCleanupFailure>() {
         chain.push_str("; suppressed: ");
-        chain.push_str(&kt::error_chain(&failure.cleanup));
+        chain.push_str(&compat::error_chain(&failure.cleanup));
     }
     let database_cleanup = error
         .downcast_ref::<AppDbCleanupFailure<StoreError>>()
@@ -266,7 +266,7 @@ fn append_cleanup_errors(error: &(dyn Error + 'static), chain: &mut String) {
         });
     for cleanup in database_cleanup.into_iter().flatten() {
         chain.push_str("; suppressed: ");
-        chain.push_str(&kt::error_chain(cleanup.as_ref()));
+        chain.push_str(&compat::error_chain(cleanup.as_ref()));
         append_cleanup_errors(cleanup.as_ref(), chain);
     }
 }
@@ -347,7 +347,7 @@ fn mint_token(
     let mode = match mode {
         None => AgentMode::ReadOnly,
         Some(raw) => {
-            let normalized = kt::uppercase(kt::trim(&raw)).replace('-', "_");
+            let normalized = compat::uppercase(compat::trim(&raw)).replace('-', "_");
             let Some(mode) = AgentMode::value_of(&normalized) else {
                 return usage(
                     output,
@@ -473,7 +473,7 @@ fn grant_role(
             ),
         );
     };
-    let Some(role) = Role::value_of(&kt::uppercase(kt::trim(&raw_role))) else {
+    let Some(role) = Role::value_of(&compat::uppercase(compat::trim(&raw_role))) else {
         return usage(
             output,
             &format!(

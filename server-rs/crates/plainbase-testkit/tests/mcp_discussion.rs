@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::{Router, body::Body};
 use http::{Request, StatusCode, header};
+use plainbase_domain::compat::Clock;
 use plainbase_domain::discussion::{CommentId, DiscussionId};
-use plainbase_domain::kt::Clock;
 use plainbase_domain::root::RootName;
 use plainbase_http::mcp::MCP_PATH;
 use serde_json::{Value, json, value::RawValue};

@@ -7,8 +7,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use indexmap::{IndexMap, IndexSet, map::Entry as MapEntry};
+use plainbase_domain::compat;
 use plainbase_domain::content::{Nfc, RawByteOrder, ScanResult, TreePath};
-use plainbase_domain::kt;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::root::{BindingEpoch, BindingRef, RootBinding, RowsAtStart};
 use plainbase_domain::service::RootStoreError;
@@ -478,7 +478,7 @@ fn remove_stale_nfc_siblings_targeted(target: &Path) -> io::Result<()> {
     let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
         return Ok(());
     };
-    let name = kt::decode_to_string(name.as_encoded_bytes());
+    let name = compat::decode_to_string(name.as_encoded_bytes());
     let nfc = Nfc::normalize(&name);
     let nfd = Nfc::decompose(&name);
     // Probe these spellings in order. Equal spellings must be visited only once.
@@ -501,7 +501,7 @@ fn remove_stale_nfc_siblings(target: &Path) -> io::Result<()> {
     let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
         return Ok(());
     };
-    let name = kt::decode_to_string(name.as_encoded_bytes());
+    let name = compat::decode_to_string(name.as_encoded_bytes());
     let want_nfc = Nfc::normalize(&name);
     for entry in fs::read_dir(parent).map_err(|error| path_io(parent, None, error))? {
         // An iteration failure is IO just like a failure to open the directory.
@@ -514,7 +514,7 @@ fn remove_stale_nfc_siblings(target: &Path) -> io::Result<()> {
             continue;
         }
         // Compare decoded names for normalization, then delete using the original OS name.
-        let candidate = kt::decode_to_string(entry.file_name().as_encoded_bytes());
+        let candidate = compat::decode_to_string(entry.file_name().as_encoded_bytes());
         if Nfc::normalize(&candidate) == want_nfc {
             remove_sibling(&path, target, &candidate, &name)?;
         }
@@ -566,10 +566,10 @@ fn path_io(path: &Path, destination: Option<&Path>, error: io::Error) -> io::Err
         return error;
     };
     let kind = error.kind();
-    let mut message = kt::decode_to_string(path.as_os_str().as_encoded_bytes());
+    let mut message = compat::decode_to_string(path.as_os_str().as_encoded_bytes());
     if let Some(destination) = destination {
         message.push_str(" -> ");
-        message.push_str(&kt::decode_to_string(
+        message.push_str(&compat::decode_to_string(
             destination.as_os_str().as_encoded_bytes(),
         ));
     }

@@ -2,8 +2,8 @@
 
 use std::fmt;
 
+use crate::compat;
 use crate::content::{ContentRoot, DecodeResult, PercentCoding, ResolveResult, TreePath};
-use crate::kt;
 use crate::model::{BrokenReason, LinkOutcome};
 use crate::page::{EntryKind, PageIndexView};
 
@@ -216,7 +216,7 @@ fn classify(raw_link: &str) -> Option<LinkOutcome> {
     if let Some(scheme) = scheme_prefix(raw_link) {
         // The scheme is ASCII by construction, so lowercasing cannot invoke Unicode or final-sigma rules.
         return Some(
-            if ALLOWED_SCHEMES.contains(&kt::lowercase(scheme).as_str()) {
+            if ALLOWED_SCHEMES.contains(&compat::lowercase(scheme).as_str()) {
                 LinkOutcome::External {
                     url: raw_link.to_owned(),
                 }
@@ -384,10 +384,10 @@ mod tests {
         // The stub uses the JVM server's full root-locale lowercase mapping.
         fn case_insensitive_matches(&self, path: &TreePath) -> Vec<TreePath> {
             let value = path.value();
-            let target = kt::lowercase(&value);
+            let target = compat::lowercase(&value);
             self.kinds
                 .keys()
-                .filter(|key| kt::lowercase(key) == target && **key != value)
+                .filter(|key| compat::lowercase(key) == target && **key != value)
                 .map(|key| TreePath::require(key).expect("fixture keys are valid paths"))
                 .collect()
         }
@@ -452,22 +452,25 @@ mod tests {
 
     /// Reads a top-level `slug:` value from a page's frontmatter block, or `None`. Trivial line scan.
     ///
-    /// `Files.readAllLines` drops a final empty line that `kt::lines` keeps; an empty line neither closes the
+    /// `Files.readAllLines` drops a final empty line that `compat::lines` keeps; an empty line neither closes the
     /// block nor matches `slug:`, so the result is the same.
     fn read_slug(file: &Path) -> Option<String> {
         let text = std::fs::read_to_string(file).expect("fixture pages are UTF-8");
-        let lines: Vec<&str> = kt::lines(&text).collect();
-        if lines.first().is_none_or(|first| kt::trim(first) != "---") {
+        let lines: Vec<&str> = compat::lines(&text).collect();
+        if lines
+            .first()
+            .is_none_or(|first| compat::trim(first) != "---")
+        {
             return None;
         }
         for line in &lines[1..] {
-            if kt::trim(line) == "---" || kt::trim(line) == "..." {
+            if compat::trim(line) == "---" || compat::trim(line) == "..." {
                 return None;
             }
             let Some(value) = slug_group(line) else {
                 continue;
             };
-            return Some(kt::trim(value).trim_matches(['"', '\'']).to_owned());
+            return Some(compat::trim(value).trim_matches(['"', '\'']).to_owned());
         }
         None
     }
@@ -576,8 +579,8 @@ mod tests {
         );
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("golden resource not found: {path}: {e}"));
-        kt::lines(&text)
-            .filter(|line| !(kt::is_blank(line) || line.starts_with('#')))
+        compat::lines(&text)
+            .filter(|line| !(compat::is_blank(line) || line.starts_with('#')))
             .map(|line| line.split('\t').map(unescape).collect())
             .collect()
     }
@@ -678,7 +681,7 @@ mod tests {
                 format!("row {row_no}: {link:?} -> {expected_outcome} {expected_url_or_hint}");
             let outcome = resolver.resolve(&path(&source), &link, LinkContext::default());
             assert_outcome(
-                kt::trim(&label),
+                compat::trim(&label),
                 &outcome,
                 &expected_outcome,
                 &expected_url_or_hint,
@@ -783,7 +786,7 @@ mod tests {
 
         #[test]
         fn any_scheme_not_on_the_allowlist_resolves_to_blocked_scheme(
-            scheme in schemes().prop_filter("on the allowlist", |s| !ALLOWED.contains(&kt::lowercase(s).as_str())),
+            scheme in schemes().prop_filter("on the allowlist", |s| !ALLOWED.contains(&compat::lowercase(s).as_str())),
         ) {
             let outcome = LinkResolver::new(demo_docs())
                 .resolve(&deploy_guide(), &format!("{scheme}:some/target"), LinkContext::default());
@@ -845,7 +848,7 @@ mod tests {
             let value = target.value();
             self.0
                 .keys()
-                .filter(|key| kt::lowercase(key) == kt::lowercase(&value) && **key != value)
+                .filter(|key| compat::lowercase(key) == compat::lowercase(&value) && **key != value)
                 .map(|key| path(key))
                 .collect()
         }

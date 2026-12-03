@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use indexmap::IndexMap;
+use plainbase_domain::compat::error_chain;
 use plainbase_domain::content::{
     ContentPathPolicy, ContentRead, ContentStore, CreateResult, DiagramAsset, TreePath,
     allows_root_file,
 };
 use plainbase_domain::history::CommitIdentity;
-use plainbase_domain::kt::error_chain;
 use plainbase_domain::model::{Conflict, WriteOutcome};
 use plainbase_domain::page::{IndexedPage, PageId, PageIndex};
 use plainbase_domain::principal::{EditGrant, Principal};
@@ -737,6 +737,7 @@ mod tests {
     use std::time::Duration;
 
     use indexmap::{IndexSet, map::Entry};
+    use plainbase_domain::compat::{Clock, SystemClock};
     use plainbase_domain::content::{
         CasResult, ContentEntry, ContentFile, ContentStat, ScanResult, StoreRead, WatchCallbacks,
         WatchHandle,
@@ -744,7 +745,6 @@ mod tests {
     use plainbase_domain::history::{
         Commit, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
     };
-    use plainbase_domain::kt::{Clock, SystemClock};
     use plainbase_domain::page::{PageIndexView, ProposalId};
     use plainbase_domain::principal::{Agent, Human};
     use plainbase_domain::render::MarkdownRenderer;

@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use plainbase_domain::kt::error_chain;
+use plainbase_domain::compat::error_chain;
 use plainbase_domain::repository::StoreError;
 use rusqlite::{Connection, OptionalExtension};
 

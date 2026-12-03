@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::kt;
+use crate::compat;
 use crate::page::{Detection, FrontmatterBlock, PageId, Present};
 
 /// PB-PATCH-1, the surgical frontmatter patcher: the **only** code path that ever writes frontmatter
@@ -212,13 +212,13 @@ impl FrontmatterPatcher {
         };
         // Kotlin `String(bytes, Charsets.UTF_8)`, the same call as `decodeToString`.
         let inner_text =
-            kt::decode_to_string(&original[detection.inner_start..detection.inner_end]);
+            compat::decode_to_string(&original[detection.inner_start..detection.inner_end]);
         // Lines also end at bare CR, matching the JVM server. No CR remains within a line, so the subsequent
         // CR trim is redundant but preserved.
-        kt::lines(&inner_text)
+        compat::lines(&inner_text)
             .find(|line| is_id_value_line(line.trim_end_matches('\r')))
             // Use the JVM whitespace set for compatibility.
-            .map(|line| kt::trim(substring_after_colon(line)).to_owned())
+            .map(|line| compat::trim(substring_after_colon(line)).to_owned())
     }
 
     /// Case 11: re-run the shared detector and the id extraction over the OUTPUT and require (1) a valid
@@ -283,7 +283,7 @@ fn input_body_start(input: &[u8]) -> usize {
 fn is_block_mapping(inner_text: &str) -> bool {
     // Split on CR/LF. Blank filtering uses only ASCII space and tab; comment filtering removes leading spaces
     // only, so a tab followed by `#` is content.
-    let lines: Vec<&str> = kt::lines(inner_text)
+    let lines: Vec<&str> = compat::lines(inner_text)
         .filter(|line| line.chars().any(|c| c != ' ' && c != '\t'))
         .filter(|line| !line.trim_start_matches(' ').starts_with('#'))
         .collect();
@@ -325,7 +325,7 @@ fn continuation_run_allowed(key_line: &str, run: &[&str]) -> bool {
         return true;
     }
     // Use the JVM whitespace set for compatibility.
-    if !kt::is_blank(substring_after_colon(before_inline_comment(key_line))) {
+    if !compat::is_blank(substring_after_colon(before_inline_comment(key_line))) {
         return false;
     }
     // Leading ASCII spaces each occupy one UTF-16 unit and one byte, so the count is also the content byte offset.
@@ -357,7 +357,7 @@ fn continuation_shape(content: &str) -> Option<ContinuationShape> {
         return Some(ContinuationShape::SequenceEntry);
     }
     let first = content.chars().next()?;
-    let plain = !kt::is_whitespace(first)
+    let plain = !compat::is_whitespace(first)
         && !is_indicator(first)
         && has_no_mapping_colon(before_inline_comment(content));
     plain.then_some(ContinuationShape::PlainScalar)
@@ -399,7 +399,7 @@ fn is_simple_key_line(line: &str) -> bool {
     let Some(first) = line.chars().next() else {
         return false;
     };
-    if kt::is_whitespace(first) || is_indicator(first) {
+    if compat::is_whitespace(first) || is_indicator(first) {
         return false;
     }
     // Strip any YAML inline comment first: it begins at the first `#` preceded by whitespace, so a `:` living
@@ -470,7 +470,7 @@ fn before_inline_comment(line: &str) -> &str {
 /// Case 5: a column-0 `id` key, `^id[ \t]*:` (quoted `id` keys never reach here; case 9 refuses first).
 #[must_use]
 fn has_id_key(inner_text: &str) -> bool {
-    kt::lines(inner_text).any(is_id_key_line)
+    compat::lines(inner_text).any(is_id_key_line)
 }
 
 /// Extracts the value of the column-0 `id` key for the post-check (case 11). Mirrors the simple-key grammar:
@@ -478,9 +478,9 @@ fn has_id_key(inner_text: &str) -> bool {
 #[must_use = "the extracted identity must be checked against the inserted id"]
 fn extract_id(inner_text: &str) -> Option<&str> {
     // Split at CR/LF and trim the value with the JVM whitespace set for compatibility.
-    kt::lines(inner_text)
+    compat::lines(inner_text)
         .find(|line| is_id_key_line(line))
-        .map(|line| kt::trim(substring_after_colon(line)))
+        .map(|line| compat::trim(substring_after_colon(line)))
 }
 
 #[must_use]
@@ -744,7 +744,7 @@ mod tests {
         let tail = output.len() - input.len();
         prop_assert_eq!(&output[..k], &input[..k]);
         prop_assert_eq!(&output[k + tail..], &input[k..]);
-        prop_assert!(kt::decode_to_string(&output[k..k + tail]).contains(&id.value()));
+        prop_assert!(compat::decode_to_string(&output[k..k + tail]).contains(&id.value()));
         prop_assert!(patcher().post_check_holds(&input, &output, id));
         Ok(())
     }
@@ -928,14 +928,14 @@ mod tests {
     /// Kotlin test name carries (read from the same file), so the Rust test name cannot drift from it.
     fn assert_golden_refused(case: &str, named: &str) {
         // Kotlin `File.readText().trim()`: a lenient UTF-8 decode, then the JDK whitespace trim.
-        let text = kt::decode_to_string(&golden(&format!("{case}.refused")));
-        let name = kt::trim(&text);
+        let text = compat::decode_to_string(&golden(&format!("{case}.refused")));
+        let name = compat::trim(&text);
         assert_eq!(name, named, "{case}");
         let expected = refusal_reason_value_of(name);
         let (reason, message) = refused(patcher().patch(&input_of(case), id()));
         assert_eq!(reason, expected, "{case}");
         // Every refusal carries a non-empty rule-naming message (the actionable-output requirement).
-        assert!(!kt::is_blank(&message), "{case}");
+        assert!(!compat::is_blank(&message), "{case}");
     }
 
     /// One test per fixture, named as Kotest names the generated test. Kotlin enumerates the fixture

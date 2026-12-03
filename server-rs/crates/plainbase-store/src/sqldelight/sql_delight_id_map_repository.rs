@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use indexmap::IndexSet;
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt::{Clock, SystemClock};
 use plainbase_domain::model::{
     DuplicateId, IdentityIssue, Kind, PatchRefused, PathCollision, PathSlugCollision,
     RedirectConflict,

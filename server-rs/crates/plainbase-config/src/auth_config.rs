@@ -3,7 +3,7 @@
 use std::fmt;
 
 use indexmap::IndexMap;
-use plainbase_domain::{kt, root::RootName};
+use plainbase_domain::{compat, root::RootName};
 
 use crate::PlainbaseConfig;
 
@@ -30,7 +30,7 @@ impl AuthMode {
     // The config loader reports errors as "<command>: <message>" for commands.
     pub fn parse(raw: Option<&str>) -> Result<Self, AuthModeError> {
         // Trim uses the JVM server's whitespace set: U+001C to U+001F count, U+0085 does not.
-        let token = kt::trim(raw.unwrap_or(""));
+        let token = compat::trim(raw.unwrap_or(""));
         if token.is_empty() {
             return Ok(Self::Off);
         }

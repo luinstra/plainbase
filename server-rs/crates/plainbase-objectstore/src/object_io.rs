@@ -17,7 +17,7 @@ use http::{HeaderMap, HeaderValue, Method, Request, Response, Uri};
 use http_body_util::{Either, Empty};
 use hyper::body::{Body, Incoming};
 use hyper_util::rt::TokioIo;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
@@ -723,7 +723,7 @@ fn redirect_target(
 }
 
 fn resolve_location(current: &Uri, location: &str) -> Result<Uri, ClientError> {
-    let original = kt::trim(location);
+    let original = compat::trim(location);
     let reference_is_empty = original.is_empty();
     let location = original.split('#').next().unwrap_or("");
     let scheme = current.scheme_str().unwrap_or("http");

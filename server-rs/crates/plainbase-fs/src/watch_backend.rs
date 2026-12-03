@@ -262,7 +262,7 @@ mod linux {
                 } else if dir != self.root {
                     // Match globs against JVM-decoded raw names; TreePath normalizes only the policy input.
                     let relative =
-                        plainbase_domain::kt::decode_to_string(relative.as_os_str().as_bytes());
+                        plainbase_domain::compat::decode_to_string(relative.as_os_str().as_bytes());
                     let tree = TreePath::of(&relative);
                     if tree
                         .as_ref()
@@ -1482,7 +1482,7 @@ mod macos {
                 continue;
             }
             if dir != root {
-                let relative = plainbase_domain::kt::decode_to_string(
+                let relative = plainbase_domain::compat::decode_to_string(
                     dir.strip_prefix(root)
                         .map_err(|error| RootStoreError::Other(Box::new(error)))?
                         .as_os_str()

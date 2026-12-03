@@ -6,8 +6,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, TryLockError};
 
+use plainbase_domain::compat::error_chain;
 use plainbase_domain::discussion::DiscussionPersistenceFailure;
-use plainbase_domain::kt::error_chain;
 use plainbase_domain::repository::StoreError;
 use rusqlite::Connection;
 

@@ -7,13 +7,13 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use indexmap::{IndexMap, IndexSet};
 
 use super::rebuild_scheduler::panic_message;
+use crate::compat::error_chain;
 use crate::content::{ContentRead, ContentStore};
 use crate::discussion::{
     DiscussionAssembly, DiscussionId, DiscussionPersistenceFailure, DiscussionRead, DiscussionRow,
     DiscussionRows, DiscussionStore, EntryName, PageAttachment, PageBytes, Reanchor, RowReadError,
     RowWriteError, UnreadableReason, effective_anchor,
 };
-use crate::kt::error_chain;
 use crate::page::{IndexedPage, PageIndex};
 use crate::root::{RootAvailability, RootName, RootedPageId, RootedPath};
 use crate::service::{
@@ -1237,7 +1237,7 @@ mod tests {
                 rows: Arc::new(rows),
                 content: Arc::new(content),
                 sync: Arc::new(DiscussionSyncState::new([root()])),
-                availability: Arc::new(RootAvailability::new(Arc::new(crate::kt::SystemClock))),
+                availability: Arc::new(RootAvailability::new(Arc::new(crate::compat::SystemClock))),
                 alarm: Arc::new(TestAlarm::default()),
                 index: Arc::new(Mutex::new(index_of(&page))),
                 page,

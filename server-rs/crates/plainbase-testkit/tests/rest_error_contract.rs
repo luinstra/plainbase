@@ -21,7 +21,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get, post};
 use http::{Method, StatusCode, Uri, header};
 use hyper::body::{Body as HttpBody, Frame};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_http::routes::{
     AuthRequestError, EmbeddedFrontend, RequestBodyError, read_body_capped, take_media_range,
 };
@@ -85,8 +85,8 @@ async fn error_body(response: Response) -> Result<(String, String), BoxError> {
     let (kind, subtype) = media.split_once('/').ok_or("expected a media type")?;
     assert!(
         content_type.is_empty()
-            && kt::trim(kind).eq_ignore_ascii_case("application")
-            && kt::trim(subtype).eq_ignore_ascii_case("json"),
+            && compat::trim(kind).eq_ignore_ascii_case("application")
+            && compat::trim(subtype).eq_ignore_ascii_case("json"),
         "expected an application/json error, got {:?}",
         response.headers()[header::CONTENT_TYPE]
     );
@@ -203,7 +203,7 @@ async fn failed_body_stream(partial: bool) -> Result<(), BoxError> {
     assert_eq!(prefix_consumed.load(Ordering::Relaxed), partial);
     let clean = read_body_capped(&mut Body::from(clean), 5, None).await?;
     assert_eq!(
-        clean.as_deref().map(kt::decode_to_string).as_deref(),
+        clean.as_deref().map(compat::decode_to_string).as_deref(),
         Some("clean")
     );
     Ok(())
@@ -257,9 +257,9 @@ fn a_malformed_percent_escape_answers_400_invalid_path_in_the_envelope_never_a_5
                 )?;
                 let mut bytes = Vec::new();
                 socket.read_to_end(&mut bytes)?;
-                let response = kt::decode_to_string(&bytes);
+                let response = compat::decode_to_string(&bytes);
                 assert!(
-                    kt::lines(&response)
+                    compat::lines(&response)
                         .next()
                         .unwrap_or_default()
                         .contains(" 400 "),
@@ -395,7 +395,7 @@ fn a_locally_detected_short_body_answers_400_without_invoking_downstream_work()
                     .route(
                         "/__exact-body-probe",
                         body_probe(exact, 64, Some(5), |body| {
-                            kt::decode_to_string(&body.expect("exact body")).into_response()
+                            compat::decode_to_string(&body.expect("exact body")).into_response()
                         }),
                     )
                     .route(

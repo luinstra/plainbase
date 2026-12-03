@@ -6,8 +6,8 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, OnceLock, Weak};
 
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt::{Clock, SystemClock};
 use plainbase_domain::model::WriteOutcome;
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::{Agent, Human, Principal};

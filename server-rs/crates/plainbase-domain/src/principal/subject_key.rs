@@ -3,7 +3,7 @@
 use thiserror::Error;
 
 use super::{Agent, Human, Principal};
-use crate::kt;
+use crate::compat;
 
 /// The two `require` failures of `SubjectKey`, with the Kotlin messages.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -25,10 +25,10 @@ impl SubjectKey {
     /// Kotlin throws `IllegalArgumentException` from `init`; this returns the error instead.
     pub fn new(issuer: &str, id: &str) -> Result<Self, SubjectKeyError> {
         // `isBlank` uses the Kotlin whitespace set (U+001C to U+001F count, U+0085 does not).
-        if kt::is_blank(issuer) {
+        if compat::is_blank(issuer) {
             return Err(SubjectKeyError::BlankIssuer);
         }
-        if kt::is_blank(id) {
+        if compat::is_blank(id) {
             return Err(SubjectKeyError::BlankId);
         }
         Ok(Self {

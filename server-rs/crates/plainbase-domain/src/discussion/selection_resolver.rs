@@ -200,7 +200,7 @@ fn resolve_spa(
 }
 
 // Use the strict UTF-8 acceptance set of the JVM server's REPORT-mode decoder, also checked for
-// kt::decode_to_string_strict. Malformed bytes return false rather than escaping as an error.
+// compat::decode_to_string_strict. Malformed bytes return false rather than escaping as an error.
 fn body_is_strict_utf8(raw: &[u8], body_start: usize) -> bool {
     std::str::from_utf8(&raw[body_start..]).is_ok()
 }

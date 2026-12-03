@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use indexmap::{IndexMap, IndexSet};
-use plainbase_domain::{content::PercentCoding, kt};
+use plainbase_domain::{compat, content::PercentCoding};
 use plainbase_fs::close_file;
 use plainbase_objectstore::{
     ClientError, Entry, FetchedObject, Listing, ObjectFuture, ObjectStat, ObjectStoreClient,
@@ -490,7 +490,7 @@ impl ObjectStoreClient for FakeObjectStore {
                 (keys, max_keys.or(state.page_size))
             };
             // Sort by UTF-16 code units before applying page offsets.
-            keys.sort_by(|a, b| kt::cmp_utf16(a, b));
+            keys.sort_by(|a, b| compat::cmp_utf16(a, b));
             let nonnegative = |count| {
                 usize::try_from(count).map_err(|_| {
                     ClientError::Protocol(format!(
@@ -498,7 +498,7 @@ impl ObjectStoreClient for FakeObjectStore {
                     ))
                 })
             };
-            let start = nonnegative(token.and_then(kt::to_int_or_null).unwrap_or(0))?;
+            let start = nonnegative(token.and_then(compat::to_int_or_null).unwrap_or(0))?;
             let limit = per_page.map(nonnegative).transpose()?.unwrap_or(keys.len());
             let total = keys.len();
             let mut contents = Vec::new();

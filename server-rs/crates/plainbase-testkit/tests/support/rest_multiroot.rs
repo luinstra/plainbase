@@ -12,11 +12,11 @@ use axum::Router;
 use indexmap::IndexMap;
 use plainbase_cli::runtime::{BootRootSignals, LocalStoreInputs, RootBootProbe, RootStoreFactory};
 use plainbase_cli::{RootGateVerdict, root_gate_verdicts};
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::content::{
     ContentPathPolicy, TreePath, WatchCallbacks, WatchCoverage, WatchHandle,
 };
 use plainbase_domain::history::{HistoryError, HistoryProvider};
-use plainbase_domain::kt::SystemClock;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{IdMapRepository, PageCheckpointRepository, Supersession};
 use plainbase_domain::root::{

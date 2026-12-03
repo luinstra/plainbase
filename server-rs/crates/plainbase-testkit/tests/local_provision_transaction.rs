@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use plainbase_cli::cli::AdminCommand;
 use plainbase_config::{InvocationInputs, PlainbaseConfig};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::principal::{CredentialError, PasswordHasher, TokenSecretHasher};
 use plainbase_domain::repository::{SetupTokenRepository, StoreError};
 use plainbase_domain::service::BootstrapOutcome;
@@ -89,8 +89,10 @@ fn empty_state_baseline_comes_from_disk_and_explicit_builtin_tokens_retain_indep
         assert_eq!(run(&offline)?, 0);
         let first_output = first.results();
         let second_output = offline.results();
-        let first = kt::lines(&first_output).next().expect("first setup token");
-        let second = kt::lines(&second_output)
+        let first = compat::lines(&first_output)
+            .next()
+            .expect("first setup token");
+        let second = compat::lines(&second_output)
             .next()
             .expect("second setup token");
 
@@ -142,7 +144,7 @@ fn expired_cli_bootstrap_token_is_rejected_before_hashing_without_writes()
         let output = AdmissionOutput::default();
         assert_eq!(run_setup_token(inputs, builtin, &output)?, 0);
         let stdout = output.results();
-        let token = kt::lines(&stdout).next().expect("printed setup token");
+        let token = compat::lines(&stdout).next().expect("printed setup token");
         let token_hash = TokenHasher.hash(token.as_bytes());
 
         let database_path = builtin.app_database_path();

@@ -19,9 +19,9 @@ use plainbase_cli::{
     serving_absence,
 };
 use plainbase_config::{AuthMode, PlainbaseConfig};
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::content::{ContentPathPolicy, TreePath};
 use plainbase_domain::history::{CommitIdentity, HistoryError, HistoryProvider, HistoryProviders};
-use plainbase_domain::kt::{Clock, SystemClock};
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::{CredentialError, PasswordHasher, Principal};
 use plainbase_domain::repository::{

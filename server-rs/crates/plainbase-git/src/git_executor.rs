@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use nix::errno::Errno as NixErrno;
 #[cfg(any(target_os = "linux", test))]
 use nix::unistd::{Pid as NixPid, getpgid};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Access, OFlags, access, fcntl_getfl, fcntl_setfl};
 use rustix::io::Errno;
@@ -104,7 +104,7 @@ fn terminate_group(group: Pid) -> Result<(), Errno> {
 }
 
 fn warn_termination_unavailable(operation: &str, failure: Errno) {
-    tracing::warn!(error = %kt::error_chain(&failure), "git {operation} process termination was unavailable");
+    tracing::warn!(error = %compat::error_chain(&failure), "git {operation} process termination was unavailable");
 }
 
 /// Returns a fixed diagnostic category without echoing untrusted arguments.
@@ -195,14 +195,14 @@ impl GitAbnormalCauseLatch {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .and_then(|(_, failure)| failure.as_ref().map(|failure| kt::error_chain(failure)))
+            .and_then(|(_, failure)| failure.as_ref().map(|failure| compat::error_chain(failure)))
     }
 
     fn helper_failed(&self, failure: io::Error, operation: &str) {
         // IO failures after escalation are expected cleanup, not a replacement cause.
         if self.cause().is_some() {
             tracing::debug!(
-                error = %kt::error_chain(&failure),
+                error = %compat::error_chain(&failure),
                 "git {operation} helper ended during expected cleanup"
             );
         } else {
@@ -325,9 +325,9 @@ impl GitExecutor {
     pub fn parse_sha(stdout: &[u8]) -> Option<String> {
         // Decode and split like the JVM server, including bare CR and Java whitespace.
         // Valid object ids are ASCII, where byte counts and UTF-16 lengths agree.
-        let text = kt::decode_to_string(stdout);
-        kt::lines(&text)
-            .map(kt::trim)
+        let text = compat::decode_to_string(stdout);
+        compat::lines(&text)
+            .map(compat::trim)
             .find(|line| {
                 matches!(line.len(), 40 | 64)
                     && line
@@ -384,7 +384,7 @@ impl GitExecutor {
             Ok(child) => child,
             Err(failure) => {
                 tracing::warn!(
-                    error = %kt::error_chain(&failure),
+                    error = %compat::error_chain(&failure),
                     "git {operation} could not be started (is git installed?)"
                 );
                 return GitResult {
@@ -530,7 +530,7 @@ impl GitExecutor {
         while EXITING.load(Ordering::SeqCst) {
             std::thread::park();
         }
-        let captured_stderr = kt::decode_to_string(&stderr.bytes);
+        let captured_stderr = compat::decode_to_string(&stderr.bytes);
         let Some(cause) = causes.cause() else {
             return GitResult {
                 exit_code: exit_code.unwrap_or(-1),
@@ -887,7 +887,7 @@ impl GitResult {
     }
 
     pub fn stdout_text(&self) -> String {
-        kt::decode_to_string(&self.stdout)
+        compat::decode_to_string(&self.stdout)
     }
 }
 
@@ -1111,7 +1111,7 @@ fi"#,
         let resolved = resolve_git_binary(OsStr::new("git"), Some(&path)).unwrap();
         let output = Command::new(&resolved).env_clear().output().unwrap();
         assert_eq!(
-            kt::decode_to_string(&output.stdout).trim(),
+            compat::decode_to_string(&output.stdout).trim(),
             "FAKE-GIT-FROM-PARENT-PATH"
         );
         assert_eq!(resolved, binary);
@@ -1248,7 +1248,7 @@ fi"#,
         let sha = "a".repeat(40);
         assert_eq!(GitExecutor::parse_sha(&result.stdout), Some(sha.clone()));
         assert!(result.stderr.contains("dubious ownership"));
-        assert_eq!(kt::trim(&result.stdout_text()), sha);
+        assert_eq!(compat::trim(&result.stdout_text()), sha);
         assert_ne!(result.stdout_text(), result.stderr);
     }
 
@@ -1259,13 +1259,13 @@ fi"#,
         let result = fixture.executor().run(&["log"], &[], None, None);
         assert!(result.ok(), "{result:?}");
         assert!(
-            kt::lines(&result.stdout_text())
+            compat::lines(&result.stdout_text())
                 .filter(|&line| line == "stdoutline")
                 .count()
                 > 40_000
         );
         assert!(
-            kt::lines(&result.stderr)
+            compat::lines(&result.stderr)
                 .filter(|&line| line == "stderrline")
                 .count()
                 > 40_000
@@ -1446,7 +1446,7 @@ fi"#,
             .run(&["log"], &[], None, None);
         assert!(result.ok(), "{result:?}");
         assert_eq!(
-            kt::lines(&result.stdout_text())
+            compat::lines(&result.stdout_text())
                 .filter(|&line| line == "payloadline")
                 .count(),
             1000
@@ -1525,7 +1525,7 @@ fi"#,
             .chain(std::iter::once("--version"))
             .collect();
         assert_eq!(
-            kt::lines(&result.stdout_text())
+            compat::lines(&result.stdout_text())
                 .filter(|line| !line.is_empty())
                 .collect::<Vec<_>>(),
             expected
@@ -1630,8 +1630,8 @@ fi"#,
             assert!(
                 output.status.success(),
                 "{}\n{}",
-                kt::decode_to_string(&output.stdout),
-                kt::decode_to_string(&output.stderr)
+                compat::decode_to_string(&output.stdout),
+                compat::decode_to_string(&output.stderr)
             );
             return;
         }

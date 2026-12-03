@@ -7,8 +7,8 @@ use indexmap::IndexMap;
 
 use super::index_builder::IndexBuilder;
 use super::policy_service::ServiceError;
+use crate::compat;
 use crate::content::{ContentPathPolicy, TreePath, allows_root_file};
-use crate::kt;
 use crate::page::{Citation, Heading, IndexedPage, PageId, PageIndex};
 use crate::root::{RootAvailability, RootName, RootedPageId, Snapshot};
 use crate::search::{Highlight, SearchHit, SearchProvider, SearchQuery, SearchResults};
@@ -139,7 +139,7 @@ impl SearchService {
         Self::with_availability(
             provider,
             index_builder,
-            Arc::new(RootAvailability::new(Arc::new(kt::SystemClock))),
+            Arc::new(RootAvailability::new(Arc::new(compat::SystemClock))),
             policies,
         )
     }
@@ -240,7 +240,7 @@ fn grammar(
     offset: Option<&str>,
 ) -> Result<Request, GrammarError> {
     // Trim U+001C to U+001F and retain U+0085, as the JVM server does; `str::trim` does the reverse.
-    let query = kt::trim(q.unwrap_or_default());
+    let query = compat::trim(q.unwrap_or_default());
     let limit_value = bounded_int(
         limit,
         SearchService::MIN_LIMIT,
@@ -257,7 +257,7 @@ fn grammar(
         return Err(GrammarError::QueryRequired);
     }
     // The 512-unit limit counts UTF-16 units, as the JVM server does: a supplementary character costs two.
-    if kt::utf16_len(query) > SearchService::MAX_QUERY_UTF16_UNITS {
+    if compat::utf16_len(query) > SearchService::MAX_QUERY_UTF16_UNITS {
         return Err(GrammarError::QueryTooLong);
     }
     let Some(limit) = limit_value else {
@@ -280,7 +280,7 @@ fn grammar(
 fn bounded_int(text: Option<&str>, min: i32, max: i32, default: i32) -> Option<i32> {
     match text {
         None => Some(default),
-        Some(text) => kt::to_int_or_null(text).filter(|value| (min..=max).contains(value)),
+        Some(text) => compat::to_int_or_null(text).filter(|value| (min..=max).contains(value)),
     }
 }
 
@@ -963,7 +963,7 @@ mod tests {
                 listeners: Vec::new(),
                 page_listeners: Vec::new(),
                 search_indexer: None,
-                availability: Arc::new(RootAvailability::new(Arc::new(kt::SystemClock))),
+                availability: Arc::new(RootAvailability::new(Arc::new(compat::SystemClock))),
                 retirements: retirements.clone(),
                 limbo: Arc::new(RootLimbo::default()),
                 epochs: Arc::new(ObservationEpoch::new(

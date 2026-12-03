@@ -14,7 +14,7 @@ use plainbase_config::{
     AuthMode, ConfigLoader, InvocationInputs, PlainbaseConfig, RootsConfig, RootsOrigin,
     StorageBackend,
 };
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_http::{EngineFailureOwner, HttpServer, HttpServerControl, ManagedHttpPolicy};
 use plainbase_lifecycle::{CleanupDomain, LifecycleFailure, SignalIntake, StopCause, StopLatch};
 use plainbase_protocol::{JsonText, JsonTree};
@@ -315,7 +315,7 @@ impl PreparedDesktop {
 }
 
 fn path_text(path: &Path) -> String {
-    kt::decode_to_string(path.as_os_str().as_encoded_bytes())
+    compat::decode_to_string(path.as_os_str().as_encoded_bytes())
 }
 
 fn write_ready(stdout: &CommandStream, ready: &DesktopReady) -> Result<(), BoxError> {
@@ -363,13 +363,13 @@ pub fn managed_config(inputs: &InvocationInputs) -> Result<PlainbaseConfig, BoxE
     }
     if env
         .keys()
-        .any(|key| PROXY_VARIABLES.contains(&kt::uppercase(key).as_str()))
+        .any(|key| PROXY_VARIABLES.contains(&compat::uppercase(key).as_str()))
     {
         return Err(DesktopServeError::ProxyEnvironment.into());
     }
     if env
         .get("PLAINBASE_LOG_LEVEL")
-        .is_some_and(|level| !LOG_LEVELS.contains(&kt::uppercase(level).as_str()))
+        .is_some_and(|level| !LOG_LEVELS.contains(&compat::uppercase(level).as_str()))
     {
         return Err(DesktopServeError::LogLevel.into());
     }
@@ -1093,7 +1093,7 @@ mod tests {
             assert!(!served);
             assert_eq!(ready.text(), "");
             assert_eq!(
-                plainbase_domain::kt::trim(&diagnostics.text()),
+                plainbase_domain::compat::trim(&diagnostics.text()),
                 format!("desktop-serve: {message}")
             );
         }
@@ -1201,7 +1201,7 @@ mod tests {
                 panic!("expected the original read error");
             };
             assert_eq!(
-                plainbase_domain::kt::error_chain(error.as_ref()),
+                plainbase_domain::compat::error_chain(error.as_ref()),
                 "managed read failed: inner detail"
             );
             assert_eq!(outcome.finish(&output, io::sink()), 1);

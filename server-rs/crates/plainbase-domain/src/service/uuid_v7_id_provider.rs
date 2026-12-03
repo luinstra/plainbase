@@ -61,7 +61,7 @@ fn unix_millis_now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kt;
+    use crate::compat;
     use std::cmp::Ordering as TextOrdering;
     use std::collections::HashSet;
     use std::sync::Arc;
@@ -81,7 +81,7 @@ mod tests {
         assert_ne!(first, second);
         // The 48-bit millisecond prefix is non-decreasing, so the canonical text sorts by time.
         assert_ne!(
-            kt::cmp_utf16(&first.value(), &second.value()),
+            compat::cmp_utf16(&first.value(), &second.value()),
             TextOrdering::Greater
         );
     }

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use plainbase_domain::kt::error_chain;
+use plainbase_domain::compat::error_chain;
 use plainbase_git::{GitExecutor, run_auto_maintenance};
 use plainbase_lifecycle::{
     CleanupDomain, Closer, CompletionWait, FailureSink, Phase, ServerResources,

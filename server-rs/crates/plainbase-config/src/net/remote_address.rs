@@ -3,7 +3,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ipnet::IpNet;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 
 /// Canonical ADR-0008 predicates shared by the bind guard, secure-context test and spoof check;
 /// they consume these, never a hand-rolled string compare.
@@ -22,7 +22,7 @@ impl RemoteAddress {
             return false;
         };
         // Match the JVM server's root-locale lowercasing, including non-ASCII text.
-        let host = kt::lowercase(host);
+        let host = compat::lowercase(host);
         matches!(host.as_str(), "localhost" | "ip6-localhost")
             || parse_numeric_literal(&host).is_some_and(|address| address.is_loopback())
     }
@@ -50,7 +50,7 @@ impl RemoteAddress {
             && forwarded_proto_values.iter().all(|value| {
                 value.split(',').all(|token| {
                     // Trim uses the JVM whitespace set: U+001C to U+001F count, U+0085 does not.
-                    let token = kt::trim(token);
+                    let token = compat::trim(token);
                     // JDK case-insensitive comparison also folds long-s to ASCII s. Exhaustively
                     // checked against JDK 25 for each character of the fixed word "https".
                     let mut chars = token.chars();
@@ -73,7 +73,7 @@ impl RemoteAddress {
 
 fn strip_port(host_port: &str) -> Option<&str> {
     // Use the JVM server's whitespace set, which differs from Rust's.
-    let host = kt::trim(host_port);
+    let host = compat::trim(host_port);
     if let Some(bracketed) = host.strip_prefix('[') {
         // Offsets stay internal; ASCII delimiters mark UTF-8 boundaries just as UTF-16.
         let (content, suffix) = bracketed.split_once(']')?;
@@ -97,7 +97,7 @@ fn is_valid_port(port: &str) -> bool {
     // Checked i32 parsing rejects overflow even for arbitrarily long input.
     !port.is_empty()
         && port.bytes().all(|b| b.is_ascii_digit())
-        && kt::to_int_or_null(port).is_some_and(|value| (0..=65535).contains(&value))
+        && compat::to_int_or_null(port).is_some_and(|value| (0..=65535).contains(&value))
 }
 
 fn parse_numeric_literal(host: &str) -> Option<IpAddr> {
@@ -199,10 +199,10 @@ fn parse_ipv6_words(part: &str) -> Option<Vec<u16>> {
 fn parse_cidr(cidr: &str) -> Option<IpNet> {
     let (network, prefix) = cidr.split_once('/')?;
     // Trim network and prefix independently with the JVM server's whitespace set.
-    let network = parse_numeric_literal(kt::trim(network))?;
+    let network = parse_numeric_literal(compat::trim(network))?;
     // The JVM server accepts a sign and BMP decimal digits in prefixes, unlike generic CIDR parsers.
     // Reject i32 overflow, negative prefixes and values above family-specific upper bounds.
-    let prefix = u8::try_from(kt::to_int_or_null(kt::trim(prefix))?).ok()?;
+    let prefix = u8::try_from(compat::to_int_or_null(compat::trim(prefix))?).ok()?;
     IpNet::new(network, prefix).ok()
 }
 

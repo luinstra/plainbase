@@ -8,7 +8,7 @@ mod policy_db;
 use std::sync::Arc;
 
 use log_capture::Capture;
-use plainbase_domain::kt::SystemClock;
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::principal::Principal;
 use plainbase_domain::repository::AgentMode;
 use plainbase_domain::service::ApiTokenService;

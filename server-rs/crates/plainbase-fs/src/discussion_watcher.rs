@@ -2,9 +2,9 @@
 
 use crate::file_watcher::{DiscussionWatchDirectoryChanged, WatchLogProfile, panic_error};
 use crate::{FileWatcher, FileWatcherOptions, WatchBackend, WatchMode, absolute_normalized};
+use plainbase_domain::compat::error_chain;
 use plainbase_domain::content::{ContentStore, WatchCallbacks, WatchHandle};
 use plainbase_domain::discussion::{DiscussionId, DiscussionWatchSink};
-use plainbase_domain::kt::error_chain;
 use plainbase_domain::service::RootStoreError;
 use std::cell::Cell;
 use std::error::Error;

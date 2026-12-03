@@ -1,7 +1,7 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/markdown/FrontmatterReader.kt`.
 
 use indexmap::{IndexMap, IndexSet};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::page::{
     Detection, Frontmatter, FrontmatterBlock, FrontmatterParser, FrontmatterValue, Scalar,
     StringList,
@@ -27,7 +27,7 @@ impl FrontmatterReader {
         let Detection::Present(block) = detection else {
             return Frontmatter::empty();
         };
-        let inner = kt::decode_to_string(&source[block.inner_start..block.inner_end]);
+        let inner = compat::decode_to_string(&source[block.inner_start..block.inner_end]);
         // Derive legitimate keys from the block itself, never from the more permissive visitor.
         // Match the JVM scan: split on LF only and remove trailing CR, without splitting bare-CR lines.
         // Preserve key insertion order, as the JVM server's ordered set does.
@@ -52,7 +52,7 @@ fn supported_key(line: &str) -> Option<&str> {
     let colon = trimmed_right.find(':')?;
     let after_colon = &trimmed_right[colon + 1..];
     // Trim uses the JVM server's whitespace set: U+001C to U+001F count, NEL does not.
-    let value = kt::trim(after_colon);
+    let value = compat::trim(after_colon);
     // Indented lines (nested-map members, block-list items) are never keys, so a nested key the
     // visitor leaks, such as `name` under `author:`, is absent here and gets dropped with a warning.
     if line.starts_with([' ', '\t', '#'])
@@ -81,7 +81,7 @@ fn extension_entries(inner: &str) -> IndexMap<String, Vec<String>> {
     let mut current = None;
     let mut literal = false;
     // flexmark splits CRLF, LF and bare CR, unlike the supported-key LF-only scan.
-    let mut lines = kt::lines(&normalized).peekable();
+    let mut lines = compat::lines(&normalized).peekable();
     while let Some(line) = lines.next() {
         // The rewrapped closer occupies the next line, not a trailing empty continuation.
         if line.is_empty() && lines.peek().is_none() {
@@ -179,14 +179,14 @@ fn flow_list(value: &str) -> Option<FrontmatterValue> {
     // The extension hands a flow list back as one raw `[a, b]` string, so the flow syntax is split
     // here, quote-aware so a quoted comma like `["a, b", c]` is not mis-split.
     // The flow-list boundary and each item use the JVM server's whitespace set.
-    let trimmed = kt::trim(value);
-    let inner = kt::trim(trimmed.strip_prefix('[')?.strip_suffix(']')?);
+    let trimmed = compat::trim(value);
+    let inner = compat::trim(trimmed.strip_prefix('[')?.strip_suffix(']')?);
     let values = if inner.is_empty() {
         Vec::new()
     } else {
         split_top_level(inner)
             .into_iter()
-            .map(|item| strip_quotes(kt::trim(item)))
+            .map(|item| strip_quotes(compat::trim(item)))
             .collect()
     };
     Some(FrontmatterValue::StringList(StringList { values }))
@@ -536,7 +536,7 @@ mod tests {
                 actual,
                 expected,
                 "oracle case {id}: {:?}",
-                kt::decode_to_string(&source)
+                compat::decode_to_string(&source)
             );
             count += 1;
         }

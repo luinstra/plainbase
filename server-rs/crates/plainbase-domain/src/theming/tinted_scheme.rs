@@ -6,7 +6,7 @@ use indexmap::IndexMap;
 use regex::Regex;
 
 use super::ThemeMode;
-use crate::kt;
+use crate::compat;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TintedFailureKind {
@@ -465,7 +465,7 @@ impl TintedSchemes {
             return ParseResult::Rejected(failure);
         }
         // Kotlin splits on `\n` only, drops the empty segment after a final `\n`, then
-        // strips one `\r` from each line. `kt::lines` would differ: it splits on a bare CR and keeps
+        // strips one `\r` from each line. `compat::lines` would differ: it splits on a bare CR and keeps
         // that final empty line. A bare CR never gets here.
         let lines = text.strip_suffix('\n').unwrap_or(text).split('\n');
         let mut parser = LineParser::new();
@@ -667,14 +667,14 @@ impl LineParser {
         let indent = line.len() - line.trim_start_matches(' ').len();
         match self.context {
             Context::BlockStart { line: start } => {
-                if indent == 0 || kt::is_blank(line) {
+                if indent == 0 || compat::is_blank(line) {
                     return TintedSchemes::line_rejected(TintedRule::ValueForm, start);
                 }
                 self.context = Context::BlockContent { indent };
                 return LineResult::Accepted;
             }
             Context::BlockContent { indent: block } => {
-                if !kt::is_blank(line) && indent >= block {
+                if !compat::is_blank(line) && indent >= block {
                     return LineResult::Accepted;
                 }
                 self.context = Context::TopLevel;
@@ -915,7 +915,7 @@ mod tests {
 
     fn without_key(key: &str) -> String {
         let prefix = format!("{key}:");
-        kt::lines(&sample())
+        compat::lines(&sample())
             .filter(|line| {
                 !(line.starts_with(&prefix) || (key == "palette" && line.starts_with("  ")))
             })

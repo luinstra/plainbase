@@ -21,13 +21,13 @@ use base64::{
 use http::{HeaderMap, Method, Request, StatusCode, header};
 use hyper::server::conn::http1;
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::Clock;
 use plainbase_domain::content::{ContentRead, TreePath};
 use plainbase_domain::discussion::{
     BootTombstone, CollectionVisit, CommentId, DiscussionId, DiscussionIndex, DiscussionRows,
     DiscussionStore, EntriesRead, EntryListing, EntryName, EntryPath, EntryPut, EntryVersion,
     IdentityDigest, PageRef, RowUpdate, Stamp, StoreWrite, Tombstone,
 };
-use plainbase_domain::kt::Clock;
 use plainbase_domain::page::IndexedPage;
 use plainbase_domain::principal::{Agent, Human, Principal, SubjectKey};
 use plainbase_domain::repository::{AgentMode, AuditRepository, Role, RoleRepository};

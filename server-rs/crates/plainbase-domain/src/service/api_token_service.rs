@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::kt::Clock;
+use crate::compat::Clock;
 use crate::principal::{
     Agent, MintedToken, Principal, TokenMinter, TokenSecretHasher, parse_token,
 };

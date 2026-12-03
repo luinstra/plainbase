@@ -1,6 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/domain/content/FolderMeta.kt`.
 
-use crate::kt;
+use crate::compat;
 
 /// Parsed `_folder.yaml` metadata for a content folder.
 ///
@@ -39,18 +39,18 @@ impl FolderMeta {
     pub fn parse(body: &str, source: &str) -> FolderMeta {
         let mut meta = FolderMeta::default();
         // Match the JVM server's bare-CR line endings and whitespace set for trimming and blank values.
-        for line in kt::lines(body) {
-            let Some((key, value)) = Self::parse_entry(kt::trim(line), source) else {
+        for line in compat::lines(body) {
+            let Some((key, value)) = Self::parse_entry(compat::trim(line), source) else {
                 continue;
             };
             match key {
                 "title" => meta.title = Some(value.to_owned()),
                 "slug" => meta.slug = Some(value.to_owned()),
                 "description" => {
-                    meta.description = (!kt::is_blank(value)).then(|| value.to_owned());
+                    meta.description = (!compat::is_blank(value)).then(|| value.to_owned());
                 }
                 // Accept every BMP decimal digit, as the JVM server does.
-                "order" => match kt::to_int_or_null(value) {
+                "order" => match compat::to_int_or_null(value) {
                     None => tracing::warn!("Ignoring non-integer 'order' in {source}: '{value}'"),
                     Some(parsed) => meta.order = Some(parsed),
                 },
@@ -73,8 +73,8 @@ impl FolderMeta {
         // Kotlin's `indexOf` counts UTF-16 units and this is a byte offset; `:` is ASCII, so both
         // split the line at the same character.
         Some((
-            kt::trim(&line[..colon]),
-            Self::strip_quotes(kt::trim(&line[colon + 1..])),
+            compat::trim(&line[..colon]),
+            Self::strip_quotes(compat::trim(&line[colon + 1..])),
         ))
     }
 
@@ -82,7 +82,7 @@ impl FolderMeta {
     fn strip_quotes(value: &str) -> &str {
         // Kotlin's `length < 2` counts UTF-16 units, so it is measured the same way here. A quote
         // is one unit and one byte, so the byte slice removes exactly what Kotlin's `substring` removes.
-        if kt::utf16_len(value) < 2 {
+        if compat::utf16_len(value) < 2 {
             return value;
         }
         for quote in ['"', '\''] {

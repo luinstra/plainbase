@@ -488,7 +488,7 @@ pub(crate) fn path_text(path: &Path) -> Cow<'_, str> {
     // malformed sequence, while Rust's lossy path display emits three replacement characters.
     match path.to_str() {
         Some(text) => Cow::Borrowed(text),
-        None => Cow::Owned(plainbase_domain::kt::decode_to_string(
+        None => Cow::Owned(plainbase_domain::compat::decode_to_string(
             path.as_os_str().as_encoded_bytes(),
         )),
     }

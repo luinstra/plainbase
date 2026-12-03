@@ -5,9 +5,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::content::ContentPathPolicy;
 use plainbase_domain::history::{HistoryProvider, HistoryProviders};
-use plainbase_domain::kt::SystemClock;
 use plainbase_domain::page::{FrontmatterParser, PageIndex, PageIndexView};
 use plainbase_domain::render::MarkdownRenderer;
 use plainbase_domain::repository::{

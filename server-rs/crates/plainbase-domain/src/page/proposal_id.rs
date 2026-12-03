@@ -24,7 +24,7 @@ pub enum ProposalIdError {
     #[error("not a valid UUID: '{0}'")]
     InvalidUuid(String),
     /// `from_byte_array` was given other than 16 bytes. The payload is the Kotlin stdlib's message, from
-    /// `kt::uuid_from_byte_array`.
+    /// `compat::uuid_from_byte_array`.
     #[error("{0}")]
     WrongByteCount(String),
 }
@@ -79,7 +79,7 @@ mod tests {
         assert!(ProposalId::from_byte_array(&[0; 15]).is_err());
     }
 
-    // Not in the Kotlin suite. The acceptance set and the stdlib messages are tested in `kt`; these pin that
+    // Not in the Kotlin suite. The acceptance set and the stdlib messages are tested in `compat`; these pin that
     // this type uses them.
 
     #[test]

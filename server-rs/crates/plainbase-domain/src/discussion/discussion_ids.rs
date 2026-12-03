@@ -2,7 +2,7 @@
 
 use uuid::Uuid;
 
-use crate::kt;
+use crate::compat;
 use crate::uuid_id::uuid_id;
 
 const CANONICAL_UUID_LENGTH: usize = 36;
@@ -79,7 +79,7 @@ fn has_v7_version_and_variant(text: &str) -> bool {
             .nth(index)
             .and_then(|unit| char::from_u32(u32::from(unit)))
     };
-    kt::utf16_len(text) == CANONICAL_UUID_LENGTH
+    compat::utf16_len(text) == CANONICAL_UUID_LENGTH
         && unit_at(UUID_VERSION_INDEX) == Some('7')
         && unit_at(UUID_VARIANT_INDEX).is_some_and(|c| "89ab".contains(c))
 }

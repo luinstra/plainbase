@@ -15,13 +15,13 @@ use http::{HeaderMap, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::content::{ContentPathPolicy, ContentRead};
 use plainbase_domain::discussion::{
     BootTombstone, COLLECTION_DIR, CollectionVisit, CommentId, DiscussionId, DiscussionIndex,
     DiscussionStore, EntriesRead, EntryListing, EntryName, EntryPath, EntryPut, EntryVersion,
     PageRef, RESERVED_COLLECTION_ROOT, Stamp, StoreWrite, Tombstone,
 };
-use plainbase_domain::kt::{Clock, SystemClock};
 use plainbase_domain::page::{IndexedPage, PageId};
 use plainbase_domain::principal::Principal;
 use plainbase_domain::repository::{

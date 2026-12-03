@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use plainbase_cli::cli::ReindexCommand;
 use plainbase_config::PlainbaseConfig;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::search::{SearchHit, SearchProvider, SearchQuery};
 use plainbase_store::search::{Fts5SearchProvider, SearchDb};
@@ -63,7 +63,10 @@ fn destroy_search_db_recover_via_plainbase_reindex_hashes_ordered_answers_and_th
             "reindex: rebuilt the search index for {PAGE_COUNT} page(s) under {}",
             config.content_dir.display()
         );
-        assert!(kt::lines(&output).any(|line| line == summary), "{output}");
+        assert!(
+            compat::lines(&output).any(|line| line == summary),
+            "{output}"
+        );
 
         with_search_provider(&search_path, |provider| {
             assert_eq!(provider.indexed_state()?, before_state);

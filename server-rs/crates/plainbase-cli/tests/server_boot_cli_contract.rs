@@ -21,7 +21,7 @@ use http::Request;
 use http_body_util::{BodyExt, Empty};
 use hyper_util::rt::TokioIo;
 use indexmap::IndexMap;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_fs::{DataDirLock, Marker, close_file};
 use plainbase_git::{GitExecutor, GitResult};
 use plainbase_lifecycle::LifecycleFailure;
@@ -167,8 +167,8 @@ fn invalid_git_repository() -> TestResult<()> {
                 suite.write_git_preflight_evidence(&version, &access)?;
                 assert!(!access.ok(), "{access:?}");
                 assert_eq!(access.exit_code, 128, "{access:?}");
-                assert!(!kt::is_blank(&access.stderr), "{access:?}");
-                assert_eq!(kt::trim(&access.stdout_text()), "");
+                assert!(!compat::is_blank(&access.stderr), "{access:?}");
+                assert_eq!(compat::trim(&access.stdout_text()), "");
 
                 let result = fixture.run(
                     "invalidGitRepository",
@@ -689,7 +689,7 @@ impl Suite {
                     let response = send.send_request(request).await?;
                     let status = response.status().as_u16();
                     let body = response.into_body().collect().await?.to_bytes();
-                    Ok::<_, hyper::Error>((status, kt::decode_to_string(&body)))
+                    Ok::<_, hyper::Error>((status, compat::decode_to_string(&body)))
                 };
                 tokio::pin!(response, connection);
                 let result = tokio::select! {
@@ -933,7 +933,7 @@ impl<'a> Fixture<'a> {
                 .map(|&(key, value)| (key.into(), value.into())),
         )
         .collect();
-        let port = kt::to_int_or_null(&port).unwrap_or(0);
+        let port = compat::to_int_or_null(&port).unwrap_or(0);
         RunningChild::spawn(case, self.suite, &self.work, port, env)
     }
 
@@ -1226,7 +1226,7 @@ impl<'a> RunningChild<'a> {
                     });
                 }
                 Ok((status, body)) => last_failure = format!("HTTP {status}: {body}"),
-                Err(error) => last_failure = kt::error_chain(error.as_ref()),
+                Err(error) => last_failure = compat::error_chain(error.as_ref()),
             }
             sleep_until(deadline, POLL);
         }
@@ -1581,8 +1581,8 @@ impl<'a> RunningChild<'a> {
     fn diagnostics(&self) -> String {
         format!(
             "stdout={} stderr={}",
-            kt::decode_to_string(&self.stdout.snapshot()),
-            kt::decode_to_string(&self.stderr.snapshot())
+            compat::decode_to_string(&self.stdout.snapshot()),
+            compat::decode_to_string(&self.stderr.snapshot())
         )
     }
 }
@@ -1659,11 +1659,11 @@ impl fmt::Debug for CompletedChild {
 
 impl CompletedChild {
     pub fn stdout_text(&self) -> String {
-        kt::decode_to_string(&self.stdout)
+        compat::decode_to_string(&self.stdout)
     }
 
     pub fn stderr_text(&self) -> String {
-        kt::decode_to_string(&self.stderr)
+        compat::decode_to_string(&self.stderr)
     }
 
     fn write(

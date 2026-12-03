@@ -1,6 +1,6 @@
 //! Validates metadata and body text for typed page creation.
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 
 /// Shared typed-creation validation. Header fields refuse ISO controls, noncharacters U+FFFE/U+FFFF,
 /// separators U+2028/U+2029 and unpaired surrogates. Format characters (joiners and bidi) remain legal.
@@ -16,7 +16,7 @@ pub fn invalid_typed_create_field(
     // The blank check treats U+001C through U+001F as whitespace and excludes U+0085.
     if r#type
         .iter()
-        .all(|&unit| char::from_u32(u32::from(unit)).is_some_and(kt::is_whitespace))
+        .all(|&unit| char::from_u32(u32::from(unit)).is_some_and(compat::is_whitespace))
     {
         Some("type")
     } else if has_invalid_header_unicode(title) {

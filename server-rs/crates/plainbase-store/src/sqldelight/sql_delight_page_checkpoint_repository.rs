@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use indexmap::IndexMap;
+use plainbase_domain::compat::error_chain;
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt::error_chain;
 use plainbase_domain::repository::{PageCheckpointRepository, StoreError};
 use plainbase_domain::root::RootedPageId;
 use rusqlite::{Connection, Row, named_params};

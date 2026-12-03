@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use indexmap::IndexSet;
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::content::{ContentStore, TreePath, TreePathError};
 use plainbase_domain::history::HistoryProvider;
-use plainbase_domain::kt::SystemClock;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{
     IdMapRepository, PageCheckpointRepository, RetirementRepository, StoreError,

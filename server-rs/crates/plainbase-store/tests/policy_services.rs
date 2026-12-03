@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use plainbase_domain::compat::Clock;
 use plainbase_domain::discussion::IdentityDigest;
-use plainbase_domain::kt::Clock;
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::{Agent, EditGrant, Human, Principal, SubjectKey};
 use plainbase_domain::repository::{

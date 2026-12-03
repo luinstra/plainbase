@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use http::HeaderMap;
 use plainbase_config::{AuthMode, PlainbaseConfig};
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::history::HistoryProviders;
-use plainbase_domain::kt::{Clock, SystemClock};
 use plainbase_domain::principal::{Human, Principal};
 use plainbase_domain::root::{RootName, RootRegistry, RootStoreEntry, RootStores};
 use plainbase_domain::service::{

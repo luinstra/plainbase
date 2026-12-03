@@ -8,9 +8,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
+use plainbase_domain::compat;
 use plainbase_domain::content::{ContentStore, TreePath};
 use plainbase_domain::history::{CommitIdentity, HistoryError, HistoryProvider};
-use plainbase_domain::kt;
 use plainbase_domain::repository::IdMapRepository;
 use plainbase_domain::root::RootName;
 use plainbase_domain::service::{IdProvider, WriteHistoryHook};
@@ -229,13 +229,13 @@ fn finish_write_test<T>(
         (Ok(Err(error)), Ok(())) => Err(error),
         (Ok(Err(error)), Err(close)) => Err(format!(
             "{}\nclosing write REST fixture also failed: {}",
-            kt::error_chain(error.as_ref()),
-            kt::error_chain(close.as_ref()),
+            compat::error_chain(error.as_ref()),
+            compat::error_chain(close.as_ref()),
         )
         .into()),
         (Err(payload), Ok(())) => resume_unwind(payload),
         (Err(payload), Err(close)) => {
-            let close = kt::error_chain(close.as_ref());
+            let close = compat::error_chain(close.as_ref());
             let message = payload
                 .downcast_ref::<String>()
                 .map(String::as_str)

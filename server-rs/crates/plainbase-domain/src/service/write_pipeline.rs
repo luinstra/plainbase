@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 
+use crate::compat::{self, error_chain};
 use crate::content::{
     CasResult, ContentPathPolicy, ContentRead, ContentStore, CreateResult, TreePath,
     allows_rooted_file,
 };
 use crate::history::{CommitIdentity, HistoryError};
-use crate::kt::{self, error_chain};
 use crate::model::{Conflict, WriteOutcome};
 use crate::page::{FrontmatterParser, PageId, PageIndex, RootSection};
 use crate::principal::{CreateGrant, EditGrant};
@@ -843,7 +843,7 @@ impl WritePipeline {
         Conflict {
             reason: reason.to_owned(),
             // Kotlin `String(bytes, Charsets.UTF_8)`: the JDK's replacing decoder, as `decodeToString`.
-            current_content: current.map(kt::decode_to_string),
+            current_content: current.map(compat::decode_to_string),
             current_hash: current.map(|bytes| self.citations.content_hash(bytes)),
             current_path: current.map(|_| intent.path.clone()),
         }
@@ -1598,7 +1598,7 @@ mod tests {
 
     impl FrontmatterParser for LineFrontmatter {
         fn parse(&self, source: &[u8]) -> Frontmatter {
-            let text = kt::decode_to_string(source);
+            let text = compat::decode_to_string(source);
             let mut values = IndexMap::new();
             if let Some((block, _)) = text
                 .strip_prefix("---\n")
@@ -1660,7 +1660,7 @@ mod tests {
         fn with_policy(policy: Arc<ContentPathPolicy>) -> World {
             let disk = Arc::new(Disk::default());
             let ids = Arc::new(Ids::default());
-            let availability = Arc::new(RootAvailability::new(Arc::new(kt::SystemClock)));
+            let availability = Arc::new(RootAvailability::new(Arc::new(compat::SystemClock)));
             let aliases = Arc::new(UrlAliasRegistry::new(Arc::new(Aliases::default())).unwrap());
             let policies = IndexMap::from([(docs(), policy)]);
             let backend = RootBackend::Local {
@@ -2081,7 +2081,7 @@ mod tests {
             outcome.unwrap(),
             WriteOutcome::Conflict(Conflict {
                 reason: "content_changed".to_owned(),
-                current_content: Some(kt::decode_to_string(&on_disk)),
+                current_content: Some(compat::decode_to_string(&on_disk)),
                 current_hash: Some(hash(&on_disk)),
                 current_path: Some(path("guides/edit-me.md")),
             })

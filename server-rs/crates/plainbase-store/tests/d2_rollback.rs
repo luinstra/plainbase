@@ -10,7 +10,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use plainbase_domain::kt::{Clock, SystemClock};
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::principal::{CredentialError, PasswordHasher};
 use plainbase_domain::repository::{
     RoleRepository, SessionRepository, SessionRow, SetupTokenRepository, StoreError,

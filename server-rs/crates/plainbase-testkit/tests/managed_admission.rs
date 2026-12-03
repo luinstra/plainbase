@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use plainbase_config::AuthMode;
-use plainbase_domain::{kt, search::SearchProvider};
+use plainbase_domain::{compat, search::SearchProvider};
 use plainbase_fs::close_file;
 use plainbase_http::routes::EmbeddedFrontend;
 use plainbase_http::{
@@ -155,12 +155,12 @@ fn assert_refusals(address: SocketAddr, other: SocketAddr, origin: &str) -> Resu
                 .unwrap_or_default()
                 .contains(status)
         );
-        assert!(kt::lowercase(head).contains("content-type: application/json"));
+        assert!(compat::lowercase(head).contains("content-type: application/json"));
         assert_eq!(
             primitive_content(body.as_bytes(), &["error"], "code")?,
             code
         );
-        assert!(!kt::is_blank(&primitive_content(
+        assert!(!compat::is_blank(&primitive_content(
             body.as_bytes(),
             &["error"],
             "message"
@@ -179,8 +179,8 @@ fn normal_assembly_preserves_host_origin_and_mcp_behavior_and_has_no_managed_ins
             let health = desktop_http(port, "GET", "/healthz", Some(&headers), b"", false)?;
             assert!(health.contains("200 OK"));
             assert!(
-                !kt::lowercase(&health)
-                    .contains(&kt::lowercase(ManagedHttpPolicy::INSTANCE_HEADER))
+                !compat::lowercase(&health)
+                    .contains(&compat::lowercase(ManagedHttpPolicy::INSTANCE_HEADER))
             );
             assert!(
                 desktop_http(port, "POST", RESCAN, Some(&headers), b"", false)?.contains("200 OK")

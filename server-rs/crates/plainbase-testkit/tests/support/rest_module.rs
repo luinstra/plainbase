@@ -12,7 +12,7 @@ use axum::{Extension, Router, response::Response};
 use http::header;
 use indexmap::IndexMap;
 use plainbase_config::AuthMode;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_http::routes::{
     CONTENT_SECURITY_POLICY, EmbeddedFrontend, X_CONTENT_TYPE_OPTIONS, bundle_resource_bytes,
     take_media_range,
@@ -222,7 +222,7 @@ pub async fn observe_wire(
         headers
             .entry(name.to_ascii_lowercase())
             .or_default()
-            .push(kt::trim(value).to_owned());
+            .push(compat::trim(value).to_owned());
     }
     let head = WireHead {
         status_line: status_line.to_owned(),

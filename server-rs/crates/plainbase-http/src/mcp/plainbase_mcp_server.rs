@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use http::request::Parts;
 use plainbase_config::PlainbaseConfig;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::page::{PageId, ProposalId};
 use plainbase_domain::principal::{Agent, Principal};
 use plainbase_domain::root::RootName;
@@ -604,7 +604,7 @@ fn catching_errors(body: impl FnOnce() -> ToolExecution) -> CallToolResult {
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(Ok(result)) => result,
         Ok(Err(ToolFailure::Service(failure))) => mcp_failure_result(failure),
-        Ok(Err(failure)) => internal_error(kt::error_chain(&failure)),
+        Ok(Err(failure)) => internal_error(compat::error_chain(&failure)),
         Err(payload) => internal_error(
             payload
                 .downcast_ref::<&str>()
@@ -636,10 +636,10 @@ fn mcp_failure_result(failure: ServiceError) -> CallToolResult {
             ),
         ),
         ServiceError::AmbiguousPageId(ambiguous) => ambiguous_result(ambiguous)
-            .unwrap_or_else(|failure| internal_error(kt::error_chain(&failure))),
+            .unwrap_or_else(|failure| internal_error(compat::error_chain(&failure))),
         failure @ (ServiceError::DiscussionReadFailed(_)
         | ServiceError::DiscussionRefused(_)
-        | ServiceError::Internal(_)) => internal_error(kt::error_chain(&failure)),
+        | ServiceError::Internal(_)) => internal_error(compat::error_chain(&failure)),
     }
 }
 
@@ -724,7 +724,7 @@ fn error_result(code: impl Into<String>, message: impl Into<String>) -> CallTool
     };
     match serde_json::to_string(&envelope) {
         Ok(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
-        Err(failure) => internal_error(kt::error_chain(&failure)),
+        Err(failure) => internal_error(compat::error_chain(&failure)),
     }
 }
 

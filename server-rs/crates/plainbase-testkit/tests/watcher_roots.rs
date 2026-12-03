@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use plainbase_cli::watcher_roots;
-use plainbase_domain::kt::SystemClock;
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::root::{
     HistoryMode, Root, RootAvailability, RootBackend, RootName, RootRegistry, UnavailableCause,
 };

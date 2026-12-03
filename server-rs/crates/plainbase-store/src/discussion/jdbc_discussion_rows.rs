@@ -9,7 +9,7 @@ use plainbase_domain::discussion::{
     EntryRow, EntryRowData, MatchRange, Placement, RowReadError, RowUpdate, RowWriterBody, Stamp,
     Upsert,
 };
-use plainbase_domain::{kt, page::PageId, repository::StoreError, root::RootName};
+use plainbase_domain::{compat, page::PageId, repository::StoreError, root::RootName};
 use rusqlite::{Connection, Params, Row, params, types::ValueRef};
 
 use super::DiscussionDb;
@@ -452,7 +452,7 @@ fn decode_match(raw: &str, raw_placement: Option<&str>) -> Option<AnchorMatch> {
             });
         }
         // This field was parsed as a signed long, accepting a leading plus and Unicode digits.
-        let line = kt::to_long_or_null(placement.strip_prefix("line:")?)?;
+        let line = compat::to_long_or_null(placement.strip_prefix("line:")?)?;
         return (line > 0).then_some(AnchorMatch::Changed {
             placement: Placement::Line { line },
         });
@@ -493,7 +493,7 @@ fn ascii_int(value: &str) -> Option<usize> {
     if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    usize::try_from(kt::to_int_or_null(value)?).ok()
+    usize::try_from(compat::to_int_or_null(value)?).ok()
 }
 
 #[must_use]
