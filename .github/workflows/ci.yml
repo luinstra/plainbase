@@ -78,6 +78,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    # Line tables keep backtrace file:line and cut link time. A job env, unlike a custom --profile,
+    # reaches Cargo runs inside tests and rust-cache's key.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v7
 
