@@ -50,6 +50,10 @@ jobs:
         run: |
           channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*(#.*)?$/\1/p' rust-toolchain.toml)
           rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
+          # rust-cache hashes every installed toolchain into its key, so the image's own Rust would turn caches cold
+          # whenever the runner image updates. Keep only the pinned one, as the default so a bare `rustc` still works.
+          rustup default "$channel"
+          rustup toolchain list --quiet | grep -v "^$channel-" | xargs -r -n1 rustup toolchain uninstall
 
       # Caches the registry and compiled dependencies per job, keyed on the toolchain and lockfile. The action does not
       # hash the workspace root manifest, which holds the build profiles, so the key adds it without its version line:
@@ -99,6 +103,10 @@ jobs:
         run: |
           channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*(#.*)?$/\1/p' rust-toolchain.toml)
           rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
+          # rust-cache hashes every installed toolchain into its key, so the image's own Rust would turn caches cold
+          # whenever the runner image updates. Keep only the pinned one, as the default so a bare `rustc` still works.
+          rustup default "$channel"
+          rustup toolchain list --quiet | grep -v "^$channel-" | xargs -r -n1 rustup toolchain uninstall
 
       # Caches the registry and compiled dependencies per job, keyed on the toolchain and lockfile. The action does not
       # hash the workspace root manifest, which holds the build profiles, so the key adds it without its version line:
@@ -148,6 +156,10 @@ jobs:
         run: |
           channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*(#.*)?$/\1/p' rust-toolchain.toml)
           rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
+          # rust-cache hashes every installed toolchain into its key, so the image's own Rust would turn caches cold
+          # whenever the runner image updates. Keep only the pinned one, as the default so a bare `rustc` still works.
+          rustup default "$channel"
+          rustup toolchain list --quiet | grep -v "^$channel-" | xargs -r -n1 rustup toolchain uninstall
 
       # Caches the registry and compiled dependencies per job, keyed on the toolchain and lockfile. The action does not
       # hash the workspace root manifest, which holds the build profiles, so the key adds it without its version line:
