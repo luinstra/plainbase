@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightApiTokenRepository.kt`.
+//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteApiTokenRepository.kt`.
 
 use std::sync::Arc;
 
@@ -10,22 +10,22 @@ use rusqlite::Connection;
 use rusqlite::named_params;
 use time::OffsetDateTime;
 
-use crate::sqldelight::{AppDb, query};
+use crate::app_db::{AppDb, query};
 
 /// Primitive SQL columns need no custom domain adapters. Enum names and epoch milliseconds are mapped
 /// only at this SQL boundary so domain rows retain their enum and Instant types.
-pub struct SqlDelightApiTokenRepository {
+pub struct SqliteApiTokenRepository {
     db: Arc<AppDb>,
 }
 
-impl std::fmt::Debug for SqlDelightApiTokenRepository {
+impl std::fmt::Debug for SqliteApiTokenRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightApiTokenRepository")
+        f.debug_struct("SqliteApiTokenRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightApiTokenRepository {
+impl SqliteApiTokenRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
     }
@@ -33,7 +33,7 @@ impl SqlDelightApiTokenRepository {
 
 // Callers handle SQL and decode failures as REST internal_error, MCP internal or an unexpected
 // admin-command failure, as the JVM server does.
-impl ApiTokenRepository for SqlDelightApiTokenRepository {
+impl ApiTokenRepository for SqliteApiTokenRepository {
     fn insert(&self, row: ApiTokenRow) -> Result<(), StoreError> {
         self.db.autocommit(|c| {
             c.prepare_cached(query("ApiTokens", "insert")?)
@@ -175,7 +175,7 @@ pub(crate) use super::rows::instant_from_epoch_milliseconds;
 
 #[cfg(test)]
 pub(crate) fn tokens_audit_test_db() -> Arc<AppDb> {
-    use crate::sqldelight::SQL_SOURCES;
+    use crate::app_db::SQL_SOURCES;
 
     Arc::new(AppDb::new(
         || {
@@ -217,8 +217,8 @@ mod tests {
         }
     }
 
-    fn repo() -> SqlDelightApiTokenRepository {
-        SqlDelightApiTokenRepository::new(tokens_audit_test_db())
+    fn repo() -> SqliteApiTokenRepository {
+        SqliteApiTokenRepository::new(tokens_audit_test_db())
     }
 
     #[test]
@@ -418,7 +418,7 @@ mod tests {
     #[test]
     fn duplicate_ids_and_invalid_stored_modes_return_store_errors() {
         let db = tokens_audit_test_db();
-        let repo = SqlDelightApiTokenRepository::new(Arc::clone(&db));
+        let repo = SqliteApiTokenRepository::new(Arc::clone(&db));
         repo.insert(row("abc")).unwrap();
         assert!(repo.insert(row("abc")).is_err());
         db.autocommit::<_, StoreError>(|c| {
@@ -448,7 +448,7 @@ mod tests {
             .map_err(store_error)
         })
         .unwrap();
-        let repo = SqlDelightApiTokenRepository::new(db);
+        let repo = SqliteApiTokenRepository::new(db);
         let found = repo.find_by_id("coerced").unwrap().unwrap();
         assert_eq!(found.secret_hash, b"01234567890123456789012345678901");
         assert_eq!(found.agent_label, "ci-bot");

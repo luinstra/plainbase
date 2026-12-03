@@ -1,6 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/search/Fts5RebuildExclusions.kt`.
 
-use crate::sqldelight::rows::store_error;
+use crate::app_db::rows::store_error;
 
 use indexmap::IndexSet;
 use plainbase_domain::repository::StoreError;

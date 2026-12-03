@@ -12,12 +12,12 @@ use plainbase_domain::repository::StoreError;
 use rusqlite::Connection;
 
 // Both derived databases use the same injectable connection lifecycle and ordered cleanup errors.
+use crate::app_db::rows::{store_error, xerial_required_text, xerial_text};
 use crate::search::transaction;
 pub use crate::search::{
     SearchDbCleanupFailure as DiscussionDbCleanupFailure,
     SearchDbConnection as DiscussionDbConnection,
 };
-use crate::sqldelight::rows::{store_error, xerial_required_text, xerial_text};
 
 thread_local! {
     static WRITING: RefCell<Vec<*const DiscussionDb>> = const { RefCell::new(Vec::new()) };

@@ -1048,7 +1048,7 @@ pub(super) mod tests {
         text.encode_utf16().collect()
     }
 
-    /// A `SessionService` over the store, as the Kotlin tests build one over a `SqlDelightSessionRepository`.
+    /// A `SessionService` over the store, as the Kotlin tests build one over a `SqliteSessionRepository`.
     pub(crate) fn session_service_over(store: &Arc<FakeStore>) -> SessionService {
         SessionService::new(
             Arc::new(FakeSessionMinter),

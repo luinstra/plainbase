@@ -57,8 +57,8 @@ use plainbase_security::{
     ApiTokenMinter, Argon2PasswordHasher, ProxyCsrf, SessionTokenMinter, SetupTokenMinter,
     TokenHasher, dummy_password_hash,
 };
+use plainbase_store::app_db::{AppDb, DatabaseFactory};
 use plainbase_store::search::Fts5SearchProvider;
-use plainbase_store::sqldelight::{AppDb, DatabaseFactory};
 use plainbase_testkit::{IndexHarness, IndexHarnessOptions, allow_all_policies, local_root};
 
 pub type BoxError = Box<dyn Error + Send + Sync>;

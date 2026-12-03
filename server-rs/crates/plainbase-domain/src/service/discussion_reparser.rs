@@ -403,7 +403,7 @@ impl DiscussionReparser {
     }
 }
 
-// The Kotlin tests that call the reparser build it over `DiscussionWorld` or `DiscussionDb`, `JdbcDiscussionRows` and
+// The Kotlin tests that call the reparser build it over `DiscussionWorld` or `DiscussionDb`, `SqliteDiscussionRows` and
 // `LocalDiscussionStore`, the real adapters. These Rust-only tests run the same routing over in-crate fakes, one per catch arm; a comment
 // names the Kotlin test whose flow a test follows.
 #[cfg(test)]
@@ -677,7 +677,7 @@ mod tests {
         }
     }
 
-    /// Stands in for `JdbcDiscussionRows`: `row` answers the stamps in `stamps`, `ids` pages through `ids` in order,
+    /// Stands in for `SqliteDiscussionRows`: `row` answers the stamps in `stamps`, `ids` pages through `ids` in order,
     /// `write` runs its body under a lock and records the holder, and `apply` records each call. The fault fields fail
     /// their call as a SQL failure (or, for `Decode`, a stored value) would.
     #[derive(Default)]

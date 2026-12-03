@@ -29,11 +29,10 @@ use plainbase_domain::root::{
 use plainbase_domain::service::{ApiTokenService, CitationFactory, PassStamps};
 use plainbase_fs::{IgnoreRules, LocalContentStore};
 use plainbase_security::{ApiTokenMinter, TokenHasher};
-use plainbase_store::sqldelight::{
-    AppDb, DatabaseFactory, PageIdColumnAdapter, RootNameColumnAdapter,
-    SqlDelightApiTokenRepository, SqlDelightDirtyPageRepository, SqlDelightIdMapRepository,
-    SqlDelightPageCheckpointRepository, SqlDelightRetirementRepository,
-    SqlDelightRootTopologyRepository, TreePathColumnAdapter, query,
+use plainbase_store::app_db::{
+    AppDb, DatabaseFactory, PageIdColumnAdapter, RootNameColumnAdapter, SqliteApiTokenRepository,
+    SqliteDirtyPageRepository, SqliteIdMapRepository, SqlitePageCheckpointRepository,
+    SqliteRetirementRepository, SqliteRootTopologyRepository, TreePathColumnAdapter, query,
 };
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use rusqlite::{Connection, ErrorCode, TransactionBehavior, named_params};
@@ -354,20 +353,20 @@ impl Seed {
 #[derive(Clone)]
 struct Repos {
     db: Arc<AppDb>,
-    id_map: Arc<SqlDelightIdMapRepository>,
-    checkpoints: Arc<SqlDelightPageCheckpointRepository>,
-    retirements: Arc<SqlDelightRetirementRepository>,
-    topology: Arc<SqlDelightRootTopologyRepository>,
+    id_map: Arc<SqliteIdMapRepository>,
+    checkpoints: Arc<SqlitePageCheckpointRepository>,
+    retirements: Arc<SqliteRetirementRepository>,
+    topology: Arc<SqliteRootTopologyRepository>,
 }
 
 impl Repos {
     fn new(db: &Arc<AppDb>) -> Repos {
         Repos {
             db: Arc::clone(db),
-            id_map: Arc::new(SqlDelightIdMapRepository::new(Arc::clone(db))),
-            checkpoints: Arc::new(SqlDelightPageCheckpointRepository::new(Arc::clone(db))),
-            retirements: Arc::new(SqlDelightRetirementRepository::new(Arc::clone(db))),
-            topology: Arc::new(SqlDelightRootTopologyRepository::new(Arc::clone(db))),
+            id_map: Arc::new(SqliteIdMapRepository::new(Arc::clone(db))),
+            checkpoints: Arc::new(SqlitePageCheckpointRepository::new(Arc::clone(db))),
+            retirements: Arc::new(SqliteRetirementRepository::new(Arc::clone(db))),
+            topology: Arc::new(SqliteRootTopologyRepository::new(Arc::clone(db))),
         }
     }
 }
@@ -817,7 +816,7 @@ fn calibration_hold(db: &AppDb, probe: &Probe) -> Result<(), StoreError> {
 fn prepare_holder_plan(
     core: Holder,
     seed: &Seed,
-    retirements: &SqlDelightRetirementRepository,
+    retirements: &SqliteRetirementRepository,
 ) -> Result<HolderPlan, BoxError> {
     let k = seed.n / 10;
     let guides = guides();
@@ -977,7 +976,7 @@ fn epoch_proof(
         .map_err(sql_error)
     })?;
     let epochs = ObservationEpoch::new(
-        Arc::new(SqlDelightRetirementRepository::new(tokens)),
+        Arc::new(SqliteRetirementRepository::new(tokens)),
         Arc::new(RootConvergence::new()),
     );
     epochs.observing(root)?;
@@ -1533,7 +1532,7 @@ fn a_post_update_confirmation_failure_leaves_file_backed_bindings_and_epoch_unch
     world.db.close()?;
     let reopened = Arc::new(DatabaseFactory::create_driver(&world.path)?);
     assert_eq!(
-        SqlDelightIdMapRepository::new(Arc::clone(&reopened)).bindings()?,
+        SqliteIdMapRepository::new(Arc::clone(&reopened)).bindings()?,
         [binding(path_a(), id_x())]
     );
     assert_eq!(
@@ -1555,7 +1554,7 @@ fn a_post_update_confirmation_failure_leaves_file_backed_bindings_and_epoch_unch
 fn the_list_metadata_type_exposes_no_secret_hash_property_a_future_leak_the_return_type_forbids()
 -> TestResult {
     let db = Arc::new(DatabaseFactory::create_in_memory_driver()?);
-    let tokens = SqlDelightApiTokenRepository::new(db);
+    let tokens = SqliteApiTokenRepository::new(db);
     let created = OffsetDateTime::from_unix_timestamp(1_700_000_000)?;
     tokens.insert(ApiTokenRow {
         id: "a".to_owned(),
@@ -1622,7 +1621,7 @@ fn the_list_metadata_type_exposes_no_secret_hash_property_a_future_leak_the_retu
 #[test]
 fn mint_then_authenticate_resolves_to_agent_and_stamps_last_used_to_the_clock() -> TestResult {
     let t0 = OffsetDateTime::from_unix_timestamp(1_700_000_000)?;
-    let tokens = Arc::new(SqlDelightApiTokenRepository::new(Arc::new(
+    let tokens = Arc::new(SqliteApiTokenRepository::new(Arc::new(
         DatabaseFactory::create_in_memory_driver()?,
     )));
     let clock = Arc::new(MovableClock(Mutex::new(t0)));
@@ -1683,7 +1682,7 @@ fn a_blocked_log_consumer_does_not_hold_the_write_lock_through_a_corrupt_at_risk
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("plainbase.db");
     let db = Arc::new(DatabaseFactory::create_driver(&path)?);
-    let topologies = Arc::new(SqlDelightRootTopologyRepository::new(Arc::clone(&db)));
+    let topologies = Arc::new(SqliteRootTopologyRepository::new(Arc::clone(&db)));
     let root = root("decode-row");
     let binding = RootBinding::new("/only");
     topologies.observe_binding(&root, &binding)?;
@@ -1744,7 +1743,7 @@ fn content_repositories_are_stable_and_usable_over_the_supplied_driver() -> Test
         expected.stage,
     )?;
     let through_group = repositories.dirty_pages.get(&rooted_id)?;
-    let adapter = SqlDelightDirtyPageRepository::new(Arc::clone(&db));
+    let adapter = SqliteDirtyPageRepository::new(Arc::clone(&db));
     assert_eq!(adapter.get(&rooted_id)?, Some(expected.clone()));
     assert_eq!(through_group, Some(expected.clone()));
     assert_eq!(recorder.take(), [DIRTY_MARK, DIRTY_READ, DIRTY_READ]);
@@ -1756,7 +1755,7 @@ fn content_repositories_are_stable_and_usable_over_the_supplied_driver() -> Test
     assert_eq!(Arc::strong_count(&db), 1);
     assert_eq!(recorder.closes.load(SeqCst), 0);
     assert_eq!(
-        SqlDelightDirtyPageRepository::new(Arc::clone(&db)).get(&rooted_id)?,
+        SqliteDirtyPageRepository::new(Arc::clone(&db)).get(&rooted_id)?,
         Some(expected)
     );
     assert_eq!(recorder.take(), [DIRTY_READ]);
@@ -1929,7 +1928,7 @@ impl Mismatch {
 /// A traced, file-backed production database with the id-map repository the confirmation tests drive.
 struct ConfirmationWorld {
     db: Arc<AppDb>,
-    ids: SqlDelightIdMapRepository,
+    ids: SqliteIdMapRepository,
     recorder: Arc<Recorder>,
     path: PathBuf,
     _dir: tempfile::TempDir,
@@ -1942,7 +1941,7 @@ impl ConfirmationWorld {
         let recorder = Arc::new(Recorder::default());
         let db = production_driver(recorder.opener(path.clone()))?;
         Ok(ConfirmationWorld {
-            ids: SqlDelightIdMapRepository::new(Arc::clone(&db)),
+            ids: SqliteIdMapRepository::new(Arc::clone(&db)),
             db,
             recorder,
             path,

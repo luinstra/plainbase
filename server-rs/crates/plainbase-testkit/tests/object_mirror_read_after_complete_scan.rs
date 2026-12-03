@@ -557,10 +557,9 @@ mod native {
     use plainbase_fs::LocalContentStore;
     use plainbase_markdown::{FrontmatterReader, PulldownRenderer};
     use plainbase_objectstore::{MirrorState, ObjectContentStoreOptions, ObjectIo};
-    use plainbase_store::sqldelight::{
-        AppDb, DatabaseFactory, SqlDelightIdMapRepository, SqlDelightPageCheckpointRepository,
-        SqlDelightRetirementRepository, SqlDelightRootTopologyRepository,
-        SqlDelightUrlAliasRepository,
+    use plainbase_store::app_db::{
+        AppDb, DatabaseFactory, SqliteIdMapRepository, SqlitePageCheckpointRepository,
+        SqliteRetirementRepository, SqliteRootTopologyRepository, SqliteUrlAliasRepository,
     };
     use plainbase_testkit::allow_all_policies;
     use tempfile::TempDir;
@@ -653,12 +652,12 @@ mod native {
 
     struct NativeGraph {
         db: Arc<AppDb>,
-        id_map: Arc<SqlDelightIdMapRepository>,
-        retirements: Arc<SqlDelightRetirementRepository>,
-        topology: Arc<SqlDelightRootTopologyRepository>,
+        id_map: Arc<SqliteIdMapRepository>,
+        retirements: Arc<SqliteRetirementRepository>,
+        topology: Arc<SqliteRootTopologyRepository>,
         bindings: Arc<BindingLatch>,
         aliases: Arc<UrlAliasRegistry>,
-        checkpoints: Arc<SqlDelightPageCheckpointRepository>,
+        checkpoints: Arc<SqlitePageCheckpointRepository>,
         limbo: Arc<RootLimbo>,
         mirror: PathBuf,
         data_dir: TempDir,
@@ -674,16 +673,16 @@ mod native {
             let db = Arc::new(DatabaseFactory::create_driver(
                 &data_dir.path().join("plainbase.db"),
             )?);
-            let topology = Arc::new(SqlDelightRootTopologyRepository::new(db.clone()));
+            let topology = Arc::new(SqliteRootTopologyRepository::new(db.clone()));
             Ok(Self {
-                id_map: Arc::new(SqlDelightIdMapRepository::new(db.clone())),
-                retirements: Arc::new(SqlDelightRetirementRepository::new(db.clone())),
+                id_map: Arc::new(SqliteIdMapRepository::new(db.clone())),
+                retirements: Arc::new(SqliteRetirementRepository::new(db.clone())),
                 topology: topology.clone(),
                 bindings: Arc::new(BindingLatch::new(topology)),
                 aliases: Arc::new(UrlAliasRegistry::new(Arc::new(
-                    SqlDelightUrlAliasRepository::new(db.clone()),
+                    SqliteUrlAliasRepository::new(db.clone()),
                 ))?),
-                checkpoints: Arc::new(SqlDelightPageCheckpointRepository::new(db.clone())),
+                checkpoints: Arc::new(SqlitePageCheckpointRepository::new(db.clone())),
                 limbo: Arc::new(RootLimbo::default()),
                 db,
                 mirror,

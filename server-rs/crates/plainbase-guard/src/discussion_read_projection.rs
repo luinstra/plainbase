@@ -649,8 +649,8 @@ mod tests {
         service::{CitationFactory, DiscussionFullReads, DiscussionSyncState},
     };
     use plainbase_store::{
-        discussion::{DiscussionDb, JdbcDiscussionRows},
-        sqldelight::{DatabaseFactory, SqlDelightIdMapRepository},
+        app_db::{DatabaseFactory, SqliteIdMapRepository},
+        discussion::{DiscussionDb, SqliteDiscussionRows},
     };
 
     use super::*;
@@ -858,7 +858,7 @@ mod tests {
         fn new(response: fn() -> Result<StoreRead, RootStoreError>) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let db = Arc::new(DiscussionDb::new(&dir.path().join("discussions.db")).unwrap());
-            let rows: Arc<dyn DiscussionRows> = Arc::new(JdbcDiscussionRows::new(db));
+            let rows: Arc<dyn DiscussionRows> = Arc::new(SqliteDiscussionRows::new(db));
             let files = Arc::new(Discussions::default());
             let store = Arc::new(PageStore {
                 reads: Mutex::default(),
@@ -874,9 +874,9 @@ mod tests {
             let sync = Arc::new(DiscussionSyncState::new([MAIN, other_root()]));
             let availability = Arc::new(RootAvailability::new(Arc::new(SystemClock)));
             let full = Arc::new(DiscussionFullReads::new(files.clone()));
-            let id_map: Arc<dyn IdMapRepository> = Arc::new(SqlDelightIdMapRepository::new(
-                Arc::new(DatabaseFactory::create_in_memory_driver().unwrap()),
-            ));
+            let id_map: Arc<dyn IdMapRepository> = Arc::new(SqliteIdMapRepository::new(Arc::new(
+                DatabaseFactory::create_in_memory_driver().unwrap(),
+            )));
             let absence = Arc::new(AbsenceClassifier::new(
                 id_map.clone(),
                 IndexMap::from([(MAIN, ContentPathPolicy::all())]),

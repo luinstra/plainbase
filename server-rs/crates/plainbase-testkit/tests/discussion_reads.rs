@@ -35,8 +35,8 @@ use plainbase_domain::service::{
     RootStoreError, ServiceError,
 };
 use plainbase_fs::{LocalContentStore, LocalDiscussionStore, close_file};
-use plainbase_store::discussion::JdbcDiscussionRows;
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightIdMapRepository};
+use plainbase_store::app_db::{DatabaseFactory, SqliteIdMapRepository};
+use plainbase_store::discussion::SqliteDiscussionRows;
 use plainbase_testkit::{DiscussionWorld, DiscussionWorldOptions};
 use rusqlite::Connection;
 use time::{Date, Month, OffsetDateTime};
@@ -819,7 +819,7 @@ fn local_profile_heap_probe() {
     content_store.scan().unwrap();
     let app_db = Arc::new(DatabaseFactory::create_in_memory_driver().unwrap());
     let absence = Arc::new(AbsenceClassifier::new(
-        Arc::new(SqlDelightIdMapRepository::new(app_db.clone())),
+        Arc::new(SqliteIdMapRepository::new(app_db.clone())),
         IndexMap::from([(world.root.clone(), ContentPathPolicy::all())]),
     ));
     const SEEDED_DISCUSSIONS: usize = 200;
@@ -1437,7 +1437,7 @@ impl DiscussionStore for StoreProbe {
 }
 
 struct CountingRows {
-    delegate: Arc<JdbcDiscussionRows>,
+    delegate: Arc<SqliteDiscussionRows>,
     fetched_rows: AtomicUsize,
     lookahead_ids: AtomicUsize,
 }

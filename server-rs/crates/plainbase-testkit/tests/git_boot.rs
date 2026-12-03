@@ -45,7 +45,7 @@ use plainbase_guard::{
 };
 use plainbase_http::routes::compose_document;
 use plainbase_store::discussion::{
-    DiscussionBoot, DiscussionBootInputs, DiscussionDb, JdbcDiscussionRows,
+    DiscussionBoot, DiscussionBootInputs, DiscussionDb, SqliteDiscussionRows,
 };
 use plainbase_testkit::{DiscussionWorld, IndexHarness, IndexHarnessOptions, write_page};
 use time::OffsetDateTime;
@@ -88,7 +88,7 @@ fn boot(
         HistoryMode::Off,
     );
     let db = Arc::new(DiscussionDb::new(&repo.home().join("discussions.db")).unwrap());
-    let rows = Arc::new(JdbcDiscussionRows::new(db.clone()));
+    let rows = Arc::new(SqliteDiscussionRows::new(db.clone()));
     let sync = DiscussionSyncState::new([RootName::PRIMARY]);
     let full_reads = Arc::new(DiscussionFullReads::new(store.clone()));
     let reparser = DiscussionReparser::new(

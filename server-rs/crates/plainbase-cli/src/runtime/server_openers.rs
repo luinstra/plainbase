@@ -15,8 +15,8 @@ use plainbase_objectstore::{
     ObjectContentStore, ObjectDirtyCheck, ObjectStoreBuildError, ObjectStoreClient,
     RowsAtStartProvider,
 };
+use plainbase_store::app_db::{AppDb, DatabaseFactory};
 use plainbase_store::search::SearchDb;
-use plainbase_store::sqldelight::{AppDb, DatabaseFactory};
 
 use crate::runtime::RootStoreFactory;
 

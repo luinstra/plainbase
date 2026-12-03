@@ -43,12 +43,11 @@ use plainbase_domain::service::{
 use plainbase_fs::{DataDirLock, LocalContentStore, Marker};
 use plainbase_git::NoOpHistoryProvider;
 use plainbase_markdown::{FrontmatterReader, PulldownRenderer};
-use plainbase_store::search::{Fts5SearchProvider, SearchDb, SearchDbConnection};
-use plainbase_store::sqldelight::{
-    AppDb, DatabaseFactory, SqlDelightDirtyPageRepository, SqlDelightIdMapRepository,
-    SqlDelightPageCheckpointRepository, SqlDelightRetirementRepository,
-    SqlDelightUrlAliasRepository,
+use plainbase_store::app_db::{
+    AppDb, DatabaseFactory, SqliteDirtyPageRepository, SqliteIdMapRepository,
+    SqlitePageCheckpointRepository, SqliteRetirementRepository, SqliteUrlAliasRepository,
 };
+use plainbase_store::search::{Fts5SearchProvider, SearchDb, SearchDbConnection};
 use plainbase_testkit::{
     IndexHarness, IndexHarnessOptions, SearchRetirementApplicationMetadata, SearchRetirementWorld,
     allow_all_policies, local_root, write_page,
@@ -2410,7 +2409,7 @@ impl PublicationListener for SyncListener {
 }
 
 /// The production checkpoint publication listener, which runs before search.
-struct CheckpointListener(Arc<SqlDelightPageCheckpointRepository>);
+struct CheckpointListener(Arc<SqlitePageCheckpointRepository>);
 
 impl PublicationListener for CheckpointListener {
     fn published(
@@ -2453,9 +2452,9 @@ struct LocalGraph {
     search_db: Arc<SearchDb>,
     store: Arc<LocalContentStore>,
     frontmatter: Arc<FrontmatterReader>,
-    id_map: Arc<SqlDelightIdMapRepository>,
-    checkpoints: Arc<SqlDelightPageCheckpointRepository>,
-    dirty_pages: Arc<SqlDelightDirtyPageRepository>,
+    id_map: Arc<SqliteIdMapRepository>,
+    checkpoints: Arc<SqlitePageCheckpointRepository>,
+    dirty_pages: Arc<SqliteDirtyPageRepository>,
     aliases: Arc<UrlAliasRegistry>,
     availability: Arc<RootAvailability>,
     epochs: Arc<ObservationEpoch>,
@@ -2474,11 +2473,11 @@ impl LocalGraph {
         let registry = RootRegistry::of(vec![local_root("docs", content, true)?])?;
         let store = Arc::new(LocalContentStore::new(content.to_owned())?);
         let frontmatter = Arc::new(FrontmatterReader);
-        let id_map = Arc::new(SqlDelightIdMapRepository::new(app_db.clone()));
-        let checkpoints = Arc::new(SqlDelightPageCheckpointRepository::new(app_db.clone()));
-        let dirty_pages = Arc::new(SqlDelightDirtyPageRepository::new(app_db.clone()));
+        let id_map = Arc::new(SqliteIdMapRepository::new(app_db.clone()));
+        let checkpoints = Arc::new(SqlitePageCheckpointRepository::new(app_db.clone()));
+        let dirty_pages = Arc::new(SqliteDirtyPageRepository::new(app_db.clone()));
         let aliases = Arc::new(UrlAliasRegistry::new(Arc::new(
-            SqlDelightUrlAliasRepository::new(app_db.clone()),
+            SqliteUrlAliasRepository::new(app_db.clone()),
         ))?);
         let availability = Arc::new(RootAvailability::new(Arc::new(SystemClock)));
         let epochs = Arc::new(ObservationEpoch::new(
@@ -2582,7 +2581,7 @@ impl LocalGraph {
 /// The single-root wiring graph with real retirement callbacks, a one-shot whole-read gate and provider faults.
 struct NativeRetirementGraph {
     local: LocalGraph,
-    retirements: Arc<SqlDelightRetirementRepository>,
+    retirements: Arc<SqliteRetirementRepository>,
     provider: Arc<NativeFaultingProvider>,
     query_gate: Arc<Mutex<Option<Arc<NativeWholeGate>>>>,
     victim_id: PageId,
@@ -2616,13 +2615,13 @@ impl NativeRetirementGraph {
             &data_dir.path().join("plainbase.db"),
         )?);
         let search_db = Arc::new(SearchDb::new(&data_dir.path().join("search.db"))?);
-        let retirements = Arc::new(SqlDelightRetirementRepository::new(app_db.clone()));
+        let retirements = Arc::new(SqliteRetirementRepository::new(app_db.clone()));
         let provider = Arc::new(NativeFaultingProvider {
             delegate: Fts5SearchProvider::new(search_db.clone()),
             faults: Mutex::default(),
         });
         let query_gate: Arc<Mutex<Option<Arc<NativeWholeGate>>>> = Arc::default();
-        let whole_ids = SqlDelightIdMapRepository::new(app_db.clone());
+        let whole_ids = SqliteIdMapRepository::new(app_db.clone());
         let gate_slot = query_gate.clone();
         let whole_read: WholeRetirementRead = Box::new(move || {
             let retired = whole_ids.retired_unbound_ids()?;
@@ -2847,7 +2846,7 @@ impl BootStack {
         let app_db = Arc::new(DatabaseFactory::create_driver(&config.app_database_path())?);
         let search_db = Arc::new(SearchDb::new(&config.search_database_path())?);
         let provider = Arc::new(Fts5SearchProvider::new(search_db.clone()));
-        let whole_ids = SqlDelightIdMapRepository::new(app_db.clone());
+        let whole_ids = SqliteIdMapRepository::new(app_db.clone());
         // Retirement stays at the builder's default: nothing in this drill retires a page.
         let local = LocalGraph::open(
             &config.content_dir,

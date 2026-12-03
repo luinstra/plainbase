@@ -1382,7 +1382,7 @@ mod tests {
         }
     }
 
-    /// Stands in for `JdbcDiscussionRows`: `write` holds a lock, `apply` records the state each update writes,
+    /// Stands in for `SqliteDiscussionRows`: `write` holds a lock, `apply` records the state each update writes,
     /// no row is stored, and `ids` lists `saved` on its first page. With `fail_write`, every write fails as a SQL failure
     /// does. An optional sync observer records a clear inside the write lock.
     #[derive(Default)]

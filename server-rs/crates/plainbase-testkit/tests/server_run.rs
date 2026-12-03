@@ -45,11 +45,11 @@ use plainbase_fs::{DataDirLock, LocalContentStore, Marker, RealFileAtomics, clos
 use plainbase_http::mcp::MCP_PATH;
 use plainbase_http::{HttpAdmission, RouteState};
 use plainbase_lifecycle::{CleanupDomain, LifecycleFailure, StopCause, StopLatch};
-use plainbase_store::search::SearchDb;
-use plainbase_store::sqldelight::{
-    AppDb, AppDbCleanupFailure, DatabaseFactory, DatabaseVersionError, SqlDelightIdMapRepository,
-    SqlDelightProposalRepository, query,
+use plainbase_store::app_db::{
+    AppDb, AppDbCleanupFailure, DatabaseFactory, DatabaseVersionError, SqliteIdMapRepository,
+    SqliteProposalRepository, query,
 };
+use plainbase_store::search::SearchDb;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, named_params};
 use serde_json::{Value, json};
@@ -721,7 +721,7 @@ pub fn seed_binding(
     materialized: bool,
 ) -> FixtureResult<()> {
     let db = Arc::new(DatabaseFactory::create_driver(path)?);
-    let bound = SqlDelightIdMapRepository::new(Arc::clone(&db))
+    let bound = SqliteIdMapRepository::new(Arc::clone(&db))
         .bind(
             &RootedPath {
                 root,
@@ -2316,7 +2316,7 @@ impl HeldMcpProposalFixture {
                     .get()
                     .ok_or_else(|| StoreError::new("H2 serving database was not acquired"))
                     .and_then(|db| {
-                        let repository = SqlDelightProposalRepository::new(db.clone());
+                        let repository = SqliteProposalRepository::new(db.clone());
                         match created.get() {
                             Some(&id) => repository.find_by_id(id),
                             None => repository.all().map(|_| None),
@@ -2514,11 +2514,7 @@ fn h2_real_mcp_proposal_keeps_the_sse_get_and_post_ordered_through_engine_cancel
         assert_eq!(edit.proposed_content, proposed.as_bytes());
         assert_eq!(edit.rationale, "H2 shutdown proposal");
         assert_eq!(builds.load(Ordering::SeqCst), 1);
-        assert!(
-            SqlDelightProposalRepository::new(db.clone())
-                .all()?
-                .is_empty()
-        );
+        assert!(SqliteProposalRepository::new(db.clone()).all()?.is_empty());
         assert!(data_dir_lock_held(data)?);
         assert_eq!(fs::read(&path)?, original.as_bytes());
 

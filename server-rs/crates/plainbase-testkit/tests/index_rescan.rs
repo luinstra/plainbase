@@ -35,7 +35,7 @@ use plainbase_domain::service::{
 };
 use plainbase_fs::LocalContentStore;
 use plainbase_git::NoOpHistoryProvider;
-use plainbase_store::sqldelight::SqlDelightIdMapRepository;
+use plainbase_store::app_db::SqliteIdMapRepository;
 use plainbase_testkit::{
     IndexHarness, IndexHarnessOptions, local_root, with_temp_tree, write_page,
 };
@@ -1034,7 +1034,7 @@ fn assert_collision_urls(snapshot: &PageIndex, winner: &RootedPageId, loser: &Ro
 
 struct BufferingGraph {
     harness: IndexHarness,
-    real_id_map: SqlDelightIdMapRepository,
+    real_id_map: SqliteIdMapRepository,
     issues: Arc<Mutex<Vec<IdentityIssue>>>,
     publications: Arc<PublicationProbe>,
 }
@@ -1061,7 +1061,7 @@ impl BufferingGraph {
                 })
                 .is_ok()
         );
-        let real_id_map = SqlDelightIdMapRepository::new(harness.app_db.clone());
+        let real_id_map = SqliteIdMapRepository::new(harness.app_db.clone());
         Ok(Self {
             harness,
             real_id_map,

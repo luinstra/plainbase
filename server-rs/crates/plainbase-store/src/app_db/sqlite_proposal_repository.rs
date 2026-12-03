@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightProposalRepository.kt`.
+//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteProposalRepository.kt`.
 
 use std::sync::Arc;
 
@@ -20,18 +20,18 @@ use super::{
 
 /// App-database proposal storage. Ids and paths use the registered column adapters; enum names and
 /// epoch milliseconds are mapped here. An affected-row count of exactly one confirms a CAS win.
-pub struct SqlDelightProposalRepository {
+pub struct SqliteProposalRepository {
     db: Arc<AppDb>,
 }
 
-impl std::fmt::Debug for SqlDelightProposalRepository {
+impl std::fmt::Debug for SqliteProposalRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightProposalRepository")
+        f.debug_struct("SqliteProposalRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightProposalRepository {
+impl SqliteProposalRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
     }
@@ -69,7 +69,7 @@ impl SqlDelightProposalRepository {
     }
 }
 
-impl ProposalRepository for SqlDelightProposalRepository {
+impl ProposalRepository for SqliteProposalRepository {
     fn insert(&self, row: ProposalRow) -> Result<(), StoreError> {
         self.execute(
             "insert",
@@ -387,14 +387,14 @@ mod tests {
         pending(1, instant(1_700_000_000_000))
     }
 
-    fn repo() -> (DatabaseFile, SqlDelightProposalRepository) {
+    fn repo() -> (DatabaseFile, SqliteProposalRepository) {
         let file = DatabaseFile::copy_of_schema();
         let path = file.path.clone();
         let db = Arc::new(AppDb::new(
             move || Connection::open(&path),
             Duration::from_millis(3000),
         ));
-        (file, SqlDelightProposalRepository::new(db))
+        (file, SqliteProposalRepository::new(db))
     }
 
     #[test]
@@ -415,11 +415,11 @@ mod tests {
         );
     }
 
-    fn read(repo: &SqlDelightProposalRepository, id: ProposalId) -> ProposalRow {
+    fn read(repo: &SqliteProposalRepository, id: ProposalId) -> ProposalRow {
         repo.find_by_id(id).unwrap().unwrap()
     }
 
-    fn update(repo: &SqlDelightProposalRepository, sql: &str) {
+    fn update(repo: &SqliteProposalRepository, sql: &str) {
         repo.db
             .autocommit::<_, StoreError>(|c| c.execute_batch(sql).map_err(store_error))
             .unwrap();
@@ -802,7 +802,7 @@ mod tests {
         assert_eq!(name, "proposals");
     }
 
-    fn transition(repo: &SqlDelightProposalRepository, label: &str, id: ProposalId) -> bool {
+    fn transition(repo: &SqliteProposalRepository, label: &str, id: ProposalId) -> bool {
         match label {
             "reject" => repo.reject(id, "builtin", "alice", Some("no thanks"), at()),
             "claimApplying" => repo.claim_applying(id),

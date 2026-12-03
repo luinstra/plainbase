@@ -39,7 +39,7 @@ use plainbase_objectstore::{
     ObjectContentStoreFactory, ObjectDirtyCheck, ObjectStoreClient, RowsAtStartProvider,
     S3ObjectClient,
 };
-use plainbase_store::sqldelight::{AppDb, DatabaseFactory};
+use plainbase_store::app_db::{AppDb, DatabaseFactory};
 use rusqlite::Connection;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 

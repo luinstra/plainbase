@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightRetirementRepository.kt`.
+//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteRetirementRepository.kt`.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -18,19 +18,19 @@ use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAda
 
 /// All six tables share the app database: freshness, retirement and checkpoint advance must commit together.
 /// The clock runs under the write lock, so it must neither log nor block.
-pub struct SqlDelightRetirementRepository {
+pub struct SqliteRetirementRepository {
     db: Arc<AppDb>,
     clock: Arc<dyn Clock>,
 }
 
-impl std::fmt::Debug for SqlDelightRetirementRepository {
+impl std::fmt::Debug for SqliteRetirementRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightRetirementRepository")
+        f.debug_struct("SqliteRetirementRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightRetirementRepository {
+impl SqliteRetirementRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self::with_clock(db, Arc::new(SystemClock))
     }
@@ -212,7 +212,7 @@ impl SqlDelightRetirementRepository {
 
 // The rebuild scheduler logs failures as "scheduled rebuild failed"; the admin command reports
 // "admin: unexpected failure". Keep the port's StoreError for those callers to handle.
-impl RetirementRepository for SqlDelightRetirementRepository {
+impl RetirementRepository for SqliteRetirementRepository {
     /// Unbounded batch: write-lock hold is linear in covers and exceeds the measured budget at 150k bindings
     /// (`docs/reports/issue-23-write-lock-hold-measurement-report.md`).
     fn apply_proofs(
@@ -631,7 +631,7 @@ mod tests {
     use tracing::{Event, Metadata, Subscriber};
 
     use super::*;
-    use crate::sqldelight::begin_immediate_sqlite_driver::tests::DatabaseFile;
+    use crate::app_db::begin_immediate_sqlite_driver::tests::DatabaseFile;
 
     struct Capture {
         enabled: AtomicBool,
@@ -688,9 +688,9 @@ mod tests {
         Arc::new(AppDb::new(move || Connection::open(&path), Duration::ZERO))
     }
 
-    fn with_repository(body: impl FnOnce(&SqlDelightRetirementRepository, &Arc<Capture>)) {
+    fn with_repository(body: impl FnOnce(&SqliteRetirementRepository, &Arc<Capture>)) {
         let file = DatabaseFile::copy_of_schema();
-        let repo = SqlDelightRetirementRepository::new(db_for(&file));
+        let repo = SqliteRetirementRepository::new(db_for(&file));
         let capture = Arc::new(Capture {
             enabled: AtomicBool::new(true),
             messages: Mutex::new(Vec::new()),
@@ -705,13 +705,13 @@ mod tests {
         RootName::require(name).unwrap()
     }
 
-    fn fresh_root(repo: &SqlDelightRetirementRepository, name: &str) -> RootName {
+    fn fresh_root(repo: &SqliteRetirementRepository, name: &str) -> RootName {
         let root = root(name);
         assert_eq!(repo.observation(&root).unwrap().value(), 1);
         root
     }
 
-    fn stale_root(repo: &SqlDelightRetirementRepository, name: &str) -> RootName {
+    fn stale_root(repo: &SqliteRetirementRepository, name: &str) -> RootName {
         let root = fresh_root(repo, name);
         repo.revoke(&root).unwrap();
         root
@@ -737,7 +737,7 @@ mod tests {
             c.execute_batch("CREATE TABLE root_observation(root TEXT PRIMARY KEY, observation_id INTEGER NOT NULL, binding_epoch INTEGER NOT NULL DEFAULT 0)").map_err(store_error)?;
             upsert_observation(c, root, observation.wrapping_sub(2))
         }).unwrap();
-        let tokens = Arc::new(SqlDelightRetirementRepository::new(db));
+        let tokens = Arc::new(SqliteRetirementRepository::new(db));
         let epochs = ObservationEpoch::new(tokens, Arc::new(RootConvergence::new()));
         epochs.observing(root).unwrap();
         assert_eq!(
@@ -928,7 +928,7 @@ mod tests {
         witnessed: HashSet<RootedPageId>,
     }
 
-    fn crossed_budget_fixture(repo: &SqlDelightRetirementRepository) -> CrossedBudget {
+    fn crossed_budget_fixture(repo: &SqliteRetirementRepository) -> CrossedBudget {
         let note_root = stale_root(repo, "note-root");
         // These cannot accidentally match the current observation 2 and turn into fresh proofs.
         let mut proofs: Vec<_> = (100..=162).map(|i| single(&note_root, i, i)).collect();
@@ -1061,7 +1061,7 @@ mod tests {
         unavailable_root: RootName,
     }
 
-    fn four_record_batch(repo: &SqlDelightRetirementRepository, suffix: &str) -> FourRecords {
+    fn four_record_batch(repo: &SqliteRetirementRepository, suffix: &str) -> FourRecords {
         let stale = stale_root(repo, &format!("stale-{suffix}"));
         let unavailable_root = fresh_root(repo, &format!("unavail-{suffix}"));
         let refuted = fresh_root(repo, &format!("refuted-{suffix}"));
@@ -1124,8 +1124,8 @@ mod tests {
             repo.apply_proofs(&measured.proofs, &measured.witnessed, &|| {
                 // apply_proofs calls this as the transaction's first statement, before any record could exist.
                 capture.enabled.store(true, Ordering::SeqCst);
-                flip_observed.store(tracing::enabled!(target: "plainbase_store::sqldelight::sql_delight_retirement_repository", Level::INFO)
-                    && tracing::enabled!(target: "plainbase_store::sqldelight::sql_delight_retirement_repository", Level::WARN), Ordering::SeqCst);
+                flip_observed.store(tracing::enabled!(target: "plainbase_store::app_db::sqlite_retirement_repository", Level::INFO)
+                    && tracing::enabled!(target: "plainbase_store::app_db::sqlite_retirement_repository", Level::WARN), Ordering::SeqCst);
                 HashSet::from([measured.unavailable_root.clone()])
             }, &[]).unwrap();
             assert!(flip_observed.load(Ordering::SeqCst));
@@ -1172,7 +1172,7 @@ mod tests {
         });
     }
 
-    fn seed_binding(repo: &SqlDelightRetirementRepository, root: &RootName, binding: &BindingRef) {
+    fn seed_binding(repo: &SqliteRetirementRepository, root: &RootName, binding: &BindingRef) {
         repo.db.write::<_, StoreError>(|c| {
             c.execute(query("IdMap", "upsertBinding")?, named_params! { ":root": root.value(), ":path": binding.path.value(), ":id": binding.id.to_byte_array().as_slice(), ":materialized": true }).map_err(store_error)?;
             c.execute(query("DirtyPage", "upsert")?, named_params! { ":root": root.value(), ":path": binding.path.value(), ":id": binding.id.to_byte_array().as_slice(), ":expectedHash": "hash", ":stage": "WRITTEN" }).map_err(store_error)?;
@@ -1184,7 +1184,7 @@ mod tests {
     #[test]
     fn retirement_loop_reuses_read_and_write_statements() {
         let file = DatabaseFile::copy_of_schema();
-        let repo = SqlDelightRetirementRepository::new(db_for(&file));
+        let repo = SqliteRetirementRepository::new(db_for(&file));
         let root = fresh_root(&repo, "cached");
         let covers = IndexSet::from([binding_ref(1), binding_ref(2)]);
         for binding in &covers {
@@ -1225,7 +1225,7 @@ mod tests {
             .unwrap();
     }
 
-    fn count(repo: &SqlDelightRetirementRepository, table: &str) -> i64 {
+    fn count(repo: &SqliteRetirementRepository, table: &str) -> i64 {
         repo.db
             .autocommit::<_, StoreError>(|c| {
                 c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
@@ -1325,7 +1325,7 @@ mod tests {
         }
         with_repository(|repo, _| {
             let clock = Arc::new(FixedClock(AtomicUsize::new(0)));
-            let repo = SqlDelightRetirementRepository::with_clock(repo.db.clone(), clock.clone());
+            let repo = SqliteRetirementRepository::with_clock(repo.db.clone(), clock.clone());
             let a = fresh_root(&repo, "ordered-a");
             let b = fresh_root(&repo, "ordered-b");
             let first = binding_ref(2);

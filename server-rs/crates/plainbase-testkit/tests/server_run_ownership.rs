@@ -23,7 +23,7 @@ use plainbase_git::{GitExecutor, Restored};
 use plainbase_http::HttpFailure;
 use plainbase_lifecycle::scheduling::ExecutorAlarm;
 use plainbase_lifecycle::{CleanupDomain, LifecycleFailure, StopLatch};
-use plainbase_store::sqldelight::AppDb;
+use plainbase_store::app_db::AppDb;
 use plainbase_testkit::write_page;
 
 use git_oracle::GitOracle;

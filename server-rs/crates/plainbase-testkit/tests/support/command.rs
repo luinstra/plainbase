@@ -34,10 +34,10 @@ use plainbase_objectstore::{
     RowsAtStartProvider, S3ObjectClient,
 };
 use plainbase_security::{Argon2PasswordHasher, SessionTokenMinter, SetupTokenMinter, TokenHasher};
-use plainbase_store::search::{SearchDb, SearchDbConnection};
-use plainbase_store::sqldelight::{
-    AppDb, SqlDelightSessionRepository, SqlDelightSetupTokenRepository, SqlDelightUserRepository,
+use plainbase_store::app_db::{
+    AppDb, SqliteSessionRepository, SqliteSetupTokenRepository, SqliteUserRepository,
 };
+use plainbase_store::search::{SearchDb, SearchDbConnection};
 use rusqlite::Connection;
 use rustix::process::{Pid, Signal, kill_process};
 
@@ -344,14 +344,14 @@ pub fn setup_service_fixture_with_password_hasher(
     let sessions = Arc::new(SessionService::new(
         Arc::new(SessionTokenMinter::default()),
         hasher.clone(),
-        Arc::new(SqlDelightSessionRepository::new(Arc::clone(db))),
+        Arc::new(SqliteSessionRepository::new(Arc::clone(db))),
         clock.clone(),
     ));
     let setup = SetupService::new(SetupServicePorts {
         minter: Arc::new(SetupTokenMinter::default()),
         hasher,
-        setup_tokens: Arc::new(SqlDelightSetupTokenRepository::new(Arc::clone(db))),
-        users: Arc::new(SqlDelightUserRepository::new(Arc::clone(db))),
+        setup_tokens: Arc::new(SqliteSetupTokenRepository::new(Arc::clone(db))),
+        users: Arc::new(SqliteUserRepository::new(Arc::clone(db))),
         sessions: Arc::clone(&sessions),
         password_hasher,
         id_provider: Arc::new(UuidV7IdProvider),

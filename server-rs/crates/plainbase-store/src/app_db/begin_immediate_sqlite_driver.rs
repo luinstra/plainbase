@@ -1,6 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/BeginImmediateSqliteDriver.kt`.
 
-use crate::sqldelight::rows::store_error;
+use crate::app_db::rows::store_error;
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -485,7 +485,7 @@ pub(crate) mod tests {
 
     fn insert(connection: &Connection, path: &str, id: &[u8]) -> Result<(), StoreError> {
         connection.execute(
-            crate::sqldelight::query("IdMap", "upsertBinding").unwrap(),
+            crate::app_db::query("IdMap", "upsertBinding").unwrap(),
             rusqlite::named_params! { ":root": "main", ":path": path, ":id": id, ":materialized": true },
         ).map_err(store_error)?;
         Ok(())
@@ -552,7 +552,7 @@ pub(crate) mod tests {
         let started = Instant::now();
         let first = db
             .write::<_, StoreError>(|c| {
-                c.prepare(crate::sqldelight::query("IdMap", "selectAllBindings")?)
+                c.prepare(crate::app_db::query("IdMap", "selectAllBindings")?)
                     .map_err(store_error)?;
                 Ok(())
             })

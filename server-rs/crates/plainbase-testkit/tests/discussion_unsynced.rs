@@ -32,7 +32,7 @@ use plainbase_domain::service::{
     SyncedDiscussionIndex,
 };
 use plainbase_fs::{LocalDiscussionStore, close_file};
-use plainbase_store::discussion::JdbcDiscussionRows;
+use plainbase_store::discussion::SqliteDiscussionRows;
 use plainbase_testkit::{DiscussionExecutorOptions, DiscussionWorld};
 use rusqlite::Connection;
 use time::{Date, Month, OffsetDateTime};
@@ -1214,7 +1214,7 @@ impl DiscussionStore for StoreProbe {
 
 #[derive(Debug)]
 struct RowsProbe {
-    local: Arc<JdbcDiscussionRows>,
+    local: Arc<SqliteDiscussionRows>,
     page_counts: AtomicUsize,
     applies: AtomicUsize,
 }

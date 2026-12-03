@@ -1,6 +1,6 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightSessionRepository.kt`.
+//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteSessionRepository.kt`.
 
-use super::sql_delight_transaction_runner::{
+use super::sqlite_transaction_runner::{
     epoch_milliseconds, execute, instant, named_bytes, named_text, optional_stored_instant,
     read_one,
 };
@@ -12,24 +12,24 @@ use std::time::Duration;
 use time::OffsetDateTime;
 
 /// Raw hash/CSRF bytes and epoch milliseconds are mapped at the boundary, without custom domain column types.
-pub struct SqlDelightSessionRepository {
+pub struct SqliteSessionRepository {
     db: Arc<AppDb>,
 }
 
-impl std::fmt::Debug for SqlDelightSessionRepository {
+impl std::fmt::Debug for SqliteSessionRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightSessionRepository")
+        f.debug_struct("SqliteSessionRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightSessionRepository {
+impl SqliteSessionRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
     }
 }
 
-impl SessionRepository for SqlDelightSessionRepository {
+impl SessionRepository for SqliteSessionRepository {
     fn insert(&self, row: SessionRow) -> Result<(), StoreError> {
         self.db
             .autocommit(|connection| Bound { connection }.insert(row))
@@ -151,7 +151,7 @@ impl SessionRepository for Bound<'_> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::sql_delight_transaction_runner::{store_error, tests::memory_db};
+    use super::super::sqlite_transaction_runner::{store_error, tests::memory_db};
     use super::*;
 
     const IDLE: Duration = Duration::from_secs(7 * 86400);
@@ -172,7 +172,7 @@ pub(crate) mod tests {
 
     #[test]
     fn insert_then_find_by_token_hash_returns_the_row_an_unknown_hash_is_null() {
-        let repo = SqlDelightSessionRepository::new(memory_db());
+        let repo = SqliteSessionRepository::new(memory_db());
         repo.insert(row(1, "u1", at(0))).unwrap();
         let found = repo.find_by_token_hash(&[1; 32]).unwrap().unwrap();
         assert_eq!(found.user_id, "u1");
@@ -182,7 +182,7 @@ pub(crate) mod tests {
 
     #[test]
     fn touch_if_active_grants_an_active_session_and_slides_idle_expires_at() {
-        let repo = SqlDelightSessionRepository::new(memory_db());
+        let repo = SqliteSessionRepository::new(memory_db());
         repo.insert(row(1, "u1", at(0))).unwrap();
         assert!(repo.touch_if_active(&[1; 32], at(1), IDLE).unwrap());
         assert_eq!(
@@ -196,7 +196,7 @@ pub(crate) mod tests {
 
     #[test]
     fn touch_if_active_is_a_no_op_false_once_the_session_is_revoked() {
-        let repo = SqlDelightSessionRepository::new(memory_db());
+        let repo = SqliteSessionRepository::new(memory_db());
         repo.insert(row(1, "u1", at(0))).unwrap();
         repo.revoke_by_token_hash(&[1; 32], at(1)).unwrap();
         assert!(!repo.touch_if_active(&[1; 32], at(2), IDLE).unwrap());
@@ -204,14 +204,14 @@ pub(crate) mod tests {
 
     #[test]
     fn touch_if_active_is_a_no_op_false_once_idle_expired() {
-        let repo = SqlDelightSessionRepository::new(memory_db());
+        let repo = SqliteSessionRepository::new(memory_db());
         repo.insert(row(1, "u1", at(0))).unwrap();
         assert!(!repo.touch_if_active(&[1; 32], at(8 * 24), IDLE).unwrap());
     }
 
     #[test]
     fn touch_if_active_is_a_no_op_false_once_absolute_expired_even_within_the_idle_window() {
-        let repo = SqlDelightSessionRepository::new(memory_db());
+        let repo = SqliteSessionRepository::new(memory_db());
         repo.insert(row(1, "u1", at(0))).unwrap();
         for day in 1..=40 {
             repo.touch_if_active(&[1; 32], at(day * 24), IDLE).unwrap();
@@ -221,7 +221,7 @@ pub(crate) mod tests {
 
     #[test]
     fn revoke_all_for_user_revokes_every_active_session_for_the_user_and_none_for_others() {
-        let repo = SqlDelightSessionRepository::new(memory_db());
+        let repo = SqliteSessionRepository::new(memory_db());
         repo.insert(row(1, "u1", at(0))).unwrap();
         repo.insert(row(2, "u1", at(0))).unwrap();
         repo.insert(row(3, "u2", at(0))).unwrap();
@@ -233,7 +233,7 @@ pub(crate) mod tests {
 
     #[test]
     fn prune_deletes_dead_rows_revoked_absolute_expired_idle_expired_and_keeps_a_live_one() {
-        let repo = SqlDelightSessionRepository::new(memory_db());
+        let repo = SqliteSessionRepository::new(memory_db());
         repo.insert(row(1, "u1", at(0))).unwrap();
         repo.insert(row(2, "u1", at(0))).unwrap();
         repo.revoke_by_token_hash(&[2; 32], at(1)).unwrap();
@@ -248,7 +248,7 @@ pub(crate) mod tests {
     #[test]
     fn prune_deletes_an_idle_expired_but_not_absolute_row_provably_dead_and_keeps_a_still_idle_valid_one()
      {
-        let repo = SqlDelightSessionRepository::new(memory_db());
+        let repo = SqliteSessionRepository::new(memory_db());
         // Omitting idle expiry would keep this provably unusable row until its absolute cap.
         repo.insert(row(4, "u1", at(-8 * 24))).unwrap();
         repo.insert(row(5, "u2", at(-24))).unwrap();
@@ -260,7 +260,7 @@ pub(crate) mod tests {
 
     #[test]
     fn expiry_equality_is_dead_and_idle_updates_are_not_clamped_to_the_absolute_cap() {
-        let repo = SqlDelightSessionRepository::new(memory_db());
+        let repo = SqliteSessionRepository::new(memory_db());
         repo.insert(row(1, "u1", at(0))).unwrap();
         assert!(!repo.touch_if_active(&[1; 32], at(7 * 24), IDLE).unwrap());
         repo.prune(at(7 * 24)).unwrap();
@@ -280,7 +280,7 @@ pub(crate) mod tests {
 
     #[test]
     fn revocation_overwrites_one_but_preserves_prior_revocations_in_bulk_including_expired_rows() {
-        let repo = SqlDelightSessionRepository::new(memory_db());
+        let repo = SqliteSessionRepository::new(memory_db());
         let mut first = row(1, "u1", at(0));
         first.revoked_at = Some(at(0));
         repo.insert(first).unwrap();
@@ -316,7 +316,7 @@ pub(crate) mod tests {
     fn session_reads_coerce_text_csrf_and_blob_identity_and_touch_keeps_fractional_millisecond_carry()
      {
         let db = memory_db();
-        let repo = SqlDelightSessionRepository::new(Arc::clone(&db));
+        let repo = SqliteSessionRepository::new(Arc::clone(&db));
         repo.insert(row(1, "u1", at(0))).unwrap();
         db.autocommit::<_, StoreError>(|c| {
             c.execute(

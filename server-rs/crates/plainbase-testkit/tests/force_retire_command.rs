@@ -14,7 +14,7 @@ use plainbase_domain::page::PageId;
 use plainbase_domain::repository::IdMapRepository;
 use plainbase_domain::root::{RootName, RootedPath};
 use plainbase_fs::{DataDirLock, Marker};
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightIdMapRepository};
+use plainbase_store::app_db::{DatabaseFactory, SqliteIdMapRepository};
 use plainbase_testkit::local_root;
 
 #[path = "support/command.rs"]
@@ -77,10 +77,10 @@ fn run(
 
 fn inspect_bindings(
     config: &PlainbaseConfig,
-    inspect: impl FnOnce(&SqlDelightIdMapRepository) -> Result<(), CommandFixtureError>,
+    inspect: impl FnOnce(&SqliteIdMapRepository) -> Result<(), CommandFixtureError>,
 ) -> Result<(), CommandFixtureError> {
     let db = Arc::new(DatabaseFactory::create_driver(&config.app_database_path())?);
-    let result = inspect(&SqlDelightIdMapRepository::new(Arc::clone(&db)));
+    let result = inspect(&SqliteIdMapRepository::new(Arc::clone(&db)));
     let cleanup = db.close();
     result?;
     cleanup?;

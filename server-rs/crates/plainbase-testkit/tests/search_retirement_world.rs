@@ -13,7 +13,7 @@ use plainbase_domain::repository::{
 };
 use plainbase_domain::root::{HistoryMode, RootName, RootedPageId, RootedPath};
 use plainbase_domain::search::{SearchProvider, SearchQuery};
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightDirtyPageRepository};
+use plainbase_store::app_db::{DatabaseFactory, SqliteDirtyPageRepository};
 use plainbase_testkit::{
     SearchRetirementPublication, SearchRetirementRaceError, SearchRetirementWorld,
     SearchRetirementWorldError,
@@ -214,7 +214,7 @@ fn offline_callback_reopens_after_success_and_leaves_the_stores_closed_on_error(
             Err(SearchRetirementWorldError::StoresClosed)
         ));
         let offline_app = Arc::new(DatabaseFactory::create_driver(world.app_database_path())?);
-        let dirty_pages = SqlDelightDirtyPageRepository::new(offline_app.clone());
+        let dirty_pages = SqliteDirtyPageRepository::new(offline_app.clone());
         dirty_pages.mark(anchor_id, &anchor, "offline-edit", Stage::Writing)?;
         offline_app.close()?;
         Ok("offline result")

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use plainbase_domain::compat;
 use plainbase_domain::content::{ContentPathPolicy, Nfc, TreePath};
 
-use crate::{FOLDER_META_NAME, GlobError, IgnoreRules, JdkGlob, absolute_normalized};
+use crate::{FOLDER_META_NAME, GlobError, IgnoreGlob, IgnoreRules, absolute_normalized};
 
 /// Read-only checks shared by local writes and remote authorities' local mirrors.
 /// Refusal has no filesystem side effects; callers create missing directories only after all gates pass.
@@ -346,7 +346,7 @@ pub fn with_directory_stream_glob<T>(
     glob: &str,
     body: impl FnOnce(&mut dyn Iterator<Item = io::Result<PathBuf>>) -> io::Result<T>,
 ) -> Result<T, DirectoryStreamError> {
-    let matcher = JdkGlob::new(glob)?;
+    let matcher = IgnoreGlob::new(glob)?;
     Ok(with_directory_stream(dir, |entries| {
         let mut filtered = entries.filter_map(|entry| match entry {
             Err(error) => Some(Err(error)),

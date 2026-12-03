@@ -32,7 +32,7 @@ use plainbase_domain::service::{
 };
 use plainbase_fs::{LocalContentStore, LocalDiscussionStore};
 use plainbase_git::NoOpHistoryProvider;
-use plainbase_store::discussion::{DiscussionDb, JdbcDiscussionRows};
+use plainbase_store::discussion::{DiscussionDb, SqliteDiscussionRows};
 use tempfile::TempDir;
 use time::{Date, Month, OffsetDateTime};
 
@@ -51,7 +51,7 @@ pub struct PrecomputeWorld {
     /// The authoritative local discussion files.
     pub discussions: Arc<LocalDiscussionStore>,
     /// The real derived rows and anchor-match cache.
-    pub rows: Arc<JdbcDiscussionRows>,
+    pub rows: Arc<SqliteDiscussionRows>,
     /// The shared permit for reads from the local discussion store.
     pub full_reads: Arc<DiscussionFullReads>,
     /// The root's derived-data health state.
@@ -121,7 +121,7 @@ impl PrecomputeWorld {
                 return Err(error);
             }
         };
-        let rows = Arc::new(JdbcDiscussionRows::new(db.clone()));
+        let rows = Arc::new(SqliteDiscussionRows::new(db.clone()));
         let full_reads = Arc::new(DiscussionFullReads::new(discussions.clone()));
         let sync = Arc::new(DiscussionSyncState::new([root.clone()]));
         let synced = SyncedDiscussionIndex::new(
@@ -352,7 +352,7 @@ pub struct DiscussionWorld {
     /// The real database, including the row writer lock and reader pool.
     pub db: Arc<DiscussionDb>,
     /// Unwrapped JDBC-style adapter for inspecting durable state and seeding controls.
-    pub rows: Arc<JdbcDiscussionRows>,
+    pub rows: Arc<SqliteDiscussionRows>,
     /// Successful row applies made through the fixture services.
     pub row_observer: Arc<DiscussionRowObserver>,
     /// Shared discussion synchronization state.
@@ -452,7 +452,7 @@ impl DiscussionWorld {
         }
         let store = Arc::new(store);
         let db = Arc::new(DiscussionDb::new(&database_path)?);
-        let rows = Arc::new(JdbcDiscussionRows::new(db.clone()));
+        let rows = Arc::new(SqliteDiscussionRows::new(db.clone()));
         let row_observer = Arc::new(DiscussionRowObserver::default());
         let observed_rows: Arc<dyn DiscussionRows> = Arc::new(ObservedDiscussionRows {
             delegate: rows.clone(),
@@ -817,7 +817,7 @@ impl DiscussionRowObserver {
 }
 
 struct ObservedDiscussionRows {
-    delegate: Arc<JdbcDiscussionRows>,
+    delegate: Arc<SqliteDiscussionRows>,
     observer: Arc<DiscussionRowObserver>,
 }
 

@@ -15,8 +15,8 @@ use plainbase_domain::search::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, Statement, params};
 
+use crate::app_db::{self, store_error};
 use crate::search::{Fts5RebuildExclusions, SearchDb, transaction};
-use crate::sqldelight::{self, store_error};
 
 /// The embedded engine: SQLite FTS5 over [`SearchDb`]. What each port operation maps to:
 ///
@@ -242,8 +242,8 @@ impl SearchProvider for Fts5SearchProvider {
                     id: stored_page_id(connection, row)?,
                 };
                 let value = PageSearchState {
-                    content_hash: sqldelight::named_text(connection, row, "content_hash")?,
-                    path: TreePath::require(&sqldelight::named_text(connection, row, "path")?)
+                    content_hash: app_db::named_text(connection, row, "content_hash")?,
+                    path: TreePath::require(&app_db::named_text(connection, row, "path")?)
                         .map_err(store_error)?,
                 };
                 state.insert(key, value);
@@ -375,7 +375,7 @@ fn read_hit(connection: &Connection, row: &Row<'_>) -> Result<SearchHit, StoreEr
     Ok(SearchHit {
         page_id: stored_page_id(connection, row)?,
         root: stored_root(connection, row)?,
-        heading_id: sqldelight::xerial_text(connection, row, "heading_id")?,
+        heading_id: app_db::xerial_text(connection, row, "heading_id")?,
         snippet,
         highlights,
         // xerial getDouble reads NULL (SQLite's result for a NaN bm25) as 0.0; the negated bm25 is otherwise REAL.
@@ -614,12 +614,11 @@ fn delete_generations(
 // The JVM server's xerial getBytes and getString coerce wrong storage classes, accepting a 16-byte TEXT page_id.
 // Use the shared xerial readers before domain decoding to preserve that acceptance.
 fn stored_page_id(connection: &Connection, row: &Row<'_>) -> Result<PageId, StoreError> {
-    PageId::from_byte_array(&sqldelight::named_bytes(connection, row, "page_id")?)
-        .map_err(store_error)
+    PageId::from_byte_array(&app_db::named_bytes(connection, row, "page_id")?).map_err(store_error)
 }
 
 fn stored_root(connection: &Connection, row: &Row<'_>) -> Result<RootName, StoreError> {
-    RootName::require(&sqldelight::named_text(connection, row, "root")?).map_err(store_error)
+    RootName::require(&app_db::named_text(connection, row, "root")?).map_err(store_error)
 }
 
 /// The MATCH builder: the engine half of the frozen promise that a bare query is PLAIN TEXT and no input ever surfaces

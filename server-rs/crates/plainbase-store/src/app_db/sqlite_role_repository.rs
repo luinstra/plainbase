@@ -1,6 +1,6 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightRoleRepository.kt`.
+//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteRoleRepository.kt`.
 
-use super::sql_delight_transaction_runner::{
+use super::sqlite_transaction_runner::{
     epoch_milliseconds, execute, instant, named_text, read_all, read_one,
 };
 use super::{AppDb, Bound};
@@ -10,24 +10,24 @@ use std::sync::Arc;
 use time::OffsetDateTime;
 
 /// Enum names and epoch milliseconds are mapped here so the domain row keeps Role and Instant types.
-pub struct SqlDelightRoleRepository {
+pub struct SqliteRoleRepository {
     db: Arc<AppDb>,
 }
 
-impl std::fmt::Debug for SqlDelightRoleRepository {
+impl std::fmt::Debug for SqliteRoleRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightRoleRepository")
+        f.debug_struct("SqliteRoleRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightRoleRepository {
+impl SqliteRoleRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
     }
 }
 
-impl RoleRepository for SqlDelightRoleRepository {
+impl RoleRepository for SqliteRoleRepository {
     fn role_of(&self, issuer: &str, external_id: &str) -> Result<Option<Role>, StoreError> {
         self.db
             .autocommit(|connection| Bound { connection }.role_of(issuer, external_id))
@@ -99,7 +99,7 @@ fn role_value(name: &str) -> Result<Role, StoreError> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::sql_delight_transaction_runner::{store_error, tests::memory_db};
+    use super::super::sqlite_transaction_runner::{store_error, tests::memory_db};
     use super::*;
 
     fn at() -> OffsetDateTime {
@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn upsert_then_role_of_returns_the_role_an_unknown_identity_is_null() {
-        let repo = SqlDelightRoleRepository::new(memory_db());
+        let repo = SqliteRoleRepository::new(memory_db());
         repo.upsert("builtin", "alice", Role::Editor, at()).unwrap();
         assert_eq!(
             repo.role_of("builtin", "alice").unwrap(),
@@ -120,7 +120,7 @@ mod tests {
 
     #[test]
     fn upsert_is_insert_or_replace_a_re_grant_updates_the_role_for_the_same_identity() {
-        let repo = SqlDelightRoleRepository::new(memory_db());
+        let repo = SqliteRoleRepository::new(memory_db());
         repo.upsert("builtin", "bob", Role::Viewer, at()).unwrap();
         repo.upsert("builtin", "bob", Role::Admin, at()).unwrap();
         assert_eq!(repo.role_of("builtin", "bob").unwrap(), Some(Role::Admin));
@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn all_returns_every_subject_role_row_with_no_loss() {
-        let repo = SqlDelightRoleRepository::new(memory_db());
+        let repo = SqliteRoleRepository::new(memory_db());
         repo.upsert("builtin", "alice", Role::Editor, at()).unwrap();
         repo.upsert("agent", "pb_xyz", Role::Viewer, at()).unwrap();
         let rows = repo.all().unwrap();
@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn regrant_keeps_the_creation_time_and_all_keeps_sql_order() {
-        let repo = SqlDelightRoleRepository::new(memory_db());
+        let repo = SqliteRoleRepository::new(memory_db());
         repo.upsert(
             "builtin",
             "later",
@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn role_reads_coerce_blob_text_and_reject_unknown_enum_names() {
         let db = memory_db();
-        let repo = SqlDelightRoleRepository::new(Arc::clone(&db));
+        let repo = SqliteRoleRepository::new(Arc::clone(&db));
         repo.upsert("builtin", "alice", Role::Admin, at()).unwrap();
         db.autocommit::<_, StoreError>(|c| {
             c.execute("UPDATE subject_role SET role = CAST('EDITOR' AS BLOB)", [])

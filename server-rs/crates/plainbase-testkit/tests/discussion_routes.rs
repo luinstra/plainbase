@@ -48,7 +48,7 @@ use plainbase_guard::{
 use plainbase_http::{
     CSRF_HEADER, LocalAuthority, PrincipalExtraction, Resolved, Source, serve_http1,
 };
-use plainbase_store::discussion::{DiscussionDb, JdbcDiscussionRows};
+use plainbase_store::discussion::{DiscussionDb, SqliteDiscussionRows};
 use serde_json::Value;
 use tempfile::TempDir;
 use time::{Date, Month, OffsetDateTime};
@@ -94,7 +94,7 @@ impl<'a> DiscussionHttpFixture<'a> {
             .prefix("plainbase-c4-http")
             .tempdir()?;
         let db = Arc::new(DiscussionDb::new(&data_dir.path().join("discussions.db"))?);
-        let rows: Arc<dyn DiscussionRows> = Arc::new(JdbcDiscussionRows::new(db.clone()));
+        let rows: Arc<dyn DiscussionRows> = Arc::new(SqliteDiscussionRows::new(db.clone()));
         let registry = harness.registry();
         let roots: IndexMap<_, _> = registry
             .roots()

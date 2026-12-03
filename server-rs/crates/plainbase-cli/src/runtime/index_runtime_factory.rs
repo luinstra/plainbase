@@ -363,7 +363,7 @@ mod tests {
     };
     use plainbase_domain::service::{RootStoreError, SectionSplitter};
     use plainbase_fs::{IgnoreRules, LocalContentStore};
-    use plainbase_store::sqldelight::DatabaseFactory;
+    use plainbase_store::app_db::DatabaseFactory;
     use time::OffsetDateTime;
 
     use super::*;

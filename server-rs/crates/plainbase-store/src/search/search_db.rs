@@ -1,6 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/search/SearchDb.kt`.
 
-use crate::sqldelight::rows::store_error;
+use crate::app_db::rows::store_error;
 
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -488,7 +488,7 @@ fn query_value(connection: &Connection, sql: &str) -> Result<Option<String>, rus
     connection
         .query_row(sql, [], |row| {
             // Metadata uses the same JDBC storage-class conversion as repository columns.
-            crate::sqldelight::rows::optional_text(connection, row, row.as_ref().column_name(0)?)
+            crate::app_db::rows::optional_text(connection, row, row.as_ref().column_name(0)?)
         })
         .optional()
         .map(Option::flatten)

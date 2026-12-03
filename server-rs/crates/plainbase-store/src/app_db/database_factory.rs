@@ -254,13 +254,12 @@ mod tests {
     use time::OffsetDateTime;
 
     use super::*;
-    use crate::sqldelight::{
-        PageIdColumnAdapter, RootNameColumnAdapter, SqlDelightApiTokenRepository,
-        SqlDelightAuditRepository, SqlDelightDirtyPageRepository, SqlDelightIdMapRepository,
-        SqlDelightPageCheckpointRepository, SqlDelightProposalRepository,
-        SqlDelightRetirementRepository, SqlDelightRoleRepository, SqlDelightSessionRepository,
-        SqlDelightSetupTokenRepository, SqlDelightUrlAliasRepository, SqlDelightUserRepository,
-        TreePathColumnAdapter, execute, query,
+    use crate::app_db::{
+        PageIdColumnAdapter, RootNameColumnAdapter, SqliteApiTokenRepository,
+        SqliteAuditRepository, SqliteDirtyPageRepository, SqliteIdMapRepository,
+        SqlitePageCheckpointRepository, SqliteProposalRepository, SqliteRetirementRepository,
+        SqliteRoleRepository, SqliteSessionRepository, SqliteSetupTokenRepository,
+        SqliteUrlAliasRepository, SqliteUserRepository, TreePathColumnAdapter, execute, query,
     };
 
     const BASELINES: &str = concat!(
@@ -377,7 +376,7 @@ mod tests {
         })
         .unwrap();
 
-        let checkpoint = SqlDelightPageCheckpointRepository::new(Arc::clone(&db)).load();
+        let checkpoint = SqlitePageCheckpointRepository::new(Arc::clone(&db)).load();
         assert_eq!(checkpoint.len(), 1);
         assert_eq!(
             checkpoint[&RootedPageId {
@@ -389,17 +388,17 @@ mod tests {
                 .value(),
             "docs/start"
         );
-        SqlDelightDirtyPageRepository::new(Arc::clone(&db))
+        SqliteDirtyPageRepository::new(Arc::clone(&db))
             .mark(id, &target, "sha256:abc", Stage::Writing)
             .unwrap();
-        let dirty = SqlDelightDirtyPageRepository::new(Arc::clone(&db))
+        let dirty = SqliteDirtyPageRepository::new(Arc::clone(&db))
             .all()
             .unwrap();
         assert_eq!(dirty.len(), 1);
         assert_eq!(dirty[0].page_id, id);
         assert_eq!(dirty[0].path, path(root.value(), "docs/start"));
         assert_eq!(dirty[0].stage, Stage::Writing);
-        SqlDelightApiTokenRepository::new(Arc::clone(&db))
+        SqliteApiTokenRepository::new(Arc::clone(&db))
             .insert(ApiTokenRow {
                 id: "00ff".into(),
                 secret_hash: vec![0; 32],
@@ -414,23 +413,23 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            SqlDelightApiTokenRepository::new(Arc::clone(&db))
+            SqliteApiTokenRepository::new(Arc::clone(&db))
                 .find_by_id("00ff")
                 .unwrap()
                 .unwrap()
                 .agent_label,
             "ci"
         );
-        SqlDelightRoleRepository::new(Arc::clone(&db))
+        SqliteRoleRepository::new(Arc::clone(&db))
             .upsert("builtin", "alice", Role::Editor, epoch)
             .unwrap();
         assert_eq!(
-            SqlDelightRoleRepository::new(Arc::clone(&db))
+            SqliteRoleRepository::new(Arc::clone(&db))
                 .role_of("builtin", "alice")
                 .unwrap(),
             Some(Role::Editor)
         );
-        SqlDelightAuditRepository::new(Arc::clone(&db))
+        SqliteAuditRepository::new(Arc::clone(&db))
             .record(AuditEntry {
                 id: "a1".into(),
                 ts: epoch,
@@ -442,12 +441,12 @@ mod tests {
                 decision: "allowed".into(),
             })
             .unwrap();
-        let audit = SqlDelightAuditRepository::new(Arc::clone(&db))
+        let audit = SqliteAuditRepository::new(Arc::clone(&db))
             .recent(10)
             .unwrap();
         assert_eq!(audit.len(), 1);
         assert_eq!(audit[0].decision, "allowed");
-        SqlDelightUserRepository::new(Arc::clone(&db))
+        SqliteUserRepository::new(Arc::clone(&db))
             .insert(UserRow {
                 id: "u1".into(),
                 username: "alice".into(),
@@ -459,14 +458,14 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            SqlDelightUserRepository::new(Arc::clone(&db))
+            SqliteUserRepository::new(Arc::clone(&db))
                 .find_by_username("alice")
                 .unwrap()
                 .unwrap()
                 .id,
             "u1"
         );
-        SqlDelightSessionRepository::new(Arc::clone(&db))
+        SqliteSessionRepository::new(Arc::clone(&db))
             .insert(SessionRow {
                 token_hash: vec![0; 32],
                 user_id: "u1".into(),
@@ -478,14 +477,14 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            SqlDelightSessionRepository::new(Arc::clone(&db))
+            SqliteSessionRepository::new(Arc::clone(&db))
                 .find_by_token_hash(&[0; 32])
                 .unwrap()
                 .unwrap()
                 .user_id,
             "u1"
         );
-        SqlDelightSetupTokenRepository::new(Arc::clone(&db))
+        SqliteSetupTokenRepository::new(Arc::clone(&db))
             .insert(SetupTokenRow {
                 token_hash: vec![2; 32],
                 purpose: SetupTokenPurpose::Bootstrap,
@@ -496,7 +495,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            SqlDelightSetupTokenRepository::new(Arc::clone(&db))
+            SqliteSetupTokenRepository::new(Arc::clone(&db))
                 .find_by_token_hash(&[2; 32])
                 .unwrap()
                 .unwrap()
@@ -504,7 +503,7 @@ mod tests {
             SetupTokenPurpose::Bootstrap
         );
         let proposal_id = ProposalId::require("01900000-0000-7000-9000-000000000001").unwrap();
-        SqlDelightProposalRepository::new(Arc::clone(&db))
+        SqliteProposalRepository::new(Arc::clone(&db))
             .insert(ProposalRow {
                 id: proposal_id,
                 operation: ProposalOperation::Edit,
@@ -528,7 +527,7 @@ mod tests {
                 status_reason: None,
             })
             .unwrap();
-        let proposal = SqlDelightProposalRepository::new(Arc::clone(&db))
+        let proposal = SqliteProposalRepository::new(Arc::clone(&db))
             .find_by_id(proposal_id)
             .unwrap()
             .unwrap();
@@ -578,12 +577,12 @@ mod tests {
         let expected = path("main", "guides/a.md");
         let root = &expected.root;
         let id = page_id(1);
-        let id_map = SqlDelightIdMapRepository::new(Arc::clone(&db));
+        let id_map = SqliteIdMapRepository::new(Arc::clone(&db));
         let binding = id_map.binding_in_root(root, id).unwrap().unwrap();
         assert_eq!(binding.path, expected);
         assert_eq!(binding.id, id);
         assert!(binding.materialized);
-        let aliases = SqlDelightUrlAliasRepository::new(Arc::clone(&db));
+        let aliases = SqliteUrlAliasRepository::new(Arc::clone(&db));
         assert_eq!(
             aliases.find(&path("main", "guides/old")).unwrap(),
             Some(RootedPageId {
@@ -607,7 +606,7 @@ mod tests {
             ),
             1
         );
-        let checkpoint = SqlDelightPageCheckpointRepository::new(Arc::clone(&db)).load();
+        let checkpoint = SqlitePageCheckpointRepository::new(Arc::clone(&db)).load();
         assert_eq!(checkpoint.len(), 1);
         assert_eq!(
             checkpoint[&RootedPageId {
@@ -619,7 +618,7 @@ mod tests {
                 .value(),
             "guides/a"
         );
-        let dirty = SqlDelightDirtyPageRepository::new(Arc::clone(&db))
+        let dirty = SqliteDirtyPageRepository::new(Arc::clone(&db))
             .all()
             .unwrap();
         assert_eq!(dirty.len(), 1);
@@ -628,7 +627,7 @@ mod tests {
         assert_eq!(dirty[0].stage, Stage::Writing);
 
         let proposal_id = ProposalId::from_byte_array(&[3; 16]).unwrap();
-        let proposal = SqlDelightProposalRepository::new(Arc::clone(&db))
+        let proposal = SqliteProposalRepository::new(Arc::clone(&db))
             .find_by_id(proposal_id)
             .unwrap()
             .unwrap();
@@ -710,12 +709,12 @@ mod tests {
         file.raw().execute_batch(fixture!("v14-seed.sql")).unwrap();
         let db = file.migrated();
         let expected = path("main", "guides/a.md");
-        let dirty = SqlDelightDirtyPageRepository::new(Arc::clone(&db))
+        let dirty = SqliteDirtyPageRepository::new(Arc::clone(&db))
             .all()
             .unwrap();
         assert_eq!(dirty.len(), 1);
         assert_eq!(dirty[0].path, expected);
-        let checkpoint = SqlDelightPageCheckpointRepository::new(Arc::clone(&db)).load();
+        let checkpoint = SqlitePageCheckpointRepository::new(Arc::clone(&db)).load();
         assert_eq!(checkpoint.len(), 1);
         assert_eq!(
             checkpoint[&RootedPageId {
@@ -728,13 +727,13 @@ mod tests {
             "guides/a"
         );
 
-        let retired = SqlDelightIdMapRepository::new(Arc::clone(&db))
+        let retired = SqliteIdMapRepository::new(Arc::clone(&db))
             .retired_bindings()
             .unwrap();
         let retired_roots: BTreeSet<_> = retired.iter().map(|row| row.path.root.value()).collect();
         assert_eq!(retired.len(), 2);
         assert_eq!(retired_roots, BTreeSet::from(["extra", "main"]));
-        let aliases = SqlDelightUrlAliasRepository::new(Arc::clone(&db));
+        let aliases = SqliteUrlAliasRepository::new(Arc::clone(&db));
         for (alias, id) in [("old", page_id(3)), ("older", page_id(4))] {
             assert_eq!(
                 aliases.find(&path("main", alias)).unwrap(),
@@ -772,7 +771,7 @@ mod tests {
             )
             .unwrap();
         let db = file.migrated();
-        let id_map = SqlDelightIdMapRepository::new(Arc::clone(&db));
+        let id_map = SqliteIdMapRepository::new(Arc::clone(&db));
         assert_eq!(
             id_map.retired_roots_holding_id(page_id(5)).unwrap(),
             [RootName::require("main").unwrap()]
@@ -811,7 +810,7 @@ mod tests {
             [id.as_uuid().as_bytes().as_slice()],
         ).unwrap();
         let db = file.migrated();
-        let id_map = SqlDelightIdMapRepository::new(Arc::clone(&db));
+        let id_map = SqliteIdMapRepository::new(Arc::clone(&db));
         let expected = path("main", "guides/a.md");
         assert_eq!(
             id_map.roots_holding_id(id).unwrap(),
@@ -864,7 +863,7 @@ mod tests {
             )
             .unwrap();
         let db = file.migrated();
-        let retirement = SqlDelightRetirementRepository::new(Arc::clone(&db));
+        let retirement = SqliteRetirementRepository::new(Arc::clone(&db));
         let root = RootName::require("main").unwrap();
         assert_eq!(
             retirement.observation(&root).unwrap(),
@@ -913,7 +912,7 @@ mod tests {
             baseline.migrated(),
         ] {
             assert!(
-                SqlDelightProposalRepository::new(Arc::clone(&db))
+                SqliteProposalRepository::new(Arc::clone(&db))
                     .all()
                     .unwrap()
                     .is_empty()
@@ -1347,13 +1346,13 @@ mod tests {
         let db = file.migrated();
         assert_eq!(read::<i64>(&db, "SELECT count(*) FROM id_map"), 1);
         let expected = path("main", "guides/a.md");
-        let id_map = SqlDelightIdMapRepository::new(Arc::clone(&db));
+        let id_map = SqliteIdMapRepository::new(Arc::clone(&db));
         let binding = id_map
             .binding_in_root(&expected.root, page_id(1))
             .unwrap()
             .unwrap();
         assert_eq!(binding.path, expected);
-        let dirty = SqlDelightDirtyPageRepository::new(Arc::clone(&db))
+        let dirty = SqliteDirtyPageRepository::new(Arc::clone(&db))
             .all()
             .unwrap();
         assert_eq!(dirty.len(), 1);

@@ -985,7 +985,7 @@ mod tests {
         matched: AnchorMatch,
     }
 
-    /// Stands in for `JdbcDiscussionRows`: `on_page_raw` answers one batch of `rows`, `cached` reads back what
+    /// Stands in for `SqliteDiscussionRows`: `on_page_raw` answers one batch of `rows`, `cached` reads back what
     /// `store_match` wrote, and each fault fails its call as a SQL failure (or, for `Decode`, a stored value) would.
     #[derive(Default)]
     struct FakeRows {

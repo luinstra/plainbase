@@ -20,7 +20,7 @@ use plainbase_http::{
     Admitted, Blocking, PrincipalExtraction, PrincipalRequest, extract_principal,
 };
 use plainbase_security::{ApiTokenMinter, TokenHasher};
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightApiTokenRepository};
+use plainbase_store::app_db::{DatabaseFactory, SqliteApiTokenRepository};
 use tower::ServiceExt;
 
 pub mod support;
@@ -108,7 +108,7 @@ fn unknown_id_and_wrong_secret_are_http_indistinguishable_and_both_run_the_compa
         let service = ApiTokenService::new(
             Arc::new(ApiTokenMinter::with_hasher(TokenHasher)),
             counting.clone(),
-            Arc::new(SqlDelightApiTokenRepository::new(db.clone())),
+            Arc::new(SqliteApiTokenRepository::new(db.clone())),
             Arc::new(SystemClock),
         );
         let minted = service.mint("ci-bot", AgentMode::ReadOnly, None)?;

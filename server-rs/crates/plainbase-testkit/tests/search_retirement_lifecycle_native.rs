@@ -14,8 +14,8 @@ use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{IdMapRepository, StoreError};
 use plainbase_domain::root::{RootName, RootedPageId, RootedPath};
 use plainbase_domain::search::{PageSearchState, SearchProvider, SearchQuery};
+use plainbase_store::app_db::{DatabaseFactory, SqliteIdMapRepository};
 use plainbase_store::search::{Fts5SearchProvider, SearchDb};
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightIdMapRepository};
 use plainbase_testkit::write_page;
 
 #[path = "support/command.rs"]
@@ -289,10 +289,10 @@ fn read_search<T>(
 
 fn with_authority<T>(
     config: &PlainbaseConfig,
-    read: impl FnOnce(&SqlDelightIdMapRepository) -> Result<T, StoreError>,
+    read: impl FnOnce(&SqliteIdMapRepository) -> Result<T, StoreError>,
 ) -> Result<T, StoreError> {
     let database = Arc::new(DatabaseFactory::create_driver(&config.app_database_path())?);
-    let result = read(&SqlDelightIdMapRepository::new(Arc::clone(&database)));
+    let result = read(&SqliteIdMapRepository::new(Arc::clone(&database)));
     let close = database.close();
     let value = result?;
     close?;

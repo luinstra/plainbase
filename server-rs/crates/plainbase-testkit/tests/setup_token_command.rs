@@ -8,7 +8,7 @@ use plainbase_cli::cli::{AdminCommand, CommandOutput};
 use plainbase_config::{AuthMode, PlainbaseConfig};
 use plainbase_domain::compat;
 use plainbase_domain::service::BootstrapOutcome;
-use plainbase_store::sqldelight::DatabaseFactory;
+use plainbase_store::app_db::DatabaseFactory;
 
 #[path = "support/command.rs"]
 pub mod command;

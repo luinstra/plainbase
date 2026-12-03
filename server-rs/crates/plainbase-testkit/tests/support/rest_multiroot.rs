@@ -32,10 +32,10 @@ use plainbase_fs::{IgnoreRules, LocalContentStore};
 use plainbase_git::NoOpHistoryProvider;
 use plainbase_http::RouteParts;
 use plainbase_lifecycle::scheduling::ExecutorAlarm;
-use plainbase_store::search::Fts5SearchProvider;
-use plainbase_store::sqldelight::{
-    SqlDelightAuditRepository, SqlDelightDirtyPageRepository, SqlDelightProposalRepository,
+use plainbase_store::app_db::{
+    SqliteAuditRepository, SqliteDirtyPageRepository, SqliteProposalRepository,
 };
+use plainbase_store::search::Fts5SearchProvider;
 use plainbase_testkit::{IndexHarness, IndexHarnessOptions, write_page};
 use tempfile::TempDir;
 
@@ -189,15 +189,15 @@ impl MultiRootRestHarness {
         &self.index().checkpoints
     }
 
-    pub fn dirty_pages(&self) -> &Arc<SqlDelightDirtyPageRepository> {
+    pub fn dirty_pages(&self) -> &Arc<SqliteDirtyPageRepository> {
         &self.index().dirty_pages
     }
 
-    pub fn proposals(&self) -> &Arc<SqlDelightProposalRepository> {
+    pub fn proposals(&self) -> &Arc<SqliteProposalRepository> {
         &self.index().proposal_repository
     }
 
-    pub fn audit(&self) -> &Arc<SqlDelightAuditRepository> {
+    pub fn audit(&self) -> &Arc<SqliteAuditRepository> {
         &self.index().audit_repository
     }
 

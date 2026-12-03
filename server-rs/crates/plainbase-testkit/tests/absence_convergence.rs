@@ -1203,7 +1203,7 @@ fn c5_1_confirmation_advances_freshness_before_stale_proof_apply_with_a_positive
 // Deliberately outside the matrix: this repeats one cell only to pin the EPOCH source label in the discard line.
 #[test]
 fn epoch_provenance_the_stale_discard_line_names_epoch() -> TestResult {
-    let warnings = LogCapture::new(Level::WARN, Some("::sql_delight_retirement_repository"));
+    let warnings = LogCapture::new(Level::WARN, Some("::sqlite_retirement_repository"));
     let (survival, fired) = tracing::subscriber::with_default(warnings.clone(), || {
         run_pass(
             Authority::Epoch,

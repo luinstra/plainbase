@@ -5,7 +5,7 @@ use plainbase_domain::repository::StoreError;
 use rusqlite::named_params;
 use zeroize::Zeroizing;
 
-use crate::sqldelight::{AppDb, query, store_error, xerial_required_text};
+use crate::app_db::{AppDb, query, store_error, xerial_required_text};
 
 const PROXY_CSRF_HMAC_KEY: &str = "proxy_csrf_hmac_key";
 const KEY_BYTES: usize = 32;
@@ -68,7 +68,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::sqldelight::tokens_audit_test_db as test_db;
+    use crate::app_db::tokens_audit_test_db as test_db;
     use rusqlite::Connection;
 
     fn stored(db: &AppDb) -> String {
@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn key_survives_reopening_the_database_without_randomness() {
-        let file = crate::sqldelight::tests::DatabaseFile::copy_of_schema();
+        let file = crate::app_db::tests::DatabaseFile::copy_of_schema();
         let path = file.path.clone();
         let db = AppDb::new(move || Connection::open(&path), Duration::from_millis(3000));
         let first = load_or_create_proxy_csrf_key(&db).unwrap();

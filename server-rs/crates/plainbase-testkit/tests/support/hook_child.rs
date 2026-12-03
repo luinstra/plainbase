@@ -35,7 +35,7 @@ use plainbase_http::{HttpAdmission, HttpFailure, HttpServer, HttpStopOutcome, ht
 use plainbase_lifecycle::{
     CleanupDomain, FailureSink, LifecycleFailure, Phase, StopCause, StopLatch,
 };
-use plainbase_store::sqldelight::{AppDb, SqlDelightApiTokenRepository};
+use plainbase_store::app_db::{AppDb, SqliteApiTokenRepository};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use super::child::{FixtureWorkers, publish_bound_port_on_ready, write_marker};
@@ -331,7 +331,7 @@ impl HookChild {
                             .get()
                             .ok_or_else(|| io::Error::other("app database was not acquired"))?;
                         // Seed the same repository the serving extractor reads, before any request can race minting.
-                        let tokens = security_module(Arc::new(SqlDelightApiTokenRepository::new(
+                        let tokens = security_module(Arc::new(SqliteApiTokenRepository::new(
                             Arc::clone(database),
                         )));
                         let token = tokens.api_token_service.mint(

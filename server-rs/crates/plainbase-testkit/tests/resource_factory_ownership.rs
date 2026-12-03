@@ -22,8 +22,8 @@ use plainbase_domain::repository::{
 };
 use plainbase_fs::{DataDirLock, Marker};
 use plainbase_lifecycle::ServerResources;
+use plainbase_store::app_db::{AppDb, DatabaseFactory, SqliteApiTokenRepository};
 use plainbase_store::search::SearchDb;
-use plainbase_store::sqldelight::{AppDb, DatabaseFactory, SqlDelightApiTokenRepository};
 use rusqlite::Connection;
 use time::OffsetDateTime;
 
@@ -352,7 +352,7 @@ fn owner_shutdown_leaves_borrowed_graph_inputs_open() {
     });
     let borrowed = Arc::new(borrowed);
     let tokens = Arc::new(BorrowedTokens {
-        inner: SqlDelightApiTokenRepository::new(Arc::clone(&borrowed)),
+        inner: SqliteApiTokenRepository::new(Arc::clone(&borrowed)),
         resolved: AtomicUsize::new(0),
     });
     let security = shutdown_after(|_| {
@@ -371,7 +371,7 @@ fn owner_shutdown_leaves_borrowed_graph_inputs_open() {
 }
 
 struct BorrowedTokens {
-    inner: SqlDelightApiTokenRepository,
+    inner: SqliteApiTokenRepository,
     resolved: AtomicUsize,
 }
 

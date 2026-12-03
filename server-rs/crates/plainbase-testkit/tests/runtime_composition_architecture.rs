@@ -50,7 +50,7 @@ fn source(path: &str) -> &str {
 
 fn constructors(name: &str) -> Regex {
     let entry = match name {
-        "SqlDelightIdMapRepository" | "SqlDelightRetirementRepository" => "(?:new|with_clock)",
+        "SqliteIdMapRepository" | "SqliteRetirementRepository" => "(?:new|with_clock)",
         _ => "new",
     };
     Regex::new(&format!(r"\b{name}\s*::\s*{entry}\s*\(")).unwrap()
@@ -270,10 +270,10 @@ mod rust_only {
 
     #[test]
     fn matchers_distinguish_adapter_constructors_and_inline_csrf_keys() {
-        let adapter = constructors("SqlDelightIdMapRepository");
-        assert!(adapter.is_match("SqlDelightIdMapRepository :: new (db)"));
-        assert!(adapter.is_match("SqlDelightIdMapRepository::with_clock(db, clock)"));
-        assert!(!adapter.is_match("SqlDelightIdMapRepository::find_by_id(&repo, id)"));
+        let adapter = constructors("SqliteIdMapRepository");
+        assert!(adapter.is_match("SqliteIdMapRepository :: new (db)"));
+        assert!(adapter.is_match("SqliteIdMapRepository::with_clock(db, clock)"));
+        assert!(!adapter.is_match("SqliteIdMapRepository::find_by_id(&repo, id)"));
 
         let serving = Regex::new(SERVING_CONSTRUCTION).unwrap();
         assert!(serving.is_match("let serving: ServingRuntime = ServingRuntime {"));

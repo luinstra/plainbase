@@ -1322,7 +1322,7 @@ impl<T> Ord for ById<T> {
 }
 
 // These tests use fakes of the store and rows ports. The JVM tests use real LocalDiscussionStore and
-// JdbcDiscussionRows adapters or DiscussionWorld; a test named after one repeats its assertions over fakes.
+// SqliteDiscussionRows adapters or DiscussionWorld; a test named after one repeats its assertions over fakes.
 #[cfg(test)]
 mod tests {
     use std::error::Error;
@@ -1514,7 +1514,7 @@ mod tests {
     }
 
     /// The rows port over fixed rows and entries of one root. `rows_after`, `ids` and `on_page_raw` keep the cursor,
-    /// order and limit of JdbcDiscussionRows' SQL (`id > ? ORDER BY id LIMIT ?`). `failure` fails every read, and
+    /// order and limit of SqliteDiscussionRows' SQL (`id > ? ORDER BY id LIMIT ?`). `failure` fails every read, and
     /// `fail_ids` only `ids`. Any write fails the test.
     #[derive(Default)]
     struct FakeRows {

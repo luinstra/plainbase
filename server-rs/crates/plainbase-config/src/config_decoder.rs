@@ -14,7 +14,7 @@ use plainbase_domain::{
     service::{CommitGlob, CommitGlobError},
     theming::{ThemeLeaf, ThemeSelection},
 };
-use plainbase_fs::{GlobError, JdkGlob, literal_prefix};
+use plainbase_fs::{GlobError, IgnoreGlob, literal_prefix};
 
 use crate::config_boot_inspector::path_text;
 use crate::net::RemoteAddress;
@@ -1286,7 +1286,7 @@ impl RootsConfigParser {
             return Err(DecoderInputError::RootGlobTraversal { key, raw });
         }
         // Use the same glob grammar at decode time and when compiling the content policy.
-        JdkGlob::new(&normalized).map_err(|source| DecoderInputError::RootGlobSyntax {
+        IgnoreGlob::new(&normalized).map_err(|source| DecoderInputError::RootGlobSyntax {
             key,
             raw,
             source,

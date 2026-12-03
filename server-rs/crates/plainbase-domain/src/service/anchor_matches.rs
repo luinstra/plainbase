@@ -242,7 +242,7 @@ fn scope_refusal(refusal: DiscussionSyncStateError) -> ServiceError {
     ServiceError::Internal(Box::new(refusal))
 }
 
-// DiscussionAnchorMatchesTest builds its world over the real adapters `DiscussionDb`, `JdbcDiscussionRows` and
+// DiscussionAnchorMatchesTest builds its world over the real adapters `DiscussionDb`, `SqliteDiscussionRows` and
 // `LocalDiscussionStore`. Three of its tests read nothing from those adapters that the fakes below cannot give exactly, and are ported by name.
 // The others are Rust-only tests over the fakes, each naming the Kotlin test whose flow it follows.
 #[cfg(test)]
@@ -412,7 +412,7 @@ pub(super) mod tests {
         matched: AnchorMatch,
     }
 
-    /// Stands in for `JdbcDiscussionRows`: `cached` reads back the latest `store_match`. `cached_fault` and
+    /// Stands in for `SqliteDiscussionRows`: `cached` reads back the latest `store_match`. `cached_fault` and
     /// `try_write_fault` fail those calls as a SQL failure would; `busy` makes `try_write` find the lock taken.
     #[derive(Default)]
     pub(crate) struct FakeRows {

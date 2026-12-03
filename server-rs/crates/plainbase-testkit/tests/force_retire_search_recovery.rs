@@ -12,8 +12,8 @@ use plainbase_domain::repository::{IdMapRepository, StoreError};
 use plainbase_domain::root::{RootName, RootedPageId};
 use plainbase_domain::search::{PageSearchState, SearchProvider, SearchQuery};
 use plainbase_fs::close_file;
+use plainbase_store::app_db::{DatabaseFactory, SqliteIdMapRepository};
 use plainbase_store::search::{Fts5SearchProvider, SearchDb};
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightIdMapRepository};
 use plainbase_testkit::SearchRetirementWorld;
 
 #[path = "support/command.rs"]
@@ -358,7 +358,7 @@ pub fn inspect(
 ) -> Result<OfflineObservation, StoreError> {
     let app = Arc::new(DatabaseFactory::create_driver(world.app_database_path())?);
     let result = (|| -> Result<_, StoreError> {
-        let id_map = SqlDelightIdMapRepository::new(Arc::clone(&app));
+        let id_map = SqliteIdMapRepository::new(Arc::clone(&app));
         let search = Arc::new(SearchDb::new(world.search_database_path())?);
         let read = (|| -> Result<_, StoreError> {
             let provider = Fts5SearchProvider::new(Arc::clone(&search));

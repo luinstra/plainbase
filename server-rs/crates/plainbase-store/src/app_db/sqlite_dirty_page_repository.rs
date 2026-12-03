@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightDirtyPageRepository.kt`.
+//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteDirtyPageRepository.kt`.
 
 use std::sync::Arc;
 
@@ -8,7 +8,7 @@ use plainbase_domain::repository::{DirtyPage, DirtyPageRepository, Stage, StoreE
 use plainbase_domain::root::{RootName, RootedPageId, RootedPath};
 use rusqlite::{Connection, Row, named_params};
 
-use super::sql_delight_transaction_runner::{
+use super::sqlite_transaction_runner::{
     execute, named_bytes, named_text, read_all, read_one, store_error,
 };
 use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAdapter, query};
@@ -19,18 +19,18 @@ use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAda
 /// [`Stage`] is stored as its enum name in TEXT and mapped here with [`Stage::name`] and [`Stage::value_of`]: a
 /// one-site mapping, so no column adapter of its own. [`mark`](DirtyPageRepository::mark) is an INSERT OR REPLACE,
 /// so marking the same rooted page again simply re-points it.
-pub struct SqlDelightDirtyPageRepository {
+pub struct SqliteDirtyPageRepository {
     db: Arc<AppDb>,
 }
 
-impl std::fmt::Debug for SqlDelightDirtyPageRepository {
+impl std::fmt::Debug for SqliteDirtyPageRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightDirtyPageRepository")
+        f.debug_struct("SqliteDirtyPageRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightDirtyPageRepository {
+impl SqliteDirtyPageRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
     }
@@ -41,7 +41,7 @@ impl SqlDelightDirtyPageRepository {
 // The object-mode `dirtyPaths` closures over `all()` and their error handling are described on plainbase-domain's
 // `Stage::value_of`. Keep the capability error for those callers.
 // Each statement runs in autocommit, as the Kotlin queries outside `db.transaction` do.
-impl DirtyPageRepository for SqlDelightDirtyPageRepository {
+impl DirtyPageRepository for SqliteDirtyPageRepository {
     fn mark(
         &self,
         page_id: PageId,
@@ -190,18 +190,18 @@ mod tests {
         "/tests/fixtures/pages/dirty-page-wrong-storage.sql"
     ));
 
-    fn with_repo(block: impl FnOnce(&SqlDelightDirtyPageRepository)) {
+    fn with_repo(block: impl FnOnce(&SqliteDirtyPageRepository)) {
         let file = DatabaseFile::copy_of_schema();
         let path = file.path.clone();
         // Declared after `file`, so the pool drops before the database file is removed.
-        let repo = SqlDelightDirtyPageRepository::new(Arc::new(AppDb::new(
+        let repo = SqliteDirtyPageRepository::new(Arc::new(AppDb::new(
             move || Connection::open(&path),
             Duration::from_millis(3000),
         )));
         block(&repo);
     }
 
-    fn sql(repo: &SqlDelightDirtyPageRepository, sql: &str) {
+    fn sql(repo: &SqliteDirtyPageRepository, sql: &str) {
         repo.db
             .autocommit::<_, StoreError>(|c| c.execute_batch(sql).map_err(store_error))
             .unwrap();

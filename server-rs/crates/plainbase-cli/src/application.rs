@@ -1205,8 +1205,8 @@ mod rust_only {
     use plainbase_git::Restored;
     use plainbase_http::{EngineFailureOwner, HttpServerControl};
     use plainbase_lifecycle::StopCause;
-    use plainbase_store::sqldelight::{
-        DatabaseFactory, SqlDelightIdMapRepository, SqlDelightRetirementRepository,
+    use plainbase_store::app_db::{
+        DatabaseFactory, SqliteIdMapRepository, SqliteRetirementRepository,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
     use tokio::sync::mpsc;
@@ -1446,7 +1446,7 @@ mod rust_only {
         };
         let page = PageId::require("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a")?;
         assert_eq!(
-            SqlDelightIdMapRepository::new(Arc::clone(&db)).bind(
+            SqliteIdMapRepository::new(Arc::clone(&db)).bind(
                 &path,
                 page,
                 true,
@@ -1512,7 +1512,7 @@ mod rust_only {
         ));
         assert!(rendered(&outcome)?.contains("content watching requires an explicit DATA_DIR"));
         let db = DatabaseFactory::create_driver(&config.app_database_path())?;
-        let observations = SqlDelightRetirementRepository::new(Arc::new(db)).observations()?;
+        let observations = SqliteRetirementRepository::new(Arc::new(db)).observations()?;
         assert!(
             !observations.contains_key(&RootName::PRIMARY),
             "{observations:?}"

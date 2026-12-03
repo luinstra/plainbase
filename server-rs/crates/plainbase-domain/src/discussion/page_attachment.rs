@@ -121,8 +121,8 @@ mod tests {
     use crate::discussion::DiscussionPersistenceFailure;
     use crate::page::{Frontmatter, PageId, RootSection};
 
-    /// Stands in for `JdbcDiscussionRows`: `on_page_raw` applies the filter, order and cursor of the SQL in
-    /// `JdbcDiscussionRows.onPageRaw` (`root=? AND (page_id=? OR page_path=?) AND state IN (...) AND id>? ORDER BY id LIMIT ?`).
+    /// Stands in for `SqliteDiscussionRows`: `on_page_raw` applies the filter, order and cursor of the SQL in
+    /// `SqliteDiscussionRows.onPageRaw` (`root=? AND (page_id=? OR page_path=?) AND state IN (...) AND id>? ORDER BY id LIMIT ?`).
     struct FakeRows {
         rows: Vec<DiscussionRow>,
         fail: bool,

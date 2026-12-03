@@ -151,7 +151,7 @@ mod tests {
         }
     }
 
-    /// SqlDelightPageCheckpointRepositoryTest's `page`: the URL path is the file path without `.md`.
+    /// SqlitePageCheckpointRepositoryTest's `page`: the URL path is the file path without `.md`.
     fn page(id: &str, root: &RootName, raw: &str) -> Arc<IndexedPage> {
         page_with_url(id, root, raw, Some(raw.strip_suffix(".md").unwrap_or(raw)))
     }
@@ -202,7 +202,7 @@ mod tests {
         .unwrap()
     }
 
-    // ---- SqlDelightPageCheckpointRepositoryTest, over the in-memory port ----
+    // ---- SqlitePageCheckpointRepositoryTest, over the in-memory port ----
 
     #[test]
     fn r18_replace_from_retains_a_down_roots_root_id_checkpoint_when_a_live_root_holds_the_same_id()

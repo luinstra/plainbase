@@ -16,7 +16,7 @@ use plainbase_http::{
     Source, decide_principal_extraction, extract_principal,
 };
 use plainbase_security::{ApiTokenMinter, TokenHasher};
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightApiTokenRepository};
+use plainbase_store::app_db::{DatabaseFactory, SqliteApiTokenRepository};
 use tracing::Level;
 
 pub const SECRET: &str = "the-shared-secret";
@@ -271,7 +271,7 @@ fn secret_mismatch_info_names_the_socket_peer() {
     let tokens = ApiTokenService::new(
         Arc::new(ApiTokenMinter::default()),
         Arc::new(TokenHasher),
-        Arc::new(SqlDelightApiTokenRepository::new(Arc::new(
+        Arc::new(SqliteApiTokenRepository::new(Arc::new(
             DatabaseFactory::create_in_memory_driver().unwrap(),
         ))),
         Arc::new(SystemClock),

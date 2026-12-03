@@ -40,7 +40,7 @@ use plainbase_domain::service::{
     RootLossClassifier, RootStoreError, SearchIndexer, UuidV7IdProvider,
 };
 use plainbase_fs::LocalContentStore;
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightRetirementRepository, query};
+use plainbase_store::app_db::{DatabaseFactory, SqliteRetirementRepository, query};
 use plainbase_testkit::{
     AbsenceBuilderOptions, AbsenceWorld, IndexHarness, IndexHarnessOptions, allow_all_policies,
     write_page,
@@ -151,7 +151,7 @@ fn epoch_proof(world: &AbsenceWorld, path: &str, id: PageId) -> FixtureResult<Ab
         .map_err(|error| StoreError::caused_by(error.to_string(), error))
     })?;
     let epochs = ObservationEpoch::new(
-        Arc::new(SqlDelightRetirementRepository::new(tokens.clone())),
+        Arc::new(SqliteRetirementRepository::new(tokens.clone())),
         Arc::new(RootConvergence::new()),
     );
     epochs.observing(root)?;

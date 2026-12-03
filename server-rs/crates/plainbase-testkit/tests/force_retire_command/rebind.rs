@@ -5,18 +5,14 @@ use std::time::Duration;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{IdMapRepository, StoreError, Supersession};
 use plainbase_domain::root::RootedPath;
-use plainbase_store::sqldelight::{AppDb, DatabaseFactory, SqlDelightIdMapRepository, query};
+use plainbase_store::app_db::{AppDb, DatabaseFactory, SqliteIdMapRepository, query};
 use rusqlite::Connection;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 
 pub fn bind(database: &Path, path: &RootedPath, id: PageId) -> Result<(), StoreError> {
     let db = Arc::new(DatabaseFactory::create_driver(database)?);
-    let result = SqlDelightIdMapRepository::new(Arc::clone(&db)).bind(
-        path,
-        id,
-        false,
-        &Supersession::none(),
-    );
+    let result =
+        SqliteIdMapRepository::new(Arc::clone(&db)).bind(path, id, false, &Supersession::none());
     let cleanup = db.close();
     result?;
     cleanup

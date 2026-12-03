@@ -6,7 +6,7 @@ use plainbase_domain::content::Nfc;
 /// Named-character escapes always refuse construction instead of requiring Unicode-name tables,
 /// and so does a class range ending in a backslash, which the JDK turns into a regex escape.
 #[derive(Debug, Clone)]
-pub struct JdkGlob {
+pub struct IgnoreGlob {
     tokens: Vec<Token>,
 }
 
@@ -71,7 +71,7 @@ impl CharacterClass {
     }
 }
 
-impl JdkGlob {
+impl IgnoreGlob {
     // The configuration decoder reports syntax errors as invalid configured globs.
     // Keep the error typed until that configuration boundary.
     pub fn new(pattern: &str) -> Result<Self, GlobError> {
@@ -484,7 +484,7 @@ mod tests {
     }
 
     fn outcome(pattern: &str, path: &str) -> String {
-        match JdkGlob::new(pattern) {
+        match IgnoreGlob::new(pattern) {
             Ok(glob) => glob
                 .matches(path)
                 .map(|matched| matched.to_string())
@@ -544,7 +544,7 @@ mod tests {
             let pattern = decode(fields[2]);
             assert!(
                 matches!(
-                    JdkGlob::new(&pattern),
+                    IgnoreGlob::new(&pattern),
                     Err(GlobError::Syntax {
                         description: "Backslash class range ends are unsupported",
                         ..
@@ -561,7 +561,7 @@ mod tests {
     fn messages_follow_pattern_syntax_exception_layout() {
         // JDK 25 getMessage omits the caret line at or past the pattern end and pads with the
         // pattern's own tabs. The first two messages are copied from the JDK.
-        let message = |pattern: &str| JdkGlob::new(pattern).unwrap_err().to_string();
+        let message = |pattern: &str| IgnoreGlob::new(pattern).unwrap_err().to_string();
         assert_eq!(message("[a-"), "Missing '] near index 3\n[a-");
         assert_eq!(
             message("[!-\tp-h]"),
@@ -586,7 +586,7 @@ mod tests {
             count += 1;
             let pattern = decode(fields[2]);
             assert!(
-                JdkGlob::new(&pattern).is_err(),
+                IgnoreGlob::new(&pattern).is_err(),
                 "{}: {pattern:?}, {path:?}",
                 fields[0],
                 path = decode(fields[3])

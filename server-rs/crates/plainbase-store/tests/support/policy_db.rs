@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use plainbase_store::sqldelight::{AppDb, SQL_SOURCES};
+use plainbase_store::app_db::{AppDb, SQL_SOURCES};
 use rusqlite::Connection;
 
 pub fn memory_db() -> Arc<AppDb> {

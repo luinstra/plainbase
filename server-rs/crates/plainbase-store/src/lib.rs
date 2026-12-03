@@ -2,10 +2,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod app_db;
 pub mod discussion;
 pub mod search;
 pub mod security;
-pub mod sqldelight;
 
 #[cfg(test)]
 mod test_support;

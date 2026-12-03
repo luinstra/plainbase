@@ -1,6 +1,6 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightUserRepository.kt`.
+//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteUserRepository.kt`.
 
-use super::sql_delight_transaction_runner::{
+use super::sqlite_transaction_runner::{
     epoch_milliseconds, execute, instant, long, named_text, read_all, read_one, xerial_text,
 };
 use super::{AppDb, Bound};
@@ -12,24 +12,24 @@ use std::sync::Arc;
 use time::OffsetDateTime;
 
 /// Primitive SQL columns keep Boolean and Instant mapping at the boundary, leaving domain rows independent of SQL.
-pub struct SqlDelightUserRepository {
+pub struct SqliteUserRepository {
     db: Arc<AppDb>,
 }
 
-impl std::fmt::Debug for SqlDelightUserRepository {
+impl std::fmt::Debug for SqliteUserRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightUserRepository")
+        f.debug_struct("SqliteUserRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightUserRepository {
+impl SqliteUserRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
     }
 }
 
-impl UserRepository for SqlDelightUserRepository {
+impl UserRepository for SqliteUserRepository {
     fn insert(&self, row: UserRow) -> Result<(), UserInsertError> {
         self.db
             .autocommit(|connection| Bound { connection }.insert(row))
@@ -194,8 +194,8 @@ impl Bound<'_> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::sql_delight_transaction_runner::store_error;
-    use super::super::sql_delight_transaction_runner::tests::memory_db;
+    use super::super::sqlite_transaction_runner::store_error;
+    use super::super::sqlite_transaction_runner::tests::memory_db;
     use super::*;
 
     pub(crate) fn row(id: &str, username: &str) -> UserRow {
@@ -214,7 +214,7 @@ pub(crate) mod tests {
     #[test]
     fn inserting_a_duplicate_username_throws_duplicate_username_exception_the_driver_constraint_is_translated()
      {
-        let repo = SqlDelightUserRepository::new(memory_db());
+        let repo = SqliteUserRepository::new(memory_db());
         repo.insert(row("u1", "alice")).unwrap();
         assert!(
             matches!(repo.insert(row("u2", "alice")), Err(UserInsertError::DuplicateUsername { username }) if username == "alice")
@@ -224,7 +224,7 @@ pub(crate) mod tests {
 
     #[test]
     fn inserting_a_distinct_username_succeeds() {
-        let repo = SqlDelightUserRepository::new(memory_db());
+        let repo = SqliteUserRepository::new(memory_db());
         repo.insert(row("u1", "alice")).unwrap();
         repo.insert(row("u2", "bob")).unwrap();
         assert_eq!(repo.find_by_username("bob").unwrap().unwrap().id, "u2");
@@ -238,7 +238,7 @@ pub(crate) mod tests {
                 .map_err(|e| StoreError::new(e.to_string()))
         })
         .unwrap();
-        let repo = SqlDelightUserRepository::new(db);
+        let repo = SqliteUserRepository::new(db);
         let mut first = row("u1", "alice");
         first.display_name = Some("X".into());
         repo.insert(first).unwrap();
@@ -252,7 +252,7 @@ pub(crate) mod tests {
 
     #[test]
     fn primary_key_conflicts_are_store_errors_and_leave_the_row_intact() {
-        let repo = SqlDelightUserRepository::new(memory_db());
+        let repo = SqliteUserRepository::new(memory_db());
         repo.insert(row("u1", "alice")).unwrap();
         assert!(matches!(
             repo.insert(row("u1", "bob")),
@@ -265,8 +265,8 @@ pub(crate) mod tests {
     fn metadata_updates_labels_and_enabled_admin_count_preserve_other_columns() {
         use plainbase_domain::repository::{Role, RoleRepository};
         let db = memory_db();
-        let repo = SqlDelightUserRepository::new(Arc::clone(&db));
-        let roles = super::super::SqlDelightRoleRepository::new(db);
+        let repo = SqliteUserRepository::new(Arc::clone(&db));
+        let roles = super::super::SqliteRoleRepository::new(db);
         let first = row("u1", "alice");
         let at = first.created_at;
         repo.insert(first.clone()).unwrap();
@@ -308,7 +308,7 @@ pub(crate) mod tests {
     #[test]
     fn user_reads_coerce_wrong_storage_classes_like_xerial() {
         let db = memory_db();
-        let repo = SqlDelightUserRepository::new(Arc::clone(&db));
+        let repo = SqliteUserRepository::new(Arc::clone(&db));
         repo.insert(row("u1", "alice")).unwrap();
         db.autocommit::<_, StoreError>(|c| {
             c.execute("UPDATE users SET password_hash = CAST('hash' AS BLOB), display_name = CAST('Alice' AS BLOB), disabled = CAST('2tail' AS BLOB), created_at = CAST('-1' AS BLOB), updated_at = CAST('bogus' AS BLOB)", []).map_err(store_error)?;

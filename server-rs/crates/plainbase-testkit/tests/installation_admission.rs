@@ -21,7 +21,7 @@ use plainbase_cli::{exit_code, run_server};
 use plainbase_config::{ConfigLoadError, InvocationInputs, ManagedRootsFile, PlainbaseConfig};
 use plainbase_domain::root::{HistoryMode, Root, RootBackend, RootName};
 use plainbase_fs::{Marker, RealFileAtomics, close_file};
-use plainbase_store::sqldelight::DatabaseFactory;
+use plainbase_store::app_db::DatabaseFactory;
 
 #[path = "support/command.rs"]
 pub mod command;

@@ -1,6 +1,6 @@
 //! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/IgnoreRules.kt`.
 
-use crate::{GlobError, GlobPathError, JdkGlob};
+use crate::{GlobError, GlobPathError, IgnoreGlob};
 
 /// Decides which directory entries a content scan skips.
 ///
@@ -9,7 +9,7 @@ use crate::{GlobError, GlobPathError, JdkGlob};
 /// content-root-relative, slash-joined path.
 #[derive(Debug, Clone, Default)]
 pub struct IgnoreRules {
-    matchers: Vec<JdkGlob>,
+    matchers: Vec<IgnoreGlob>,
 }
 
 impl IgnoreRules {
@@ -18,7 +18,7 @@ impl IgnoreRules {
         Ok(Self {
             matchers: ignore_globs
                 .iter()
-                .map(|glob| JdkGlob::new(glob))
+                .map(|glob| IgnoreGlob::new(glob))
                 .collect::<Result<_, _>>()?,
         })
     }

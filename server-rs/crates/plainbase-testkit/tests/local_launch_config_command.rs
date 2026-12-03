@@ -11,7 +11,7 @@ use plainbase_cli::runtime::ServerOpeners;
 use plainbase_cli::{exit_code, run_server};
 use plainbase_config::InvocationInputs;
 use plainbase_fs::close_file;
-use plainbase_store::sqldelight::DatabaseFactory;
+use plainbase_store::app_db::DatabaseFactory;
 
 use support::child::{run_server_bounded, with_fixture_scope};
 use support::command::{AdmissionOutput, CommandFixtureError};

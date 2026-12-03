@@ -28,7 +28,7 @@ use plainbase_domain::service::{
     DiscussionWriterPorts, Reattach, ReliedOn,
 };
 use plainbase_git::NoOpHistoryProvider;
-use plainbase_store::discussion::JdbcDiscussionRows;
+use plainbase_store::discussion::SqliteDiscussionRows;
 use plainbase_testkit::{
     AbsenceWorld, DiscussionWorld, DiscussionWorldOptions, allow_all_policies,
 };
@@ -551,7 +551,7 @@ enum RowFault {
 }
 
 struct FaultingRows {
-    delegate: Arc<JdbcDiscussionRows>,
+    delegate: Arc<SqliteDiscussionRows>,
     fault: RowFault,
     cache_reads: AtomicUsize,
 }

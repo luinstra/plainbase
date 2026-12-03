@@ -26,8 +26,8 @@ use plainbase_git::NoOpHistoryProvider;
 use plainbase_objectstore::{
     MirrorState, ObjectContentStore, ObjectContentStoreOptions, ObjectIo, ObjectStoreClient,
 };
-use plainbase_store::sqldelight::{
-    SqlDelightIdMapRepository, SqlDelightRetirementRepository, SqlDelightRootTopologyRepository,
+use plainbase_store::app_db::{
+    SqliteIdMapRepository, SqliteRetirementRepository, SqliteRootTopologyRepository,
 };
 use tempfile::TempDir;
 
@@ -88,15 +88,15 @@ impl ObjectAbsenceWorld {
         &self.mirror_root
     }
 
-    pub fn id_map(&self) -> &Arc<SqlDelightIdMapRepository> {
+    pub fn id_map(&self) -> &Arc<SqliteIdMapRepository> {
         &self.absence.id_map
     }
 
-    pub fn retirements(&self) -> &Arc<SqlDelightRetirementRepository> {
+    pub fn retirements(&self) -> &Arc<SqliteRetirementRepository> {
         &self.absence.retirements
     }
 
-    pub fn topology(&self) -> Arc<SqlDelightRootTopologyRepository> {
+    pub fn topology(&self) -> Arc<SqliteRootTopologyRepository> {
         self.absence.topology()
     }
 
@@ -204,8 +204,8 @@ impl ObjectAbsenceWorld {
 }
 
 fn rows_of_main(
-    id_map: &SqlDelightIdMapRepository,
-    retirements: &SqlDelightRetirementRepository,
+    id_map: &SqliteIdMapRepository,
+    retirements: &SqliteRetirementRepository,
 ) -> Result<RowsAtStart, StoreError> {
     // Read the epoch first so a bind between the reads invalidates this stamp at proof apply.
     let binding_epoch = retirements.binding_epoch(&RootName::PRIMARY)?;

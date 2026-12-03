@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/discussion/JdbcDiscussionRows.kt`.
+//! Port of `server/src/main/kotlin/com/plainbase/frameworks/discussion/SqliteDiscussionRows.kt`.
 
 use std::sync::Arc;
 
@@ -13,22 +13,22 @@ use plainbase_domain::{compat, page::PageId, repository::StoreError, root::RootN
 use rusqlite::{Connection, Params, Row, params, types::ValueRef};
 
 use super::DiscussionDb;
+use crate::app_db::rows::{column_text, optional_long};
 use crate::search::transaction;
-use crate::sqldelight::rows::{column_text, optional_long};
 
 /// SQLite projection of the authoritative discussion files.
 #[derive(Debug)]
-pub struct JdbcDiscussionRows {
+pub struct SqliteDiscussionRows {
     db: Arc<DiscussionDb>,
 }
 
-impl JdbcDiscussionRows {
+impl SqliteDiscussionRows {
     pub fn new(db: Arc<DiscussionDb>) -> Self {
         Self { db }
     }
 }
 
-impl DiscussionRows for JdbcDiscussionRows {
+impl DiscussionRows for SqliteDiscussionRows {
     fn write(&self, body: RowWriterBody<'_>) -> Result<(), DiscussionPersistenceFailure> {
         self.db.writing(|connection| {
             body(&mut Writer { connection });
@@ -533,8 +533,8 @@ mod tests {
         fn path(&self) -> PathBuf {
             self.0.join("discussions.db")
         }
-        fn open(&self) -> JdbcDiscussionRows {
-            JdbcDiscussionRows::new(Arc::new(DiscussionDb::new(&self.path()).unwrap()))
+        fn open(&self) -> SqliteDiscussionRows {
+            SqliteDiscussionRows::new(Arc::new(DiscussionDb::new(&self.path()).unwrap()))
         }
     }
     impl Drop for Fixture {
@@ -552,7 +552,7 @@ mod tests {
         TreePath::require(raw).unwrap()
     }
     fn writing<T>(
-        rows: &JdbcDiscussionRows,
+        rows: &SqliteDiscussionRows,
         block: impl FnOnce(&mut dyn DiscussionRowWriter) -> Result<T, DiscussionPersistenceFailure>,
     ) -> Result<T, plainbase_domain::discussion::RowWriteError<DiscussionPersistenceFailure>> {
         let rows: &dyn DiscussionRows = rows;
@@ -618,7 +618,7 @@ mod tests {
         RowUpdate::Upsert(upsert)
     }
     fn save(
-        rows: &JdbcDiscussionRows,
+        rows: &SqliteDiscussionRows,
         n: u32,
         state: &str,
         page: Option<PageId>,
@@ -652,12 +652,12 @@ mod tests {
         })
         .unwrap();
     }
-    fn sql(rows: &JdbcDiscussionRows, command: &str) {
+    fn sql(rows: &SqliteDiscussionRows, command: &str) {
         rows.db
             .writing(|c| c.execute_batch(command).map_err(persistence))
             .unwrap();
     }
-    fn corrupt_match(rows: &JdbcDiscussionRows, raw: &str, placement: Option<&str>) {
+    fn corrupt_match(rows: &SqliteDiscussionRows, raw: &str, placement: Option<&str>) {
         rows.db
             .writing(|c| {
                 c.prepare_cached(
@@ -675,7 +675,7 @@ mod tests {
             })
             .unwrap();
     }
-    fn cached(rows: &JdbcDiscussionRows) -> Option<AnchorMatch> {
+    fn cached(rows: &SqliteDiscussionRows) -> Option<AnchorMatch> {
         rows.cached(&RootName::PRIMARY, &id(1))
             .unwrap()
             .map(|m| m.r#match)

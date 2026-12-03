@@ -1,29 +1,29 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightAuditRepository.kt`.
+//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteAuditRepository.kt`.
 
 use std::sync::Arc;
 
 use plainbase_domain::repository::{AuditEntry, AuditRepository, StoreError};
 use rusqlite::named_params;
 
-use crate::sqldelight::{
+use crate::app_db::{
     AppDb, epoch_milliseconds, query, required_stored_instant, store_error, xerial_required_text,
     xerial_text,
 };
 
 /// Primitive SQL columns need no custom domain adapter. Milliseconds are mapped at the SQL boundary;
 /// issuer and external_id remain nullable for anonymous principals.
-pub struct SqlDelightAuditRepository {
+pub struct SqliteAuditRepository {
     db: Arc<AppDb>,
 }
 
-impl std::fmt::Debug for SqlDelightAuditRepository {
+impl std::fmt::Debug for SqliteAuditRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightAuditRepository")
+        f.debug_struct("SqliteAuditRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightAuditRepository {
+impl SqliteAuditRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
     }
@@ -31,7 +31,7 @@ impl SqlDelightAuditRepository {
 
 // Callers handle SQL and decode failures as REST internal_error, MCP internal or an unexpected
 // admin-command failure, as the JVM server does.
-impl AuditRepository for SqlDelightAuditRepository {
+impl AuditRepository for SqliteAuditRepository {
     fn record(&self, entry: AuditEntry) -> Result<(), StoreError> {
         self.db.autocommit(|c| {
             c.prepare_cached(query("AuditLog", "insert")?)
@@ -78,7 +78,7 @@ impl AuditRepository for SqlDelightAuditRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sqldelight::{instant_from_epoch_milliseconds, tokens_audit_test_db as test_db};
+    use crate::app_db::{instant_from_epoch_milliseconds, tokens_audit_test_db as test_db};
 
     fn instant(millis: i64) -> time::OffsetDateTime {
         instant_from_epoch_milliseconds(millis).unwrap()
@@ -110,7 +110,7 @@ mod tests {
 
     #[test]
     fn record_then_recent_returns_the_entry_with_no_field_loss_human_anonymous() {
-        let repo = SqlDelightAuditRepository::new(test_db());
+        let repo = SqliteAuditRepository::new(test_db());
         let human = entry(
             "1",
             1_000,
@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn recent_returns_newest_first_capped_at_the_limit() {
-        let repo = SqlDelightAuditRepository::new(test_db());
+        let repo = SqliteAuditRepository::new(test_db());
         repo.record(human("old", 1_000)).unwrap();
         repo.record(human("mid", 2_000)).unwrap();
         repo.record(human("new", 3_000)).unwrap();
@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn rows_sharing_a_ts_are_ordered_deterministically_by_id_desc_no_nondeterministic_tie_break() {
-        let repo = SqlDelightAuditRepository::new(test_db());
+        let repo = SqliteAuditRepository::new(test_db());
         // All timestamps coincide, so the secondary id DESC key must fix the order.
         repo.record(human("aaa", 5_000)).unwrap();
         repo.record(human("ccc", 5_000)).unwrap();
@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn signed_limit_duplicate_id_and_negative_fractional_timestamp_keep_sql_semantics() {
-        let repo = SqlDelightAuditRepository::new(test_db());
+        let repo = SqliteAuditRepository::new(test_db());
         let mut entry = human("negative", 0);
         entry.ts = time::OffsetDateTime::from_unix_timestamp_nanos(-1).unwrap();
         repo.record(entry.clone()).unwrap();
@@ -178,7 +178,7 @@ mod tests {
             .map_err(store_error)
         })
         .unwrap();
-        let rows = SqlDelightAuditRepository::new(db).recent(-1).unwrap();
+        let rows = SqliteAuditRepository::new(db).recent(-1).unwrap();
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
         assert_eq!(row.ts, instant(12));

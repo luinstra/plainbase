@@ -28,8 +28,8 @@ use plainbase_domain::search::{SearchProvider, SearchQuery};
 use plainbase_domain::service::RootStoreError;
 use plainbase_domain::{compat, page::PageId};
 use plainbase_fs::{DataDirLock, Marker, close_file};
+use plainbase_store::app_db::{DatabaseFactory, SqliteIdMapRepository};
 use plainbase_store::search::{Fts5SearchProvider, SearchDb, SearchDbConnection};
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightIdMapRepository};
 use rusqlite::Connection;
 use tracing::Level;
 
@@ -343,7 +343,7 @@ fn reindex_displaces_a_fixed_id_page_without_carrying_the_stale_raw_engine_row()
         assert_eq!(run_reindex(&[], config, &capture), 0);
 
         let driver = Arc::new(DatabaseFactory::create_driver(&config.app_database_path())?);
-        let id_map = SqlDelightIdMapRepository::new(Arc::clone(&driver));
+        let id_map = SqliteIdMapRepository::new(Arc::clone(&driver));
         assert_eq!(
             id_map
                 .binding_in_root(&RootName::PRIMARY, *ALPHA_ID)?
@@ -373,7 +373,7 @@ fn reindex_displaces_a_fixed_id_page_without_carrying_the_stale_raw_engine_row()
         );
 
         let driver = Arc::new(DatabaseFactory::create_driver(&config.app_database_path())?);
-        let id_map = SqlDelightIdMapRepository::new(Arc::clone(&driver));
+        let id_map = SqliteIdMapRepository::new(Arc::clone(&driver));
         assert_eq!(
             id_map
                 .retired_at(&RootName::PRIMARY, *ALPHA_ID)?

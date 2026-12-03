@@ -242,10 +242,9 @@ mod tests {
     use plainbase_security::{
         ApiTokenMinter, Argon2PasswordHasher, SessionTokenMinter, SetupTokenMinter, TokenHasher,
     };
-    use plainbase_store::sqldelight::{
-        AppDb, SQL_SOURCES, SqlDelightApiTokenRepository, SqlDelightAuditRepository,
-        SqlDelightRoleRepository, SqlDelightSessionRepository, SqlDelightSetupTokenRepository,
-        SqlDelightUserRepository,
+    use plainbase_store::app_db::{
+        AppDb, SQL_SOURCES, SqliteApiTokenRepository, SqliteAuditRepository, SqliteRoleRepository,
+        SqliteSessionRepository, SqliteSetupTokenRepository, SqliteUserRepository,
     };
     use rusqlite::Connection;
     use time::OffsetDateTime;
@@ -827,7 +826,7 @@ mod tests {
         SessionService::new(
             Arc::new(SessionTokenMinter::default()),
             Arc::new(TokenHasher),
-            Arc::new(SqlDelightSessionRepository::new(Arc::clone(db))),
+            Arc::new(SqliteSessionRepository::new(Arc::clone(db))),
             Arc::new(SystemClock),
         )
     }
@@ -843,8 +842,8 @@ mod tests {
         Arc::new(SetupService::new(SetupServicePorts {
             minter: Arc::new(SetupTokenMinter::default()),
             hasher: Arc::new(TokenHasher),
-            setup_tokens: Arc::new(SqlDelightSetupTokenRepository::new(Arc::clone(db))),
-            users: Arc::new(SqlDelightUserRepository::new(Arc::clone(db))),
+            setup_tokens: Arc::new(SqliteSetupTokenRepository::new(Arc::clone(db))),
+            users: Arc::new(SqliteUserRepository::new(Arc::clone(db))),
             sessions: Arc::new(sqlite_session_service(db)),
             password_hasher: fast_argon2(),
             id_provider: Arc::new(UuidV7IdProvider),
@@ -861,9 +860,9 @@ mod tests {
     ) -> GuardedAdminFacade {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let id_provider: Arc<dyn IdProvider> = Arc::new(UuidV7IdProvider);
-        let roles = Arc::new(SqlDelightRoleRepository::new(Arc::clone(db)));
-        let api_tokens = Arc::new(SqlDelightApiTokenRepository::new(Arc::clone(db)));
-        let audit = Arc::new(SqlDelightAuditRepository::new(Arc::clone(db)));
+        let roles = Arc::new(SqliteRoleRepository::new(Arc::clone(db)));
+        let api_tokens = Arc::new(SqliteApiTokenRepository::new(Arc::clone(db)));
+        let audit = Arc::new(SqliteAuditRepository::new(Arc::clone(db)));
         GuardedAdminFacade::new(GuardedAdminFacadePorts {
             policy: Arc::new(PolicyService::new(
                 roles.clone(),
@@ -874,7 +873,7 @@ mod tests {
                 false,
                 |_| true,
             )),
-            users: Arc::new(SqlDelightUserRepository::new(Arc::clone(db))),
+            users: Arc::new(SqliteUserRepository::new(Arc::clone(db))),
             roles,
             setup: setup_service_fixture(db),
             sessions,
@@ -999,7 +998,7 @@ mod tests {
      {
         let dir = DatabaseDir::new();
         let db = app_db(&dir);
-        let users = SqlDelightUserRepository::new(Arc::clone(&db));
+        let users = SqliteUserRepository::new(Arc::clone(&db));
         let session_service = Arc::new(sqlite_session_service(&db));
         let user_id = bootstrap_alice(&db);
         let s1 = session_service.create(&user_id).unwrap();
@@ -1040,7 +1039,7 @@ mod tests {
      {
         let dir = DatabaseDir::new();
         let db = app_db(&dir);
-        let users = SqlDelightUserRepository::new(Arc::clone(&db));
+        let users = SqliteUserRepository::new(Arc::clone(&db));
         // The session service that seeds and later verifies is the real one; the facade's runner hands its body a
         // session view whose revoke fails, so the second write inside the transaction fails after `set_disabled` ran.
         let real_session_service = Arc::new(sqlite_session_service(&db));

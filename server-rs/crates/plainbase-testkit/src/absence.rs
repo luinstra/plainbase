@@ -46,12 +46,12 @@ use plainbase_domain::service::{
 use plainbase_fs::{LocalContentStore, close_file, root_liveness_probe};
 use plainbase_git::NoOpHistoryProvider;
 use plainbase_markdown::{FrontmatterReader, PulldownRenderer};
-use plainbase_store::search::{Fts5SearchProvider, SearchDb};
-use plainbase_store::sqldelight::{
-    AppDb, DatabaseFactory, SqlDelightDirtyPageRepository, SqlDelightIdMapRepository,
-    SqlDelightPageCheckpointRepository, SqlDelightRetirementRepository,
-    SqlDelightRootTopologyRepository, SqlDelightUrlAliasRepository,
+use plainbase_store::app_db::{
+    AppDb, DatabaseFactory, SqliteDirtyPageRepository, SqliteIdMapRepository,
+    SqlitePageCheckpointRepository, SqliteRetirementRepository, SqliteRootTopologyRepository,
+    SqliteUrlAliasRepository,
 };
+use plainbase_store::search::{Fts5SearchProvider, SearchDb};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -82,10 +82,10 @@ impl fmt::Debug for AbsenceBuilderOptions {
 /// Roots start unobserved. Tests must declare watcher coverage before a scan can earn an epoch.
 pub struct AbsenceWorld {
     pub availability: Arc<RootAvailability>,
-    pub id_map: Arc<SqlDelightIdMapRepository>,
+    pub id_map: Arc<SqliteIdMapRepository>,
     pub checkpoints: Arc<dyn PageCheckpointRepository>,
-    pub dirty_pages: Arc<SqlDelightDirtyPageRepository>,
-    pub retirements: Arc<SqlDelightRetirementRepository>,
+    pub dirty_pages: Arc<SqliteDirtyPageRepository>,
+    pub retirements: Arc<SqliteRetirementRepository>,
     pub limbo: Arc<RootLimbo>,
     pub convergence: Arc<RootConvergence>,
     pub engine: Arc<Fts5SearchProvider>,
@@ -137,10 +137,10 @@ impl AbsenceWorld {
         let all_policies =
             allow_all_policies(registry.roots().iter().map(|root| root.name.clone()));
         let app_db = Arc::new(DatabaseFactory::create_in_memory_driver()?);
-        let id_map = Arc::new(SqlDelightIdMapRepository::new(app_db.clone()));
-        let checkpoints = Arc::new(SqlDelightPageCheckpointRepository::new(app_db.clone()));
-        let dirty_pages = Arc::new(SqlDelightDirtyPageRepository::new(app_db.clone()));
-        let retirements = Arc::new(SqlDelightRetirementRepository::new(app_db.clone()));
+        let id_map = Arc::new(SqliteIdMapRepository::new(app_db.clone()));
+        let checkpoints = Arc::new(SqlitePageCheckpointRepository::new(app_db.clone()));
+        let dirty_pages = Arc::new(SqliteDirtyPageRepository::new(app_db.clone()));
+        let retirements = Arc::new(SqliteRetirementRepository::new(app_db.clone()));
         let convergence = Arc::new(RootConvergence::new());
         // The epoch reads the same durable token the proof-apply transaction re-reads, so it
         // uses the world's real retirement repository even when a builder overrides `retirements`.
@@ -152,7 +152,7 @@ impl AbsenceWorld {
             reported_breaks: Vec::new(),
         }));
         let alias_registry = Arc::new(UrlAliasRegistry::new(Arc::new(
-            SqlDelightUrlAliasRepository::new(app_db.clone()),
+            SqliteUrlAliasRepository::new(app_db.clone()),
         ))?);
 
         let search_dir = tempfile::Builder::new()
@@ -195,8 +195,8 @@ impl AbsenceWorld {
     }
 
     /// A root topology repository over the app database that bindings, checkpoints and proof application use.
-    pub fn topology(&self) -> Arc<SqlDelightRootTopologyRepository> {
-        Arc::new(SqlDelightRootTopologyRepository::new(self.app_db.clone()))
+    pub fn topology(&self) -> Arc<SqliteRootTopologyRepository> {
+        Arc::new(SqliteRootTopologyRepository::new(self.app_db.clone()))
     }
 
     fn extra(&self) -> io::Result<&Root> {
@@ -629,7 +629,7 @@ impl SearchRetirementWorld {
     }
 
     /// The current graph's durable identity repository.
-    pub fn id_map(&self) -> Result<&Arc<SqlDelightIdMapRepository>, SearchRetirementWorldError> {
+    pub fn id_map(&self) -> Result<&Arc<SqliteIdMapRepository>, SearchRetirementWorldError> {
         Ok(&self.state()?.id_map)
     }
 
@@ -826,14 +826,12 @@ impl SearchRetirementWorld {
     /// The current graph's durable page checkpoint repository.
     pub fn checkpoints(
         &self,
-    ) -> Result<&SqlDelightPageCheckpointRepository, SearchRetirementWorldError> {
+    ) -> Result<&SqlitePageCheckpointRepository, SearchRetirementWorldError> {
         Ok(&self.state()?.checkpoints)
     }
 
     /// The current graph's durable write-ahead journal.
-    pub fn dirty_pages(
-        &self,
-    ) -> Result<&SqlDelightDirtyPageRepository, SearchRetirementWorldError> {
+    pub fn dirty_pages(&self) -> Result<&SqliteDirtyPageRepository, SearchRetirementWorldError> {
         Ok(&self.state()?.dirty_pages)
     }
 
@@ -1112,12 +1110,12 @@ impl SearchRetirementWorld {
     ) -> FixtureResult<SearchRetirementState> {
         let config = self.command_config(None)?;
         let registry = RootRegistry::of(config.roots.list().to_vec())?;
-        let id_map = Arc::new(SqlDelightIdMapRepository::new(app_db.clone()));
-        let checkpoints = Arc::new(SqlDelightPageCheckpointRepository::new(app_db.clone()));
-        let dirty_pages = Arc::new(SqlDelightDirtyPageRepository::new(app_db.clone()));
-        let retirements = Arc::new(SqlDelightRetirementRepository::new(app_db.clone()));
+        let id_map = Arc::new(SqliteIdMapRepository::new(app_db.clone()));
+        let checkpoints = Arc::new(SqlitePageCheckpointRepository::new(app_db.clone()));
+        let dirty_pages = Arc::new(SqliteDirtyPageRepository::new(app_db.clone()));
+        let retirements = Arc::new(SqliteRetirementRepository::new(app_db.clone()));
         let aliases = Arc::new(UrlAliasRegistry::new(Arc::new(
-            SqlDelightUrlAliasRepository::new(app_db.clone()),
+            SqliteUrlAliasRepository::new(app_db.clone()),
         ))?);
         let epochs = Arc::new(ObservationEpoch::new(
             retirements.clone(),
@@ -1298,10 +1296,10 @@ impl MarkdownRenderer for FaultingRenderer<'_> {
 struct SearchRetirementState {
     app_db: Arc<AppDb>,
     search_db: Arc<SearchDb>,
-    id_map: Arc<SqlDelightIdMapRepository>,
-    checkpoints: Arc<SqlDelightPageCheckpointRepository>,
-    dirty_pages: Arc<SqlDelightDirtyPageRepository>,
-    retirements: Arc<SqlDelightRetirementRepository>,
+    id_map: Arc<SqliteIdMapRepository>,
+    checkpoints: Arc<SqlitePageCheckpointRepository>,
+    dirty_pages: Arc<SqliteDirtyPageRepository>,
+    retirements: Arc<SqliteRetirementRepository>,
     aliases: Arc<UrlAliasRegistry>,
     frontmatter_parser: Arc<FrontmatterReader>,
     epochs: Arc<ObservationEpoch>,

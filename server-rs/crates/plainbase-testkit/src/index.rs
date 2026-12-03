@@ -32,14 +32,14 @@ use plainbase_fs::{IgnoreRules, LocalContentStore, close_file};
 use plainbase_git::NoOpHistoryProvider;
 use plainbase_markdown::{FrontmatterReader, PulldownRenderer};
 use plainbase_security::{ApiTokenMinter, SessionTokenMinter, TokenHasher};
-use plainbase_store::search::{Fts5SearchProvider, SearchDb};
-use plainbase_store::sqldelight::{
-    AppDb, DatabaseFactory, SqlDelightApiTokenRepository, SqlDelightAuditRepository,
-    SqlDelightDirtyPageRepository, SqlDelightIdMapRepository, SqlDelightPageCheckpointRepository,
-    SqlDelightProposalRepository, SqlDelightRetirementRepository, SqlDelightRoleRepository,
-    SqlDelightSessionRepository, SqlDelightSetupTokenRepository, SqlDelightUrlAliasRepository,
-    SqlDelightUserRepository,
+use plainbase_store::app_db::{
+    AppDb, DatabaseFactory, SqliteApiTokenRepository, SqliteAuditRepository,
+    SqliteDirtyPageRepository, SqliteIdMapRepository, SqlitePageCheckpointRepository,
+    SqliteProposalRepository, SqliteRetirementRepository, SqliteRoleRepository,
+    SqliteSessionRepository, SqliteSetupTokenRepository, SqliteUrlAliasRepository,
+    SqliteUserRepository,
 };
+use plainbase_store::search::{Fts5SearchProvider, SearchDb};
 use tempfile::TempDir;
 
 /// Adds instrumentation to the one real identity repository shared by the harness's consumers.
@@ -95,33 +95,33 @@ pub struct IndexHarness {
     /// The shared identity repository, including any caller decoration.
     pub id_map: Arc<dyn IdMapRepository>,
     /// The durable URL alias repository behind `registry`.
-    pub aliases: Arc<SqlDelightUrlAliasRepository>,
+    pub aliases: Arc<SqliteUrlAliasRepository>,
     /// The shared URL alias registry used when publishing or writing pages.
     pub registry: Arc<UrlAliasRegistry>,
     /// The last published URL paths used for alias recovery after downtime.
     pub checkpoints: Arc<dyn PageCheckpointRepository>,
     /// The write-ahead recovery journal used by the pipeline.
-    pub dirty_pages: Arc<SqlDelightDirtyPageRepository>,
+    pub dirty_pages: Arc<SqliteDirtyPageRepository>,
     /// The same proof-apply transaction the builder uses. Tests with valid proofs can drive it directly.
-    pub retirements: Arc<SqlDelightRetirementRepository>,
+    pub retirements: Arc<SqliteRetirementRepository>,
     /// Role rows for policy tests that need to seed a subject's permissions.
-    pub role_repository: Arc<SqlDelightRoleRepository>,
+    pub role_repository: Arc<SqliteRoleRepository>,
     /// The real audit destination for policy tests.
-    pub audit_repository: Arc<SqlDelightAuditRepository>,
+    pub audit_repository: Arc<SqliteAuditRepository>,
     /// The token rows shared by bearer authentication and policy.
-    pub api_token_repository: Arc<SqlDelightApiTokenRepository>,
+    pub api_token_repository: Arc<SqliteApiTokenRepository>,
     /// Proposal rows in the fixture's app database.
-    pub proposal_repository: Arc<SqlDelightProposalRepository>,
+    pub proposal_repository: Arc<SqliteProposalRepository>,
     /// Mints and authenticates bearers for tests using the real token service.
     pub api_tokens: ApiTokenService,
     /// The clock used by the bearer-token service.
     pub token_clock: Arc<dyn Clock>,
     /// The user repository on the same app database as identity and roles.
-    pub user_repository: Arc<SqlDelightUserRepository>,
+    pub user_repository: Arc<SqliteUserRepository>,
     /// The durable human-session rows used by `session_service`.
-    pub session_repository: Arc<SqlDelightSessionRepository>,
+    pub session_repository: Arc<SqliteSessionRepository>,
     /// The setup token rows used by bootstrap tests.
-    pub setup_token_repository: Arc<SqlDelightSetupTokenRepository>,
+    pub setup_token_repository: Arc<SqliteSetupTokenRepository>,
     /// The app database's real transaction runner for multi-repository operations.
     pub transaction_runner: Arc<dyn TransactionRunner>,
     /// The real session service for human-auth fixtures.
@@ -230,17 +230,16 @@ impl IndexHarness {
         let app_db = Arc::new(DatabaseFactory::create_driver(
             &data_dir.path().join("plainbase.db"),
         )?);
-        let id_map: Arc<dyn IdMapRepository> =
-            Arc::new(SqlDelightIdMapRepository::new(app_db.clone()));
+        let id_map: Arc<dyn IdMapRepository> = Arc::new(SqliteIdMapRepository::new(app_db.clone()));
         let id_map = match options.decorate_id_map {
             Some(decorate) => decorate(id_map),
             None => id_map,
         };
-        let aliases = Arc::new(SqlDelightUrlAliasRepository::new(app_db.clone()));
+        let aliases = Arc::new(SqliteUrlAliasRepository::new(app_db.clone()));
         let registry = Arc::new(UrlAliasRegistry::new(aliases.clone())?);
         let checkpoints: Arc<dyn PageCheckpointRepository> =
-            Arc::new(SqlDelightPageCheckpointRepository::new(app_db.clone()));
-        let retirements = Arc::new(SqlDelightRetirementRepository::new(app_db.clone()));
+            Arc::new(SqlitePageCheckpointRepository::new(app_db.clone()));
+        let retirements = Arc::new(SqliteRetirementRepository::new(app_db.clone()));
         let convergence = Arc::new(RootConvergence::new());
         // Use the repository that can actually apply a proof, also for the epochs that produce it.
         let epochs = Arc::new(ObservationEpoch::new(
@@ -312,7 +311,7 @@ impl IndexHarness {
         );
 
         // Route fixtures seed roles and mint bearers on the same database that holds page identities.
-        let api_token_repository = Arc::new(SqlDelightApiTokenRepository::new(app_db.clone()));
+        let api_token_repository = Arc::new(SqliteApiTokenRepository::new(app_db.clone()));
         let token_clock = options.token_clock.unwrap_or_else(|| Arc::new(SystemClock));
         let api_tokens = ApiTokenService::new(
             Arc::new(ApiTokenMinter::default()),
@@ -321,7 +320,7 @@ impl IndexHarness {
             token_clock.clone(),
         );
         // Human-auth fixtures share that database and its transaction runner for users, sessions and setup tokens.
-        let session_repository = Arc::new(SqlDelightSessionRepository::new(app_db.clone()));
+        let session_repository = Arc::new(SqliteSessionRepository::new(app_db.clone()));
         let session_service = SessionService::new(
             Arc::new(SessionTokenMinter::with_hasher(TokenHasher)),
             Arc::new(TokenHasher),
@@ -335,12 +334,12 @@ impl IndexHarness {
                 policies.clone(),
             )),
             absence: Arc::new(AbsenceClassifier::new(id_map.clone(), policies.clone())),
-            dirty_pages: Arc::new(SqlDelightDirtyPageRepository::new(app_db.clone())),
-            role_repository: Arc::new(SqlDelightRoleRepository::new(app_db.clone())),
-            audit_repository: Arc::new(SqlDelightAuditRepository::new(app_db.clone())),
-            proposal_repository: Arc::new(SqlDelightProposalRepository::new(app_db.clone())),
-            user_repository: Arc::new(SqlDelightUserRepository::new(app_db.clone())),
-            setup_token_repository: Arc::new(SqlDelightSetupTokenRepository::new(app_db.clone())),
+            dirty_pages: Arc::new(SqliteDirtyPageRepository::new(app_db.clone())),
+            role_repository: Arc::new(SqliteRoleRepository::new(app_db.clone())),
+            audit_repository: Arc::new(SqliteAuditRepository::new(app_db.clone())),
+            proposal_repository: Arc::new(SqliteProposalRepository::new(app_db.clone())),
+            user_repository: Arc::new(SqliteUserRepository::new(app_db.clone())),
+            setup_token_repository: Arc::new(SqliteSetupTokenRepository::new(app_db.clone())),
             transaction_runner: app_db.clone(),
             root_registry,
             availability,

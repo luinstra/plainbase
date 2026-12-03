@@ -23,9 +23,8 @@ use plainbase_domain::service::{
 use plainbase_security::{
     Argon2PasswordHasher, SessionTokenMinter, SetupTokenMinter, TokenHasher, dummy_password_hash,
 };
-use plainbase_store::sqldelight::{
-    AppDb, SQL_SOURCES, SqlDelightSessionRepository, SqlDelightSetupTokenRepository,
-    SqlDelightUserRepository,
+use plainbase_store::app_db::{
+    AppDb, SQL_SOURCES, SqliteSessionRepository, SqliteSetupTokenRepository, SqliteUserRepository,
 };
 use rusqlite::Connection;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
@@ -138,7 +137,7 @@ fn session_service_over(db: &Arc<AppDb>) -> Arc<SessionService> {
     Arc::new(SessionService::new(
         Arc::new(SessionTokenMinter::default()),
         Arc::new(TokenHasher),
-        Arc::new(SqlDelightSessionRepository::new(Arc::clone(db))),
+        Arc::new(SqliteSessionRepository::new(Arc::clone(db))),
         Arc::new(SystemClock),
     ))
 }
@@ -149,8 +148,8 @@ fn ports(db: &Arc<AppDb>, sessions: &Arc<SessionService>) -> SetupServicePorts {
     SetupServicePorts {
         minter: Arc::new(SetupTokenMinter::default()),
         hasher: Arc::new(TokenHasher),
-        setup_tokens: Arc::new(SqlDelightSetupTokenRepository::new(Arc::clone(db))),
-        users: Arc::new(SqlDelightUserRepository::new(Arc::clone(db))),
+        setup_tokens: Arc::new(SqliteSetupTokenRepository::new(Arc::clone(db))),
+        users: Arc::new(SqliteUserRepository::new(Arc::clone(db))),
         sessions: Arc::clone(sessions),
         password_hasher: Arc::new(argon2()),
         id_provider: Arc::new(UuidV7IdProvider),
@@ -177,7 +176,7 @@ fn a_bootstrap_consume_with_an_already_taken_username_username_exists_409_not_a_
 -> Result<(), StoreError> {
     let fixture = AppFixture::new()?;
     let (setup, _) = setup_service_fixture(&fixture.db);
-    let users = SqlDelightUserRepository::new(Arc::clone(&fixture.db));
+    let users = SqliteUserRepository::new(Arc::clone(&fixture.db));
 
     // First admin claims "alice".
     let first = setup.mint_bootstrap_token()?;
@@ -338,7 +337,7 @@ fn parked_login(
     sessions: &Arc<SessionService>,
 ) -> LoginService {
     LoginService::new(
-        Arc::new(SqlDelightUserRepository::new(Arc::clone(db))),
+        Arc::new(SqliteUserRepository::new(Arc::clone(db))),
         Arc::clone(blocking) as Arc<dyn PasswordHasher>,
         Arc::clone(sessions),
         Arc::clone(db) as Arc<dyn TransactionRunner>,
@@ -390,7 +389,7 @@ fn a_password_change_revoke_committed_during_the_verify_window_leaves_no_valid_s
 -> Result<(), StoreError> {
     let fixture = AppFixture::new()?;
     let db = &fixture.db;
-    let users = SqlDelightUserRepository::new(Arc::clone(db));
+    let users = SqliteUserRepository::new(Arc::clone(db));
     let session_service = session_service_over(db);
 
     let (setup, _) = setup_service_fixture(db);

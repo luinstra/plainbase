@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightRootTopologyRepository.kt`.
+//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteRootTopologyRepository.kt`.
 
 use std::sync::Arc;
 
@@ -18,18 +18,18 @@ use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAda
 /// The durable binding latch shares the database with id_map and root_observation. Snapshotting what a
 /// rebind puts at risk and revoking proofs against the old tree must commit with the binding itself;
 /// recording a latch without its snapshot would leave nothing behind the safety boundary.
-pub struct SqlDelightRootTopologyRepository {
+pub struct SqliteRootTopologyRepository {
     db: Arc<AppDb>,
 }
 
-impl std::fmt::Debug for SqlDelightRootTopologyRepository {
+impl std::fmt::Debug for SqliteRootTopologyRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightRootTopologyRepository")
+        f.debug_struct("SqliteRootTopologyRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightRootTopologyRepository {
+impl SqliteRootTopologyRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
     }
@@ -39,7 +39,7 @@ impl SqlDelightRootTopologyRepository {
 // rebuild failures are logged by the scheduler as "scheduled rebuild failed"; the write pipeline
 // reports written but unindexed, and the HTTP layer answers request-path failures with internal_error.
 // Keep StoreError for those callers to handle.
-impl RootTopologyRepository for SqlDelightRootTopologyRepository {
+impl RootTopologyRepository for SqliteRootTopologyRepository {
     fn topology(&self, root: &RootName) -> Result<Option<RootTopology>, StoreError> {
         self.db.autocommit(|connection| {
             let Some(row) = select_topology(connection, root)? else {
@@ -368,18 +368,14 @@ mod tests {
         "/tests/fixtures/topology/status.tsv"
     ));
 
-    fn fixture() -> (
-        DatabaseFile,
-        Arc<AppDb>,
-        Arc<SqlDelightRootTopologyRepository>,
-    ) {
+    fn fixture() -> (DatabaseFile, Arc<AppDb>, Arc<SqliteRootTopologyRepository>) {
         let file = DatabaseFile::copy_of_schema();
         let path = file.path.clone();
         let db = Arc::new(AppDb::new(
             move || Connection::open(&path),
             Duration::from_millis(1000),
         ));
-        let repository = Arc::new(SqlDelightRootTopologyRepository::new(Arc::clone(&db)));
+        let repository = Arc::new(SqliteRootTopologyRepository::new(Arc::clone(&db)));
         (file, db, repository)
     }
 
@@ -849,7 +845,7 @@ mod tests {
             &db,
             "INSERT INTO id_map(root,path,id,materialized) VALUES ('docs','guides/deploy.md',X'019000000000700090000000000000d1',1)",
         );
-        let repository = SqlDelightRootTopologyRepository::new(db);
+        let repository = SqliteRootTopologyRepository::new(db);
         repository
             .observe_binding(&RootName::PRIMARY, &binding())
             .unwrap();

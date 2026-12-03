@@ -617,7 +617,7 @@ mod tests {
         assert_eq!(update.row.page_id, Some(page_id()));
     }
 
-    /// The Kotlin test then applies this update through `JdbcDiscussionRows` and reads the keys back; that half needs
+    /// The Kotlin test then applies this update through `SqliteDiscussionRows` and reads the keys back; that half needs
     /// the store crate. The values it reads back are the ones this derivation produces, asserted here.
     #[test]
     fn identity_is_stored_as_a_digest_and_an_overlong_page_path_as_null()
@@ -678,7 +678,7 @@ mod tests {
         Ok(())
     }
 
-    /// Kotlin's native test then writes the update through `JdbcDiscussionRows` and reads it back after reopening the
+    /// Kotlin's native test then writes the update through `SqliteDiscussionRows` and reads it back after reopening the
     /// database; that half needs the store crate. The clipped values it reads back are derived here.
     #[test]
     fn clipped_unicode_columns_survive_jdbc_reopen() {

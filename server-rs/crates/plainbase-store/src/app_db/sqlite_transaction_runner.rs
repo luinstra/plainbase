@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightTransactionRunner.kt`.
+//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteTransactionRunner.kt`.
 
 use plainbase_domain::repository::{StoreError, TransactionBody, TransactionRunner, UnitOfWork};
 use rusqlite::{Connection, Params, Row};
@@ -115,12 +115,12 @@ pub(crate) fn read_one<T>(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::sql_delight_session_repository::tests::{at, row as session};
-    use super::super::sql_delight_setup_token_repository::tests::row as token;
-    use super::super::sql_delight_user_repository::tests::row as user;
+    use super::super::sqlite_session_repository::tests::{at, row as session};
+    use super::super::sqlite_setup_token_repository::tests::row as token;
+    use super::super::sqlite_user_repository::tests::row as user;
     use super::super::{
-        SQL_SOURCES, SqlDelightRoleRepository, SqlDelightSessionRepository,
-        SqlDelightSetupTokenRepository, SqlDelightUserRepository,
+        SQL_SOURCES, SqliteRoleRepository, SqliteSessionRepository, SqliteSetupTokenRepository,
+        SqliteUserRepository,
     };
     use super::*;
     use plainbase_domain::repository::{
@@ -181,19 +181,19 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert_eq!(
-            SqlDelightUserRepository::new(Arc::clone(&db))
+            SqliteUserRepository::new(Arc::clone(&db))
                 .count_enabled_admins()
                 .unwrap(),
             1
         );
         assert_eq!(
-            SqlDelightRoleRepository::new(Arc::clone(&db))
+            SqliteRoleRepository::new(Arc::clone(&db))
                 .role_of("builtin", "u1")
                 .unwrap(),
             Some(Role::Admin)
         );
         assert_eq!(
-            SqlDelightSetupTokenRepository::new(Arc::clone(&db))
+            SqliteSetupTokenRepository::new(Arc::clone(&db))
                 .find_by_token_hash(&[1; 32])
                 .unwrap()
                 .unwrap()
@@ -201,7 +201,7 @@ pub(crate) mod tests {
             Some(at(1))
         );
         assert_eq!(
-            SqlDelightSessionRepository::new(Arc::clone(&db))
+            SqliteSessionRepository::new(Arc::clone(&db))
                 .find_by_token_hash(&[2; 32])
                 .unwrap()
                 .unwrap()
@@ -226,25 +226,25 @@ pub(crate) mod tests {
         }))
         .unwrap();
         assert!(
-            SqlDelightUserRepository::new(Arc::clone(&db))
+            SqliteUserRepository::new(Arc::clone(&db))
                 .all()
                 .unwrap()
                 .is_empty()
         );
         assert!(
-            SqlDelightRoleRepository::new(Arc::clone(&db))
+            SqliteRoleRepository::new(Arc::clone(&db))
                 .all()
                 .unwrap()
                 .is_empty()
         );
         assert!(
-            SqlDelightSetupTokenRepository::new(Arc::clone(&db))
+            SqliteSetupTokenRepository::new(Arc::clone(&db))
                 .find_by_token_hash(&[1; 32])
                 .unwrap()
                 .is_none()
         );
         assert!(
-            SqlDelightSessionRepository::new(db)
+            SqliteSessionRepository::new(db)
                 .find_by_token_hash(&[2; 32])
                 .unwrap()
                 .is_none()
@@ -301,8 +301,8 @@ pub(crate) mod tests {
     #[test]
     fn a_decorated_scopes_failure_rolls_back_the_prior_password_write() {
         let db = memory_db();
-        let users = SqlDelightUserRepository::new(Arc::clone(&db));
-        let sessions = SqlDelightSessionRepository::new(Arc::clone(&db));
+        let users = SqliteUserRepository::new(Arc::clone(&db));
+        let sessions = SqliteSessionRepository::new(Arc::clone(&db));
         users.insert(user("u1", "alice")).unwrap();
         sessions.insert(session(1, "u1", at(0))).unwrap();
         let decorated = FailingRevoke(&*db);
@@ -331,10 +331,10 @@ pub(crate) mod tests {
     #[test]
     fn bare_repositories_and_nested_runner_return_errors_inside_a_body() {
         let db = memory_db();
-        let users = SqlDelightUserRepository::new(Arc::clone(&db));
-        let roles = SqlDelightRoleRepository::new(Arc::clone(&db));
-        let tokens = SqlDelightSetupTokenRepository::new(Arc::clone(&db));
-        let sessions = SqlDelightSessionRepository::new(Arc::clone(&db));
+        let users = SqliteUserRepository::new(Arc::clone(&db));
+        let roles = SqliteRoleRepository::new(Arc::clone(&db));
+        let tokens = SqliteSetupTokenRepository::new(Arc::clone(&db));
+        let sessions = SqliteSessionRepository::new(Arc::clone(&db));
         db.run(Box::new(|_| {
             assert!(users.find_by_id("u1").is_err());
             assert!(users.insert(user("u1", "alice")).is_err());
@@ -356,8 +356,8 @@ pub(crate) mod tests {
      {
         use plainbase_domain::repository::UserInsertError;
         let db = memory_db();
-        let users = SqlDelightUserRepository::new(Arc::clone(&db));
-        let tokens = SqlDelightSetupTokenRepository::new(Arc::clone(&db));
+        let users = SqliteUserRepository::new(Arc::clone(&db));
+        let tokens = SqliteSetupTokenRepository::new(Arc::clone(&db));
         users.insert(user("u1", "alice")).unwrap();
         tokens
             .insert(token(1, SetupTokenPurpose::Bootstrap, None, at(24)))

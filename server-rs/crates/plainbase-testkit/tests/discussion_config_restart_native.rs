@@ -38,7 +38,7 @@ use plainbase_domain::service::{
 use plainbase_fs::{LocalDiscussionStore, close_file};
 use plainbase_git::{GitExecutor, NoOpHistoryProvider};
 use plainbase_store::discussion::{
-    DiscussionBoot, DiscussionBootInputs, DiscussionDb, JdbcDiscussionRows,
+    DiscussionBoot, DiscussionBootInputs, DiscussionDb, SqliteDiscussionRows,
 };
 use time::{Date, Month, OffsetDateTime};
 
@@ -191,7 +191,7 @@ fn disable_boot_preserves_authoritative_bytes_and_history_and_reenable_reparses_
             (extra.clone(), extra_history),
         ]));
         let db = Arc::new(DiscussionDb::new(&data.join("discussions.db")).unwrap());
-        let rows = Arc::new(JdbcDiscussionRows::new(Arc::clone(&db)));
+        let rows = Arc::new(SqliteDiscussionRows::new(Arc::clone(&db)));
         let reads = Arc::new(DiscussionFullReads::new(store.clone()));
         let reparser =
             DiscussionReparser::new(scope, rows.clone(), store.clone(), Arc::clone(&reads));

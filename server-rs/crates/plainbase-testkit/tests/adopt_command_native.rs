@@ -8,7 +8,7 @@ use std::io::Write;
 use plainbase_cli::cli::AdoptCommand;
 use plainbase_config::PlainbaseConfig;
 use plainbase_fs::close_file;
-use plainbase_store::sqldelight::DatabaseFactory;
+use plainbase_store::app_db::DatabaseFactory;
 
 #[path = "support/command.rs"]
 pub mod command;

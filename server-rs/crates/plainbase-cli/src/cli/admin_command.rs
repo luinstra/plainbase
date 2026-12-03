@@ -28,10 +28,9 @@ use plainbase_protocol::wire_instant_text;
 use plainbase_security::{
     ApiTokenMinter, Argon2PasswordHasher, SessionTokenMinter, SetupTokenMinter, TokenHasher,
 };
-use plainbase_store::sqldelight::{
-    AppDb, AppDbCleanupFailure, DatabaseFactory, SqlDelightApiTokenRepository,
-    SqlDelightRoleRepository, SqlDelightSessionRepository, SqlDelightSetupTokenRepository,
-    SqlDelightUserRepository,
+use plainbase_store::app_db::{
+    AppDb, AppDbCleanupFailure, DatabaseFactory, SqliteApiTokenRepository, SqliteRoleRepository,
+    SqliteSessionRepository, SqliteSetupTokenRepository, SqliteUserRepository,
 };
 
 use crate::runtime::ContentRepositories;
@@ -143,10 +142,10 @@ impl AdminCommand {
                         let token_service = ApiTokenService::new(
                             Arc::new(minter()),
                             Arc::new(TokenHasher),
-                            Arc::new(SqlDelightApiTokenRepository::new(Arc::clone(database))),
+                            Arc::new(SqliteApiTokenRepository::new(Arc::clone(database))),
                             Arc::new(SystemClock),
                         );
-                        let roles = SqlDelightRoleRepository::new(Arc::clone(database));
+                        let roles = SqliteRoleRepository::new(Arc::clone(database));
                         // Tail validation occurs after the opener, including for reads and usage errors.
                         match command {
                             LockedCommand::MintToken => mint_token(&token_service, tail, output),
@@ -181,7 +180,7 @@ impl AdminCommand {
         database: &Arc<AppDb>,
         allow_existing_admin: bool,
     ) -> Result<Option<MintedSetupToken>, StoreError> {
-        let users = Arc::new(SqlDelightUserRepository::new(Arc::clone(database)));
+        let users = Arc::new(SqliteUserRepository::new(Arc::clone(database)));
         if !allow_existing_admin && users.count_enabled_admins()? > 0 {
             return Ok(None);
         }
@@ -677,19 +676,19 @@ fn setup_token(
     )
 }
 
-fn setup_service(database: &Arc<AppDb>, users: Arc<SqlDelightUserRepository>) -> SetupService {
+fn setup_service(database: &Arc<AppDb>, users: Arc<SqliteUserRepository>) -> SetupService {
     let hasher = Arc::new(TokenHasher);
     let clock = Arc::new(SystemClock);
     let sessions = Arc::new(SessionService::new(
         Arc::new(SessionTokenMinter::default()),
         hasher.clone(),
-        Arc::new(SqlDelightSessionRepository::new(Arc::clone(database))),
+        Arc::new(SqliteSessionRepository::new(Arc::clone(database))),
         clock.clone(),
     ));
     SetupService::new(SetupServicePorts {
         minter: Arc::new(SetupTokenMinter::default()),
         hasher,
-        setup_tokens: Arc::new(SqlDelightSetupTokenRepository::new(Arc::clone(database))),
+        setup_tokens: Arc::new(SqliteSetupTokenRepository::new(Arc::clone(database))),
         users,
         sessions,
         password_hasher: Arc::new(Argon2PasswordHasher::new()),
@@ -777,7 +776,7 @@ mod tests {
             .expect("the failed command released the data lock");
         let database =
             Arc::new(DatabaseFactory::create_driver(&config.app_database_path()).unwrap());
-        let tokens = SqlDelightApiTokenRepository::new(Arc::clone(&database));
+        let tokens = SqliteApiTokenRepository::new(Arc::clone(&database));
         assert!(tokens.all().unwrap().is_empty());
         database.close().unwrap();
         lock.release().unwrap();

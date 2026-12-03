@@ -11,7 +11,7 @@ use plainbase_domain::principal::{CredentialError, PasswordHasher, TokenSecretHa
 use plainbase_domain::repository::{SetupTokenRepository, StoreError};
 use plainbase_domain::service::BootstrapOutcome;
 use plainbase_security::TokenHasher;
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightSetupTokenRepository};
+use plainbase_store::app_db::{DatabaseFactory, SqliteSetupTokenRepository};
 use plainbase_testkit::write_page;
 
 #[path = "support/command.rs"]
@@ -159,7 +159,7 @@ fn expired_cli_bootstrap_token_is_rejected_before_hashing_without_writes()
             assert_eq!(updated, 1);
             Ok(())
         })?;
-        let tokens = SqlDelightSetupTokenRepository::new(Arc::clone(&db));
+        let tokens = SqliteSetupTokenRepository::new(Arc::clone(&db));
         let stored = tokens.find_by_token_hash(&token_hash)?.unwrap();
         let (setup, _) =
             setup_service_fixture_with_password_hasher(&db, Arc::new(NoPasswordHashing));

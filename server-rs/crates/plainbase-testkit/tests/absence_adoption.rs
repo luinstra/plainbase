@@ -45,9 +45,9 @@ use plainbase_domain::service::{
 use plainbase_fs::{IgnoreRules, LocalContentStore};
 use plainbase_git::NoOpHistoryProvider;
 use plainbase_markdown::{FrontmatterReader, PulldownRenderer};
-use plainbase_store::sqldelight::{
-    AppDb, DatabaseFactory, SqlDelightIdMapRepository, SqlDelightPageCheckpointRepository,
-    SqlDelightUrlAliasRepository,
+use plainbase_store::app_db::{
+    AppDb, DatabaseFactory, SqliteIdMapRepository, SqlitePageCheckpointRepository,
+    SqliteUrlAliasRepository,
 };
 use plainbase_testkit::{
     AbsenceBuilderOptions, AbsenceWorld, allow_all_policies, local_root, write_page,
@@ -1776,7 +1776,7 @@ fn assert_rooted_search_hit(
 struct Harness {
     tree: TempDir,
     db: Arc<AppDb>,
-    id_map: Arc<SqlDelightIdMapRepository>,
+    id_map: Arc<SqliteIdMapRepository>,
 }
 
 /// The harness's defaults for one pass: main's own fresh store, a main-only registry, no other source, the harness's
@@ -1859,9 +1859,9 @@ impl Harness {
                 patcher: Arc::new(FrontmatterPatcher::default()),
                 id_map: self.id_map.clone(),
                 alias_registry: Arc::new(UrlAliasRegistry::new(Arc::new(
-                    SqlDelightUrlAliasRepository::new(self.db.clone()),
+                    SqliteUrlAliasRepository::new(self.db.clone()),
                 ))?),
-                checkpoint: Arc::new(SqlDelightPageCheckpointRepository::new(self.db.clone())),
+                checkpoint: Arc::new(SqlitePageCheckpointRepository::new(self.db.clone())),
                 citations: CitationFactory,
                 registered_roots: [RootName::PRIMARY].into(),
                 listeners: Vec::new(),
@@ -1916,7 +1916,7 @@ fn with_tree(
     let db = Arc::new(DatabaseFactory::create_in_memory_driver()?);
     let harness = Harness {
         tree,
-        id_map: Arc::new(SqlDelightIdMapRepository::new(db.clone())),
+        id_map: Arc::new(SqliteIdMapRepository::new(db.clone())),
         db,
     };
     let outcome = block(&harness);
@@ -2263,7 +2263,7 @@ impl IdProvider for Colliding {
 
 /// The real id map, except that every bind is refused as held by `held_by`.
 struct RefusingIdMap {
-    inner: Arc<SqlDelightIdMapRepository>,
+    inner: Arc<SqliteIdMapRepository>,
     held_by: RootedPath,
 }
 

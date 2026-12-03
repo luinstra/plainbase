@@ -49,9 +49,9 @@ use plainbase_domain::service::{
 use plainbase_fs::LocalContentStore;
 use plainbase_git::NoOpHistoryProvider;
 use plainbase_markdown::{FrontmatterReader, PulldownRenderer};
-use plainbase_store::sqldelight::{
-    AppDb, DatabaseFactory, SqlDelightIdMapRepository, SqlDelightPageCheckpointRepository,
-    SqlDelightUrlAliasRepository,
+use plainbase_store::app_db::{
+    AppDb, DatabaseFactory, SqliteIdMapRepository, SqlitePageCheckpointRepository,
+    SqliteUrlAliasRepository,
 };
 use plainbase_testkit::{
     DiscussionWorld, IndexHarness, IndexHarnessOptions, allow_all_policies, local_root,
@@ -835,8 +835,8 @@ fn move_to_archive(root: &Path, name: &str) -> std::io::Result<()> {
 struct RestartableHarness<'a> {
     root: &'a Path,
     app_db: Arc<AppDb>,
-    aliases: Arc<SqlDelightUrlAliasRepository>,
-    checkpoints: Arc<SqlDelightPageCheckpointRepository>,
+    aliases: Arc<SqliteUrlAliasRepository>,
+    checkpoints: Arc<SqlitePageCheckpointRepository>,
 }
 
 impl<'a> RestartableHarness<'a> {
@@ -844,8 +844,8 @@ impl<'a> RestartableHarness<'a> {
         let app_db = Arc::new(DatabaseFactory::create_in_memory_driver()?);
         Ok(Self {
             root,
-            aliases: Arc::new(SqlDelightUrlAliasRepository::new(app_db.clone())),
-            checkpoints: Arc::new(SqlDelightPageCheckpointRepository::new(app_db.clone())),
+            aliases: Arc::new(SqliteUrlAliasRepository::new(app_db.clone())),
+            checkpoints: Arc::new(SqlitePageCheckpointRepository::new(app_db.clone())),
             app_db,
         })
     }
@@ -870,7 +870,7 @@ impl<'a> RestartableHarness<'a> {
                 renderer_factory: Arc::new(|view| Box::new(PulldownRenderer::new(view))),
                 identity: Arc::new(PageIdentityService::new(Arc::new(UuidV7IdProvider))),
                 patcher: Arc::new(FrontmatterPatcher::default()),
-                id_map: Arc::new(SqlDelightIdMapRepository::new(self.app_db.clone())),
+                id_map: Arc::new(SqliteIdMapRepository::new(self.app_db.clone())),
                 alias_registry: registry.clone(),
                 checkpoint: self.checkpoints.clone(),
                 citations: CitationFactory,

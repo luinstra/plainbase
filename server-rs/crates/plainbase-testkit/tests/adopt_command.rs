@@ -22,7 +22,7 @@ use plainbase_domain::repository::{IdMapRepository, StoreError};
 use plainbase_domain::root::{HistoryMode, Root, RootBackend, RootName, RootedPath};
 use plainbase_fs::{DataDirLock, Marker, close_file};
 use plainbase_objectstore::ObjectStoreBuildError;
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightIdMapRepository};
+use plainbase_store::app_db::{DatabaseFactory, SqliteIdMapRepository};
 use rusqlite::Connection;
 use tracing::Level;
 
@@ -61,7 +61,7 @@ pub fn binding(
         path: TreePath::require(path)?,
     };
     let db = Arc::new(DatabaseFactory::create_driver(&config.app_database_path())?);
-    let found = SqlDelightIdMapRepository::new(Arc::clone(&db)).find(&target);
+    let found = SqliteIdMapRepository::new(Arc::clone(&db)).find(&target);
     let closed = db.close();
     let row = found?.ok_or_else(|| io::Error::other(format!("binding missing for {target:?}")))?;
     closed?;

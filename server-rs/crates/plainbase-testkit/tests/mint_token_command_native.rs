@@ -10,7 +10,7 @@ use plainbase_domain::principal::Principal;
 use plainbase_domain::repository::ApiTokenRepository;
 use plainbase_domain::service::ApiTokenService;
 use plainbase_security::{ApiTokenMinter, TokenHasher};
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightApiTokenRepository};
+use plainbase_store::app_db::{DatabaseFactory, SqliteApiTokenRepository};
 use regex::Regex;
 
 #[path = "support/command.rs"]
@@ -46,7 +46,7 @@ fn admin_mint_token_prints_a_recoverable_token_whose_plaintext_is_never_persiste
     assert!(Regex::new(r"^pb_[A-Za-z0-9_-]+_[A-Za-z0-9_-]+$")?.is_match(token));
 
     let db = Arc::new(DatabaseFactory::create_driver(&config.app_database_path())?);
-    let repo = Arc::new(SqlDelightApiTokenRepository::new(Arc::clone(&db)));
+    let repo = Arc::new(SqliteApiTokenRepository::new(Arc::clone(&db)));
     let service = ApiTokenService::new(
         Arc::new(ApiTokenMinter::default()),
         Arc::new(TokenHasher),

@@ -26,7 +26,7 @@ use plainbase_domain::service::{
 };
 use plainbase_fs::{DataDirLock, IgnoreRules, Marker, content_policies};
 use plainbase_objectstore::{ObjectContentStore, ObjectStoreClient};
-use plainbase_store::sqldelight::AppDb;
+use plainbase_store::app_db::AppDb;
 
 use crate::cli::argv::{TailKind, parse_tail};
 use crate::cli::{CommandOutput, CommandOutputError, WriteIntent};

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightIdMapRepository.kt`.
+//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqliteIdMapRepository.kt`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -26,19 +26,19 @@ use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAda
 /// App-DB identity bindings, tombstones and flattened issues. IDs are 16-byte BLOBs through the
 /// single PageId adapter. A UNIQUE natural key and upsert make issue recording idempotent while
 /// refreshing changed guidance, so repeated adoption neither grows the list nor serves stale text.
-pub struct SqlDelightIdMapRepository {
+pub struct SqliteIdMapRepository {
     db: Arc<AppDb>,
     clock: Arc<dyn Clock>,
 }
 
-impl std::fmt::Debug for SqlDelightIdMapRepository {
+impl std::fmt::Debug for SqliteIdMapRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightIdMapRepository")
+        f.debug_struct("SqliteIdMapRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightIdMapRepository {
+impl SqliteIdMapRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self::with_clock(db, Arc::new(SystemClock))
     }
@@ -51,7 +51,7 @@ impl SqlDelightIdMapRepository {
 // Callers handle SQL and decode failures as REST internal_error, MCP internal or an unexpected
 // admin-command failure, as the JVM server does.
 // Keep capability errors here; AppDb rolls back both returned errors and unwinds before releasing its connection.
-impl IdMapRepository for SqlDelightIdMapRepository {
+impl IdMapRepository for SqliteIdMapRepository {
     fn find(&self, path: &RootedPath) -> Result<Option<IdBinding>, StoreError> {
         self.db.autocommit(|c| find_binding(c, path))
     }
@@ -627,7 +627,7 @@ mod tests {
     }
 
     struct Fixture {
-        repo: SqlDelightIdMapRepository,
+        repo: SqliteIdMapRepository,
         // Drop the pool before removing its database file.
         file: DatabaseFile,
     }
@@ -668,7 +668,7 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let file = DatabaseFile::copy_of_schema();
-            let repo = SqlDelightIdMapRepository::with_clock(open(&file), Arc::new(FixedClock));
+            let repo = SqliteIdMapRepository::with_clock(open(&file), Arc::new(FixedClock));
             Self { repo, file }
         }
 
@@ -805,7 +805,7 @@ mod tests {
             id,
         }
     }
-    fn bind(repo: &SqlDelightIdMapRepository, path: &RootedPath, id: PageId, materialized: bool) {
+    fn bind(repo: &SqliteIdMapRepository, path: &RootedPath, id: PageId, materialized: bool) {
         assert_eq!(
             repo.bind(path, id, materialized, &Supersession::none())
                 .unwrap(),
@@ -833,7 +833,7 @@ mod tests {
             Box::new(|_| true),
         )
     }
-    fn live_path(repo: &SqlDelightIdMapRepository, id: PageId) -> Option<RootedPath> {
+    fn live_path(repo: &SqliteIdMapRepository, id: PageId) -> Option<RootedPath> {
         // Same single-claimant test helper as MultiRootRestHarness.livePathOf.
         let roots = repo.roots_holding_id(id).unwrap();
         (roots.len() == 1)
@@ -1126,7 +1126,7 @@ mod tests {
         );
         let Fixture { repo, file } = f;
         drop(repo);
-        let repo = SqlDelightIdMapRepository::new(open(&file));
+        let repo = SqliteIdMapRepository::new(open(&file));
         assert_eq!(repo.bindings().unwrap(), vec![binding(a(), x(), true)]);
         assert_eq!(
             repo.db
@@ -2055,7 +2055,7 @@ mod tests {
             },
             Duration::from_millis(3000),
         ));
-        let repo = SqlDelightIdMapRepository::with_clock(db, Arc::new(FixedClock));
+        let repo = SqliteIdMapRepository::with_clock(db, Arc::new(FixedClock));
         let x = uuid("01010101-0101-0101-0101-010101010101");
         let y = uuid("02020202-0202-0202-0202-020202020202");
         let p = rooted_path(&RootName::PRIMARY, "a.md");
@@ -2105,7 +2105,7 @@ mod tests {
         // Supersession::none() refuses every displacement, so a bind that succeeded through may_displace would make
         // this test prove the wrong thing.
         let none = Supersession::none();
-        let repo = Arc::new(SqlDelightIdMapRepository::new(Arc::clone(&f.repo.db)));
+        let repo = Arc::new(SqliteIdMapRepository::new(Arc::clone(&f.repo.db)));
 
         // The duplicate exists and BOTH rows survive. Under UNIQUE(id) the second bind is unreachable: the global
         // incumbent check returns main's row and none() refuses it.

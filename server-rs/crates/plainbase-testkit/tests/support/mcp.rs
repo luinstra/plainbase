@@ -53,7 +53,7 @@ use plainbase_http::{
 use plainbase_protocol::{
     DiscussionDetailDto, DiscussionListDto, DiscussionPreviewDto, DiscussionTransportFacade,
 };
-use plainbase_store::discussion::{DiscussionDb, JdbcDiscussionRows};
+use plainbase_store::discussion::{DiscussionDb, SqliteDiscussionRows};
 use plainbase_testkit::{
     IndexHarness, IndexHarnessOptions, allow_all_policies, local_root, write_page,
 };
@@ -728,7 +728,7 @@ impl McpDiscussionFixture {
             .prefix("plainbase-mcp-discussions")
             .tempdir()?;
         let db = Arc::new(DiscussionDb::new(&data_dir.path().join("discussions.db"))?);
-        let rows = Arc::new(JdbcDiscussionRows::new(db.clone()));
+        let rows = Arc::new(SqliteDiscussionRows::new(db.clone()));
         let scope: IndexSet<_> = harness
             .root_registry
             .roots()

@@ -8,7 +8,7 @@ use plainbase_domain::content::{ContentPathPolicy, Nfc, TreePath};
 use plainbase_domain::discussion::is_reserved_top_segment;
 use plainbase_domain::root::{Root, RootBackend, RootName, RootRegistry};
 
-use crate::{FOLDER_META_NAME, GlobError, IgnoreRules, JdkGlob};
+use crate::{FOLDER_META_NAME, GlobError, IgnoreGlob, IgnoreRules};
 
 /// Configuration compilation preserves syntax and filesystem failures for the boot caller.
 #[derive(Debug, thiserror::Error)]
@@ -73,14 +73,14 @@ pub fn local_content_path_policy(
             .map(|patterns| {
                 patterns
                     .iter()
-                    .map(|pattern| JdkGlob::new(pattern))
+                    .map(|pattern| IgnoreGlob::new(pattern))
                     .collect()
             })
             .transpose()?,
         excludes: root_config
             .excludes
             .iter()
-            .map(|pattern| JdkGlob::new(pattern))
+            .map(|pattern| IgnoreGlob::new(pattern))
             .collect::<Result<_, _>>()?,
         include_prefixes: root_config
             .includes
@@ -143,8 +143,8 @@ struct IncludeTraversal {
 
 #[derive(Debug)]
 struct PolicyRules {
-    includes: Option<Vec<JdkGlob>>,
-    excludes: Vec<JdkGlob>,
+    includes: Option<Vec<IgnoreGlob>>,
+    excludes: Vec<IgnoreGlob>,
     include_prefixes: Vec<Vec<String>>,
     include_traversals: Vec<IncludeTraversal>,
     exclude_prefixes: Vec<Vec<String>>,
@@ -215,7 +215,7 @@ impl PolicyRules {
 }
 
 #[must_use]
-fn matches_any(path: &TreePath, patterns: &[JdkGlob]) -> bool {
+fn matches_any(path: &TreePath, patterns: &[IgnoreGlob]) -> bool {
     let value = path.value();
     // The path type rules out NUL before the whole-path JDK matcher is called.
     patterns
@@ -495,7 +495,7 @@ mod tests {
             );
         }
         assert_eq!(count, 36);
-        assert!(JdkGlob::new("docs/[a/b].md").is_err());
+        assert!(IgnoreGlob::new("docs/[a/b].md").is_err());
         let root = Path::new("/content");
         let mut config = configured(root);
         config.includes = Some(vec!["docs/[a/b].md".to_owned()]);
