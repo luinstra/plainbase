@@ -52,12 +52,23 @@ jobs:
           rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
 
       # Caches the registry and compiled dependencies per job, keyed on the toolchain and lockfile. The action does not
-      # hash the workspace root manifest, which holds the build profiles, so it is added to the key.
+      # hash the workspace root manifest, which holds the build profiles, so the key adds it without its version line:
+      # every release bump rewrites that line, which would otherwise turn the next run cold.
+      - name: Hash the workspace manifest without its version
+        id: manifest
+        # Explicit bash adds pipefail, so a failed grep fails the step instead of hashing empty input.
+        shell: bash
+        working-directory: server-rs
+        run: |
+          test "$(grep -c '^version = ' Cargo.toml)" -eq 1
+          hash=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -c1-16)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
       - name: Cache Cargo downloads and build output
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server-rs -> target
-          key: ${{ hashFiles('server-rs/Cargo.toml') }}
+          key: ${{ steps.manifest.outputs.hash }}
 
       - name: Check Rust formatting and Clippy lints
         run: ./gradlew :server-rs:cargoLint --console=plain
@@ -86,12 +97,23 @@ jobs:
           rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
 
       # Caches the registry and compiled dependencies per job, keyed on the toolchain and lockfile. The action does not
-      # hash the workspace root manifest, which holds the build profiles, so it is added to the key.
+      # hash the workspace root manifest, which holds the build profiles, so the key adds it without its version line:
+      # every release bump rewrites that line, which would otherwise turn the next run cold.
+      - name: Hash the workspace manifest without its version
+        id: manifest
+        # Explicit bash adds pipefail, so a failed grep fails the step instead of hashing empty input.
+        shell: bash
+        working-directory: server-rs
+        run: |
+          test "$(grep -c '^version = ' Cargo.toml)" -eq 1
+          hash=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -c1-16)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
       - name: Cache Cargo downloads and build output
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server-rs -> target
-          key: ${{ hashFiles('server-rs/Cargo.toml') }}
+          key: ${{ steps.manifest.outputs.hash }}
 
       # The release-graph test runs an offline `cargo tree --target all`, which needs every platform's crates.
       - name: Fetch Cargo dependencies for every target
@@ -124,12 +146,23 @@ jobs:
           rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
 
       # Caches the registry and compiled dependencies per job, keyed on the toolchain and lockfile. The action does not
-      # hash the workspace root manifest, which holds the build profiles, so it is added to the key.
+      # hash the workspace root manifest, which holds the build profiles, so the key adds it without its version line:
+      # every release bump rewrites that line, which would otherwise turn the next run cold.
+      - name: Hash the workspace manifest without its version
+        id: manifest
+        # Explicit bash adds pipefail, so a failed grep fails the step instead of hashing empty input.
+        shell: bash
+        working-directory: server-rs
+        run: |
+          test "$(grep -c '^version = ' Cargo.toml)" -eq 1
+          hash=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -c1-16)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
       - name: Cache Cargo downloads and build output
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server-rs -> target
-          key: ${{ hashFiles('server-rs/Cargo.toml') }}
+          key: ${{ steps.manifest.outputs.hash }}
 
       - name: Build and verify the Rust release distribution
         run: ./gradlew :server-rs:productionDistCheck --console=plain
