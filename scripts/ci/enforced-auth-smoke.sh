@@ -23,7 +23,14 @@ BASE="http://127.0.0.1:$PORT"
 
 tmp=$(mktemp -d)
 SERVER_PID=""
-trap '[ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+# Wait for the exit, never just signal it: shutdown still writes to DATA_DIR, which races the rm.
+stop() {
+  [ -n "$SERVER_PID" ] || return 0
+  kill "$SERVER_PID" 2>/dev/null || true
+  wait "$SERVER_PID" 2>/dev/null || true
+  SERVER_PID=""
+}
+trap 'stop; rm -rf "$tmp"' EXIT
 
 # This script's throwaway content copy has no .git, so git auto-detection stays off.
 cp -r fixtures/demo-docs "$tmp/content"

@@ -18,7 +18,6 @@ BASE="http://127.0.0.1:$PORT"
 
 tmp=$(mktemp -d)
 SERVER_PID=""
-trap '[ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 
 step=0
 pass() { step=$((step + 1)); echo "ok $step - $1"; }
@@ -58,13 +57,14 @@ $(cat "$1")"
 }
 
 # WAIT for the exit, never just signal it: the next CLI command takes the DATA_DIR lock, and a
-# half-dead server still holds it.
+# half-dead server still holds it. Shutdown also still writes to DATA_DIR, which races the rm.
 stop() {
   [ -n "$SERVER_PID" ] || return 0
   kill "$SERVER_PID" 2>/dev/null || true
   wait "$SERVER_PID" 2>/dev/null || true
   SERVER_PID=""
 }
+trap 'stop; rm -rf "$tmp"' EXIT
 
 # --- 1. Three content trees + a DATA_DIR, and the operator's two-root config. ------------------
 # Isolation: adopt --write-ids MUTATES the trees, so docs is always a throwaway copy of the
