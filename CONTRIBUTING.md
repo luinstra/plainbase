@@ -28,17 +28,13 @@ unsigned commits fail the DCO check and can't merge.
 
 ## Ground rules the build enforces
 
-- **Verification floor:** `./gradlew build` must pass (compiles, tests,
-  formatting, dependency allowlist). Server changes should also survive the
-  native gate: `./gradlew :server:nativeCompile`, then
-  `server/build/native/nativeCompile/plainbase spike` (9/9).
-- **Server dependencies default to NO.** Every addition must work under
-  GraalVM native-image and be recorded via
-  `./gradlew :server:writeDependencyAllowlist`. Netty, Jackson, Gson, and
-  Exposed are banned outright; the stack is Ktor CIO, kotlinx.serialization,
-  and SQLDelight - see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
-- **Formatting:** Kotlinter + ktlint (`./gradlew formatKotlin`), 140-column
-  limit. The build fails on formatting drift, so let the tool do the arguing.
+- **Verification floor:** `./gradlew build` must pass (frontend build and
+  tests, Rust formatting, Clippy and tests). Changes under `server-rs/` also
+  need `./gradlew :server-rs:productionDistCheck`.
+- **Server dependencies default to NO.** Give a reason for any Cargo
+  addition. CI checks the dependency policy with `cargo-deny`.
+- **Formatting:** rustfmt (`cargo fmt --all` in `server-rs/`). The build fails
+  on formatting drift, so let the tool do the arguing.
 - **Commits:** conventional style (`feat:`, `fix:`, `docs:`, `chore:`, ...),
   one logical concern per commit.
 

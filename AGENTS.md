@@ -22,9 +22,7 @@ documents before doing the work**.
   isolate concurrent work. Do not reset, stash or clean changes you do not own.
 - Commit and push only when authorized. Every commit needs DCO sign-off (`git commit -s`), including
   delegated commits. Use conventional messages and one logical concern per commit.
-- Server dependencies default to no. Give a reason for any Cargo addition. In the frozen Kotlin
-  server (`server/`), Netty, Jackson, Gson and Exposed remain banned and the native-image
-  constraints still apply.
+- Server dependencies default to no. Give a reason for any Cargo addition.
 - Run frontend tests through Gradle's managed Node toolchain, never raw Vitest/Playwright/npm commands.
 - Server and offline commands default to `$HOME/.plainbase`, independently of the desktop app.
   Use explicit disposable state/content for development launches; do not disturb a live instance.
@@ -45,19 +43,11 @@ review) -> Crew build (executor/advisor verification) -> verification gates -> c
 authorized. Fix validated minor build findings by default; resolve blocking findings before proceeding.
 Read [workflow details](docs/agents/workflow.md) for scope, host capabilities and review escalations.
 
-- The code-change floor is `./gradlew build`. It includes the frontend and JVM build checks plus
-  Cargo formatting, Clippy and workspace tests through `:server-rs:cargoCheck`.
+- The code-change floor is `./gradlew build`. It includes the frontend build and tests plus Cargo
+  formatting, Clippy and workspace tests through `:server-rs:cargoCheck`.
 - Changes under `server-rs/` also require `./gradlew :server-rs:productionDistCheck`.
-- Only changes under the frozen `server/` require the Kotlin native gates. Run
-  `./gradlew :server:nativeTest`, then `./gradlew :server:nativeCompile`,
-  then `server/build/native/nativeCompile/plainbase spike` (9/9 required). Run separate shell commands.
-- For `:server:nativeTest`, verify the **in-image** JUnit summary: nonzero tests found and
-  successful, zero failures.
-  A discovery/listing report, skipped task or `BUILD SUCCESSFUL` alone is not native execution evidence.
-- In `server/`, native tests use kotlin.test/JUnit with `@Tag("native")`. Native-tag divergence surfaces by default:
-  NIO edge behavior, process execution, xerial JDBC/JNI, charset/Unicode decoding and SecureRandom/crypto.
-  Pure domain logic stays on the JVM; keep the native suite lean. Do not put `#` in backtick test names
-  (JUnit 6 native ID parsing). See [verification](docs/agents/verification.md) for toolchain and commands.
+- `server/` holds the retired Kotlin server. No build compiles or tests it; it stays only until it is
+  deleted.
 
 ## Project map
 

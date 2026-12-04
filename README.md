@@ -188,13 +188,12 @@ stdout. See [logging and command channels](docs/configuration.md#logging-and-com
 - [OKF-compatible documents](docs/okf-documents.md) - concept frontmatter, deliberate author repair, and producer boundaries.
 - [Design summary](docs/DESIGN_SUMMARY.md) - architecture & product framing.
 - [Backend architecture map](docs/backend-architecture.md) - current authority, transport and release behavior.
-- [Development](docs/DEVELOPMENT.md) - building, the CI gates, the native dependency spike,
+- [Development](docs/DEVELOPMENT.md) - building, the CI gates, release preparation and
   architecture rules.
 
 ## Contributing & development
 
-`./gradlew build` is the verification floor; the interesting constraints
-(GraalVM native gate, dependency policy) live in
+`./gradlew build` is the verification floor; setup and the other gates live in
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Contribution mechanics, including
 the required DCO sign-off: [CONTRIBUTING.md](CONTRIBUTING.md).
 

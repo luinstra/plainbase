@@ -24,14 +24,14 @@ Run these commands from the repository root.
 ./gradlew :server-rs:productionDistCheck
 ```
 
-`build` includes the frontend and JVM checks and runs `:server-rs:cargoCheck` for Rust workspace
+`build` includes the frontend checks and runs `:server-rs:cargoCheck` for Rust workspace
 formatting, Clippy and tests. The Cargo checks use a fixture frontend. `releaseBinary` embeds the
 production frontend and writes the host executable to `server-rs/target/release/plainbase`.
 `productionDistCheck` builds that executable as needed, runs the bundle and shell checks, and smokes
 the binary. See [the Rust Gradle tasks](../server-rs/build.gradle.kts) and the
 [verification guide](agents/verification.md) for required gates.
 
-The Kotlin server source remains frozen in `server/` pending removal and no longer ships.
+The retired Kotlin server source remains in `server/` until it is deleted. No build compiles or tests it.
 
 The server and offline commands default to real `$HOME/.plainbase`. Set up disposable state and content
 before launching a development build.

@@ -6,34 +6,20 @@ Read before code changes, tests or build-result claims. Use Gradle from the targ
 
 ## Required code-change gates
 
-1. Run `./gradlew build`. It includes frontend and JVM compilation, tests, lint and dependency
-   allowlist verification, plus `:server-rs:cargoCheck` for Cargo formatting, Clippy with warnings
-   denied, and workspace tests. See [the Rust toolchain setup](../DEVELOPMENT.md#building).
+1. Run `./gradlew build`. It runs the frontend build and tests, plus `:server-rs:cargoCheck` for
+   Cargo formatting, Clippy with warnings denied, and workspace tests. See
+   [the Rust toolchain setup](../DEVELOPMENT.md#building).
 2. For changes under `server-rs/`, also run `./gradlew :server-rs:productionDistCheck`. It checks
    the production frontend bundle and shell and runs a smoke against the release executable.
-3. Run the Kotlin native gates below only for changes under the frozen `server/`.
-4. Run the relevant additional integration, browser or operating checks for the changed contract.
+3. Run the relevant additional integration, browser or operating checks for the changed contract.
 
 Documentation-only changes need a content, link and scope review. Changes that alter executable
 behavior need the applicable code gates.
 
-## Kotlin native gates for `server/`
-
-Run `./gradlew :server:nativeTest`, then `./gradlew :server:nativeCompile`, then
-`server/build/native/nativeCompile/plainbase spike`. The spike requires 9/9. Keep each shell
-invocation separate.
-
-The native gate requires GraalVM CE **25.3.4.1 / JDK 25.0.4.1** on `JAVA_HOME`/`GRAALVM_HOME`;
-the application toolchain is Java 25. Use the official `graal-25.3.4.1` archive, and verify the selected
-binary.
-The asdf 25.0.2 entry is a JVM-only fallback. Machine-specific install paths are not project defaults.
-
 ## Prove execution, not just discovery
 
-For `:server:nativeTest`, inspect the **in-image JUnit run summary**: tests found and successful must be
-nonzero, with zero failures. `nativeTestList` XML is the JVM discovery/listing pass, not proof of
-in-image execution. `BUILD SUCCESSFUL`, `SKIPPED`, cached output and missing counts do not establish
-a fresh native run. If fresh execution is required and caching obscures it, rerun deliberately with
+`BUILD SUCCESSFUL`, `SKIPPED`, cached output and missing counts do not establish a fresh run. If
+fresh execution is required and caching obscures it, rerun deliberately with
 `--rerun-tasks --console=plain` and retain the unfiltered output. Do not reuse historical test counts.
 
 For `:server-rs:productionDistCheck`, check the production-bundle test results and the release
@@ -44,11 +30,6 @@ push-triggered `main` workflow when merge delivery is in scope.
 
 ## Test design
 
-- In `server/`, use Kotest/MockK for JVM logic tests. Native tests use kotlin.test/JUnit with
-  `@Tag("native")`, following the existing `src/nativeTest` split. Keep Kotest/MockK out of the native classpath.
-- In `server/`, native-tag divergence surfaces by default: NIO edge behavior, process execution, xerial JDBC/JNI,
-  charset/Unicode decoding and SecureRandom/crypto. Cover the surface; do not port all pure domain
-  tests into the native suite. Keep `#` out of backtick test names (JUnit 6 native ID parsing).
 - Freeze exact values for realistic and adversarial inputs; use safety/determinism/normalization
   invariants for benign rare Unicode. Assert cross-platform properties, not APFS-specific detector
   behavior such as inode reuse. Attackers control adversarial inputs, so rarity is no defense.
