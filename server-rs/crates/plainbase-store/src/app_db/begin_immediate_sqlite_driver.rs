@@ -449,14 +449,7 @@ pub(crate) mod tests {
             ));
             fs::create_dir_all(&dir).unwrap();
             let path = dir.join("plainbase.db");
-            fs::copy(
-                concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../../server/src/main/sqldelight/schema/18.db"
-                ),
-                &path,
-            )
-            .unwrap();
+            fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/schema/18.db"), &path).unwrap();
             Self { path }
         }
 

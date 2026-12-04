@@ -356,13 +356,7 @@ mod tests {
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let directory = tempfile::tempdir().unwrap();
             let copy = Self { directory };
-            fs::copy(
-                manifest.join(format!(
-                    "../../../server/src/main/sqldelight/schema/{version}.db"
-                )),
-                copy.path(),
-            )
-            .unwrap();
+            fs::copy(manifest.join(format!("schema/{version}.db")), copy.path()).unwrap();
             copy
         }
 

@@ -230,7 +230,7 @@ fn shape_dump(node: &TreeNode, indent: &str) -> String {
 fn tree_shape_golden_types_membership_and_field_values_incl_url_match() -> TestResult {
     let golden = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../server/src/test/resources/golden/tree-shape.txt"
+        "/../../fixtures/golden/tree-shape.txt"
     ));
     let expected = compat::lines(golden)
         .filter(|line| !line.starts_with('#'))

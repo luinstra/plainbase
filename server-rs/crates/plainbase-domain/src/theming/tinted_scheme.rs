@@ -2759,10 +2759,10 @@ mod tests {
             }
         }
 
-        /// A shared test resource under `server/src/test/resources/tinted`, read where it lives.
+        /// A test resource under `fixtures/tinted`, shared with the frontend's tinted tests.
         pub(super) fn resource(name: &str) -> Json {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../../server/src/test/resources/tinted")
+                .join("../../../fixtures/tinted")
                 .join(name);
             let text = fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()));

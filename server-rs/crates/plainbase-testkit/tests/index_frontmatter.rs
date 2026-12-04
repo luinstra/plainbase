@@ -43,7 +43,7 @@ fn demo_docs() -> &'static Path {
 fn assert_broken_link_manifest(snapshot: &PageIndex) -> TestResult {
     let manifest: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../server/src/test/resources/golden/known-broken-links.json"
+        "/tests/fixtures/index_frontmatter/known-broken-links.json"
     )))?;
     let expected: Vec<_> = manifest["broken"]
         .as_array()

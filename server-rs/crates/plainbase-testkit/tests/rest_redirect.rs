@@ -433,7 +433,7 @@ fn a_valid_rooted_mmd_address_returns_the_shell_while_source_bytes_stay_on_the_g
 fn the_diagram_browser_arm_follows_the_shared_decode_once_path_corpus() -> Result<(), BoxError> {
     let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/rest-redirect/diagram-paths.json"
+        "/../../../fixtures/diagram-paths.json"
     )))?;
     assert_eq!(cases.len(), 15);
     with_temp_tree(

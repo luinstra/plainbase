@@ -1,7 +1,9 @@
 # Fixture tree notes
 
 `demo-docs/` is the bundled demo content served by the compose quickstart and
-used as the test fixture tree. Everything inside it is *fixture content* — its
+used as the test fixture tree. `tinted/` (the tinted scheme oracle) and
+`diagram-paths.json` (the diagram path corpus) are test data shared by the Rust
+tests and the frontend tests. Everything inside it is *fixture content* — its
 own `README.md` is a deliberately frontmatter-less page, not documentation
 about the fixtures. Meta-notes live here instead.
 

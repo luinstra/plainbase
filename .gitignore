@@ -40,8 +40,8 @@ frontend/playwright-report/
 *.db
 *.db-wal
 *.db-shm
-# ...but the SQLDelight migration-verification baseline IS committed
-!server/src/main/sqldelight/schema/*.db
+# ...but the app database schema baselines ARE committed
+!server-rs/crates/plainbase-store/schema/*.db
 
 # Native image build output
 *.build_artifacts.txt

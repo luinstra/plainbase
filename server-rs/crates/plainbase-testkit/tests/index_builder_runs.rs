@@ -75,7 +75,7 @@ fn golden_url_set_the_complete_fixture_page_url_map_matches_a4_construction() ->
     let snapshot = h.builder.rebuild()?;
     let golden = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../server/src/test/resources/golden/canonical-urls.tsv"
+        "/../../fixtures/golden/canonical-urls.tsv"
     ));
     let expected: BTreeMap<_, _> = compat::lines(golden)
         .filter(|line| !(compat::is_blank(line) || line.starts_with('#')))

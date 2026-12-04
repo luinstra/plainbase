@@ -677,8 +677,7 @@ mod tests {
     fn the_demo_docs_tree_matches_the_tree_shape_golden() {
         // The scan stands in for a full index build.
         let golden =
-            std::fs::read_to_string(repo_path("server/src/test/resources/golden/tree-shape.txt"))
-                .unwrap();
+            std::fs::read_to_string(repo_path("server-rs/fixtures/golden/tree-shape.txt")).unwrap();
         let expected = compat::lines(&golden)
             .filter(|it| !it.starts_with('#'))
             .collect::<Vec<_>>()
@@ -733,7 +732,7 @@ mod tests {
             }
         }
         let golden = std::fs::read_to_string(repo_path(
-            "server/src/test/resources/golden/rest/tree-order.txt",
+            "server-rs/crates/plainbase-testkit/tests/fixtures/rest-golden/tree-order.txt",
         ))
         .unwrap();
         let expected: Vec<&str> = compat::lines(&golden)

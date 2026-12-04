@@ -75,7 +75,7 @@ mod tests {
         std::fs::copy(
             concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../../../server/src/main/sqldelight/schema/18.db"
+                "/../plainbase-store/schema/18.db"
             ),
             &path,
         )

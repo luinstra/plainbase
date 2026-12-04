@@ -44,11 +44,11 @@ use time::OffsetDateTime;
 
 const LIST_GOLDEN: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../server/src/test/resources/golden/rest/discussion-list-page.json"
+    "/tests/fixtures/discussion_routes/discussion-list-page.json"
 ));
 const DETAIL_GOLDEN: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../server/src/test/resources/golden/rest/discussion-detail-page.json"
+    "/tests/fixtures/discussion_routes/discussion-detail-page.json"
 ));
 
 #[test]

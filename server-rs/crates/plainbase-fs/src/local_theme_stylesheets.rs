@@ -737,7 +737,7 @@ mod tests {
     fn a_selected_cyber_yml_is_converted_through_the_domain_parser() {
         let oracle = fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../../server/src/test/resources/tinted/scheme-oracle.json"),
+                .join("../../../fixtures/tinted/scheme-oracle.json"),
         )
         .unwrap();
         let commit = oracle

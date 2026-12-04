@@ -573,7 +573,7 @@ mod tests {
     /// unescapes `\u{XXXX}` (1 to 6 hex digits) and then the two-character `\t` inside each field.
     fn load_golden(name: &str) -> Vec<Vec<String>> {
         let path = format!(
-            "{}/../../../server/src/test/resources/golden/{name}",
+            "{}/../../fixtures/golden/{name}",
             env!("CARGO_MANIFEST_DIR")
         );
         let text = std::fs::read_to_string(&path)
